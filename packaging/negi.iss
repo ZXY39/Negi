@@ -65,11 +65,8 @@ Source: "setup-run.ps1"; DestDir: "{tmp}"; Flags: deleteafterinstall
 ; then unpacks it into its own staging directory.
 Source: "{#KitZip}"; DestDir: "{tmp}"; DestName: "negi-kit.zip"; Flags: deleteafterinstall
 
-[Run]
-; [Run] waits for the process to exit by default; the install must finish before
-; the wizard can report success.
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{tmp}\setup-run.ps1"" -Dir ""{code:TargetDir}"" -Quiet -NoUninstallEntry -Kit ""{tmp}\negi-kit.zip"""; StatusMsg: "正在安装 Negi：从随包套件解出代码并建立环境（不访问网络，需要几分钟）……"; Flags: runhidden
-Filename: "{app}\negi.cmd"; Parameters: "start"; Description: "启动 Negi（浏览器）"; Flags: postinstall nowait skipifsilent skipifdoesntexist runhidden
+[Tasks]
+Name: "launch"; Description: "启动 Negi（浏览器）"; Flags: checkedonce
 
 [Code]
 function SuggestRoot(Param: String): String;
@@ -97,6 +94,79 @@ end;
 function TargetDir(Param: String): String;
 begin
   Result := WizardDirValue;
+end;
+
+var
+  InstallExitCode: Integer;
+
+function RollbackLatestTransaction: Boolean;
+var
+  Started: Boolean;
+  Code: Integer;
+begin
+  Started := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\install.ps1') +
+    '" -Dir "' + ExpandConstant('{app}') +
+    '" -RollbackTransaction latest -NoStart',
+    '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Log('[install] rollback started=' + IntToStr(Ord(Started)) +
+    ' exit code=' + IntToStr(Code));
+  if (not Started) or (Code <> 0) then
+  begin
+    Result := False;
+    Exit;
+  end;
+  Started := Exec(ExpandConstant('{app}\negi.cmd'), 'start --no-browser --no-supervise',
+    ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code);
+  Log('[install] previous service launch started=' + IntToStr(Ord(Started)) +
+    ' exit code=' + IntToStr(Code));
+  Result := Started and (Code = 0);
+end;
+
+procedure RunCheckedInstall;
+var
+  Started: Boolean;
+  RolledBack: Boolean;
+begin
+  Started := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\setup-run.ps1') +
+    '" -Dir "' + ExpandConstant('{code:TargetDir}') +
+    '" -Quiet -NoUninstallEntry -Kit "' + ExpandConstant('{tmp}\negi-kit.zip') + '"',
+    '', SW_HIDE, ewWaitUntilTerminated, InstallExitCode);
+  Log('[install] powershell started=' + IntToStr(Ord(Started)) +
+    ' exit code=' + IntToStr(InstallExitCode));
+  if (not Started) or (InstallExitCode <> 0) then
+  begin
+    RolledBack := RollbackLatestTransaction;
+    if RolledBack then
+      RaiseException('Negi 安装失败，已回滚旧版。完整输出位于 %LOCALAPPDATA%\Negi\logs\setup.log。')
+    else
+      RaiseException('Negi 安装失败，回滚也失败。完整输出位于 %LOCALAPPDATA%\Negi\logs\setup.log。');
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Started: Boolean;
+  RolledBack: Boolean;
+begin
+  if CurStep <> ssPostInstall then
+    Exit;
+  RunCheckedInstall;
+  if WizardSilent or not WizardIsTaskSelected('launch') then
+    Exit;
+  Started := Exec(ExpandConstant('{app}\negi.cmd'), 'start --no-supervise',
+    ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, InstallExitCode);
+  Log('[install] launch started=' + IntToStr(Ord(Started)) +
+    ' exit code=' + IntToStr(InstallExitCode));
+  if (not Started) or (InstallExitCode <> 0) then
+  begin
+    RolledBack := RollbackLatestTransaction;
+    if RolledBack then
+      RaiseException('Negi 启动验证失败，已回滚旧版。请查看 setup.log 与 console.log。')
+    else
+      RaiseException('Negi 启动验证失败，回滚也失败。请查看 setup.log 与 console.log。');
+  end;
 end;
 
 var

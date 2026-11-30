@@ -167,6 +167,53 @@ def test_setup_keeps_a_log_a_user_can_send_back(tmp_path: Path) -> None:
     assert "setup start" in log.read_text(encoding="utf-8-sig")
 
 
+def test_release_gates_exe_upload_on_upgrade_and_rollback_smoke() -> None:
+    text = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    gate = "Verify previous-version upgrade and failure rollback"
+    upload = "Attach the installer to the release"
+    assert gate in text
+    assert "Upload upgrade smoke logs" in text
+    assert "if: failure()" in text
+    assert text.index(gate) < text.index(upload)
+
+
+def test_inno_install_uses_checked_exec_not_run_entry() -> None:
+    text = (REPO_ROOT / "packaging" / "negi.iss").read_text(encoding="utf-8")
+    assert "[Run]" not in text
+    assert "CurStepChanged" in text
+    assert "ewWaitUntilTerminated" in text
+    assert "RaiseException" in text
+    assert "start --no-supervise" in text
+    assert "previous service launch" in text
+
+
+def test_inno_launch_task_is_explicit() -> None:
+    text = (REPO_ROOT / "packaging" / "negi.iss").read_text(encoding="utf-8")
+    assert "[Tasks]" in text
+    assert 'Name: "launch"' in text
+    assert "WizardIsTaskSelected('launch')" in text
+
+
+def test_setup_log_captures_stdout_stderr_and_exit_code(tmp_path: Path) -> None:
+    stage, local, script = _stage(tmp_path)
+    (stage / "install.ps1").write_text(
+        "param([string]$Dir, [switch]$Upgrade, [switch]$NoUninstallEntry, "
+        "[switch]$NoStart, [string]$Kit)\n"
+        "Write-Output 'install stdout'\n"
+        "[Console]::Error.WriteLine('install stderr')\n"
+        "exit 2\n",
+        encoding="utf-8",
+    )
+
+    result = _run(script, local, tmp_path / "unused.json", ["-Dir", str(tmp_path / "root"), "-Quiet"])
+
+    log = (local / "Negi" / "logs" / "setup.log").read_text(encoding="utf-8-sig")
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "install stdout" in log
+    assert "install stderr" in log
+    assert "installer exit code: 2" in log
+
+
 def test_relative_answer_resolves_against_the_caller_cwd(tmp_path: Path) -> None:
     stage, local, script = _stage(tmp_path)
     (tmp_path / "rel-target").mkdir()

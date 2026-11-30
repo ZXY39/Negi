@@ -68,14 +68,18 @@ def test_start_negi_shell_script_has_richer_help_text() -> None:
 
 def test_wrappers_exec_the_bootstrapper_by_its_current_name() -> None:
     # 入口是三层链：start-negi.* → negi.* → negi_bootstrap.py。任何一环按旧名 exec，
-    # 双击启动就会指向一个升级后不存在的文件。`.cmd` 是机器脚本策略无关的那条道，
-    # 直接 exec `negi_bootstrap.py`（不经 PowerShell）。
+    # 双击启动就会指向一个升级后不存在的文件。正常启动仍直接 exec bootstrap；只有
+    # 未完成事务的恢复段允许调用快照内 PowerShell 回滚脚本。
     assert '"negi.ps1"' in _read("start-negi.ps1")
     assert "/negi.sh" in _read("start-negi.sh")
     cmd_text = _read("start-negi.cmd")
     assert "negi_bootstrap.py" in cmd_text
-    assert "-executionpolicy" not in cmd_text.lower()
-    assert "-file" not in cmd_text.lower()
+    recovery = cmd_text[:cmd_text.index(":run_venv_python")].lower()
+    assert "update-transaction.json" in recovery
+    assert "-executionpolicy bypass -command" in recovery
+    launch = cmd_text[cmd_text.index(":run_venv_python"):].lower()
+    assert "-executionpolicy" not in launch
+    assert "-file" not in launch
     for wrapper in ("negi.ps1", "negi.sh", "negi.cmd"):
         assert "negi_bootstrap.py" in _read(wrapper), wrapper
 

@@ -13,6 +13,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from g3ku.deployment.environment_smoke import REQUIRED_IMPORTS, verify_environment, verify_imports
+
 PROJECT_ROOT = Path(__file__).resolve().parent
 VENV_DIR = PROJECT_ROOT / ".venv"
 if os.name == "nt":
@@ -32,11 +34,7 @@ READY_WAIT_SECONDS = 180
 SUPERVISE_MAX_RESPAWNS = 5
 SUPERVISE_WINDOW_SECONDS = 600.0
 SUPERVISE_BACKOFF_SECONDS = (1.0, 2.0, 5.0, 10.0, 30.0)
-RUNTIME_IMPORT_PROBES = (
-    "fastapi",
-    "aiosqlite",
-    "pydantic",
-)
+RUNTIME_IMPORT_PROBES = REQUIRED_IMPORTS
 
 
 def _no_window_flags() -> dict[str, int]:
@@ -127,21 +125,7 @@ def _marker_matches_current() -> bool:
 def _venv_has_runtime_deps() -> bool:
     if not _is_runnable_python(VENV_PYTHON):
         return False
-    code = (
-        "import importlib\n"
-        f"mods = {RUNTIME_IMPORT_PROBES!r}\n"
-        "for name in mods:\n"
-        "    importlib.import_module(name)\n"
-    )
-    completed = subprocess.run(
-        [str(VENV_PYTHON), "-c", code],
-        cwd=str(PROJECT_ROOT),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-        **_no_window_flags(),
-    )
-    return completed.returncode == 0
+    return bool(verify_imports(VENV_PYTHON, PROJECT_ROOT)["ok"])
 
 
 def _ensure_host_python_supported() -> None:
@@ -188,6 +172,28 @@ def _external_python_candidates() -> list[list[str]]:
     return candidates
 
 
+def _run_delegated_with_log(argv: list[str]) -> int:
+    RUNTIME_LOG_DIR.mkdir(parents=True, exist_ok=True)
+    with BOOTSTRAP_LOG_FILE.open("a", encoding="utf-8") as stream:
+        process = subprocess.Popen(
+            argv,
+            cwd=str(PROJECT_ROOT),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            **_no_window_flags(),
+        )
+        assert process.stdout is not None
+        for line in process.stdout:
+            stream.write(line)
+            stream.flush()
+            if sys.stdout is not None:
+                print(line, end="", flush=True)
+        return int(process.wait())
+
+
 def _delegate_env_repair(args: list[str]) -> int | None:
     """venv 需要修复而本进程正跑在 venv 里时，把整条引导交给外部解释器。
 
@@ -203,17 +209,7 @@ def _delegate_env_repair(args: list[str]) -> int | None:
     for candidate in _external_python_candidates():
         print(f"[negi] environment needs repair; handing off to {' '.join(candidate)}", flush=True)
         argv = [*candidate, str(Path(__file__).resolve()), *args]
-        if sys.stdout is None:
-            # pythonw（旧形状图标/自启）没有控制台可继承：修复输出落盘留证据。
-            RUNTIME_LOG_DIR.mkdir(parents=True, exist_ok=True)
-            with BOOTSTRAP_LOG_FILE.open("a", encoding="utf-8") as stream:
-                completed = subprocess.run(
-                    argv, cwd=str(PROJECT_ROOT), stdout=stream, stderr=subprocess.STDOUT,
-                    **_no_window_flags(),
-                )
-        else:
-            completed = subprocess.run(argv, cwd=str(PROJECT_ROOT), **_no_window_flags())
-        return int(completed.returncode or 0)
+        return _run_delegated_with_log(argv)
     print("[negi] environment needs repair but no interpreter outside .venv was found; trying in place", flush=True)
     return None
 
@@ -272,15 +268,10 @@ def _uv_executable() -> str | None:
 def _ensure_project_installed() -> None:
     if _marker_matches_current() and _venv_has_runtime_deps():
         return
-    # uv 托管的 checkout 走锁文件同步：uv 创建的 venv 不带 pip，且任何
-    # uv sync 都会把非锁定包（包括 pip）从 venv 裁剪掉，pip 路径在此类
-    # 环境必然失败——必须优先探测 uv。
     uv = _uv_executable()
+    sync_argv: list[str] = []
     if uv is not None and (PROJECT_ROOT / "uv.lock").exists():
         sync_argv = [uv, "sync", "--frozen"]
-        # 开发机的 venv 里装着 dev extras（AGENTS.md 要求改码前后跑 ruff/pytest），
-        # 而不带 --extra dev 的 sync 会把它们当非锁定包裁掉——下一次 `negi` 起完，
-        # 同一棵树里就 `No module named pytest` 了。装了才跟着保留。
         if _python_has_module(VENV_PYTHON, "pytest"):
             sync_argv += ["--extra", "dev"]
         _run(sync_argv, cwd=PROJECT_ROOT)
@@ -291,6 +282,13 @@ def _ensure_project_installed() -> None:
         raise SystemExit(
             f"[negi] No usable package installer: uv is not on PATH and {VENV_DIR} has no pip. "
             "Install uv (https://docs.astral.sh/uv/) or recreate the virtualenv with pip, then retry."
+        )
+    if not _venv_has_runtime_deps() and sync_argv:
+        print("[negi] dependency verification failed after sync; forcing a clean reinstall", flush=True)
+        _run([uv, "sync", "--frozen", "--reinstall", *sync_argv[3:]], cwd=PROJECT_ROOT)
+    if not _venv_has_runtime_deps():
+        raise SystemExit(
+            "[negi] environment repair verification failed; refusing to mark the environment installed"
         )
     _write_installed_marker()
 
@@ -391,7 +389,8 @@ def _web_bind_port(port_override: int | None = None) -> int:
 def _probe_web_ready(port: int) -> bool:
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/bootstrap/status", timeout=2) as resp:
-            return int(getattr(resp, "status", 200) or 200) < 400
+            payload = json.loads(resp.read().decode("utf-8"))
+        return isinstance(payload, dict) and payload.get("ok") is True and isinstance(payload.get("item"), dict)
     except Exception:
         return False
 
@@ -699,17 +698,18 @@ def _spawn_web_runtime(args: list[str], *, hidden: bool, console_log_stream: obj
 
 def _wait_for_web_ready(child: object, port: int) -> bool:
     deadline = time.monotonic() + READY_WAIT_SECONDS
-    warned_slow = False
     while child.poll() is None:  # type: ignore[union-attr]
         if _probe_web_ready(port):
             return True
-        if not warned_slow and time.monotonic() >= deadline:
-            warned_slow = True
-            print(
-                f"[negi] web UI is not responding on port {port} yet; "
-                f"check {RUNTIME_CONSOLE_LOG_FILE}",
-                flush=True,
-            )
+        if time.monotonic() >= deadline:
+            print(f"[negi] web UI readiness timed out on port {port}; stopping the child", flush=True)
+            child.terminate()  # type: ignore[union-attr]
+            try:
+                child.wait(timeout=10)  # type: ignore[union-attr]
+            except subprocess.TimeoutExpired:
+                child.kill()  # type: ignore[union-attr]
+                child.wait(timeout=10)  # type: ignore[union-attr]
+            return False
         time.sleep(1)
     return False
 
@@ -986,6 +986,12 @@ def main(argv: list[str] | None = None) -> int:
         # `negi` from calling _ensure_project_installed(), which would run `uv sync
         # --frozen` and need the network. It is handled before that guard, and the
         # fingerprint stays in one function so installers cannot drift from it.
+        report = verify_environment(PROJECT_ROOT)
+        if not report["ok"]:
+            print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
+            raise SystemExit(
+                "[negi] environment verification failed; refusing to mark the environment installed"
+            )
         fingerprint = _write_installed_marker()
         print(f"[negi] recorded the installed environment ({fingerprint})", flush=True)
         return 0

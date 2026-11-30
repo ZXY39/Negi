@@ -70,6 +70,67 @@ jobs:
           $exe = Join-Path 'dist' "Negi-Setup-$version.exe"
           if (-not (Test-Path -LiteralPath $exe)) { throw "build-setup.ps1 reported success but $exe is missing" }
           "SETUP_ASSET=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Verify previous-version upgrade and failure rollback
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'negi-upgrade-smoke'
+          $previous = Join-Path $work 'previous'
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          $version = python -c "import g3ku; print(g3ku.__version__)"
+          $realUv = (Get-Command uv).Source
+          gh release download v1.11.31 --pattern 'Negi-Setup-1.11.31.exe' --dir $work
+          $previousExe = Join-Path $work 'Negi-Setup-1.11.31.exe'
+          $currentExe = Join-Path $env:GITHUB_WORKSPACE "dist\Negi-Setup-$version.exe"
+
+          & $previousExe /VERYSILENT /DIR="$previous" /TASKS="!launch" /LOG="$work\previous-install.log"
+          if ($LASTEXITCODE -ne 0) { throw "previous install failed: $LASTEXITCODE" }
+          Set-Content -LiteralPath (Join-Path $previous '.g3ku\upgrade-smoke-marker.txt') -Value 'keep-me'
+
+          & $currentExe /VERYSILENT /DIR="$previous" /TASKS="!launch" /LOG="$work\current-install.log"
+          if ($LASTEXITCODE -ne 0) { throw "current upgrade failed: $LASTEXITCODE" }
+          if ((Get-Content -LiteralPath (Join-Path $previous '.g3ku\upgrade-smoke-marker.txt') -Raw).Trim() -ne 'keep-me') {
+            throw 'upgrade did not preserve project data'
+          }
+          & (Join-Path $previous '.venv\Scripts\python.exe') -m g3ku.deployment.environment_smoke --root $previous --uv $realUv
+          if ($LASTEXITCODE -ne 0) { throw "environment smoke failed: $LASTEXITCODE" }
+          $verified = Get-Content -LiteralPath (Join-Path $previous '.g3ku\update-transaction.json') -Raw | ConvertFrom-Json
+          if ($verified.status -ne 'verified') { throw "successful upgrade was not verified: $($verified.status)" }
+
+          & (Join-Path $previous 'negi.cmd') start --no-browser --no-supervise
+          if ($LASTEXITCODE -ne 0) { throw "updated service failed to start: $LASTEXITCODE" }
+          $status = Invoke-RestMethod -Uri 'http://127.0.0.1:18790/api/bootstrap/status' -TimeoutSec 10
+          if (-not $status.ok) { throw 'bootstrap status is not healthy' }
+          Invoke-RestMethod -Uri 'http://127.0.0.1:18790/api/bootstrap/exit' -Method Post -ContentType 'application/json' -Body '{"pause_running_work":false}'
+
+          $fakeBin = Join-Path $work 'fake-bin'
+          New-Item -ItemType Directory -Force -Path $fakeBin | Out-Null
+          Set-Content -LiteralPath (Join-Path $fakeBin 'uv.cmd') -Value '@echo off' + "`n" + 'exit /b 2' -Encoding ascii
+          $env:PATH = "$fakeBin;$env:PATH"
+          & $currentExe /VERYSILENT /DIR="$previous" /TASKS="!launch" /LOG="$work\failed-upgrade.log"
+          if ($LASTEXITCODE -eq 0) { throw 'failed dependency install was reported as success' }
+          $previousPython = Join-Path $previous '.venv\Scripts\python.exe'
+          & $previousPython -c "import click,typer,fastapi,uvicorn,aiosqlite,pydantic"
+          if ($LASTEXITCODE -ne 0) { throw "previous version imports failed: $LASTEXITCODE" }
+          & $realUv pip check --python $previousPython
+          if ($LASTEXITCODE -ne 0) { throw "previous version dependency check failed: $LASTEXITCODE" }
+          & $previousPython -m g3ku --help
+          if ($LASTEXITCODE -ne 0) { throw "previous version CLI failed: $LASTEXITCODE" }
+          $record = Get-Content -LiteralPath (Join-Path $previous '.g3ku\update-transaction.json') -Raw | ConvertFrom-Json
+          if ($record.status -ne 'rolled_back') { throw "failed upgrade did not roll back: $($record.status)" }
+          & (Join-Path $previous 'negi.cmd') start --no-browser --no-supervise
+          if ($LASTEXITCODE -ne 0) { throw "previous version failed to restart after rollback: $LASTEXITCODE" }
+          $restored = Invoke-RestMethod -Uri 'http://127.0.0.1:18790/api/bootstrap/status' -TimeoutSec 10
+          if (-not $restored.ok) { throw 'previous version is not healthy after rollback' }
+          Invoke-RestMethod -Uri 'http://127.0.0.1:18790/api/bootstrap/exit' -Method Post -ContentType 'application/json' -Body '{"pause_running_work":false}'
+      - name: Upload upgrade smoke logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-upgrade-smoke-logs
+          path: ${{ runner.temp }}/negi-upgrade-smoke/*.log
       - name: Attach the installer to the release
         env:
           GH_TOKEN: ${{ github.token }}

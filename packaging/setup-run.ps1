@@ -123,17 +123,41 @@ catch {
 # mixing Tee-Object's default encoding with the header above.
 $code = 1
 try {
-    & $installer @parameters 2>&1 | ForEach-Object {
-        $text = ($_ | Out-String).TrimEnd()
-        if ($text) {
-            Write-Host $text
-            try {
-                Add-Content -LiteralPath $log -Value $text -Encoding UTF8
+    $installerArgs = @(
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        "`"$installer`""
+    )
+    foreach ($key in @($parameters.Keys | Sort-Object)) {
+        $value = $parameters[$key]
+        if ($value -is [System.Management.Automation.SwitchParameter] -or $value -is [bool]) {
+            if ($value) { $installerArgs += "-$key" }
+            continue
+        }
+        $installerArgs += "-$key"
+        $installerArgs += "`"$value`""
+    }
+    $captureId = [guid]::NewGuid().ToString('N')
+    $stdoutPath = Join-Path $logDir "setup-$captureId.stdout.log"
+    $stderrPath = Join-Path $logDir "setup-$captureId.stderr.log"
+    $process = Start-Process -FilePath 'powershell.exe' `
+        -ArgumentList ($installerArgs -join ' ') `
+        -WorkingDirectory (Get-Location).Path `
+        -WindowStyle Hidden -Wait -PassThru `
+        -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+    $code = [int]$process.ExitCode
+    try { Add-Content -LiteralPath $log -Value "[setup] installer exit code: $code" -Encoding UTF8 } catch { }
+    foreach ($capture in @($stdoutPath, $stderrPath)) {
+        if (Test-Path -LiteralPath $capture) {
+            Get-Content -LiteralPath $capture | ForEach-Object {
+                Write-Host $_
+                try { Add-Content -LiteralPath $log -Value $_ -Encoding UTF8 } catch { }
             }
-            catch { }
+            Remove-Item -LiteralPath $capture -Force -ErrorAction SilentlyContinue
         }
     }
-    $code = $LASTEXITCODE
 }
 catch {
     $message = $_.Exception.Message

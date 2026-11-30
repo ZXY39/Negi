@@ -438,10 +438,13 @@ def _run_upgrade(ref: str) -> bool:
     except OSError:
         sink = subprocess.DEVNULL
     started = time.monotonic()
+    env = os.environ.copy()
+    env["NEGI_UPDATE_RUNNER_PID"] = str(os.getpid())
     try:
         proc = subprocess.Popen(
             command,
             cwd=str(PROJECT_ROOT),
+            env=env,
             stdout=sink,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
@@ -510,6 +513,77 @@ def _spawn_detached(*args: str, sink_path: Path | None = None) -> None:
                 sink.close()
             except OSError:
                 pass
+
+
+def _transaction_status() -> str | None:
+    path = PROJECT_ROOT / ".g3ku" / "update-transaction.json"
+    try:
+        record = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    status = record.get("status")
+    return str(status) if status else None
+
+
+def _pending_transaction() -> bool:
+    return _transaction_status() in ("prepared", "rebuilding", "rollback_pending")
+
+
+def _schedule_rollback(ref: str, port: int) -> bool:
+    if os.name != "nt" or (PROJECT_ROOT / ".git").exists():
+        return False
+    try:
+        record = json.loads(
+            (PROJECT_ROOT / ".g3ku" / "update-transaction.json").read_text(encoding="utf-8-sig")
+        )
+    except (OSError, ValueError):
+        record = {}
+    if isinstance(record, dict) and record.get("rollback_helper_started"):
+        _log("rollback helper was already started by the installer")
+        return True
+    script = PROJECT_ROOT / "packaging" / "complete-update-rollback.ps1"
+    if not script.is_file():
+        _log("rollback helper missing: " + str(script))
+        return False
+    command = [
+        "powershell.exe",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(script),
+        "-Root",
+        str(PROJECT_ROOT),
+        "-WaitPid",
+        str(os.getpid()),
+        "-Port",
+        str(int(port)),
+        "-Ref",
+        ref,
+    ]
+    _log("scheduling detached rollback: " + " ".join(command))
+    kwargs: dict[str, object] = {
+        "cwd": str(PROJECT_ROOT),
+        "stdin": subprocess.DEVNULL,
+        "creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
+    }
+    try:
+        sink = LOG_FILE.open("a", encoding="utf-8", errors="replace")
+    except OSError:
+        sink = subprocess.DEVNULL
+    kwargs["stdout"] = sink
+    kwargs["stderr"] = subprocess.STDOUT
+    try:
+        subprocess.Popen(command, **kwargs)
+    except OSError as exc:
+        _log(f"rollback scheduling failed: {exc}")
+        return False
+    finally:
+        if sink is not subprocess.DEVNULL:
+            sink.close()
+    return True
 
 
 def _relaunch_web(port: int) -> bool:
@@ -621,19 +695,80 @@ def run(ref: str, *, port: int | None = None, pause_running_work: bool = True) -
     _stage(ref, "upgrading", "取新代码并同步环境")
     upgraded = _run_upgrade(ref)
     conflicts = _conflict_extra(run_started)
+    transaction_status = _transaction_status()
+    transaction_pending = _pending_transaction() or transaction_status in (
+        "prepared",
+        "rebuilding",
+        "rollback_pending",
+    )
+    if transaction_pending:
+        detail = (
+            "install left a pending transaction; detached rollback scheduled"
+            if not upgraded
+            else "transaction is not verified; detached rollback scheduled"
+        )
+        _log(detail)
+        _record("started", ref, detail, stage="rolling_back", extra=conflicts)
+        if _schedule_rollback(ref, resolved):
+            return 1
+        _record(
+            "relaunch_failed",
+            ref,
+            f"port={resolved}；事务待回滚且回滚助手未能启动；日志={WEB_LOG_FILE}",
+            stage="relaunch_failed",
+            extra=conflicts,
+        )
+        return 1
     if not upgraded:
         _log("upgrade failed; relaunching the previous version")
     _stage(ref, "relaunching", f"port={resolved}")
     relaunch_verified = _relaunch_web(resolved)
-    if upgraded and relaunch_verified:
+    final_status = _transaction_status()
+    if upgraded and relaunch_verified and final_status in (None, "verified"):
         _record("ok", ref, f"relaunched on port {resolved}", stage="ok", extra=conflicts)
         return 0
-    if not relaunch_verified:
+    if upgraded and relaunch_verified and final_status not in (None, "verified"):
+        _record(
+            "started",
+            ref,
+            "transaction is not verified; detached rollback scheduled",
+            stage="rolling_back",
+            extra=conflicts,
+        )
+        if _schedule_rollback(ref, resolved):
+            return 1
         _record(
             "relaunch_failed",
             ref,
-            f"port={resolved}; 服务未在 {RELAUNCH_VERIFY_SECONDS:g} 秒内恢复；"
-            f"安装={'成功' if upgraded else '失败'}；日志={WEB_LOG_FILE}",
+            f"port={resolved}；事务未验证且回滚助手未能启动；日志={WEB_LOG_FILE}",
+            stage="relaunch_failed",
+            extra=conflicts,
+        )
+        return 1
+    if not relaunch_verified:
+        if upgraded:
+            _record(
+                "started",
+                ref,
+                "runtime failed; detached rollback scheduled",
+                stage="rolling_back",
+                extra=conflicts,
+            )
+            if _schedule_rollback(ref, resolved):
+                _log("rollback helper will finish after this runner exits")
+                return 1
+            _record(
+                "relaunch_failed",
+                ref,
+                f"port={resolved}；运行时探活失败且回滚助手未能启动；日志={WEB_LOG_FILE}",
+                stage="relaunch_failed",
+                extra=conflicts,
+            )
+            return 1
+        _record(
+            "relaunch_failed",
+            ref,
+            f"port={resolved}；安装在事务开始前失败且旧版未恢复；日志={WEB_LOG_FILE}",
             stage="relaunch_failed",
             extra=conflicts,
         )

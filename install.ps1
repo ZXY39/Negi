@@ -24,7 +24,8 @@ param(
     [switch]$RefreshEntrySurface,
     [string]$Kit = '',
     [switch]$Mirror,
-    [switch]$NoMirror
+    [switch]$NoMirror,
+    [string]$RollbackTransaction = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -54,7 +55,7 @@ $UvZipMirrors = @(
 $PyPiMirror = 'https://pypi.tuna.tsinghua.edu.cn/simple'
 $PythonMirror = 'https://mirror.sjtu.edu.cn/github-release/astral-sh/python-build-standalone/releases/download'
 # Kept across upgrades: the environment and everything the operator created.
-$ProtectedEntries = @('.venv', '.g3ku', '.git')
+$ProtectedEntries = @('.venv', '.runtime', '.g3ku', '.git')
 # Per-user install surface outside the project root: the command stub, the icon
 # the shortcuts point at, and the pointer that tells the stub where the code is.
 $AppDisplayName = 'Negi'
@@ -345,6 +346,309 @@ function Get-DistributionExcludes {
     return $names
 }
 
+function Get-CodeEntries {
+    param([string]$Source)
+    $excludes = @(Get-DistributionExcludes -Source $Source)
+    return @(Get-ChildItem -LiteralPath $Source -Force | Where-Object {
+        $ProtectedEntries -notcontains $_.Name -and
+        $_.Name -ne '.git' -and
+        $excludes -notcontains $_.Name
+    })
+}
+
+function Write-TransactionRecord {
+    param([object]$Record)
+    $path = Join-Path $Record.Root '.g3ku\update-transaction.json'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
+    $tmp = "$path.$([guid]::NewGuid().ToString('N')).tmp"
+    $Record | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $tmp -Encoding UTF8
+    Move-Item -LiteralPath $tmp -Destination $path -Force
+}
+
+$global:NegiTransactionLock = $null
+
+function Open-TransactionLock {
+    param([string]$Root)
+    if ($null -ne $global:NegiTransactionLock) { return }
+    $path = Join-Path $Root '.g3ku\update-transaction.lock'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
+    try {
+        $global:NegiTransactionLock = [System.IO.File]::Open($path, [System.IO.FileMode]::OpenOrCreate,
+            [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    }
+    catch [System.IO.IOException] {
+        Write-Error '[install] another update or rollback holds the transaction lock'
+    }
+}
+
+function Close-TransactionLock {
+    if ($null -eq $global:NegiTransactionLock) { return }
+    $global:NegiTransactionLock.Dispose()
+    $global:NegiTransactionLock = $null
+}
+
+function Copy-LongPathTree {
+    param([string]$Source, [string]$Destination)
+    $item = Get-Item -LiteralPath $Source -Force
+    if (-not $item.PSIsContainer) {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Destination) | Out-Null
+        Copy-Item -LiteralPath $Source -Destination $Destination -Force
+        return
+    }
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & robocopy $Source $Destination /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+        $code = $LASTEXITCODE
+    }
+    finally { $ErrorActionPreference = $saved }
+    if ($code -gt 7) { Write-Error "[install] could not copy $Source to $Destination (robocopy exit $code)" }
+}
+
+function New-UpdateTransaction {
+    param([string]$Root, [string]$Source, [string]$Ref)
+    $Root = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
+    $Source = (Resolve-Path -LiteralPath $Source).Path
+    $id = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $backup = Join-Path $Root ".g3ku\update-backups\$id"
+    New-Item -ItemType Directory -Force -Path (Join-Path $backup 'code') | Out-Null
+    $installerPath = [string]$PSCommandPath
+    if (-not $installerPath) { $installerPath = [string]$MyInvocation.MyCommand.Path }
+    if (-not $installerPath -or -not (Test-Path -LiteralPath $installerPath)) {
+        Write-Error '[install] cannot snapshot the installer script; transactional upgrade refused'
+    }
+    $rollbackScript = Join-Path $backup 'rollback-install.ps1'
+    Copy-Item -LiteralPath $installerPath -Destination $rollbackScript -Force
+    $rollbackHelperSource = Join-Path $Source 'packaging\complete-update-rollback.ps1'
+    $rollbackHelper = Join-Path $backup 'complete-update-rollback.ps1'
+    if (Test-Path -LiteralPath $rollbackHelperSource) {
+        Copy-Item -LiteralPath $rollbackHelperSource -Destination $rollbackHelper -Force
+    }
+    $record = [ordered]@{
+        id = $id
+        ref = $Ref
+        root = $Root
+        source = $Source
+        backup_dir = $backup
+        rollback_script = $rollbackScript
+        rollback_helper = $rollbackHelper
+        rollback_helper_started = $false
+        code_entries = @()
+        environment_entries = @()
+        snapshot_complete = $false
+        created_at = (Get-Date).ToUniversalTime().ToString('o')
+        status = 'snapshotting'
+    }
+    $manifest = Join-Path $backup 'manifest.json'
+    $record | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifest -Encoding UTF8
+    Write-TransactionRecord -Record $record
+    $records = @()
+    foreach ($entry in @(Get-CodeEntries -Source $Source)) {
+        $target = Join-Path $Root $entry.Name
+        $existed = Test-Path -LiteralPath $target
+        if ($existed) {
+            $saved = Join-Path $backup "code\$($entry.Name)"
+            Copy-LongPathTree -Source $target -Destination $saved
+        }
+        $records += [ordered]@{ name = $entry.Name; existed = $existed }
+    }
+    $environmentRecords = @()
+    foreach ($name in @('.venv', '.runtime')) {
+        $environmentRecords += [ordered]@{
+            name = $name
+            existed = (Test-Path -LiteralPath (Join-Path $Root $name))
+        }
+    }
+    $record.code_entries = @($records)
+    $record.environment_entries = @($environmentRecords)
+    $record | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifest -Encoding UTF8
+    return $record
+}
+
+function Protect-UpdateEnvironment {
+    param([object]$Transaction)
+    foreach ($entry in @($Transaction.environment_entries)) {
+        if (-not [bool]$entry.existed) { continue }
+        $source = Join-Path $Transaction.Root $entry.name
+        Copy-LongPathTree -Source $source -Destination (Join-Path $Transaction.backup_dir $entry.name)
+    }
+}
+
+function Assert-UpdateSnapshot {
+    param([object]$Transaction)
+    foreach ($entry in @($Transaction.code_entries)) {
+        if ([bool]$entry.existed -and -not (Test-Path -LiteralPath (Join-Path $Transaction.backup_dir "code\$($entry.name)"))) {
+            Write-Error "[install] incomplete code snapshot for $($entry.name); original tree is untouched"
+        }
+    }
+    foreach ($entry in @($Transaction.environment_entries)) {
+        if ([bool]$entry.existed -and -not (Test-Path -LiteralPath (Join-Path $Transaction.backup_dir $entry.name))) {
+            Write-Error "[install] incomplete environment snapshot for $($entry.name); original environment is untouched"
+        }
+    }
+}
+
+function Remove-TransactionPath {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.PSIsContainer) {
+        Clear-LongPathTree -Path $Path
+        if (Test-Path -LiteralPath $Path) { Write-Error "[install] could not remove $Path; rollback refused" }
+    }
+    else {
+        Remove-Item -LiteralPath $Path -Force -ErrorAction Stop
+    }
+}
+
+function Restore-UpdateTransaction {
+    param([string]$Root, [string]$TransactionId = 'latest')
+    $Root = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
+    $latest = ($TransactionId -eq 'latest')
+    $backupRoot = Join-Path $Root '.g3ku\update-backups'
+    $backup = $null
+    if ($TransactionId -eq 'latest') {
+        $activePath = Join-Path $Root '.g3ku\update-transaction.json'
+        if (-not (Test-Path -LiteralPath $activePath)) { Write-Error '[install] no active update transaction to roll back' }
+        $active = Get-Content -LiteralPath $activePath -Raw | ConvertFrom-Json
+        $TransactionId = [string]$active.id
+        $backup = Get-Item -LiteralPath (Join-Path $backupRoot $TransactionId) -ErrorAction SilentlyContinue
+    } else {
+        $backup = Get-Item -LiteralPath (Join-Path $backupRoot $TransactionId) -ErrorAction SilentlyContinue
+    }
+    if (-not $backup) { Write-Error "[install] no update transaction to roll back: $TransactionId" }
+    Open-TransactionLock -Root $Root
+    $manifest = Join-Path $backup.FullName 'manifest.json'
+    $record = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+    if ($latest -and @('verified', 'rolled_back', 'aborted') -contains [string]$record.status) {
+        Close-TransactionLock
+        return
+    }
+    if ([string]$record.status -eq 'snapshotting' -and -not [bool]$record.snapshot_complete) {
+        $record.status = 'aborted'
+        $record | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifest -Encoding UTF8
+        Write-TransactionRecord -Record $record
+        Close-TransactionLock
+        return
+    }
+    if (-not [bool]$record.snapshot_complete) { Write-Error '[install] transaction snapshot is incomplete; refusing rollback' }
+    $recordRoot = [System.IO.Path]::GetFullPath([string]$record.root).TrimEnd('\')
+    if ($recordRoot -ine $Root) { Write-Error '[install] transaction root mismatch; refusing rollback' }
+    $transaction = [pscustomobject]@{
+        Root = $Root
+        backup_dir = $backup.FullName
+        code_entries = $record.code_entries
+        environment_entries = $record.environment_entries
+    }
+    Assert-UpdateSnapshot -Transaction $transaction
+    Stop-ExistingRuntime -Root $Root -BootstrapRoot (Join-Path $backup.FullName 'code')
+    foreach ($entry in @($record.code_entries)) {
+        $target = Join-Path $Root $entry.name
+        Remove-TransactionPath -Path $target
+        if ([bool]$entry.existed) {
+            $saved = Join-Path $backup.FullName "code\$($entry.name)"
+            Copy-LongPathTree -Source $saved -Destination $target
+            if (-not (Test-Path -LiteralPath $target)) { Write-Error "[install] restored code is missing: $target" }
+        }
+    }
+    foreach ($entry in @($record.environment_entries)) {
+        $target = Join-Path $Root $entry.name
+        Remove-TransactionPath -Path $target
+        if ([bool]$entry.existed) {
+            $saved = Join-Path $backup.FullName $entry.name
+            Copy-LongPathTree -Source $saved -Destination $target
+            if (-not (Test-Path -LiteralPath $target)) { Write-Error "[install] restored environment is missing: $target" }
+        }
+    }
+    $record.status = 'rolled_back'
+    $record | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifest -Encoding UTF8
+    Write-TransactionRecord -Record $record
+    Close-TransactionLock
+}
+
+function Complete-UpdateTransaction {
+    param([object]$Transaction)
+    $Transaction.status = 'verified'
+    $Transaction | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $Transaction.backup_dir 'manifest.json') -Encoding UTF8
+    Write-TransactionRecord -Record $Transaction
+    Prune-UpdateBackups -Root $Transaction.Root
+    Close-TransactionLock
+}
+
+function Prune-UpdateBackups {
+    param([string]$Root)
+    $backupRoot = Join-Path $Root '.g3ku\update-backups'
+    if (-not (Test-Path -LiteralPath $backupRoot)) { return }
+    $old = @(Get-ChildItem -LiteralPath $backupRoot -Directory | Sort-Object Name -Descending | Select-Object -Skip 2)
+    foreach ($item in $old) { Clear-LongPathTree -Path $item.FullName }
+}
+
+function Resolve-BootstrapPython {
+    param([string]$Root)
+    $candidates = @(
+        (Join-Path $Root '.runtime\negi-python\python.exe'),
+        (Join-Path $Root '.venv\Scripts\python.exe'),
+        (Join-Path $Root '.venv\bin\python')
+    )
+    $onPath = Get-Command python -ErrorAction SilentlyContinue
+    if ($onPath) { $candidates += $onPath.Source }
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        foreach ($candidate in $candidates) {
+            if (-not (Test-Path -LiteralPath $candidate)) { continue }
+            & $candidate -c 'import encodings' 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { return $candidate }
+        }
+    }
+    finally { $ErrorActionPreference = $saved }
+    return $null
+}
+
+function Stop-ExistingRuntime {
+    param([string]$Root, [string]$BootstrapRoot = $Root)
+    if (-not (Test-Path -LiteralPath (Join-Path $BootstrapRoot 'negi_bootstrap.py'))) {
+        Write-Step 'rollback snapshot has no bootstrap script; no runtime reaper is available'
+        return
+    }
+    $python = Resolve-BootstrapPython -Root $Root
+    if (-not $python) { Write-Step 'no external Python available; no running Negi process can be reaped'; return }
+    $oldPath = $env:PYTHONPATH
+    $env:PYTHONPATH = $BootstrapRoot
+    Push-Location -LiteralPath $BootstrapRoot
+    try {
+        $script = @'
+import json
+import sys
+from pathlib import Path
+import negi_bootstrap as bootstrap
+bootstrap.PROJECT_ROOT = Path(sys.argv[1])
+port = bootstrap._web_bind_port()
+report = bootstrap.reap_existing_runtime_processes(port)
+print('NEGI_REAP=' + json.dumps(report))
+raise SystemExit(1 if report.get('remaining') else 0)
+'@
+        & $python -c $script $Root
+        if ($LASTEXITCODE -ne 0) { Write-Error '[install] existing Negi runtime refused to stop; upgrade aborted before file changes' }
+    }
+    finally {
+        Pop-Location
+        $env:PYTHONPATH = $oldPath
+    }
+}
+
+function Test-ProjectEnvironment {
+    param([string]$Root, [string]$Uv)
+    $python = Get-VenvPython -Root $Root
+    $oldPath = $env:PYTHONPATH
+    $env:PYTHONPATH = $Root
+    try {
+        & $python -m g3ku.deployment.environment_smoke --root $Root --uv $Uv
+        if ($LASTEXITCODE -ne 0) { Write-Error '[install] environment smoke failed; refusing to commit the update' }
+    }
+    finally { $env:PYTHONPATH = $oldPath }
+}
+
 function Copy-CheckoutInto {
     param([string]$Source, [string]$Root, [switch]$KeepProtected)
     # Top-level merge: environment and operator data are never touched on an
@@ -413,19 +717,20 @@ function Get-CheckoutStage {
 }
 
 function Install-CodeInto {
-    param([string]$Root, [switch]$KeepProtected, [switch]$Archive, [object]$Kit = $null)
-    # Code always lands in a staging directory first and is merged top-level:
-    # `git clone` refuses a non-empty target, and a keep-data uninstall leaves
-    # exactly that (a directory holding only .g3ku).
-    $stageRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('negi-stage-' + [Guid]::NewGuid().ToString('N'))
-    try {
-        New-Item -ItemType Directory -Force -Path $stageRoot | Out-Null
-        $checkout = Get-CheckoutStage -StageRoot $stageRoot -Archive:$Archive -Kit $Kit
-        Copy-CheckoutInto -Source $checkout -Root $Root -KeepProtected:$KeepProtected
+    param([string]$Root, [switch]$KeepProtected, [switch]$Archive, [object]$Kit = $null, [string]$Checkout = '')
+    if (-not $Checkout) {
+        $stageRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('negi-stage-' + [Guid]::NewGuid().ToString('N'))
+        try {
+            New-Item -ItemType Directory -Force -Path $stageRoot | Out-Null
+            $Checkout = Get-CheckoutStage -StageRoot $stageRoot -Archive:$Archive -Kit $Kit
+            Copy-CheckoutInto -Source $Checkout -Root $Root -KeepProtected:$KeepProtected
+        }
+        finally {
+            Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        return
     }
-    finally {
-        Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
-    }
+    Copy-CheckoutInto -Source $Checkout -Root $Root -KeepProtected:$KeepProtected
 }
 
 function Resolve-UpgradePython {
@@ -581,7 +886,7 @@ function Update-GitCheckout {
 }
 
 function Update-Code {
-    param([string]$Root, [object]$Kit = $null)
+    param([string]$Root, [object]$Kit = $null, [string]$Checkout = '')
     if ($Kit) {
         if (Test-Path (Join-Path $Root 'pyproject.toml')) {
             if (-not $Upgrade) {
@@ -596,11 +901,11 @@ function Update-Code {
                 exit 1
             }
             Write-Step "upgrading code from the kit v$($Kit.Version) (keeping .venv and .g3ku)"
-            Install-CodeInto -Root $Root -KeepProtected -Kit $Kit
+            Install-CodeInto -Root $Root -KeepProtected -Kit $Kit -Checkout $Checkout
             return
         }
         New-Item -ItemType Directory -Force -Path $Root | Out-Null
-        Install-CodeInto -Root $Root -Kit $Kit
+        Install-CodeInto -Root $Root -Kit $Kit -Checkout $Checkout
         return
     }
     if (Test-Path (Join-Path $Root 'pyproject.toml')) {
@@ -616,7 +921,7 @@ function Update-Code {
             Write-Error "[install] $Root is a git checkout but git is unavailable; install git so the upgrade stays consistent"
         }
         Write-Step "upgrading code from the $Ref source archive (keeping .venv and .g3ku)"
-        Install-CodeInto -Root $Root -KeepProtected -Archive
+        Install-CodeInto -Root $Root -KeepProtected -Archive -Checkout $Checkout
         return
     }
     New-Item -ItemType Directory -Force -Path $Root | Out-Null
@@ -626,7 +931,7 @@ function Update-Code {
         # initializing a second project.
         Write-Step "adopting the data root already present at $Root (config, sessions and keys kept)"
     }
-    Install-CodeInto -Root $Root
+    Install-CodeInto -Root $Root -Checkout $Checkout
 }
 
 function Invoke-UvCapture {
@@ -778,6 +1083,144 @@ function Get-VenvPython {
         if (Test-Path $candidate) { return $candidate }
     }
     Write-Error "[install] no interpreter inside $Root/.venv after uv sync"
+}
+
+function Get-ProjectWebPort {
+    param([string]$Root)
+    try {
+        $config = Get-Content -LiteralPath (Join-Path $Root '.g3ku\config.json') -Raw | ConvertFrom-Json
+        $port = [int](($config.web | Select-Object -ExpandProperty port -ErrorAction SilentlyContinue) 2>$null)
+        if ($port -gt 0 -and $port -lt 65536) { return $port }
+    }
+    catch { }
+    return 18790
+}
+
+function Find-UpdateRunnerPid {
+    param([string]$Root)
+    if ($env:NEGI_UPDATE_RUNNER_PID) {
+        try { return [int]$env:NEGI_UPDATE_RUNNER_PID } catch { return 0 }
+    }
+    $process = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -like 'python*' -and $_.CommandLine -match 'g3ku\.update_apply|g3ku/update_apply\.py' -and
+        $_.CommandLine.IndexOf($Root, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+    } | Select-Object -First 1
+    if ($process) { return [int]$process.ProcessId }
+    return 0
+}
+
+function Start-DeferredRollback {
+    param([object]$Transaction, [int]$RunnerPid, [int]$Port, [string]$Ref)
+    if (-not (Test-Path -LiteralPath $Transaction.rollback_helper)) {
+        Write-Error '[install] update runner is active but the detached rollback helper is missing'
+    }
+    $Transaction.rollback_helper_started = $true
+    $Transaction | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $Transaction.backup_dir 'manifest.json') -Encoding UTF8
+    Write-TransactionRecord -Record $Transaction
+    $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Root "{1}" -WaitPid {2} -Port {3} -Ref "{4}"' -f `
+        $Transaction.rollback_helper, $Transaction.Root, $RunnerPid, $Port, $Ref
+    try {
+        $started = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments `
+            -WorkingDirectory $Transaction.Root -WindowStyle Hidden -PassThru
+        if (-not $started) { throw 'Start-Process returned no process' }
+    }
+    catch {
+        $Transaction.rollback_helper_started = $false
+        $Transaction | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $Transaction.backup_dir 'manifest.json') -Encoding UTF8
+        Write-TransactionRecord -Record $Transaction
+        throw
+    }
+}
+
+function Test-ProjectService {
+    param([string]$Root)
+    $port = Get-ProjectWebPort -Root $Root
+    try {
+        $status = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/bootstrap/status" -TimeoutSec 3
+        return [bool]($status.ok -and $null -ne $status.item)
+    }
+    catch { return $false }
+}
+
+function Invoke-TransactionalUpgrade {
+    param([string]$Root, [string]$Source, [string]$Ref, [string]$Uv, [object]$Kit)
+    Open-TransactionLock -Root $Root
+    $activePath = Join-Path $Root '.g3ku\update-transaction.json'
+    if (Test-Path -LiteralPath $activePath) {
+        try { $active = Get-Content -LiteralPath $activePath -Raw | ConvertFrom-Json }
+        catch {
+            Close-TransactionLock
+            Write-Error '[install] active update transaction is unreadable; recover it before starting another update'
+        }
+        if (@('prepared', 'rebuilding', 'rollback_pending') -contains [string]$active.status) {
+            Close-TransactionLock
+            Write-Error '[install] an unfinished update transaction exists; recover it before starting another update'
+        }
+    }
+    $runnerPid = Find-UpdateRunnerPid -Root $Root
+    if ($runnerPid -and -not (Test-Path -LiteralPath (Join-Path $Source 'packaging\complete-update-rollback.ps1'))) {
+        Close-TransactionLock
+        Write-Error '[install] cannot upgrade from an active Python runner without the detached rollback helper'
+    }
+    $port = Get-ProjectWebPort -Root $Root
+    $serviceWasRunning = Test-ProjectService -Root $Root
+    $serviceStopped = $false
+    $transaction = $null
+    $snapshotReady = $false
+    try {
+        Stop-ExistingRuntime -Root $Root
+        $serviceStopped = $true
+        $transaction = New-UpdateTransaction -Root $Root -Source $Source -Ref $Ref
+        Protect-UpdateEnvironment -Transaction $transaction
+        Assert-UpdateSnapshot -Transaction $transaction
+        $snapshotReady = $true
+        $transaction.snapshot_complete = $true
+        $transaction.status = 'prepared'
+        $transaction | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $transaction.backup_dir 'manifest.json') -Encoding UTF8
+        Write-TransactionRecord -Record $transaction
+        $transaction.status = 'rebuilding'
+        $transaction | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $transaction.backup_dir 'manifest.json') -Encoding UTF8
+        Write-TransactionRecord -Record $transaction
+        Update-Code -Root $Root -Kit $Kit -Checkout $Source
+        Install-Environment -uv $Uv -Root $Root -Kit $Kit
+        Test-ProjectEnvironment -Root $Root -Uv $Uv
+        Complete-UpdateTransaction -Transaction $transaction
+        return $transaction
+    }
+    catch {
+        if (-not $snapshotReady) {
+            if ($null -ne $transaction) {
+                $transaction.status = 'aborted'
+                $transaction | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $transaction.backup_dir 'manifest.json') -Encoding UTF8
+                Write-TransactionRecord -Record $transaction
+            }
+            Write-Step 'snapshot incomplete; original code and environment were not modified'
+            Close-TransactionLock
+            if ($serviceStopped -and $serviceWasRunning) {
+                $entry = Join-Path $Root 'negi.cmd'
+                if (Test-Path -LiteralPath $entry) {
+                    Start-Process -FilePath $entry `
+                        -ArgumentList "web --supervise --port $port" -WorkingDirectory $Root -WindowStyle Hidden | Out-Null
+                }
+                else {
+                    Write-Step "previous service was running but $entry is missing; manual restart required"
+                }
+            }
+            throw
+        }
+        if ($runnerPid) {
+            $transaction.status = 'rollback_pending'
+            $transaction | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $transaction.backup_dir 'manifest.json') -Encoding UTF8
+            Write-TransactionRecord -Record $transaction
+            Start-DeferredRollback -Transaction $transaction -RunnerPid $runnerPid `
+                -Port $port -Ref $Ref
+            Write-Step 'update runner is active; detached rollback will finish after runner exits'
+        }
+        else {
+            Restore-UpdateTransaction -Root $Root -TransactionId $transaction.id
+        }
+        throw
+    }
 }
 
 function Get-UserBinDir {
@@ -1030,6 +1473,12 @@ function Write-UninstallRegistryEntry {
     Write-Step "installed apps entry: $AppDisplayName ($([math]::Round($sizeBytes / 1MB, 1)) MB)"
 }
 
+if ($RollbackTransaction) {
+    Restore-UpdateTransaction -Root $Dir -TransactionId $RollbackTransaction
+    Write-Step "rollback complete: $RollbackTransaction"
+    exit 0
+}
+
 Write-Step "target directory: $Dir"
 if ($Mirror) {
     $env:UV_DEFAULT_INDEX = $PyPiMirror
@@ -1050,8 +1499,22 @@ if ($Kit) {
     if (-not (Get-UvCommand)) { $null = Install-BundledUv -Path $resolvedKit.Uv }
 }
 $uv = Ensure-Uv
-Update-Code -Root $Dir -Kit $resolvedKit
-Install-Environment -uv $uv -Root $Dir -Kit $resolvedKit
+if ($Upgrade -and -not (Test-Path -LiteralPath (Join-Path $Dir '.git'))) {
+    $upgradeStage = Join-Path ([System.IO.Path]::GetTempPath()) ('negi-upgrade-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $upgradeStage | Out-Null
+    try {
+        $checkout = Get-CheckoutStage -StageRoot $upgradeStage -Archive:(-not $Kit) -Kit $resolvedKit
+        Invoke-TransactionalUpgrade -Root $Dir -Source $checkout -Ref $Ref -Uv $uv -Kit $resolvedKit
+    }
+    finally {
+        Clear-LongPathTree -Path $upgradeStage
+    }
+}
+else {
+    Update-Code -Root $Dir -Kit $resolvedKit
+    Install-Environment -uv $uv -Root $Dir -Kit $resolvedKit
+    Test-ProjectEnvironment -Root $Dir -Uv $uv
+}
 Invoke-LocalEdits -From $Dir -Root $Dir -Arguments @('record', '--root', $Dir, '--ref', $Ref, '--data-root', (Join-Path $Dir '.g3ku'))
 Clear-LongPathTree -Path $kitStage
 

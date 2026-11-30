@@ -95,16 +95,10 @@ def test_main_delegates_repair_to_external_interpreter(monkeypatch):
     monkeypatch.setattr(nb, "_marker_matches_current", lambda: False)
     monkeypatch.setattr(nb, "_external_python_candidates", lambda: [["fake-python"]])
     recorded = []
+    monkeypatch.setattr(nb, "_run_delegated_with_log", lambda argv: recorded.append(argv) or 0)
 
-    class Done:
-        returncode = 0
-
-    def fake_run(argv, **kwargs):
-        recorded.append(argv)
-        return Done()
-
-    monkeypatch.setattr(nb.subprocess, "run", fake_run)
     code = nb.main(["--version"])
+
     assert code == 0
     assert len(recorded) == 1
     argv = recorded[0]
@@ -139,3 +133,119 @@ def test_delegate_falls_through_without_candidates(monkeypatch):
     monkeypatch.setattr(nb, "_marker_matches_current", lambda: False)
     monkeypatch.setattr(nb, "_external_python_candidates", lambda: [])
     assert nb._delegate_env_repair(["--version"]) is None
+
+
+def test_mark_installed_requires_full_environment_smoke(tmp_path, monkeypatch):
+    written = []
+    monkeypatch.setattr(nb, "BOOTSTRAP_MARKER", tmp_path / ".venv" / ".g3ku_bootstrap_complete")
+    monkeypatch.setattr(nb, "_write_installed_marker", lambda: written.append(True) or "marker")
+    monkeypatch.setattr(nb, "verify_environment", lambda root: {"ok": False, "gates": []})
+
+    try:
+        nb.main(["mark-installed"])
+    except SystemExit as exc:
+        assert "verification failed" in str(exc)
+    else:
+        raise AssertionError("broken environment must not be marked installed")
+
+    assert written == []
+
+
+def test_ensure_project_installed_reinstalls_after_false_success(monkeypatch):
+    calls = []
+    checks = iter([False, True])
+    monkeypatch.setattr(nb, "_marker_matches_current", lambda: False)
+    monkeypatch.setattr(nb, "_uv_executable", lambda: "uv")
+    monkeypatch.setattr(nb, "_python_has_module", lambda *args: False)
+    monkeypatch.setattr(nb, "_venv_has_runtime_deps", lambda: next(checks))
+    monkeypatch.setattr(nb, "_run", lambda argv, *, cwd: calls.append(argv))
+    monkeypatch.setattr(nb, "_write_installed_marker", lambda: "marker")
+
+    nb._ensure_project_installed()
+
+    assert calls == [
+        ["uv", "sync", "--frozen"],
+        ["uv", "sync", "--frozen", "--reinstall"],
+    ]
+
+
+def test_ensure_project_installed_never_marks_broken_environment(monkeypatch):
+    monkeypatch.setattr(nb, "_marker_matches_current", lambda: False)
+    monkeypatch.setattr(nb, "_uv_executable", lambda: "uv")
+    monkeypatch.setattr(nb, "_python_has_module", lambda *args: False)
+    monkeypatch.setattr(nb, "_venv_has_runtime_deps", lambda: False)
+    monkeypatch.setattr(nb, "_run", lambda argv, *, cwd: None)
+    written = []
+    monkeypatch.setattr(nb, "_write_installed_marker", lambda: written.append(True))
+
+    try:
+        nb._ensure_project_installed()
+    except SystemExit as exc:
+        assert "verification failed" in str(exc)
+    else:
+        raise AssertionError("broken environment must not be marked installed")
+
+    assert written == []
+
+
+def test_delegated_repair_output_is_always_logged(tmp_path, monkeypatch):
+    import io
+
+    log = tmp_path / "bootstrap.log"
+    monkeypatch.setattr(nb, "BOOTSTRAP_LOG_FILE", log)
+    monkeypatch.setattr(nb, "RUNTIME_LOG_DIR", tmp_path)
+    monkeypatch.setattr(nb.sys, "stdout", io.StringIO())
+
+    code = nb._run_delegated_with_log([
+        nb.sys.executable,
+        "-c",
+        "import sys; print('out'); print('err', file=sys.stderr); raise SystemExit(3)",
+    ])
+
+    assert code == 3
+    text = log.read_text(encoding="utf-8")
+    assert "out" in text and "err" in text
+
+
+def test_probe_web_ready_rejects_foreign_json(monkeypatch):
+    class Response:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return b'{"ok": false}'
+
+    monkeypatch.setattr(nb.urllib.request, "urlopen", lambda *args, **kwargs: Response())
+    assert nb._probe_web_ready(18790) is False
+
+
+def test_wait_for_web_ready_times_out_and_stops_child(monkeypatch):
+    class Child:
+        returncode = None
+        terminated = False
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.terminated = True
+            self.returncode = 1
+
+        def wait(self, timeout=None):
+            self.returncode = 1
+            return 1
+
+        def kill(self):
+            self.returncode = 1
+
+    child = Child()
+    monkeypatch.setattr(nb, "READY_WAIT_SECONDS", 0)
+    monkeypatch.setattr(nb, "_probe_web_ready", lambda port: False)
+    monkeypatch.setattr(nb.time, "sleep", lambda seconds: None)
+    assert nb._wait_for_web_ready(child, 18790) is False
+    assert child.terminated is True
