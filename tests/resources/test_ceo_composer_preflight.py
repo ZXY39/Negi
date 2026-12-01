@@ -196,6 +196,75 @@ def test_frontdoor_send_preflight_snapshot_can_skip_consuming_runtime_notices(
     assert preflight["request_messages"] == [{"role": "user", "content": "hello"}]
 
 
+def test_frontdoor_send_preflight_snapshot_adds_memory_note_prompt_only_on_first_iteration(
+    monkeypatch,
+) -> None:
+    runner = CreateAgentCeoFrontDoorRunner(loop=SimpleNamespace())
+    monkeypatch.setattr(runner, "_frontdoor_tool_schemas_for_state", lambda **_: [])
+    monkeypatch.setattr(
+        runner,
+        "_resolve_frontdoor_send_model_context_window",
+        lambda **_: {
+            "model_key": "ceo_primary",
+            "provider_model": "openai:gpt-5.2",
+            "context_window_tokens": 32000,
+        },
+        raising=False,
+    )
+    monkeypatch.setattr(runner, "_estimate_frontdoor_send_total_tokens", lambda **_: 1000, raising=False)
+    monkeypatch.setattr(
+        runner,
+        "_frontdoor_prompt_contract",
+        lambda **kwargs: SimpleNamespace(
+            request_messages=list(kwargs.get("state", {}).get("frontdoor_live_request_messages") or []),
+            prompt_cache_key="cache-key",
+            diagnostics={"family": "ok"},
+        ),
+        raising=False,
+    )
+    runtime = SimpleNamespace(
+        context=SimpleNamespace(session=SimpleNamespace(state=SimpleNamespace(session_key="web:shared")))
+    )
+    user_message = {"role": "user", "content": "hello"}
+
+    def _run(iteration: int, *, declared: bool = True, repair_overlay_text: str = "") -> dict:
+        return runner._frontdoor_send_preflight_snapshot(
+            state={
+                "session_key": "web:shared",
+                "model_refs": ["ceo_primary"],
+                "messages": [dict(user_message)],
+                "frontdoor_live_request_messages": [dict(user_message)],
+                "tool_names": ["memory_note"],
+                "provider_tool_names": ["memory_note"] if declared else [],
+                "parallel_enabled": False,
+                "turn_overlay_text": "",
+                "dynamic_appendix_messages": [],
+                "iteration": iteration,
+                "repair_overlay_text": repair_overlay_text,
+            },
+            runtime=runtime,
+            tool_schemas=[],
+            deliver_runtime_notices=False,
+        )
+
+    initial = _run(0)
+    followup = _run(1)
+    undeclared = _run(0, declared=False)
+    repaired = _run(0, repair_overlay_text="Repair the previous response")
+
+    initial_note = initial["request_messages"][-1]
+    assert initial_note["role"] == "user"
+    assert initial_note["content"].startswith("System note for this turn only:")
+    assert "回复前必须调用 `memory_note`" in initial_note["content"]
+    assert "不得因此调用 `exec`" in initial_note["content"]
+    assert runner._strip_frontdoor_turn_only_artifacts(initial["request_messages"]) == [user_message]
+    assert followup["request_messages"] == [user_message]
+    assert undeclared["request_messages"] == [user_message]
+    repaired_note = repaired["request_messages"][-1]["content"]
+    assert "回复前必须调用 `memory_note`" in repaired_note
+    assert repaired_note.endswith("Repair the previous response")
+
+
 def test_frontdoor_send_preflight_snapshot_passes_the_session_adopted_persona_digest(
     monkeypatch,
 ) -> None:

@@ -325,6 +325,12 @@ _TOOL_CONTRACT_ECHO_REPAIR_MESSAGE = (
     'Do not output, summarize, or quote that contract. Return only the '
     'user-facing answer, or use the structured tool-calling interface when a tool is required.'
 )
+_MEMORY_NOTE_READ_TURN_ONLY_OVERLAY = (
+    "如果当前长期记忆或归并记忆中存在与刚才问题直接相关的 note，回复前必须调用 `memory_note` "
+    "读取最相关的 note 正文，不得只凭记忆行或分类说明行作答。不得猜测 note 句柄；"
+    "只有已读正文明确指向另一份相关 note 时才继续读取。没有相关 note 时直接回答。"
+    "此要求仅限 `memory_note`，不得因此调用 `exec`、`filesystem` 或 `content_search` 搜索本机。"
+)
 _REASONING_ONLY_RETRY_LIMIT = 1
 _REASONING_ONLY_RETRY_QUOTE_CHARS = 4000
 
@@ -768,6 +774,16 @@ def _user_input_metadata(value: Any) -> dict[str, Any]:
 def _join_overlay_text(*parts: Any) -> str:
     sections = [str(part or "").strip() for part in parts if str(part or "").strip()]
     return "\n\n".join(sections).strip()
+
+
+def _turn_only_overlay_with_memory_note(state: dict[str, Any]) -> str:
+    memory_note_overlay = ""
+    if int(state.get("iteration") or 0) == 0:
+        callable_names = {str(name or "").strip() for name in list(state.get("tool_names") or [])}
+        declared_names = {str(name or "").strip() for name in list(state.get("provider_tool_names") or [])}
+        if "memory_note" in callable_names and "memory_note" in declared_names:
+            memory_note_overlay = _MEMORY_NOTE_READ_TURN_ONLY_OVERLAY
+    return _join_overlay_text(memory_note_overlay, state.get("repair_overlay_text"))
 
 
 def _model_visible_tool_contract(tool: Tool) -> tuple[str, dict[str, Any] | None]:
@@ -2206,7 +2222,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             request_messages = list(getattr(self, "_state_message_records")(request_messages))
         request_messages = self._apply_turn_overlay(
             request_messages,
-            overlay_text=str(state_for_request.get("repair_overlay_text") or "").strip(),
+            overlay_text=_turn_only_overlay_with_memory_note(state_for_request),
         )
         durable_request_messages = [dict(item) for item in list(request_messages or []) if isinstance(item, dict)]
         pending_content_open_image_payloads = [
@@ -10062,12 +10078,15 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                 ]
                 if not compressed_messages:
                     return
-                request_messages = compressed_messages
+                request_messages = self._apply_turn_overlay(
+                    compressed_messages,
+                    overlay_text=_turn_only_overlay_with_memory_note(state_for_request),
+                )
                 durable_request_messages = strip_multimodal_blocks_from_message_records(
-                    compressed_messages
+                    request_messages
                 )
                 shortfall_compressed_this_hop = True
-                state_for_request["frontdoor_live_request_messages"] = list(compressed_messages)
+                state_for_request["frontdoor_live_request_messages"] = list(request_messages)
                 state_for_request["frontdoor_history_shrink_reason"] = "token_compression"
                 diagnostics = dict(
                     state_for_request.get("frontdoor_token_preflight_diagnostics")
@@ -10124,6 +10143,10 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             empty_response_retry_count = 0
             restart_with_refreshed_runtime = False
             provider_request_started_at = ""
+            request_messages = self._apply_turn_overlay(
+                request_messages,
+                overlay_text=_turn_only_overlay_with_memory_note(state_for_request),
+            )
             while True:
                 try:
                     if not provider_request_started_at:
