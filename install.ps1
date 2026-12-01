@@ -598,10 +598,13 @@ function Prune-UpdateBackups {
 
 function Resolve-BootstrapPython {
     param([string]$Root)
+    # The reaper imports negi_bootstrap, so it needs the environment's packages: the
+    # kit runtime under .runtime is a bare interpreter and cannot import the project.
+    # It stays as the fallback for a device whose .venv interpreter itself is dead.
     $candidates = @(
-        (Join-Path $Root '.runtime\negi-python\python.exe'),
         (Join-Path $Root '.venv\Scripts\python.exe'),
-        (Join-Path $Root '.venv\bin\python')
+        (Join-Path $Root '.venv\bin\python'),
+        (Join-Path $Root '.runtime\negi-python\python.exe')
     )
     $onPath = Get-Command python -ErrorAction SilentlyContinue
     if ($onPath) { $candidates += $onPath.Source }

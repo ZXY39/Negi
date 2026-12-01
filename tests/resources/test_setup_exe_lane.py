@@ -187,6 +187,25 @@ def test_inno_install_uses_checked_exec_not_run_entry() -> None:
     assert "previous service launch" in text
 
 
+def test_inno_silent_failures_exit_nonzero() -> None:
+    # Under /SILENT and /VERYSILENT the exception dialog is suppressed and answered
+    # OK, so Setup runs to the end and exits 0 even when the install failed; the
+    # failure branch has to end through ExitProcess instead.
+    text = (REPO_ROOT / "packaging" / "negi.iss").read_text(encoding="utf-8")
+    assert "ExitProcess@kernel32.dll" in text
+    assert "ExitProcess(4)" in text
+    assert text.index("if WizardSilent then") < text.index("ExitProcess(4)")
+
+
+def test_runtime_reaper_uses_the_environment_interpreter_first() -> None:
+    # The reaper runs `import negi_bootstrap`, so the kit runtime (a bare
+    # interpreter without the environment's packages) cannot serve it.
+    text = (REPO_ROOT / "install.ps1").read_text(encoding="utf-8")
+    start = text.index("function Resolve-BootstrapPython")
+    candidates = text[start:text.index("$onPath", start)]
+    assert candidates.index(".venv\\Scripts\\python.exe") < candidates.index(".runtime\\negi-python")
+
+
 def test_inno_launch_task_is_explicit() -> None:
     text = (REPO_ROOT / "packaging" / "negi.iss").read_text(encoding="utf-8")
     assert "[Tasks]" in text

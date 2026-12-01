@@ -99,6 +99,13 @@ end;
 var
   InstallExitCode: Integer;
 
+{ A silent install that fails must still be observably failed. In silent mode the
+  exception dialog is suppressed and answered OK, Setup carries on and exits 0, so
+  the failure branches end through ExitProcess (code 4: a fatal error during the
+  actual installation) instead of RaiseException. }
+procedure ExitProcess(uExitCode: Cardinal);
+  external 'ExitProcess@kernel32.dll stdcall';
+
 function RollbackLatestTransaction: Boolean;
 var
   Started: Boolean;
@@ -138,6 +145,12 @@ begin
   if (not Started) or (InstallExitCode <> 0) then
   begin
     RolledBack := RollbackLatestTransaction;
+    if WizardSilent then
+    begin
+      Log('[install] install failed in silent mode; exiting 4 (rolled_back=' +
+        IntToStr(Ord(RolledBack)) + ')');
+      ExitProcess(4);
+    end;
     if RolledBack then
       RaiseException('Negi 安装失败，已回滚旧版。完整输出位于 %LOCALAPPDATA%\Negi\logs\setup.log。')
     else

@@ -65,8 +65,8 @@
 - **install 复用健康 pinned 解释器**：`Install-Environment` 先跑 `Test-ProjectPythonHealthy`（venv 解释器实跑、主版本等于 `.python-version` 钉值），健康就跳过 `uv python install`——只有探测不健康才走安装车道（实盘四次升级失败全因无条件安装撞 os error 448「不受信任装入点」，而 .venv 解释器本来就是好的）。探测对缺 venv、错版本、解释器损坏一律判不健康并回落到安装车道；448 本身的根因诊断（uv python 目录是否为 junction/symlink 重解析点）只在目标机器上做，修复涉及共享工具目录手术，须操作员确认。
 - **环境健康只有一套判据**：`g3ku.deployment.environment_smoke` 依次验证解释器、`uv pip check`、核心依赖导入、CLI 与 Web 导入。安装器在写成功结果前跑完整 smoke；bootstrap 在 `uv sync` 后重新导入验证，失败先 `--reinstall` 再复验，复验不过拒绝写 marker。`uv sync` 退出 0 只说明命令结束，包文件缺失而 `.dist-info` 仍在时导入照样失败。门禁子进程统一以 `PYTHONIOENCODING=utf-8` 运行——被捕获的管道沿用控制台码页，en-US 机器上是 cp1252，rich 给 `--help` 画的框线在那里编码失败、CLI 门会误报；CLI 自身对不可编码的重定向流按替换字符降级，不抛 `UnicodeEncodeError`。
 - **非 git 升级是文件事务**：顺序固定为 `stage → stop → snapshot → rebuild → smoke → commit`。活动记录写在 `<安装根>/.g3ku/update-transaction.json`，快照与回滚脚本在 `.g3ku/update-backups/<id>/`；`snapshotting` 表示快照未完成，入口忽略它，`prepared` / `rebuilding` / `rollback_pending` 表示必须恢复。成功后状态为 `verified` 并保留最近两份快照，失败状态为 `rolled_back`，半快照为 `aborted`。`.g3ku/` 数据不进入删除集。
-- **安装器与启动项都检查真实退出码**：Inno 不用 `[Run]` 忽略子进程状态；安装非零退出或完成页启动探活失败会触发事务回滚并 `RaiseException`。静默安装或取消启动只跑环境 smoke，不声称服务已经启动。
-- **硬中断恢复发生在 Python 前**：`negi.cmd` 与 `start-negi.cmd` 读到未完成事务时，先调用快照内 `rollback-install.ps1`；`rollback_helper_started=true` 表示脱离助手正在收尾，入口拒绝启动半安装状态。网页 runner 不能删除自己正在使用的 `.venv`，所以由 `complete-update-rollback.ps1` 等 runner 退出后还原并恢复服务。
+- **安装器与启动项都检查真实退出码**：Inno 不用 `[Run]` 忽略子进程状态；安装非零退出或完成页启动探活失败会触发事务回滚。交互模式用 `RaiseException` 把原因显示给用户；静默模式（`/SILENT`、`/VERYSILENT`）里那个异常框会被当作已确认、Setup 继续跑完并返回 0，所以失败分支在静默模式直接 `ExitProcess(4)`（`[Code]` 里对 kernel32 的外部声明，4＝实际安装阶段的致命错误）——自动化调用方只会看到非零退出。静默安装或取消启动只跑环境 smoke，不声称服务已经启动。
+- **硬中断恢复发生在 Python 前**：`negi.cmd` 与 `start-negi.cmd` 读到未完成事务时，先调用快照内 `rollback-install.ps1`；`rollback_helper_started=true` 表示脱离助手正在收尾，入口拒绝启动半安装状态。执行回收的是**环境解释器**（`.venv`）而不是套件运行时：回收器要 `import negi_bootstrap`，而 `.runtime\negi-python` 是不带依赖的裸解释器，只在 `.venv` 解释器本身坏掉时才作兜底。网页 runner 不能删除自己正在使用的 `.venv`，所以由 `complete-update-rollback.ps1` 等 runner 退出后还原并恢复服务。
 - **首次迁移边界**：设备上的 `update_apply.py` 若不包含脱离回滚调度，包含该能力的版本必须先用新 EXE 或 recovery 包完成一次引导升级；该次升级之后，网页「重启并更新」进入事务保障。
 
 ### 卸载与安装面回收
