@@ -246,6 +246,12 @@ async def test_token_compression_emits_ledger_instead_of_verbatim_traces(
         raising=False,
     )
     monkeypatch.setattr(runner, "_estimate_frontdoor_send_total_tokens", lambda **_: 18000, raising=False)
+    monkeypatch.setattr(
+        runner,
+        "_estimate_frontdoor_compression_body_tokens",
+        staticmethod(lambda messages: 600 * len(list(messages or []))),
+        raising=False,
+    )
     monkeypatch.setattr(runner, "_emit_frontdoor_runtime_snapshot", lambda **_: asyncio.sleep(0))
     monkeypatch.setattr(
         runner,

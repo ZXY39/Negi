@@ -112,8 +112,10 @@ from g3ku.runtime.tool_context_presence import (
 from g3ku.runtime.tool_error_guidance import availability_hint, format_repair_notice_row
 from g3ku.runtime.tool_history import (
     align_compaction_keep_recent,
+    compaction_tail_token_budget,
     extract_call_id,
     iter_compaction_atomic_groups,
+    select_compaction_keep_recent,
     truncate_group_head_tail,
 )
 from g3ku.runtime.tool_impulse import (
@@ -879,12 +881,16 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
     _TOKEN_COMPRESSION_TRIGGER_RATIO = 0.80
     _TOKEN_COMPRESSION_ESTIMATE_SAFETY_RATIO = 0.95
     _CONTENT_OPEN_IMAGE_CONTEXT_TEXT = "图片已通过 content_open 打开，视觉内容已附带在本轮上下文中"
-    # LLM token 压缩会无条件保留最近 N 条 body 消息（recent_tail）。若某条尾部
+    # LLM token 压缩会保留一段 body 消息作为 recent_tail。若某条尾部
     # 消息本身是超大工具结果（例如 content_open 带出单行巨型 artifact），压缩后
     # 的估算依然超窗，压缩检查必然抛错、回合必然失败，且基线永远带着这条消息，
     # 形成"每轮都压缩、每轮都失败"的死循环。这里把尾部消息内容硬性截断到
     # 该上限，保证压缩重建后的请求体有界、压缩总能收敛。
     _FRONTDOOR_COMPACTION_TAIL_CONTENT_CHAR_LIMIT = 16_000
+    _FRONTDOOR_COMPACTION_TAIL_BUDGET_RATIO = 0.10
+    _FRONTDOOR_COMPACTION_TAIL_BUDGET_MIN_TOKENS = 2_000
+    _FRONTDOOR_COMPACTION_TAIL_BUDGET_MAX_TOKENS = 16_000
+    _FRONTDOOR_COMPACTION_TAIL_FALLBACK_COUNT = 4
 
     @classmethod
     def _bound_frontdoor_compaction_tail_messages(
@@ -2376,16 +2382,32 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             if hasattr(result, "__await__"):
                 await result
 
-    @staticmethod
-    def _frontdoor_compaction_tail_count(body: list[dict[str, Any]]) -> int:
-        """压缩保留尾部 = 最近 4 条（工具调用组对齐由调用方做）。
+    def _frontdoor_compaction_tail_count(
+        self,
+        body: list[dict[str, Any]],
+        *,
+        context_window_tokens: int,
+    ) -> int:
+        """压缩保留尾部按窗口 token 预算选择，不再使用固定条数。
 
-        这里曾额外覆盖"最近 3 个完成阶段 + 活动阶段"的 raw 窗口——收口把 compact 块
-        摘掉之后，那是压缩后上下文里唯一还带工具正文的层，被摘要一起吞掉就再无第三层
-        可退。窗口已随"阶段压缩只由模型点名"一起移除：未被点名的阶段一直留在正文里，
-        真被压缩吞掉时按收口记账（`context_visible: false`）不再回渲，所以尾部只需要
-        保住续写位本身，不再由账本反推。"""
-        return min(len(body), 4)
+        预算 = 窗口的 10%，限制在 2,000–16,000 tokens；按完整工具调用原子组
+        从新到旧累计，最新一组即使超预算也保留。窗口读不到时退回最近 4 条，
+        保持旧基线；工具调用组对齐仍由调用方兜底。
+        """
+        budget = compaction_tail_token_budget(
+            context_window_tokens,
+            ratio=self._FRONTDOOR_COMPACTION_TAIL_BUDGET_RATIO,
+            min_tokens=self._FRONTDOOR_COMPACTION_TAIL_BUDGET_MIN_TOKENS,
+            max_tokens=self._FRONTDOOR_COMPACTION_TAIL_BUDGET_MAX_TOKENS,
+        )
+        if budget <= 0:
+            return min(len(body), self._FRONTDOOR_COMPACTION_TAIL_FALLBACK_COUNT)
+        keep_recent, _retained_tokens = select_compaction_keep_recent(
+            body,
+            token_budget=budget,
+            estimate_tokens=self._estimate_frontdoor_compression_body_tokens,
+        )
+        return keep_recent
 
     @staticmethod
     def _estimate_frontdoor_compression_body_tokens(messages: list[dict[str, Any]] | None) -> int:
@@ -2449,10 +2471,20 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             system_prefix = [dict(normalized_body[0])]
             normalized_body = normalized_body[1:]
         model_info = self._resolve_frontdoor_send_model_context_window(model_refs=model_refs)
+        context_window_tokens = int(model_info.get("context_window_tokens") or 0)
+        recent_tail_budget_tokens = compaction_tail_token_budget(
+            context_window_tokens,
+            ratio=self._FRONTDOOR_COMPACTION_TAIL_BUDGET_RATIO,
+            min_tokens=self._FRONTDOOR_COMPACTION_TAIL_BUDGET_MIN_TOKENS,
+            max_tokens=self._FRONTDOOR_COMPACTION_TAIL_BUDGET_MAX_TOKENS,
+        )
         prompt_cache_key = str(state.get("prompt_cache_key") or "").strip()
         parallel_tool_calls = bool(state.get("parallel_enabled")) if list(tool_schemas or []) else None
         session = getattr(getattr(runtime, "context", None), "session", None)
-        recent_tail_count = self._frontdoor_compaction_tail_count(normalized_body)
+        recent_tail_count = self._frontdoor_compaction_tail_count(
+            normalized_body,
+            context_window_tokens=context_window_tokens,
+        )
         # 尾部边界不得落在工具调用组中间（与节点通道同一不变量）：尾部首条是
         # tool 结果时向前扩展边界，把声明它的 assistant 消息一并保留；最坏
         # 退化为整 body 尾部，落入下方无可压缩历史分支。
@@ -2561,7 +2593,6 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                     history_shrink_reason="",
                     diagnostics={"applied": False, "reason": "no_compressible_history"},
                 )
-            context_window_tokens = int(model_info.get("context_window_tokens") or 0)
             # 压缩请求的输出预算＝规划器划容量时预留的那一颗余量，同一个函数同一个数：
             # 一边按"窗口−信封−一成余量"装箱、另一边却按绑定的 max_tokens（这里可以是
             # 65536）发出去，请求体就从来没有被它自己算出的余量约束过。
@@ -2778,6 +2809,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                     "truncation_group_count": len(list(compression_pass.truncation_group_indexes or [])),
                     "dropped_dangling_tool_groups": int(dropped_dangling_tool_groups or 0),
                     "retained_recent_tail_count": recent_tail_count,
+                    "recent_tail_token_budget": int(recent_tail_budget_tokens or 0),
                     "compressed_history_message_count": len(older_history_messages),
                     **silent_ledger_counts,
                     "final_request_tokens": rewritten_tokens,
@@ -2808,9 +2840,9 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """把当前回合的用户输入行从待压缩区间摘出来，返回 (剩余消息, 摘出的行)。
 
-        token 压缩是位置型切分：保留尾部固定 4 条，工具组对齐又止于 assistant 行
+        token 压缩是位置型切分：保留尾部按 token 预算选取，工具组对齐又止于 assistant 行
         （`align_compaction_keep_recent`），回合中跳累计几条工具行之后，本回合的
-        user 行就被划进压缩区、随摘要一起吞掉。摘要散文承载不了"当前要答什么"：
+        user 行就可能被划进压缩区、随摘要一起吞掉。摘要散文承载不了"当前要答什么"：
         锚点一丢，模型就被尾块里的陈旧 mid-insert 带去回答别的事（实盘事故
         ext:qq-official-1903529517:f8a8001865631301 2026-11-11——压缩后用户行缺席，
         模型被 9 天前的 attachment_targets 通知接走，答成了内存状态）。摘出的行由

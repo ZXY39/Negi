@@ -22,6 +22,22 @@ async def _announce_boundary_noop(**_kwargs) -> None:
     return None
 
 
+@pytest.fixture(autouse=True)
+def _realistic_compaction_body_estimate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """这些用例用短字符串模拟 26k 请求，正文估算需按真实消息体量给权重。
+
+    32k 窗口的 10% 预算是 3,200 tokens，按 600/条模拟时尾部仍是 5 条量级
+    （工具组对齐后的旧基线）；不这样做，预算会把整段合成消息都当成尾部，
+    压缩根本不会发生。
+    """
+    monkeypatch.setattr(
+        CreateAgentCeoFrontDoorRunner,
+        "_estimate_frontdoor_compression_body_tokens",
+        staticmethod(lambda messages: 600 * len(list(messages or []))),
+        raising=False,
+    )
+
+
 def _png_chunk(kind: bytes, data: bytes) -> bytes:
     crc = zlib.crc32(kind + data) & 0xFFFFFFFF
     return len(data).to_bytes(4, "big") + kind + data + crc.to_bytes(4, "big")
@@ -983,7 +999,7 @@ async def test_run_frontdoor_llm_token_compression_persists_internal_request_art
 async def test_run_frontdoor_llm_token_compression_aligns_tool_pair_tail_boundary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 固定 4 条的尾部切片不得落在并行工具批次中间：否则声明 assistant 落入
+    # 预算选出的尾部切片不得落在并行工具批次中间：否则声明 assistant 落入
     # 摘要区、请求里留下孤儿工具结果（节点通道事故 task:25745b5268dc 的
     # 会话侧孪生）。修复后边界向前对齐到声明消息。
     from g3ku.runtime.tool_history import analyze_tool_call_history
@@ -1150,9 +1166,9 @@ def _compacted_history_message_count(content: str) -> int:
 async def test_run_frontdoor_llm_token_compression_keeps_current_turn_user_row_out_of_summary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 事故形状复刻：本回合 user 行之后已累计 5 条工具行，固定 4 条尾部切片加
-    # 工具组对齐保住了工具行、却把 user 行留在压缩区。修复后该行摘出回插到
-    # 摘要与保留尾之间，锚点跨压缩存活。
+    # 事故形状复刻：本回合 user 行之后累计多条工具行，位置型尾部切片加工具组
+    # 对齐保住了工具行、却把 user 行留在压缩区。修复后该行摘出回插到摘要与
+    # 保留尾之间，锚点跨压缩存活。
     runner = _protected_rows_compression_runner(monkeypatch)
     current_question = "看一下这个skill有什么不一样的"
     session = _protected_rows_compression_session(
@@ -1317,7 +1333,8 @@ async def test_run_frontdoor_llm_token_compression_protects_merged_batch_row_by_
     assert result.history_shrink_reason == "token_compression"
     rewritten = [dict(item) for item in list(result.request_messages or [])]
     assert rewritten[2] == merged_row
-    assert _compacted_history_message_count(rewritten[1].get("content")) == 3
+    # 窗口预算把 RUNTIME_NOTICE 也纳入了保留尾；压缩区只剩两条旧历史。
+    assert _compacted_history_message_count(rewritten[1].get("content")) == 2
 
 
 @pytest.mark.asyncio
@@ -1361,4 +1378,4 @@ async def test_run_frontdoor_llm_token_compression_does_not_duplicate_input_alre
     assert occurrences == 1
     # 输入行留在保留尾原位（台账机制摘掉了 SILENT_TRACE_LEDGER 行，尾部少一条）。
     assert rewritten[-2] == {"role": "user", "content": current_question}
-    assert _compacted_history_message_count(rewritten[1].get("content")) == 3
+    assert _compacted_history_message_count(rewritten[1].get("content")) == 2

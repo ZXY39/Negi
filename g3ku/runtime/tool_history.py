@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 
 def extract_call_id(value: Any) -> str:
@@ -162,3 +162,50 @@ def iter_compaction_atomic_groups(messages: list[dict[str, Any]] | None) -> list
         groups.append([msg])
         index += 1
     return groups
+
+
+def compaction_tail_token_budget(
+    context_window_tokens: int,
+    *,
+    ratio: float,
+    min_tokens: int,
+    max_tokens: int,
+) -> int:
+    """按本轮发送窗口计算压缩保留尾部的 token 预算；窗口未知时返回 0。"""
+    window = max(0, int(context_window_tokens or 0))
+    if window <= 0:
+        return 0
+    minimum = max(0, int(min_tokens or 0))
+    maximum = max(minimum, int(max_tokens or 0))
+    scaled = int(window * max(0.0, float(ratio or 0.0)))
+    return max(minimum, min(maximum, scaled))
+
+
+def select_compaction_keep_recent(
+    messages: list[dict[str, Any]] | None,
+    *,
+    token_budget: int,
+    estimate_tokens: Callable[[list[dict[str, Any]]], int],
+) -> tuple[int, int]:
+    """按 token 预算从新到旧选择尾部，返回 (保留条数, 估算 token)。
+
+    选择单位是完整工具调用原子组，预算不足时从最旧的一组开始退出可压缩区；
+    最新一组即使单组超预算也保留，否则压缩后没有任何续写位。调用方仍需把返回
+    条数交给 ``align_compaction_keep_recent`` 处理孤儿工具结果的边界防御。
+    """
+    budget = max(0, int(token_budget or 0))
+    seq = [dict(item) for item in list(messages or []) if isinstance(item, dict)]
+    if budget <= 0 or not seq:
+        return 0, 0
+    keep_recent = 0
+    retained_tokens = 0
+    selected_groups = 0
+    for group in reversed(iter_compaction_atomic_groups(seq)):
+        group_tokens = max(0, int(estimate_tokens(group) or 0))
+        if selected_groups and retained_tokens + group_tokens > budget:
+            break
+        keep_recent += len(group)
+        retained_tokens += group_tokens
+        selected_groups += 1
+    keep_recent = min(len(seq), keep_recent)
+    return keep_recent, retained_tokens

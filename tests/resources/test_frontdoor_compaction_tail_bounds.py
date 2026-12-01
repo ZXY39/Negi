@@ -6,7 +6,7 @@ from g3ku.runtime.frontdoor._ceo_runtime_ops import (
 
 
 def test_compaction_tail_bound_truncates_oversized_tool_results() -> None:
-    # Regression: LLM token 压缩无条件保留最近 4 条 body 消息；若其中一条是
+    # Regression: LLM token 压缩会保留一段 body 尾部；若其中一条是
     # 超大工具结果（例如 content_open 带出单行巨型 artifact），压缩后估算
     # 依然超窗、压缩检查必抛错，形成"每轮压缩每轮失败"的死循环。
     # 尾部工具结果必须被硬性截断到上限，保证压缩总能收敛。

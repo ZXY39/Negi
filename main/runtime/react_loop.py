@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 
 from loguru import logger
 
@@ -96,8 +96,10 @@ from g3ku.runtime.tool_error_guidance import (
 from g3ku.runtime.tool_history import (
     align_compaction_keep_recent,
     analyze_tool_call_history,
+    compaction_tail_token_budget,
     extract_call_id,
     iter_compaction_atomic_groups,
+    select_compaction_keep_recent,
     truncate_group_head_tail,
 )
 from g3ku.runtime.tool_impulse import (
@@ -281,7 +283,11 @@ _NODE_CONTRACT_ECHO_REPAIR_LIMIT = 2
 _PROVIDER_RETRY_LIMIT = 3
 _NODE_SEND_CONTEXT_WINDOW_HARD_MIN_TOKENS = 25000
 _NODE_TOKEN_COMPACT_MARKER = _SHARED_TOKEN_COMPACT_V2_PREFIX
+# 窗口读不到时的回退条数；正常压缩按窗口 token 预算选尾部。
 _NODE_TOKEN_COMPACTION_RECENT_TAIL_COUNT = 12
+_NODE_TOKEN_COMPACTION_TAIL_BUDGET_RATIO = 0.15
+_NODE_TOKEN_COMPACTION_TAIL_BUDGET_MIN_TOKENS = 4_000
+_NODE_TOKEN_COMPACTION_TAIL_BUDGET_MAX_TOKENS = 24_000
 # LLM token 压缩保留的最近 tail 与 CEO/frontdoor 同源约束：tail 是压缩后请求体
 # 的不可压缩下限，尾部超大工具结果必须先截断，否则压缩后重算仍超窗、每轮压缩
 # 每轮失败（收敛死循环，坑见 runtime-overview「Frontdoor Context Compression」）。
@@ -6950,12 +6956,23 @@ class ReActToolLoop:
         # 解析不出 id 的存量块按未知处理，保守保留。
         return not notice_ids or bool(notice_ids & live_notice_ids)
 
+    @staticmethod
+    def _node_compaction_tail_token_budget(context_window_tokens: int) -> int:
+        return compaction_tail_token_budget(
+            context_window_tokens,
+            ratio=_NODE_TOKEN_COMPACTION_TAIL_BUDGET_RATIO,
+            min_tokens=_NODE_TOKEN_COMPACTION_TAIL_BUDGET_MIN_TOKENS,
+            max_tokens=_NODE_TOKEN_COMPACTION_TAIL_BUDGET_MAX_TOKENS,
+        )
+
     @classmethod
     def _split_request_messages_for_token_compaction(
         cls,
         *,
         request_messages: list[dict[str, Any]] | None,
-        recent_tail_count: int = _NODE_TOKEN_COMPACTION_RECENT_TAIL_COUNT,
+        recent_tail_count: int | None = None,
+        recent_tail_budget_tokens: int = 0,
+        estimate_message_tokens: Callable[[list[dict[str, Any]]], int] | None = None,
         live_notice_ids: set[str] | None = None,
     ) -> dict[str, Any]:
         normalized = [
@@ -6988,7 +7005,16 @@ class ReActToolLoop:
             append_notice_tail.append(normalized.pop(0))
 
         body_messages = list(normalized)
-        keep_recent = max(1, int(recent_tail_count or 0))
+        if recent_tail_count is not None:
+            keep_recent = max(1, int(recent_tail_count or 0))
+        elif recent_tail_budget_tokens > 0 and estimate_message_tokens is not None:
+            keep_recent, _retained_tokens = select_compaction_keep_recent(
+                body_messages,
+                token_budget=recent_tail_budget_tokens,
+                estimate_tokens=estimate_message_tokens,
+            )
+        else:
+            keep_recent = _NODE_TOKEN_COMPACTION_RECENT_TAIL_COUNT
         # 尾部边界不得落在工具调用组中间：尾部首条是 tool 结果时向前扩展边界，
         # 把声明它的 assistant 消息一并保留进尾部，避免重写请求含孤儿工具结果
         # （事故：task:25745b5268dc 根节点四次熔断）。最坏退化为整 body 尾部、
@@ -7087,7 +7113,9 @@ class ReActToolLoop:
         node_id: str = "",
         request_messages: list[dict[str, Any]] | None,
         compressed_text: str = "",
-        recent_tail_count: int = _NODE_TOKEN_COMPACTION_RECENT_TAIL_COUNT,
+        recent_tail_count: int | None = None,
+        recent_tail_budget_tokens: int = 0,
+        estimate_message_tokens: Callable[[list[dict[str, Any]]], int] | None = None,
         preserved_raw_messages: list[dict[str, Any]] | None = None,
         live_notice_ids: set[str] | None = None,
         live_notice_tail_messages: list[dict[str, Any]] | None = None,
@@ -7098,6 +7126,8 @@ class ReActToolLoop:
         parts = cls._split_request_messages_for_token_compaction(
             request_messages=request_messages,
             recent_tail_count=recent_tail_count,
+            recent_tail_budget_tokens=recent_tail_budget_tokens,
+            estimate_message_tokens=estimate_message_tokens,
             live_notice_ids=live_notice_ids,
         )
         if not any(list(parts.get(key) or []) for key in parts):
@@ -7133,6 +7163,7 @@ class ReActToolLoop:
             "history_message_count": len(list(parts.get("compressible_history") or [])),
             "compacted_message_count": len(list(parts.get("compressible_history") or [])),
             "retained_recent_tail_count": len(list(parts.get("recent_tail") or [])),
+            "recent_tail_token_budget": int(recent_tail_budget_tokens or 0),
             "append_notice_tail_count": len(notice_tail),
         }
         # 压缩块是唯一"退场事实"的写入点：台账里窗口外的已消费通知在这之后只留在
@@ -7602,10 +7633,13 @@ class ReActToolLoop:
                     }
                 }
             live_notice_ids = self._node_live_notice_ids(node_id=node_id)
+            recent_tail_budget_tokens = self._node_compaction_tail_token_budget(target_window)
             rewritten, compact_payload = self._rewrite_request_messages_for_token_compaction(
                 node_id=node_id,
                 request_messages=messages,
                 compressed_text=compressed_text,
+                recent_tail_budget_tokens=recent_tail_budget_tokens,
+                estimate_message_tokens=self._estimate_node_compression_message_tokens,
                 preserved_raw_messages=list(helper_call.get('deferred_raw_messages') or []),
                 live_notice_ids=live_notice_ids,
                 append_notice_context=self._node_append_notice_context(node_id=node_id),
@@ -7688,8 +7722,11 @@ class ReActToolLoop:
         时走分块压缩。"""
         must_preserve_records = self._node_compression_must_preserve_records(node_id=node_id)
         live_notice_ids = self._node_live_notice_ids(node_id=node_id)
+        recent_tail_budget_tokens = self._node_compaction_tail_token_budget(context_window_tokens)
         parts = self._split_request_messages_for_token_compaction(
             request_messages=request_messages,
+            recent_tail_budget_tokens=recent_tail_budget_tokens,
+            estimate_message_tokens=self._estimate_node_compression_message_tokens,
             live_notice_ids=live_notice_ids,
         )
         older_history_messages = [
@@ -7704,6 +7741,8 @@ class ReActToolLoop:
         )
         helper_payload: dict[str, Any] = {
             "history_message_count": len(older_history_messages),
+            "retained_recent_tail_count": len(list(parts.get("recent_tail") or [])),
+            "recent_tail_token_budget": int(recent_tail_budget_tokens or 0),
             "compression_mode": "llm",
             "chunk_count": 1,
             "merge_pass_applied": False,
@@ -8467,6 +8506,7 @@ class ReActToolLoop:
             )
 
         context_window_tokens = max(0, int(getattr(info, "context_window_tokens", 0) or 0))
+        recent_tail_budget_tokens = self._node_compaction_tail_token_budget(context_window_tokens)
         estimate_payload = self._estimate_node_send_preflight_tokens(
             task_id=task_id,
             node_id=node_id,
@@ -8495,6 +8535,7 @@ class ReActToolLoop:
             "provider_model": str(getattr(info, "provider_model", "") or "").strip(),
             "resolution_error": str(getattr(info, "resolution_error", "") or "").strip(),
             "context_window_tokens": int(snapshot.context_window_tokens or 0),
+            "recent_tail_token_budget": int(recent_tail_budget_tokens or 0),
             # 这把尺子是从哪儿来的：预测到的那个组，还是这一发落到的那颗本身。归因
             # "该核对哪一条记录"时这是唯一线索，所以只进帧与逐跳明细，不进故障正文
             # （链级数字会诱导改错成员）。
@@ -8669,6 +8710,8 @@ class ReActToolLoop:
                 compressible_history = list(
                     (self._split_request_messages_for_token_compaction(
                         request_messages=request_messages,
+                        recent_tail_budget_tokens=recent_tail_budget_tokens,
+                        estimate_message_tokens=self._estimate_node_compression_message_tokens,
                         live_notice_ids=live_notice_ids,
                     ) or {}).get('compressible_history') or []
                 )
@@ -8692,6 +8735,8 @@ class ReActToolLoop:
                     node_id=node_id,
                     request_messages=request_messages,
                     compressed_text=compressed_text,
+                    recent_tail_budget_tokens=recent_tail_budget_tokens,
+                    estimate_message_tokens=self._estimate_node_compression_message_tokens,
                     preserved_raw_messages=list(compression_helper_call.get('deferred_raw_messages') or []),
                     live_notice_ids=live_notice_ids,
                     append_notice_context=self._node_append_notice_context(node_id=node_id),
