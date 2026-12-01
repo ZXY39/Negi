@@ -348,7 +348,7 @@ def test_probe_children_are_quiet_and_the_command_handoff_is_not(monkeypatch) ->
 
     def _fake_run(command, **kwargs):
         captured['kwargs'] = kwargs
-        return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
 
     monkeypatch.setattr(negi_bootstrap.subprocess, 'run', _fake_run)
     monkeypatch.setattr(negi_bootstrap, '_delegate_env_repair', lambda args: None)
@@ -618,17 +618,21 @@ def test_main_refuses_to_start_when_a_second_instance_would_fight_the_port(monke
     assert negi_bootstrap.main(['web']) == 1
 
 
-def test_the_cmd_entry_boots_without_powershell_and_the_ps1_keeps_no_reaper() -> None:
-    """入口契约：`.cmd` 不碰 PowerShell，`.ps1` 不再自带回收逻辑。
+def test_the_cmd_entry_recovers_before_python_and_launches_without_the_ps1() -> None:
+    """入口契约：未完成事务在 Python 之前处理，启动交接不经 start-negi.ps1。
 
     `.ps1` 可能在执行前就被整份拒掉（实测：带低完整性标签的未签名脚本，即使策略是
     RemoteSigned 也报 `UnauthorizedAccess`），所以"双击/命令行起不来"必须有第二条道；
-    第二条道同时得带上回收，否则旧实例占着端口与新锁，起得来的那个反而是在坏状态上跑。
+    第二条道同时得先收事务，否则旧实例占着端口与新锁，起得来的那个反而是在坏状态上跑。
     """
     cmd = (REPO_ROOT / 'start-negi.cmd').read_text(encoding='utf-8')
     ps1 = (REPO_ROOT / 'start-negi.ps1').read_text(encoding='utf-8')
 
-    assert '-executionpolicy' not in cmd.lower() and '-file' not in cmd.lower()
+    # The recovery gate runs first, inline through powershell -Command.
+    assert cmd.index('update-transaction.json') < cmd.index('negi_bootstrap.py')
+    assert 'rollback_script' in cmd
+    assert '-file' not in cmd.lower()
+    # The launch handoff stays the direct bootstrap call.
     assert 'negi_bootstrap.py' in cmd and ' web ' in cmd
     for gone in ('Stop-NegiManagedPythonProcesses', 'Assert-StartPreconditions', 'Get-NegiManagedPythonProcesses'):
         assert gone not in ps1, gone
@@ -644,11 +648,19 @@ def test_uv_sync_keeps_dev_extras_when_present(monkeypatch, tmp_path):
     """
     calls = []
     monkeypatch.setattr(negi_bootstrap, '_marker_matches_current', lambda: False)
-    monkeypatch.setattr(negi_bootstrap, '_venv_has_runtime_deps', lambda: False)
+    deps = {'ok': False}
+    monkeypatch.setattr(negi_bootstrap, '_venv_has_runtime_deps', lambda: deps['ok'])
     monkeypatch.setattr(negi_bootstrap, '_uv_executable', lambda: 'uv')
     monkeypatch.setattr(negi_bootstrap, '_pyproject_fingerprint', lambda: 'fp')
     monkeypatch.setattr(negi_bootstrap, 'BOOTSTRAP_MARKER', tmp_path / 'marker')
-    monkeypatch.setattr(negi_bootstrap, '_run', lambda argv, **kw: calls.append(list(argv)))
+
+    def _fake_run(argv, **kw):
+        calls.append(list(argv))
+        # The post-sync verification must see a repaired environment, or the lane
+        # forces a clean reinstall and then refuses to write the marker.
+        deps['ok'] = True
+
+    monkeypatch.setattr(negi_bootstrap, '_run', _fake_run)
 
     monkeypatch.setattr(negi_bootstrap, '_python_has_module', lambda python, module: module == 'pytest')
     negi_bootstrap._ensure_project_installed()
@@ -656,6 +668,7 @@ def test_uv_sync_keeps_dev_extras_when_present(monkeypatch, tmp_path):
 
     # 装机形态（venv 里没有 pytest）保持原样，不多带 extras。
     calls.clear()
+    deps['ok'] = False
     monkeypatch.setattr(negi_bootstrap, '_python_has_module', lambda python, module: False)
     negi_bootstrap._ensure_project_installed()
     assert calls == [['uv', 'sync', '--frozen']]

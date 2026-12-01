@@ -27,7 +27,9 @@ def test_wizard_ships_the_kit_as_its_only_payload() -> None:
     iss = ISS.read_text(encoding="utf-8")
     assert "{#KitZip}" in iss
     assert '{tmp}\\negi-kit.zip' in iss
-    assert '-Kit ""{tmp}\\negi-kit.zip""' in iss
+    # The wizard drives install.ps1 from CurStepChanged; the kit path is expanded
+    # there instead of a [Run] parameters line.
+    assert '''-Kit "' + ExpandConstant('{tmp}\\negi-kit.zip') + '"''' in iss
     # The old payload must not come back: it made the exe need an index.
     for gone in ("negi-source.zip", "uv.exe", "-SourceArchive", "-UvPath", "PayloadDir"):
         assert gone not in iss, gone
@@ -140,7 +142,7 @@ def test_icon_and_postinstall_launch_the_browser() -> None:
     assert "$link.Arguments = 'start'" in install
     assert "start --window" not in install
     iss = ISS.read_text(encoding="utf-8")
-    assert 'Parameters: "start"; Description: "启动 Negi（浏览器）"' in iss
+    assert 'Name: "launch"; Description: "启动 Negi（浏览器）"' in iss
     assert "start --window" not in iss
 
 

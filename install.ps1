@@ -35,7 +35,8 @@ Set-StrictMode -Version Latest
 # whose first entries are Core-only module copies this engine cannot load, so
 # auto-loaded cmdlets such as Get-FileHash disappear mid-install. Rebuild the value
 # the operating system defines; a native 5.1 session already has exactly that value.
-if ($PSVersionTable.PSEdition -eq 'Desktop') {
+# ConstrainedLanguage refuses .NET method calls, so that lane keeps the inherited value.
+if ($PSVersionTable.PSEdition -eq 'Desktop' -and $ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
     $machineModules = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
     $userModules = [Environment]::GetEnvironmentVariable('PSModulePath', 'User')
     $moduleParts = @()

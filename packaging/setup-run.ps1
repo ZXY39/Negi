@@ -30,12 +30,15 @@ $ErrorActionPreference = 'Stop'
 # load: auto-loaded cmdlets (Get-FileHash, ConvertFrom-Json, ...) then vanish and
 # the install dies with "not recognized" before any real work happens. Rebuild the
 # value the operating system defines so this process sees its own modules.
-$machineModules = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
-$userModules = [Environment]::GetEnvironmentVariable('PSModulePath', 'User')
-$moduleParts = @()
-if ($machineModules) { $moduleParts += $machineModules }
-if ($userModules) { $moduleParts += $userModules }
-if ($moduleParts.Count -gt 0) { $env:PSModulePath = $moduleParts -join ';' }
+# ConstrainedLanguage refuses .NET method calls, so that lane keeps the inherited value.
+if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
+    $machineModules = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+    $userModules = [Environment]::GetEnvironmentVariable('PSModulePath', 'User')
+    $moduleParts = @()
+    if ($machineModules) { $moduleParts += $machineModules }
+    if ($userModules) { $moduleParts += $userModules }
+    if ($moduleParts.Count -gt 0) { $env:PSModulePath = $moduleParts -join ';' }
+}
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $installer = Join-Path $here 'install.ps1'

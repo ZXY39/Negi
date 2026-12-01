@@ -42,7 +42,9 @@ def test_wizard_holds_the_data_question_in_its_own_thread() -> None:
     # A silent uninstall has nobody to click, so the default is taken from the documented
     # branch and never from an auto-answered dialog.
     assert "UninstallSilent" in iss
-    assert "WizardSilent" not in iss  # calling it during uninstall is a fatal internal error
+    # Inno refuses WizardSilent during uninstall (fatal internal error), so the uninstall
+    # code must stay on UninstallSilent; install-side steps use WizardSilent legitimately.
+    assert "WizardSilent" not in iss[iss.index("procedure ReportUninstallProblem"):]
     # Inno 6.7.3 has no CancelUninstall, so the only clean abort is InitializeUninstall.
     stage = iss[iss.index("procedure CurUninstallStepChanged"):]
     assert "usUninstall" in stage
