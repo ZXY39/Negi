@@ -20,6 +20,7 @@ from main.runtime.continuous_node import CONTINUOUS_METADATA_KEY
 from main.runtime.react_loop import NODE_MEMORY_HEAD_HEADING, ReActToolLoop
 from main.runtime.turn_overlay import (
     MEMORY_NOTE_READ_TURN_ONLY_OVERLAY,
+    MEMORY_NOTE_READ_TURN_ONLY_OVERLAY_WITH_UPDATE_NOTICE,
     strip_turn_only_system_note_messages,
 )
 from main.service.runtime_service import MainRuntimeService
@@ -169,6 +170,16 @@ def test_memory_note_turn_only_overlay_requires_first_memory_capable_attempt() -
     }
     overlay = loop._memory_note_turn_only_overlay(**kwargs)
     assert overlay == MEMORY_NOTE_READ_TURN_ONLY_OVERLAY
+    notified = loop._memory_note_turn_only_overlay(
+        **kwargs,
+        messages=[{"role": "user", "content": "[RUNTIME_NOTICE]\n### Long-term memory updates\n- note_a"}],
+    )
+    assert notified == MEMORY_NOTE_READ_TURN_ONLY_OVERLAY_WITH_UPDATE_NOTICE
+    group_notified = loop._memory_note_turn_only_overlay(
+        **kwargs,
+        messages=[{"role": "user", "content": "[RUNTIME_NOTICE]\n### Group memory updates\n- note_a"}],
+    )
+    assert group_notified == MEMORY_NOTE_READ_TURN_ONLY_OVERLAY_WITH_UPDATE_NOTICE
 
     messages = loop._apply_temporary_system_overlay(
         [{"role": "user", "content": "问题"}],

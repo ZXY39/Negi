@@ -232,8 +232,9 @@ from main.runtime.tool_names import (
     TIME_TOOL_NAME,
 )
 from main.runtime.turn_overlay import (
-    MEMORY_NOTE_READ_TURN_ONLY_OVERLAY,
+    build_memory_note_read_turn_only_overlay,
     build_turn_only_system_note_message,
+    contains_memory_update_notice,
 )
 from main.runtime.wait_graph import NODE_WAIT_EXTERNAL_KEY
 from main.types import STATUS_FAILED, STATUS_SUCCESS
@@ -796,14 +797,13 @@ class ReActToolLoop:
                 model_messages,
                 dynamic_contract,
             )
-            memory_note_overlay = self._memory_note_turn_only_overlay(
+            repair_overlay_for_turn = str(repair_overlay_text or '').strip()
+            turn_only_overlay_text = self._node_turn_only_overlay_text(
+                messages=request_messages,
                 attempt=attempts,
                 memory_snapshot_supplier=runtime_context.get('memory_snapshot_supplier'),
                 provider_tool_names=provider_tool_names,
-            )
-            overlay_parts = [memory_note_overlay, repair_overlay_text]
-            turn_only_overlay_text = '\n\n'.join(
-                str(part or '').strip() for part in overlay_parts if str(part or '').strip()
+                repair_overlay_text=repair_overlay_for_turn,
             )
             assembled_request_messages = self._apply_temporary_system_overlay(
                 request_messages,
@@ -1132,6 +1132,13 @@ class ReActToolLoop:
                             'final_request_tokens': compression_final_tokens,
                             'provider_tool_bundle_recommit_reason': bundle_recommit_reason,
                         }
+            turn_only_overlay_text = self._node_turn_only_overlay_text(
+                messages=request_messages,
+                attempt=attempts,
+                memory_snapshot_supplier=runtime_context.get('memory_snapshot_supplier'),
+                provider_tool_names=provider_tool_names,
+                repair_overlay_text=repair_overlay_for_turn,
+            )
             request_messages = self._apply_temporary_system_overlay(
                 request_messages,
                 overlay_text=turn_only_overlay_text,
@@ -1338,7 +1345,13 @@ class ReActToolLoop:
                                 return
                             request_messages = self._apply_temporary_system_overlay(
                                 compressed_messages,
-                                overlay_text=turn_only_overlay_text,
+                                overlay_text=self._node_turn_only_overlay_text(
+                                    messages=compressed_messages,
+                                    attempt=attempts,
+                                    memory_snapshot_supplier=runtime_context.get('memory_snapshot_supplier'),
+                                    provider_tool_names=provider_tool_names,
+                                    repair_overlay_text=repair_overlay_for_turn,
+                                ),
                             )
                             # 与预检压缩同一个收口：把这一份压缩后的正文记为下一跳的
                             # append-only 基线，并把 durable 历史里的旧通知剥掉。不采纳的话
@@ -11051,12 +11064,37 @@ class ReActToolLoop:
         attempt: int,
         memory_snapshot_supplier: Any,
         provider_tool_names: list[str],
+        messages: list[dict[str, Any]] | None = None,
     ) -> str:
         if int(attempt or 0) != 1 or not callable(memory_snapshot_supplier):
             return ""
         if "memory_note" not in set(provider_tool_names):
             return ""
-        return MEMORY_NOTE_READ_TURN_ONLY_OVERLAY
+        return build_memory_note_read_turn_only_overlay(
+            has_update_notice=contains_memory_update_notice(messages),
+        )
+
+    @classmethod
+    def _node_turn_only_overlay_text(
+        cls,
+        *,
+        messages: list[dict[str, Any]] | None,
+        attempt: int,
+        memory_snapshot_supplier: Any,
+        provider_tool_names: list[str],
+        repair_overlay_text: str | None,
+    ) -> str:
+        memory_note_overlay = cls._memory_note_turn_only_overlay(
+            attempt=attempt,
+            memory_snapshot_supplier=memory_snapshot_supplier,
+            provider_tool_names=provider_tool_names,
+            messages=messages,
+        )
+        return '\n\n'.join(
+            str(part or '').strip()
+            for part in (memory_note_overlay, repair_overlay_text)
+            if str(part or '').strip()
+        )
 
     @staticmethod
     def _apply_temporary_system_overlay(messages: list[dict[str, Any]], *, overlay_text: str | None) -> list[dict[str, Any]]:

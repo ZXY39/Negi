@@ -227,13 +227,27 @@ def test_frontdoor_send_preflight_snapshot_adds_memory_note_prompt_only_on_first
     )
     user_message = {"role": "user", "content": "hello"}
 
-    def _run(iteration: int, *, declared: bool = True, repair_overlay_text: str = "") -> dict:
+    def _run(
+        iteration: int,
+        *,
+        declared: bool = True,
+        repair_overlay_text: str = "",
+        memory_notice: bool = False,
+    ) -> dict:
+        messages = [dict(user_message)]
+        if memory_notice:
+            messages.append(
+                {
+                    "role": "user",
+                    "content": "[RUNTIME_NOTICE]\n### Long-term memory updates\n- note_a",
+                }
+            )
         return runner._frontdoor_send_preflight_snapshot(
             state={
                 "session_key": "web:shared",
                 "model_refs": ["ceo_primary"],
-                "messages": [dict(user_message)],
-                "frontdoor_live_request_messages": [dict(user_message)],
+                "messages": messages,
+                "frontdoor_live_request_messages": messages,
                 "tool_names": ["memory_note"],
                 "provider_tool_names": ["memory_note"] if declared else [],
                 "parallel_enabled": False,
@@ -251,14 +265,18 @@ def test_frontdoor_send_preflight_snapshot_adds_memory_note_prompt_only_on_first
     followup = _run(1)
     undeclared = _run(0, declared=False)
     repaired = _run(0, repair_overlay_text="Repair the previous response")
+    notified = _run(0, memory_notice=True)
 
     initial_note = initial["request_messages"][-1]
     assert initial_note["role"] == "user"
     assert initial_note["content"] == (
         "System note for this turn only:\n"
-        "当前长期记忆或归并记忆中可能存在与问题相关的 note（不限于本轮更新通知中的 note），"
-        "回复前必须调用 `memory_note` 读取相关note 正文，不得只凭外部简要记忆说明行继续处理。"
+        "当前长期记忆或归并记忆中可能存在与问题相关的 note，"
+        "如果有关note内容没出现在上下文，回复前必须调用 `memory_note` 读取相关note 正文，"
+        "不得只凭外部简要记忆说明行继续处理。"
     )
+    assert "（不限于本轮更新通知中的 note）" not in initial_note["content"]
+    assert "（不限于本轮更新通知中的 note）" in notified["request_messages"][-1]["content"]
     assert runner._strip_frontdoor_turn_only_artifacts(initial["request_messages"]) == [user_message]
     assert followup["request_messages"] == [user_message]
     assert undeclared["request_messages"] == [user_message]
