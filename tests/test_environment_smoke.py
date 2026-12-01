@@ -106,3 +106,24 @@ def test_cli_gate_does_not_depend_on_the_caller_codepage(monkeypatch) -> None:
     )
 
     assert report["ok"] is True, report["output"]
+
+
+def test_smoke_report_survives_a_locale_encoded_stream() -> None:
+    # The report echoes gate output, and installers hand it a stream in the console
+    # code page; a single box-drawing glyph from `--help` used to abort the smoke
+    # before it could report its verdict.
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+    completed = subprocess.run(
+        [sys.executable, "-m", "g3ku.deployment.environment_smoke", "--root", str(REPO_ROOT)],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=180,
+        check=False,
+        env=env,
+    )
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert '"ok": true' in completed.stdout

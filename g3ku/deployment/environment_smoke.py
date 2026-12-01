@@ -119,6 +119,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=60.0)
     args = parser.parse_args(argv)
     report = verify_environment(Path(args.root), uv=args.uv, timeout=args.timeout)
+    # The report echoes captured gate output, and the stream an installer hands us
+    # keeps the console code page: one box-drawing glyph from `--help` would turn
+    # the smoke's own exit into a UnicodeEncodeError instead of a verdict.
+    try:
+        sys.stdout.reconfigure(errors="replace")
+    except (AttributeError, ValueError):
+        pass
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["ok"] else 1
 
