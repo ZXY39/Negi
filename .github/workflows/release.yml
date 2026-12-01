@@ -142,7 +142,7 @@ jobs:
 
           $fakeBin = Join-Path $work 'fake-bin'
           New-Item -ItemType Directory -Force -Path $fakeBin | Out-Null
-          Set-Content -LiteralPath (Join-Path $fakeBin 'uv.cmd') -Value '@echo off' + "`n" + 'exit /b 2' -Encoding ascii
+          Set-Content -LiteralPath (Join-Path $fakeBin 'uv.cmd') -Value ('@echo off' + "`n" + 'exit /b 2') -Encoding ascii
           $env:PATH = "$fakeBin;$env:PATH"
           & $currentExe /VERYSILENT /SUPPRESSMSGBOXES /DIR="$previous" /TASKS="!launch" /LOG="$work\failed-upgrade.log" | Out-Null
           Write-Host "[smoke] failed-upgrade installer exit=$LASTEXITCODE"
