@@ -6,8 +6,9 @@
 发出列表原来只扫通知台账，所以这条发言在界面上没有任何落点。
 """
 
-from main.models import FrontdoorNodeMessage, TaskNodeNotification
+from main.models import FrontdoorNodeMessage, NodeRecord, TaskNodeNotification, TaskRecord
 from main.monitoring.query_service import TaskQueryService
+from main.runtime.node_message_kind import KIND_WAKE_TIMER
 from main.storage.sqlite_store import SQLiteTaskStore
 
 TASK_ID = 'task:fd-lane'
@@ -46,6 +47,7 @@ def _notification(
     message: str = '给子节点的要求',
     status: str = 'delivered',
     created_at: str = '2026-11-05T23:00:00+08:00',
+    kind: str = '',
 ) -> TaskNodeNotification:
     return TaskNodeNotification(
         notification_id=notification_id,
@@ -56,6 +58,7 @@ def _notification(
         message=message,
         status=status,
         created_at=created_at,
+        kind=kind,
     )
 
 
@@ -154,3 +157,46 @@ def test_sent_list_keeps_node_lane_and_sorts_both_lanes_together() -> None:
     assert entries[0]['target_kind'] == 'session'
     assert entries[1]['target_node_id'] == 'node:child-1'
     assert entries[1]['target_title'] == '子节点'
+
+
+def test_wake_timer_only_lands_in_inbox(tmp_path) -> None:
+    timestamp = '2026-11-05T23:00:00+08:00'
+    store = SQLiteTaskStore(tmp_path / 'runtime.sqlite3')
+    store.upsert_task(
+        TaskRecord(
+            task_id=TASK_ID,
+            title='定时唤醒消息归属',
+            user_request='验证消息列表',
+            root_node_id=ROOT_NODE,
+            created_at=timestamp,
+            updated_at=timestamp,
+        )
+    )
+    store.upsert_node(
+        NodeRecord(
+            node_id=ROOT_NODE,
+            task_id=TASK_ID,
+            root_node_id=ROOT_NODE,
+            goal='验证消息列表',
+            prompt='',
+            created_at=timestamp,
+            updated_at=timestamp,
+        )
+    )
+    store.upsert_task_node_notification(
+        _notification(
+            'notif:self-wake',
+            source_node_id=ROOT_NODE,
+            node_id=ROOT_NODE,
+            message='Scheduled wake-up',
+            kind=KIND_WAKE_TIMER,
+        )
+    )
+    service = TaskQueryService(store=store, file_store=None, log_service=None)
+
+    payload = service.get_node_messages(TASK_ID, ROOT_NODE)
+
+    assert payload is not None
+    assert [item['notification_id'] for item in payload['message_list']] == ['notif:self-wake']
+    assert payload['message_list'][0]['kind'] == KIND_WAKE_TIMER
+    assert payload['sent_message_list'] == []

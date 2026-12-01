@@ -53,6 +53,7 @@ from main.runtime.append_notice_context import (
     normalize_pending_append_notice_records,
 )
 from main.runtime.execution_trace_compaction import build_execution_trace_summary
+from main.runtime.node_message_kind import KIND_WAKE_TIMER
 from main.token_usage import aggregate_node_token_usage
 
 _CONTROL_TOOL_NAMES = {'wait_tool_execution', 'stop_tool_execution'}
@@ -495,6 +496,8 @@ class TaskQueryService:
         entries: list[dict[str, Any]] = []
         for item in list(self._store.list_task_notifications(task_id) or []):
             if str(item.source_node_id or '').strip() != normalized_node_id:
+                continue
+            if str(item.kind or '').strip() == KIND_WAKE_TIMER:
                 continue
             message = str(item.message or '').strip()
             if not message or is_system_relay_notice(item):
