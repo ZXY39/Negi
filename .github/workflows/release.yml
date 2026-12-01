@@ -88,12 +88,20 @@ jobs:
 
           # `&` alone returns from a GUI executable without waiting and leaves
           # $LASTEXITCODE stale; piping forces PowerShell to wait for the exit code.
+          $setupLogs = Join-Path $env:LOCALAPPDATA 'Negi\logs'
           & $previousExe /VERYSILENT /SUPPRESSMSGBOXES /DIR="$previous" /TASKS="!launch" /LOG="$work\previous-install.log" | Out-Null
+          Write-Host "[smoke] previous installer exit=$LASTEXITCODE"
+          if (Test-Path -LiteralPath $setupLogs) { Copy-Item -Path (Join-Path $setupLogs '*') -Destination $work -Force -ErrorAction SilentlyContinue }
           if ($LASTEXITCODE -ne 0) { throw "previous install failed: $LASTEXITCODE" }
+          if (-not (Test-Path -LiteralPath (Join-Path $previous '.venv\Scripts\python.exe'))) {
+            throw 'previous installer reported success without leaving an environment'
+          }
           New-Item -ItemType Directory -Force -Path (Join-Path $previous '.g3ku') | Out-Null
           Set-Content -LiteralPath (Join-Path $previous '.g3ku\upgrade-smoke-marker.txt') -Value 'keep-me'
 
           & $currentExe /VERYSILENT /SUPPRESSMSGBOXES /DIR="$previous" /TASKS="!launch" /LOG="$work\current-install.log" | Out-Null
+          Write-Host "[smoke] current installer exit=$LASTEXITCODE"
+          if (Test-Path -LiteralPath $setupLogs) { Copy-Item -Path (Join-Path $setupLogs '*') -Destination $work -Force -ErrorAction SilentlyContinue }
           if ($LASTEXITCODE -ne 0) { throw "current upgrade failed: $LASTEXITCODE" }
           if ((Get-Content -LiteralPath (Join-Path $previous '.g3ku\upgrade-smoke-marker.txt') -Raw).Trim() -ne 'keep-me') {
             throw 'upgrade did not preserve project data'
@@ -114,6 +122,8 @@ jobs:
           Set-Content -LiteralPath (Join-Path $fakeBin 'uv.cmd') -Value '@echo off' + "`n" + 'exit /b 2' -Encoding ascii
           $env:PATH = "$fakeBin;$env:PATH"
           & $currentExe /VERYSILENT /SUPPRESSMSGBOXES /DIR="$previous" /TASKS="!launch" /LOG="$work\failed-upgrade.log" | Out-Null
+          Write-Host "[smoke] failed-upgrade installer exit=$LASTEXITCODE"
+          if (Test-Path -LiteralPath $setupLogs) { Copy-Item -Path (Join-Path $setupLogs '*') -Destination $work -Force -ErrorAction SilentlyContinue }
           if ($LASTEXITCODE -eq 0) { throw 'failed dependency install was reported as success' }
           $previousPython = Join-Path $previous '.venv\Scripts\python.exe'
           & $previousPython -c "import click,typer,fastapi,uvicorn,aiosqlite,pydantic"
