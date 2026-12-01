@@ -2,7 +2,7 @@
 setlocal
 set "SCRIPT_DIR=%~dp0"
 set "NEGI_SCRIPT_DIR=%SCRIPT_DIR%"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $root=$env:NEGI_SCRIPT_DIR; $p=Join-Path $root '.g3ku\update-transaction.json'; if(Test-Path -LiteralPath $p){$r=Get-Content -LiteralPath $p -Raw | ConvertFrom-Json; if(@('prepared','rebuilding','rollback_pending') -contains [string]$r.status){if($r.rollback_helper_started){exit 75}; & $r.rollback_script -Dir $root -RollbackTransaction $r.id -NoStart; if($LASTEXITCODE -ne 0){exit 1}}}}"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $root=$env:NEGI_SCRIPT_DIR; $p=Join-Path $root '.g3ku\update-transaction.json'; if(Test-Path -LiteralPath $p){$r=Get-Content -LiteralPath $p -Raw | ConvertFrom-Json; if(@('prepared','rebuilding','rollback_pending') -contains [string]$r.status){if($r.rollback_helper_started){exit 75}; & $r.rollback_script -Dir $root -RollbackTransaction $r.id -NoStart; if($LASTEXITCODE -ne 0){exit 1}}}"
 if errorlevel 1 exit /b 1
 set "BOOTSTRAP=%SCRIPT_DIR%negi_bootstrap.py"
 set "VENV_PYTHON=%SCRIPT_DIR%.venv\Scripts\python.exe"
