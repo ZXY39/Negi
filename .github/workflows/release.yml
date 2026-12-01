@@ -77,6 +77,12 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          # The previous installer predates the module-path repair, and this step's pwsh
+          # poisons PSModulePath for the Windows PowerShell 5.1 it spawns; start the
+          # installers from the value the operating system defines.
+          $env:PSModulePath = (@(
+              [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine'),
+              [Environment]::GetEnvironmentVariable('PSModulePath', 'User')) | Where-Object { $_ }) -join ';'
           $work = Join-Path $env:RUNNER_TEMP 'negi-upgrade-smoke'
           $previous = Join-Path $work 'previous'
           New-Item -ItemType Directory -Force -Path $work | Out-Null

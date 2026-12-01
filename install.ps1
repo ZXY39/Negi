@@ -31,6 +31,19 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+# Windows PowerShell 5.1 started from a PowerShell 7 session inherits a PSModulePath
+# whose first entries are Core-only module copies this engine cannot load, so
+# auto-loaded cmdlets such as Get-FileHash disappear mid-install. Rebuild the value
+# the operating system defines; a native 5.1 session already has exactly that value.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    $machineModules = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+    $userModules = [Environment]::GetEnvironmentVariable('PSModulePath', 'User')
+    $moduleParts = @()
+    if ($machineModules) { $moduleParts += $machineModules }
+    if ($userModules) { $moduleParts += $userModules }
+    if ($moduleParts.Count -gt 0) { $env:PSModulePath = $moduleParts -join ';' }
+}
+
 if ($Mirror -and $NoMirror) {
     Write-Error '[install] -Mirror and -NoMirror cannot be combined'
 }

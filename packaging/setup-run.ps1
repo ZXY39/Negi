@@ -25,6 +25,18 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# The exe is often started from a PowerShell 7 prompt, and that environment's
+# PSModulePath sends Windows PowerShell 5.1 to Core-only module copies it cannot
+# load: auto-loaded cmdlets (Get-FileHash, ConvertFrom-Json, ...) then vanish and
+# the install dies with "not recognized" before any real work happens. Rebuild the
+# value the operating system defines so this process sees its own modules.
+$machineModules = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+$userModules = [Environment]::GetEnvironmentVariable('PSModulePath', 'User')
+$moduleParts = @()
+if ($machineModules) { $moduleParts += $machineModules }
+if ($userModules) { $moduleParts += $userModules }
+if ($moduleParts.Count -gt 0) { $env:PSModulePath = $moduleParts -join ';' }
+
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $installer = Join-Path $here 'install.ps1'
 if (-not (Test-Path -LiteralPath $installer)) {

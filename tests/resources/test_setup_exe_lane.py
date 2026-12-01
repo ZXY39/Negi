@@ -214,6 +214,61 @@ def test_setup_log_captures_stdout_stderr_and_exit_code(tmp_path: Path) -> None:
     assert "installer exit code: 2" in log
 
 
+def test_setup_repairs_a_module_path_poisoned_by_powershell_7(tmp_path: Path) -> None:
+    # Started from a PowerShell 7 prompt, the exe hands Windows PowerShell 5.1 a
+    # PSModulePath whose first entry holds PS7's Core-only Microsoft.PowerShell.Utility.
+    # 5.1 imports that copy, fails, and auto-loaded cmdlets such as Get-FileHash are
+    # then reported as unknown mid-install (measured on the 1.12.1 release gate).
+    stage, local, script = _stage(tmp_path)
+    (stage / "install.ps1").write_text(
+        "param([string]$Dir, [switch]$Upgrade, [switch]$NoUninstallEntry, "
+        "[switch]$NoStart, [string]$Kit)\n"
+        "$ok = [bool](Get-Command Get-FileHash -ErrorAction SilentlyContinue)\n"
+        "Set-Content -LiteralPath $env:NEGI_STUB_OUT -Value $ok -Encoding ascii\n"
+        "exit 3\n",
+        encoding="utf-8",
+    )
+    shadow = tmp_path / "ps7" / "Microsoft.PowerShell.Utility"
+    shadow.mkdir(parents=True)
+    (shadow / "Microsoft.PowerShell.Utility.psd1").write_text(
+        "@{\n"
+        "    RootModule = 'Microsoft.PowerShell.Utility.dll'\n"
+        "    ModuleVersion = '7.0.0'\n"
+        "    CompatiblePSEditions = @('Core')\n"
+        "    PowerShellVersion = '7.0'\n"
+        "    CmdletsToExport = @('Get-FileHash')\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "probe.txt"
+    env = {
+        **os.environ,
+        "LOCALAPPDATA": str(local),
+        "NEGI_STUB_OUT": str(out),
+        "PSModulePath": str(shadow.parent),
+    }
+    subprocess.run(
+        [str(POWERSHELL), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+         "-Dir", str(tmp_path / "fresh"), "-Quiet"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        check=False,
+    )
+
+    assert out.read_text(encoding="utf-8").strip().lower() == "true"
+
+
+def test_install_repairs_the_same_module_path_at_its_own_entry() -> None:
+    # The update lane runs install.ps1 as a child of the web runtime, whose environment
+    # can carry the same poisoning when the service was started from a pwsh session.
+    text = (REPO_ROOT / "install.ps1").read_text(encoding="utf-8")
+    assert "$PSVersionTable.PSEdition -eq 'Desktop'" in text
+    assert "GetEnvironmentVariable('PSModulePath', 'Machine')" in text
+
+
 def test_relative_answer_resolves_against_the_caller_cwd(tmp_path: Path) -> None:
     stage, local, script = _stage(tmp_path)
     (tmp_path / "rel-target").mkdir()
