@@ -18,6 +18,10 @@ from main.governance.resource_registry import (
 )
 from main.runtime.continuous_node import CONTINUOUS_METADATA_KEY
 from main.runtime.react_loop import NODE_MEMORY_HEAD_HEADING, ReActToolLoop
+from main.runtime.turn_overlay import (
+    MEMORY_NOTE_READ_TURN_ONLY_OVERLAY,
+    strip_turn_only_system_note_messages,
+)
 from main.service.runtime_service import MainRuntimeService
 
 
@@ -154,6 +158,34 @@ def test_snapshot_supplier_reads_scope_view_and_reports_failure(tmp_path: Path, 
 
 def _loop() -> ReActToolLoop:
     return object.__new__(ReActToolLoop)
+
+
+def test_memory_note_turn_only_overlay_requires_first_memory_capable_attempt() -> None:
+    loop = _loop()
+    kwargs = {
+        "attempt": 1,
+        "memory_snapshot_supplier": lambda: "260101:一条记忆",
+        "provider_tool_names": ["memory_note"],
+    }
+    overlay = loop._memory_note_turn_only_overlay(**kwargs)
+    assert overlay == MEMORY_NOTE_READ_TURN_ONLY_OVERLAY
+
+    messages = loop._apply_temporary_system_overlay(
+        [{"role": "user", "content": "问题"}],
+        overlay_text=overlay,
+    )
+    assert messages[-1] == {
+        "role": "user",
+        "content": f"System note for this turn only:\n{MEMORY_NOTE_READ_TURN_ONLY_OVERLAY}",
+    }
+    assert strip_turn_only_system_note_messages(messages) == [{"role": "user", "content": "问题"}]
+
+    for override in (
+        {"attempt": 2},
+        {"memory_snapshot_supplier": None},
+        {"provider_tool_names": []},
+    ):
+        assert loop._memory_note_turn_only_overlay(**{**kwargs, **override}) == ""
 
 
 def test_memory_head_freezes_between_reprint_epochs() -> None:

@@ -232,6 +232,7 @@ from main.runtime.tool_names import (
     TIME_TOOL_NAME,
 )
 from main.runtime.turn_overlay import (
+    MEMORY_NOTE_READ_TURN_ONLY_OVERLAY,
     build_turn_only_system_note_message,
 )
 from main.runtime.wait_graph import NODE_WAIT_EXTERNAL_KEY
@@ -795,10 +796,18 @@ class ReActToolLoop:
                 model_messages,
                 dynamic_contract,
             )
-            overlay_parts = [repair_overlay_text]
+            memory_note_overlay = self._memory_note_turn_only_overlay(
+                attempt=attempts,
+                memory_snapshot_supplier=runtime_context.get('memory_snapshot_supplier'),
+                provider_tool_names=provider_tool_names,
+            )
+            overlay_parts = [memory_note_overlay, repair_overlay_text]
+            turn_only_overlay_text = '\n\n'.join(
+                str(part or '').strip() for part in overlay_parts if str(part or '').strip()
+            )
             assembled_request_messages = self._apply_temporary_system_overlay(
                 request_messages,
-                overlay_text='\n\n'.join(str(part or '').strip() for part in overlay_parts if str(part or '').strip()),
+                overlay_text=turn_only_overlay_text,
             )
             request_tail_messages = assembled_request_messages[len(model_messages) :]
             if fresh_turn_request_seed_messages:
@@ -1123,6 +1132,10 @@ class ReActToolLoop:
                             'final_request_tokens': compression_final_tokens,
                             'provider_tool_bundle_recommit_reason': bundle_recommit_reason,
                         }
+            request_messages = self._apply_temporary_system_overlay(
+                request_messages,
+                overlay_text=turn_only_overlay_text,
+            )
             actual_request_diagnostics = build_actual_request_diagnostics(
                 request_messages=request_messages,
                 tool_schemas=tool_schemas,
@@ -1323,7 +1336,10 @@ class ReActToolLoop:
                             ]
                             if not compressed_messages:
                                 return
-                            request_messages = compressed_messages
+                            request_messages = self._apply_temporary_system_overlay(
+                                compressed_messages,
+                                overlay_text=turn_only_overlay_text,
+                            )
                             # 与预检压缩同一个收口：把这一份压缩后的正文记为下一跳的
                             # append-only 基线，并把 durable 历史里的旧通知剥掉。不采纳的话
                             # 下一跳又从全量账本重装配，链尾仍塞不下 ⇒ 每跳重摘要一次。
@@ -1332,7 +1348,7 @@ class ReActToolLoop:
                                 lane=_mid_insert.LANE_NODE,
                             )
                             previous_actual_request_messages = self._reset_node_runtime_notice_after_compaction(
-                                compressed_messages,
+                                request_messages,
                                 node=node,
                             )
                             actual_request_diagnostics = build_actual_request_diagnostics(
@@ -11028,6 +11044,19 @@ class ReActToolLoop:
             pending_delta_messages=pending_delta_messages,
             request_tail_messages=request_tail_messages,
         )[0]
+
+    @staticmethod
+    def _memory_note_turn_only_overlay(
+        *,
+        attempt: int,
+        memory_snapshot_supplier: Any,
+        provider_tool_names: list[str],
+    ) -> str:
+        if int(attempt or 0) != 1 or not callable(memory_snapshot_supplier):
+            return ""
+        if "memory_note" not in set(provider_tool_names):
+            return ""
+        return MEMORY_NOTE_READ_TURN_ONLY_OVERLAY
 
     @staticmethod
     def _apply_temporary_system_overlay(messages: list[dict[str, Any]], *, overlay_text: str | None) -> list[dict[str, Any]]:

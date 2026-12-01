@@ -16,6 +16,7 @@ from g3ku.agent.tools.base import (
     Tool,
 )
 from g3ku.agent.tools.main_runtime import LoadSkillContextTool, LoadToolContextTool
+from g3ku.agent.tools.memory_note import MemoryNoteTool
 from g3ku.content import ContentNavigationService, parse_content_envelope
 from g3ku.providers.base import LLMResponse, ToolCallRequest
 from g3ku.resources.embedded_mcp import EmbeddedMCPTool
@@ -44,6 +45,7 @@ from main.runtime.react_loop import (
     ReActToolLoop,
 )
 from main.runtime.tool_call_repair import extract_tool_calls_from_xml_pseudo_content
+from main.runtime.turn_overlay import MEMORY_NOTE_READ_TURN_ONLY_OVERLAY
 from main.service.runtime_service import MainRuntimeService
 from main.storage.artifact_store import TaskArtifactStore
 from main.storage.sqlite_store import SQLiteTaskStore
@@ -3020,6 +3022,97 @@ async def test_react_loop_recovers_when_a_rejected_final_submission_is_resubmitt
     assert 'Only an empty `summary`/`answer`' in second_request
     assert _PARAMETER_CONTRACT_GUIDANCE_PREFIX in second_request
     assert 'remaining_work' in second_request
+
+
+@pytest.mark.asyncio
+async def test_react_loop_memory_note_turn_only_prompt_only_on_first_attempt() -> None:
+    requests: list[list[dict[str, object]]] = []
+    note_tool = MemoryNoteTool(
+        manager=SimpleNamespace(load_note=lambda ref: f"note body for {ref}"),
+    )
+    final_tool = _submit_final_result_tool()
+
+    class _Backend:
+        def __init__(self) -> None:
+            self.turn = 0
+
+        async def chat(self, **kwargs):
+            self.turn += 1
+            requests.append([dict(item) for item in list(kwargs.get("messages") or [])])
+            if self.turn == 1:
+                return LLMResponse(
+                    content="",
+                    tool_calls=[
+                        ToolCallRequest(
+                            id="call:memory-note",
+                            name="memory_note",
+                            arguments={"ref": "n12345"},
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                    usage={"input_tokens": 8, "output_tokens": 3},
+                )
+            return LLMResponse(
+                content="",
+                tool_calls=[
+                    ToolCallRequest(
+                        id="call:final",
+                        name="submit_final_result",
+                        arguments={
+                            "status": "success",
+                            "delivery_status": "final",
+                            "summary": "done",
+                            "answer": "done",
+                            "evidence": [],
+                            "remaining_work": [],
+                            "blocking_reason": "",
+                        },
+                    )
+                ],
+                finish_reason="tool_calls",
+                usage={"input_tokens": 8, "output_tokens": 3},
+            )
+
+    loop = ReActToolLoop(chat_backend=_Backend(), log_service=_FakeLogService(), max_iterations=3)
+    loop._model_visible_tools_for_iteration = lambda **kwargs: (
+        {"submit_final_result": final_tool},
+        {
+            "tool_names": ["memory_note", "submit_final_result"],
+            "provider_tool_names": ["memory_note", "submit_final_result"],
+            "candidate_tool_names": [],
+            "lightweight_tool_ids": [],
+            "trace": {},
+        },
+    )
+
+    result = await loop.run(
+        task=SimpleNamespace(task_id="task-memory-note-overlay"),
+        node=SimpleNamespace(node_id="node-memory-note-overlay", depth=0, node_kind="execution", goal="demo"),
+        messages=[
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": '{"task_id":"task-memory-note-overlay","goal":"demo"}'},
+        ],
+        tools={"memory_note": note_tool, "submit_final_result": final_tool},
+        model_refs=["fake"],
+        runtime_context={
+            "task_id": "task-memory-note-overlay",
+            "node_id": "node-memory-note-overlay",
+            "memory_snapshot_supplier": lambda: "260101:一条记忆",
+        },
+        max_iterations=3,
+    )
+
+    assert result.status == "success"
+    assert len(requests) == 2
+    flags = [
+        any(
+            str(message.get("content") or "").startswith("System note for this turn only:")
+            and MEMORY_NOTE_READ_TURN_ONLY_OVERLAY in str(message.get("content") or "")
+            for message in request
+        )
+        for request in requests
+    ]
+    assert flags == [True, False]
 
 
 @pytest.mark.asyncio

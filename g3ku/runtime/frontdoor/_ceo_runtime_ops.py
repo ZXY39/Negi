@@ -216,6 +216,7 @@ from main.runtime.tool_names import (
     SYNTHETIC_RESIDENT_TOOL_NAMES,
     TIME_TOOL_NAME,
 )
+from main.runtime.turn_overlay import MEMORY_NOTE_READ_TURN_ONLY_OVERLAY
 from main.service.create_async_task_contract import (
     normalize_create_async_task_file_targets,
 )
@@ -326,10 +327,6 @@ _TOOL_CONTRACT_ECHO_REPAIR_MESSAGE = (
     'The previous response repeated the internal Runtime Tool Contract. '
     'Do not output, summarize, or quote that contract. Return only the '
     'user-facing answer, or use the structured tool-calling interface when a tool is required.'
-)
-_MEMORY_NOTE_READ_TURN_ONLY_OVERLAY = (
-    "当前长期记忆或归并记忆中可能存在与问题直接相关的 note，回复前必须调用 `memory_note` "
-    "读取最相关的 note 正文，不得只凭记忆行或分类说明行作答。不得猜测 note 句柄。"
 )
 _REASONING_ONLY_RETRY_LIMIT = 1
 _REASONING_ONLY_RETRY_QUOTE_CHARS = 4000
@@ -782,7 +779,7 @@ def _turn_only_overlay_with_memory_note(state: dict[str, Any]) -> str:
         callable_names = {str(name or "").strip() for name in list(state.get("tool_names") or [])}
         declared_names = {str(name or "").strip() for name in list(state.get("provider_tool_names") or [])}
         if "memory_note" in callable_names and "memory_note" in declared_names:
-            memory_note_overlay = _MEMORY_NOTE_READ_TURN_ONLY_OVERLAY
+            memory_note_overlay = MEMORY_NOTE_READ_TURN_ONLY_OVERLAY
     return _join_overlay_text(memory_note_overlay, state.get("repair_overlay_text"))
 
 
