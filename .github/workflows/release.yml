@@ -92,6 +92,23 @@ jobs:
           $previousExe = Join-Path $work 'Negi-Setup-1.11.31.exe'
           $currentExe = Join-Path $env:GITHUB_WORKSPACE "dist\Negi-Setup-$version.exe"
 
+          function Stop-SmokeService {
+              # A fresh install still sits behind the project password page, so the
+              # exit endpoint answers 423 project_locked; fall back to stopping the
+              # listener the same way start-negi.* does for an unreachable server.
+              try {
+                  Invoke-RestMethod -Uri 'http://127.0.0.1:18790/api/bootstrap/exit' -Method Post `
+                      -ContentType 'application/json' -Body '{"pause_running_work":false}' | Out-Null
+                  return
+              }
+              catch {
+                  $listener = Get-NetTCPConnection -LocalPort 18790 -State Listen -ErrorAction SilentlyContinue |
+                      Select-Object -First 1
+                  if ($listener) { Stop-Process -Id $listener.OwningProcess -Force }
+                  Start-Sleep -Seconds 2
+              }
+          }
+
           # `&` alone returns from a GUI executable without waiting and leaves
           # $LASTEXITCODE stale; piping forces PowerShell to wait for the exit code.
           $setupLogs = Join-Path $env:LOCALAPPDATA 'Negi\logs'
@@ -121,7 +138,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "updated service failed to start: $LASTEXITCODE" }
           $status = Invoke-RestMethod -Uri 'http://127.0.0.1:18790/api/bootstrap/status' -TimeoutSec 10
           if (-not $status.ok) { throw 'bootstrap status is not healthy' }
-          Invoke-RestMethod -Uri 'http://127.0.0.1:18790/api/bootstrap/exit' -Method Post -ContentType 'application/json' -Body '{"pause_running_work":false}'
+          Stop-SmokeService
 
           $fakeBin = Join-Path $work 'fake-bin'
           New-Item -ItemType Directory -Force -Path $fakeBin | Out-Null
@@ -144,7 +161,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "previous version failed to restart after rollback: $LASTEXITCODE" }
           $restored = Invoke-RestMethod -Uri 'http://127.0.0.1:18790/api/bootstrap/status' -TimeoutSec 10
           if (-not $restored.ok) { throw 'previous version is not healthy after rollback' }
-          Invoke-RestMethod -Uri 'http://127.0.0.1:18790/api/bootstrap/exit' -Method Post -ContentType 'application/json' -Body '{"pause_running_work":false}'
+          Stop-SmokeService
       - name: Upload upgrade smoke logs
         if: failure()
         uses: actions/upload-artifact@v4
