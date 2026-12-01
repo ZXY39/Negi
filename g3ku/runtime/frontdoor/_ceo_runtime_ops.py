@@ -328,10 +328,8 @@ _TOOL_CONTRACT_ECHO_REPAIR_MESSAGE = (
     'user-facing answer, or use the structured tool-calling interface when a tool is required.'
 )
 _MEMORY_NOTE_READ_TURN_ONLY_OVERLAY = (
-    "如果当前长期记忆或归并记忆中存在与刚才问题直接相关的 note，回复前必须调用 `memory_note` "
-    "读取最相关的 note 正文，不得只凭记忆行或分类说明行作答。不得猜测 note 句柄；"
-    "只有已读正文明确指向另一份相关 note 时才继续读取。没有相关 note 时直接回答。"
-    "此要求仅限 `memory_note`，不得因此调用 `exec`、`filesystem` 或 `content_search` 搜索本机。"
+    "当前长期记忆或归并记忆中可能存在与问题直接相关的 note，回复前必须调用 `memory_note` "
+    "读取最相关的 note 正文，不得只凭记忆行或分类说明行作答。不得猜测 note 句柄。"
 )
 _REASONING_ONLY_RETRY_LIMIT = 1
 _REASONING_ONLY_RETRY_QUOTE_CHARS = 4000
