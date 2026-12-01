@@ -49,6 +49,28 @@ def test_node_single_shot_and_chunk_instructions_share_the_anti_continuation_cla
     assert "当前任务目标：目标" in chunk_text
 
 
+def test_frontdoor_compression_keeps_changed_requirements_and_language() -> None:
+    """前门补齐节点已有的两条规则：中途变更的要求不许写成既成事实，摘要语言跟随历史。
+
+    缺这两条时，长会话里的新要求会被压丢、或被改写成"已经这样做"，摘要语言也可能
+    漂离对话语言；单发、分块与归并三种形状必须拿到同一份措辞。
+    """
+    rules = frontdoor_ops._FRONTDOOR_TOKEN_COMPRESSION_RULES
+    single_shot = frontdoor_ops._FRONTDOOR_TOKEN_COMPRESSION_INSTRUCTION
+    chunk_text = frontdoor_ops._FRONTDOOR_TOKEN_COMPRESSION_CHUNK_INSTRUCTION_TEMPLATE.format(
+        chunk_index=1,
+        chunk_count=2,
+    )
+
+    assert "变更要求" in rules
+    assert "不得改写成已经这样做的既成事实" in rules
+    assert rules in single_shot
+    assert rules in chunk_text
+    # 归并请求只有 system，没有块指令：语言要求必须落在 system 与 guardrail 两处。
+    assert "使用与历史消息一致的语言" in frontdoor_ops._FRONTDOOR_TOKEN_COMPRESSION_SYSTEM_PROMPT
+    assert "使用与历史消息一致的语言" in frontdoor_ops._FRONTDOOR_TOKEN_COMPRESSION_GUARDRAIL
+
+
 def test_chunk_request_shape_survives_the_wire_role_invariant() -> None:
     """块请求过发送咽喉点后形状不变：只有一份首位 system，末位仍是那条 user 指令。
 
