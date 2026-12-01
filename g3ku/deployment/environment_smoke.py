@@ -28,6 +28,9 @@ def _run(name: str, argv: list[str], *, root: Path, timeout: float) -> dict[str,
             errors="replace",
             timeout=timeout,
             check=False,
+            # The captured pipe keeps the console's code page, so a Chinese or
+            # box-drawing line would fail to write before the gate reads it.
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
             **_no_window_flags(),
         )
         output = (completed.stdout + completed.stderr).strip()

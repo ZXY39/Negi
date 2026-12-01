@@ -32,6 +32,16 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
+# Redirected streams keep the locale's ANSI code page (e.g. cp1252 on an
+# English Windows). Rich renders help with box-drawing characters, so an
+# unencodable stream turns `negi --help > file` into a UnicodeEncodeError;
+# degrading the glyphs keeps the command usable.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 console = Console()
 EXIT_COMMANDS = {"exit", "quit", "/exit", "/quit", ":q"}
 

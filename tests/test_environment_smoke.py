@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_verify_environment_runs_every_gate(monkeypatch, tmp_path: Path) -> None:
@@ -65,3 +70,39 @@ def test_run_reports_timeout_without_raising(monkeypatch, tmp_path: Path) -> Non
     assert report["ok"] is False
     assert report["exit_code"] is None
     assert report["output"] == "timeout after 0.5s"
+
+
+def test_cli_help_survives_a_redirected_locale_encoded_stream() -> None:
+    # A redirected stdout keeps the console's ANSI code page (cp1252 on an English
+    # Windows). Rich renders the help with box-drawing characters, so the stream
+    # raised UnicodeEncodeError instead of printing (measured on the 1.12.1 build:
+    # the release gate saw exit 1 with a cp1252 traceback).
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONPATH": str(REPO_ROOT)}
+    completed = subprocess.run(
+        [sys.executable, "-m", "g3ku", "--help"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        check=False,
+        env=env,
+    )
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "Negi - Personal AI Assistant" in completed.stdout
+
+
+def test_cli_gate_does_not_depend_on_the_caller_codepage(monkeypatch) -> None:
+    from g3ku.deployment import environment_smoke as smoke
+
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    report = smoke._run(
+        "cli",
+        [sys.executable, "-m", "g3ku", "--help"],
+        root=REPO_ROOT,
+        timeout=120,
+    )
+
+    assert report["ok"] is True, report["output"]
