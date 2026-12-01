@@ -86,12 +86,14 @@ jobs:
           $previousExe = Join-Path $work 'Negi-Setup-1.11.31.exe'
           $currentExe = Join-Path $env:GITHUB_WORKSPACE "dist\Negi-Setup-$version.exe"
 
-          & $previousExe /VERYSILENT /SUPPRESSMSGBOXES /DIR="$previous" /TASKS="!launch" /LOG="$work\previous-install.log"
+          # `&` alone returns from a GUI executable without waiting and leaves
+          # $LASTEXITCODE stale; piping forces PowerShell to wait for the exit code.
+          & $previousExe /VERYSILENT /SUPPRESSMSGBOXES /DIR="$previous" /TASKS="!launch" /LOG="$work\previous-install.log" | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "previous install failed: $LASTEXITCODE" }
           New-Item -ItemType Directory -Force -Path (Join-Path $previous '.g3ku') | Out-Null
           Set-Content -LiteralPath (Join-Path $previous '.g3ku\upgrade-smoke-marker.txt') -Value 'keep-me'
 
-          & $currentExe /VERYSILENT /SUPPRESSMSGBOXES /DIR="$previous" /TASKS="!launch" /LOG="$work\current-install.log"
+          & $currentExe /VERYSILENT /SUPPRESSMSGBOXES /DIR="$previous" /TASKS="!launch" /LOG="$work\current-install.log" | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "current upgrade failed: $LASTEXITCODE" }
           if ((Get-Content -LiteralPath (Join-Path $previous '.g3ku\upgrade-smoke-marker.txt') -Raw).Trim() -ne 'keep-me') {
             throw 'upgrade did not preserve project data'
@@ -111,7 +113,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $fakeBin | Out-Null
           Set-Content -LiteralPath (Join-Path $fakeBin 'uv.cmd') -Value '@echo off' + "`n" + 'exit /b 2' -Encoding ascii
           $env:PATH = "$fakeBin;$env:PATH"
-          & $currentExe /VERYSILENT /SUPPRESSMSGBOXES /DIR="$previous" /TASKS="!launch" /LOG="$work\failed-upgrade.log"
+          & $currentExe /VERYSILENT /SUPPRESSMSGBOXES /DIR="$previous" /TASKS="!launch" /LOG="$work\failed-upgrade.log" | Out-Null
           if ($LASTEXITCODE -eq 0) { throw 'failed dependency install was reported as success' }
           $previousPython = Join-Path $previous '.venv\Scripts\python.exe'
           & $previousPython -c "import click,typer,fastapi,uvicorn,aiosqlite,pydantic"
