@@ -151,4 +151,30 @@ def test_the_note_tool_describes_the_argument_without_its_label() -> None:
     # 单看函数描述会把这条判据读成消失了。
     import json as _json
 
-    assert ".md suffix" in _json.dumps(tool.to_model_schema(), ensure_ascii=False)
+    schema = _json.dumps(tool.to_model_schema(), ensure_ascii=False)
+    assert ".md suffix" in schema
+    assert '"refs"' in schema
+
+
+@pytest.mark.asyncio
+async def test_the_note_tool_reads_one_note_or_a_batch_with_per_ref_errors() -> None:
+    tools = importlib.import_module("g3ku.agent.tools.memory_note")
+    notes = {"note_a": "A 正文", "note_b": "B 正文"}
+
+    class _Manager:
+        def load_note(self, ref: str) -> str:
+            if ref not in notes:
+                raise FileNotFoundError(f"missing {ref}")
+            return notes[ref]
+
+    tool = tools.MemoryNoteTool(manager=_Manager())
+
+    assert await tool.execute(ref="note_a") == "A 正文"
+    batch = json.loads(await tool.execute(refs=["note_a", "missing", "note_b", "note_a"]))
+    assert batch["notes"] == {"note_a": "A 正文", "note_b": "B 正文"}
+    assert list(batch["errors"]) == ["missing"]
+    assert "missing missing" in batch["errors"]["missing"]
+
+    assert tool.validate_params({}) == ["ref or refs must not be empty"]
+    assert "refs items must not be empty" in tool.validate_params({"refs": ["note_a", ""]})
+    assert "refs should be array" in tool.validate_params({"ref": "note_a", "refs": "note_b"})

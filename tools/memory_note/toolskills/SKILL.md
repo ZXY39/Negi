@@ -10,6 +10,7 @@ Load the detailed body of a note whose token is already visible in the memory bl
 ## Input
 
 - `ref`: pass the handle printed after the `note:` label, not the label itself. A real note file name also resolves, with or without `.md`.
+- `refs`: pass several handles or real note names to read them in one call. The result is `{notes, errors}`; one failed ref does not discard the others.
 
 ## Do Not Use
 

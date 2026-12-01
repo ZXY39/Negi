@@ -2,14 +2,14 @@ schema_version: 1
 kind: tool
 name: memory_note
 description: >-
-  Load a memory note by the handle after 'note:' (pass the handle, not the label). Call it before you state a rule a row points at - a row alone is not an answer.
+  Load notes by handle (not the label). Use ref for one or refs for many; batch returns {notes, errors}. Read before you state a rule; a row is not an answer.
 tool_result_delivery_contract: runtime_managed
 source:
   type: ''
   url: ''
   ref: ''
 current_version:
-  summary: Repository-managed note loader for detailed long-term memory note bodies.
+  summary: Repository-managed note loader for one or multiple detailed long-term memory note bodies.
   compare_rule: Treat changes in main implementation, parameters, permissions, settings, or return payload shape as version changes.
   source_of_truth: This resource.yaml and the main implementation are authoritative; toolskills supplement usage guidance when present.
 protocol: mcp
@@ -28,8 +28,12 @@ parameters:
     ref:
       type: string
       description: "The handle token alone (what follows the block's 'note:' label), or a note name without the .md suffix."
-  required:
-    - ref
+    refs:
+      type: array
+      items:
+        type: string
+      description: "Several note handles or note names to read in one call."
+  required: []
 recovery_policy:
   rerun_safe: true
 

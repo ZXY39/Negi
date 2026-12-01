@@ -4,8 +4,8 @@ from typing import Any
 
 TURN_ONLY_SYSTEM_NOTE_PREFIX = "System note for this turn only:"
 MEMORY_NOTE_READ_TURN_ONLY_OVERLAY = (
-    "当前长期记忆或归并记忆中可能存在与问题直接相关的 note，回复前必须调用 `memory_note` "
-    "读取最相关的 note 正文，不得只凭记忆行或分类说明行作答。不得猜测 note 句柄。"
+    "当前长期记忆或归并记忆中可能存在与问题相关的 note（不限于本轮更新通知中的 note），"
+    "回复前必须调用 `memory_note` 读取相关note 正文，不得只凭外部简要记忆说明行继续处理。"
 )
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from g3ku.agent.tools.base import Tool
@@ -21,7 +22,8 @@ class MemoryNoteTool(Tool):
     @property
     def description(self) -> str:
         return (
-            "Load a memory note by the handle after 'note:' (pass the handle, not the label). Call it before you state a rule a row points at - a row alone is not an answer."
+            "Load notes by handle (not the label). Use ref for one or refs for many; "
+            "batch returns {notes, errors}. Read before you state a rule; a row is not an answer."
         )
 
     @property
@@ -32,18 +34,37 @@ class MemoryNoteTool(Tool):
                 "ref": {
                     "type": "string",
                     "description": "The handle token alone (what follows the block's 'note:' label), or a note name without the .md suffix.",
-                }
+                },
+                "refs": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Several note handles or note names to read in one call.",
+                },
             },
-            "required": ["ref"],
+            "required": [],
         }
 
     def validate_params(self, params: dict[str, Any]) -> list[str]:
         errors = super().validate_params(params)
-        if not str((params or {}).get("ref") or "").strip():
-            errors.append("ref must not be empty")
+        payload = params or {}
+        raw_refs = payload.get("refs")
+        refs: list[Any] = raw_refs if isinstance(raw_refs, list) else []
+        if raw_refs is not None and not isinstance(raw_refs, list):
+            errors.append("refs should be array")
+        if any(not str(item or "").strip() for item in refs):
+            errors.append("refs items must not be empty")
+        if not str(payload.get("ref") or "").strip() and not any(
+            str(item or "").strip() for item in refs
+        ):
+            errors.append("ref or refs must not be empty")
         return errors
 
-    async def execute(self, ref: str, **kwargs: Any) -> str:
+    async def execute(
+        self,
+        ref: str = "",
+        refs: list[str] | None = None,
+        **kwargs: Any,
+    ) -> str:
         runtime_raw = kwargs.pop("__g3ku_runtime", None)
         runtime = runtime_raw if isinstance(runtime_raw, dict) else {}
         view = runtime.get("memory_view")
@@ -60,5 +81,23 @@ class MemoryNoteTool(Tool):
                 view = None
         if view is not None and callable(getattr(view, "read_note", None)):
             # 群聊只查本群；本地/第三方私聊查本地。群视图不回落读本地 note。
-            return view.read_note(str(ref or "").strip())
-        return self._manager.load_note(str(ref or "").strip())
+            read_note = view.read_note
+        else:
+            read_note = self._manager.load_note
+
+        requested: list[str] = []
+        for value in [ref, *(refs or [])]:
+            normalized = str(value or "").strip()
+            if normalized and normalized not in requested:
+                requested.append(normalized)
+        if refs is None and len(requested) == 1:
+            return read_note(requested[0])
+
+        notes: dict[str, str] = {}
+        errors: dict[str, str] = {}
+        for requested_ref in requested:
+            try:
+                notes[requested_ref] = read_note(requested_ref)
+            except Exception as exc:
+                errors[requested_ref] = str(exc or "memory note read failed").strip()
+        return json.dumps({"notes": notes, "errors": errors}, ensure_ascii=False)

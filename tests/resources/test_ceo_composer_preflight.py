@@ -256,8 +256,8 @@ def test_frontdoor_send_preflight_snapshot_adds_memory_note_prompt_only_on_first
     assert initial_note["role"] == "user"
     assert initial_note["content"] == (
         "System note for this turn only:\n"
-        "当前长期记忆或归并记忆中可能存在与问题直接相关的 note，回复前必须调用 `memory_note` "
-        "读取最相关的 note 正文，不得只凭记忆行或分类说明行作答。不得猜测 note 句柄。"
+        "当前长期记忆或归并记忆中可能存在与问题相关的 note（不限于本轮更新通知中的 note），"
+        "回复前必须调用 `memory_note` 读取相关note 正文，不得只凭外部简要记忆说明行继续处理。"
     )
     assert runner._strip_frontdoor_turn_only_artifacts(initial["request_messages"]) == [user_message]
     assert followup["request_messages"] == [user_message]
