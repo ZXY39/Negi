@@ -109,6 +109,46 @@ def test_local_sync_catalog_defaults_and_hidden_rows(monkeypatch) -> None:
     assert items["ext:bridge:group"]["hidden"] is True
 
 
+def test_local_sync_catalog_uses_recent_preview_and_activity_order(monkeypatch) -> None:
+    async def _fake_previews(session_manager):
+        return {
+            "web:ceo-1": {
+                "title": "本地最新标题",
+                "preview_text": "本地最新回复",
+                "updated_at": "2026-12-02T10:00:00+08:00",
+            },
+            "ext:bridge:dm-third": {
+                "title": "私聊最新标题",
+                "preview_text": "私聊最新回复",
+                "updated_at": "2026-12-02T12:00:00+08:00",
+            },
+            "ext:bridge:dm-owner": {
+                "title": "操作员私聊标题",
+                "preview_text": "操作员最新回复",
+                "updated_at": "2026-12-02T11:00:00+08:00",
+            },
+            "ext:bridge:group": {
+                "title": "群最新标题",
+                "preview_text": "群最新回复",
+                "updated_at": "2026-12-02T09:00:00+08:00",
+            },
+        }
+
+    monkeypatch.setattr(admin_rest, "_memory_local_sync_preview_map", _fake_previews)
+    body = asyncio.run(admin_rest.get_memory_local_sync_sessions())
+    items = body["items"]
+    assert [item["session_key"] for item in items] == [
+        "ext:bridge:dm-third",
+        "ext:bridge:dm-owner",
+        "web:ceo-1",
+        "ext:bridge:group",
+    ]
+    assert items[0]["title"] == "私聊最新标题"
+    assert items[0]["preview_text"] == "私聊最新回复"
+    assert items[0]["updated_at"] == "2026-12-02T12:00:00+08:00"
+    assert items[2]["preview_text"] == "本地最新回复"
+
+
 def test_local_sync_batch_save_persists_audits_and_returns_effective_state(tmp_path) -> None:
     body = asyncio.run(
         admin_rest.update_memory_local_sync_sessions(

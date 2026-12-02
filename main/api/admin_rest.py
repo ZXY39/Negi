@@ -3528,7 +3528,72 @@ async def get_memory_scopes():
     return {'ok': True, 'items': list(router.list_scopes() or [])}
 
 
-def _memory_local_sync_catalog() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+async def _memory_local_sync_preview_map(session_manager: Any) -> dict[str, dict[str, str]]:
+    """会话目录里的标题/最新预览；与 CEO 会话栏共用同一份摘要。"""
+    try:
+        from g3ku.runtime.ceo_catalog_offload import build_ceo_session_catalog_async
+
+        catalog = await build_ceo_session_catalog_async(
+            session_manager,
+            active_session_id='',
+        )
+    except Exception:
+        return {}
+    previews: dict[str, dict[str, str]] = {}
+    rows = list(catalog.get('items') or [])
+    for group in list(catalog.get('channel_groups') or []):
+        rows.extend(list((group or {}).get('items') or []))
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        session_key = str(row.get('session_id') or '').strip()
+        if not session_key:
+            continue
+        previews[session_key] = {
+            'title': str(row.get('title') or '').strip(),
+            'preview_text': str(row.get('preview_text') or '').strip(),
+            'updated_at': str(row.get('updated_at') or '').strip(),
+        }
+    return previews
+
+
+def _memory_local_sync_fallback_preview(session_manager: Any, session_key: str) -> dict[str, str]:
+    """目录未覆盖的会话（常见于隐藏渠道行）从转录尾部补预览。"""
+    try:
+        checker = getattr(session_manager, 'has_transcript', None)
+        if callable(checker) and not checker(session_key):
+            return {}
+        session = session_manager.get_or_create(session_key)
+    except Exception:
+        return {}
+    try:
+        from g3ku.runtime.web_ceo_sessions import (
+            channel_session_title_override,
+            summarize_preview_text,
+            transcript_messages,
+        )
+
+        messages = transcript_messages(session)
+        preview_text = ''
+        updated_at = ''
+        for item in reversed(messages):
+            content = item.get('content') if isinstance(item, dict) else ''
+            if not updated_at and isinstance(item, dict):
+                updated_at = str(item.get('timestamp') or '').strip()
+            preview = summarize_preview_text(content or '')
+            if preview:
+                preview_text = preview
+                break
+        return {
+            'title': channel_session_title_override(session),
+            'preview_text': preview_text,
+            'updated_at': updated_at,
+        }
+    except Exception:
+        return {}
+
+
+async def _memory_local_sync_catalog(*, with_previews: bool = True) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     from g3ku.runtime import memory_sync_settings
     from g3ku.runtime.external_sessions import get_external_session_registry
     from g3ku.runtime.session_trust import session_trust
@@ -3537,6 +3602,7 @@ def _memory_local_sync_catalog() -> tuple[list[dict[str, Any]], dict[str, Any]]:
     session_manager = getattr(agent, 'sessions', None)
     if session_manager is None:
         raise HTTPException(status_code=503, detail='session_manager_unavailable')
+    previews = await _memory_local_sync_preview_map(session_manager) if with_previews else {}
     items: list[dict[str, Any]] = []
     entries: dict[str, Any] = {}
 
@@ -3549,6 +3615,8 @@ def _memory_local_sync_catalog() -> tuple[list[dict[str, Any]], dict[str, Any]]:
         origin: str,
         hidden: bool,
         entry: Any = None,
+        preview_text: str = '',
+        updated_at: str = '',
     ) -> dict[str, Any]:
         default_enabled = memory_sync_settings.default_local_sync(session_key, entry=entry)
         mode = memory_sync_settings.get_session_mode(session_key)
@@ -3569,6 +3637,8 @@ def _memory_local_sync_catalog() -> tuple[list[dict[str, Any]], dict[str, Any]]:
         return {
             'session_key': session_key,
             'title': title or session_key,
+            'preview_text': str(preview_text or '').strip(),
+            'updated_at': str(updated_at or '').strip(),
             'session_kind': kind,
             'session_origin': origin,
             'trust': trust,
@@ -3589,15 +3659,18 @@ def _memory_local_sync_catalog() -> tuple[list[dict[str, Any]], dict[str, Any]]:
         if not session_key.startswith('web:'):
             continue
         entry = None
+        preview = previews.get(session_key) or {}
         items.append(
             _item(
                 session_key=session_key,
-                title=str((row or {}).get('title') or '').strip(),
+                title=preview.get('title') or str((row or {}).get('title') or '').strip(),
                 kind='local',
                 trust='owner',
                 origin='local',
                 hidden=False,
                 entry=entry,
+                preview_text=preview.get('preview_text', ''),
+                updated_at=preview.get('updated_at') or str((row or {}).get('updated_at') or '').strip(),
             )
         )
         entries[session_key] = entry
@@ -3613,11 +3686,15 @@ def _memory_local_sync_catalog() -> tuple[list[dict[str, Any]], dict[str, Any]]:
         kind = memory_sync_settings.session_kind(session_key, entry=entry)
         if kind == 'local':
             continue
+        preview = previews.get(session_key) or {}
+        if with_previews and not preview:
+            preview = _memory_local_sync_fallback_preview(session_manager, session_key)
         items.append(
             _item(
                 session_key=session_key,
                 title=(
-                    str(getattr(entry, 'title', '') or '').strip()
+                    preview.get('title')
+                    or str(getattr(entry, 'title', '') or '').strip()
                     or str(getattr(entry, 'external_key', '') or '').strip()
                     or session_key
                 ),
@@ -3626,22 +3703,32 @@ def _memory_local_sync_catalog() -> tuple[list[dict[str, Any]], dict[str, Any]]:
                 origin='external',
                 hidden=bool(getattr(entry, 'hidden', False)),
                 entry=entry,
+                preview_text=preview.get('preview_text', ''),
+                updated_at=(
+                    preview.get('updated_at')
+                    or str(getattr(entry, 'last_inbound_at', '') or '').strip()
+                    or str(getattr(entry, 'created_at', '') or '').strip()
+                ),
             )
         )
         entries[session_key] = entry
+    # 先按最近活跃倒序，再按 tab 种类稳定分组；前端只投影当前 tab。
     items.sort(
         key=lambda item: (
-            0 if item['session_kind'] == 'local' else 1 if item['session_kind'] == 'dm' else 2,
-            str(item['title']).lower(),
+            str(item.get('updated_at') or ''),
+            str(item.get('title') or '').lower(),
             item['session_key'],
-        )
+        ),
+        reverse=True,
     )
+    kind_rank = {'dm': 0, 'local': 1, 'group': 2}
+    items.sort(key=lambda item: kind_rank.get(str(item.get('session_kind') or ''), 3))
     return items, entries
 
 
 @router.get('/memory/local-sync/sessions')
 async def get_memory_local_sync_sessions():
-    items, _entries = _memory_local_sync_catalog()
+    items, _entries = await _memory_local_sync_catalog()
     return {'ok': True, 'items': items}
 
 
@@ -3656,7 +3743,7 @@ async def update_memory_local_sync_sessions(payload: dict | None = Body(default=
             status_code=400,
             detail={'code': 'local_sync_items_required', 'message': 'items must be an array'},
         )
-    _items, known = _memory_local_sync_catalog()
+    _items, known = await _memory_local_sync_catalog(with_previews=False)
     updates: list[tuple[str, str]] = []
     seen: set[str] = set()
     for raw in raw_items:
@@ -3718,7 +3805,7 @@ async def update_memory_local_sync_sessions(payload: dict | None = Body(default=
         audit_logged = True
     except Exception as exc:  # noqa: BLE001 - 设置已落盘，审计失败要可见但不回滚
         audit_error = str(exc or 'memory_admin_audit_write_failed').strip()
-    items, _entries = _memory_local_sync_catalog()
+    items, _entries = await _memory_local_sync_catalog()
     return {
         'ok': True,
         'items': items,

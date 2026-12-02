@@ -21,6 +21,7 @@ function ensureMemoryLocalSyncState() {
             error: "",
             items: [],
             draft: {},
+            tab: "dm",
         };
     }
     const state = S.memoryLocalSync;
@@ -29,7 +30,16 @@ function ensureMemoryLocalSyncState() {
     if (typeof state.error !== "string") state.error = "";
     if (!Array.isArray(state.items)) state.items = [];
     if (!state.draft || typeof state.draft !== "object") state.draft = {};
+    if (!["dm", "local", "group"].includes(String(state.tab || ""))) state.tab = "dm";
     return state;
+}
+
+function setMemoryLocalSyncTab(kind) {
+    const state = ensureMemoryLocalSyncState();
+    const next = String(kind || "").trim();
+    if (!["dm", "local", "group"].includes(next) || state.tab === next) return;
+    state.tab = next;
+    renderMemoryLocalSyncSettings();
 }
 
 function memoryLocalSyncInitialMode(item) {
@@ -102,6 +112,7 @@ async function openMemoryLocalSyncSettings() {
     state.open = true;
     state.items = [];
     state.draft = {};
+    state.tab = "dm";
     renderMemoryLocalSyncSettings();
     await loadMemoryLocalSyncSessions();
 }

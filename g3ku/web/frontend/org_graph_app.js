@@ -11614,6 +11614,11 @@ function bindMemoryAndAudit() {
     });
     U.memoryLocalSyncBody?.addEventListener("click", (event) => {
         if (!(event.target instanceof Element)) return;
+        const tab = event.target.closest("[data-memory-local-sync-tab]");
+        if (tab) {
+            setMemoryLocalSyncTab(tab.dataset.memoryLocalSyncTab || "");
+            return;
+        }
         if (!event.target.closest("[data-memory-local-sync-retry]")) return;
         void loadMemoryLocalSyncSessions();
     });

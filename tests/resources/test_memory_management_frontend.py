@@ -169,11 +169,12 @@ def test_memory_local_sync_settings_surface_and_row_states() -> None:
           busy: false,
           error: "",
           items: [
-            { session_key: "web:a", title: "本地会话", session_kind: "local", identity_label: "本地会话", default_enabled: true, override_enabled: null, effective_enabled: true },
-            { session_key: "ext:b", title: "第三方", session_kind: "dm", identity_label: "第三方私聊", default_enabled: false, override_enabled: true, effective_enabled: true, hidden: false },
-            { session_key: "ext:c", title: "群", session_kind: "group", identity_label: "群会话", default_enabled: false, override_enabled: null, effective_enabled: false, hidden: true },
+            { session_key: "web:a", title: "本地标题", preview_text: "本地最新回复", updated_at: "2026-12-02T10:00:00+08:00", session_kind: "local", identity_label: "本地会话", default_enabled: true, override_enabled: null, effective_enabled: true },
+            { session_key: "ext:b", title: "私聊标题", preview_text: "私聊最新回复", updated_at: "2026-12-02T12:00:00+08:00", session_kind: "dm", identity_label: "第三方私聊", default_enabled: false, override_enabled: true, effective_enabled: true, hidden: false },
+            { session_key: "ext:c", title: "群标题", preview_text: "群最新回复", updated_at: "2026-12-02T11:00:00+08:00", session_kind: "group", identity_label: "群会话", default_enabled: false, override_enabled: null, effective_enabled: false, hidden: true },
           ],
           draft: {},
+          tab: "dm",
         };
         __out.rows = context.__testExports.S.memoryLocalSync.items.map(context.__testExports.renderMemoryLocalSyncRow).join("");
         __out.body = context.__testExports.renderMemoryLocalSyncBody();
@@ -182,9 +183,17 @@ def test_memory_local_sync_settings_surface_and_row_states() -> None:
     )
     rows = str(result["rows"])
     body = str(result["body"])
-    assert "本地会话 · 默认同步 · 跟随默认" in rows
-    assert "第三方私聊 · 默认不同步 · 手动设置" in rows
-    assert "群会话 · 默认不同步 · 跟随默认 · 已隐藏" in rows
+    assert "本地最新回复" in rows
+    assert "私聊最新回复" in rows
+    assert "群最新回复" in rows
+    assert "默认同步" not in rows
+    assert "跟随默认" not in rows
+    assert "手动设置" not in rows
+    assert 'data-memory-local-sync-tab="dm"' in body
+    assert "is-active" in body
+    assert "私聊标题" in body
+    assert "本地标题" not in body
+    assert "群标题" not in body
     assert "本地会话" in body and "外部私聊" in body and "群会话" in body
 
 

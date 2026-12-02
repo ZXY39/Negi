@@ -17226,22 +17226,38 @@ a.artifact-item-link:focus-visible {
     line-height: 1.55;
 }
 
-.memory-local-sync-group {
-    display: flex;
-    flex-direction: column;
-    gap: var(--ui-space-2);
-}
-
-.memory-local-sync-group-title {
+.memory-local-sync-tabs {
     display: flex;
     align-items: center;
-    gap: var(--ui-space-2);
-    margin: 0;
-    color: var(--ui-text);
-    font-size: 13px;
+    gap: 6px;
 }
 
-.memory-local-sync-group-title span {
+.memory-local-sync-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--ui-text-secondary);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.memory-local-sync-tab:hover {
+    background: var(--ui-bg-subtle);
+    color: var(--ui-text);
+}
+
+.memory-local-sync-tab.is-active {
+    background: var(--ui-bg-subtle);
+    color: var(--ui-brand);
+}
+
+.memory-local-sync-tab span {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -17249,16 +17265,15 @@ a.artifact-item-link:focus-visible {
     height: 20px;
     padding: 0 6px;
     border-radius: 999px;
-    background: var(--ui-bg-subtle);
+    background: var(--ui-bg-canvas);
     color: var(--ui-text-secondary);
     font-size: 11px;
 }
 
 .memory-local-sync-list {
-    border: 1px solid var(--ui-border);
-    border-radius: var(--ui-radius-control);
-    background: var(--ui-bg-surface);
-    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
 }
 
 .memory-local-sync-row {
@@ -17266,12 +17281,12 @@ a.artifact-item-link:focus-visible {
     align-items: center;
     justify-content: space-between;
     gap: var(--ui-space-4);
-    padding: 11px var(--ui-space-3);
-    border-bottom: 1px solid var(--ui-border);
+    padding: 9px 10px;
+    border-radius: 10px;
 }
 
-.memory-local-sync-row:last-child {
-    border-bottom: 0;
+.memory-local-sync-row:hover {
+    background: var(--ui-bg-subtle);
 }
 
 .memory-local-sync-row-text {
@@ -17290,10 +17305,13 @@ a.artifact-item-link:focus-visible {
     white-space: nowrap;
 }
 
-.memory-local-sync-row-meta {
+.memory-local-sync-row-preview {
+    overflow: hidden;
     color: var(--ui-text-secondary);
     font-size: 12px;
     line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .memory-local-sync-row .ui-checkbox-row {
