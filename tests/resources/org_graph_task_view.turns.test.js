@@ -59,7 +59,7 @@ function load({ contextLoaderKind = () => "" } = {}) {
             STORE_CODE,
             DETAIL_CODE,
             VIEW_CODE,
-            "this.__turns = { buildExecutionTraceSteps, buildNodeExecutionTrace, buildTraceRenderSignature, renderTraceStep, taskRoundThinkingText, contextLoadDisplayFor, renderExecutionRoundToolChip };",
+            "this.__turns = { buildExecutionTraceSteps, buildNodeExecutionTrace, buildTraceRenderSignature, renderTraceStep, taskRoundThinkingText, contextLoadDisplayFor, renderExecutionRoundToolChip, renderExecutionRoundToolPanel };",
         ].join("\n"),
         context
     );
@@ -209,16 +209,55 @@ test("memory tools carry their own loader title instead of 加载内容", () => 
         tool_name: "memory_note",
         status: "success",
         arguments_text: '{"ref":"nb16a5"}',
-        output_text: '{"ref":"wrong-note"}',
+        output_text: "# 单节点任务长命令\n\n正文",
     };
     const note = contextLoadDisplayFor(noteStep);
     assert.equal(note.targetId, "nb16a5");
-    assert.equal(note.title, "读取记忆 nb16a5");
+    // 标题统一为「读取记忆」：句柄不进标题，也不再挂进 tooltip。
+    assert.equal(note.title, "读取记忆");
     assert.equal(contextLoadDisplayFor({ tool_name: "memory_note", status: "running" }).title, "读取记忆");
-    assert.match(
-        renderExecutionRoundToolChip({ round_id: "r1" }, noteStep, 0),
-        /<span class="task-trace-round-chip-title">读取记忆 nb16a5<\/span>/,
-    );
+    const chip = renderExecutionRoundToolChip({ round_id: "r1" }, noteStep, 0);
+    assert.match(chip, /<span class="task-trace-round-chip-title">读取记忆<\/span>/);
+    assert.doesNotMatch(chip, /nb16a5/);
+});
+
+test("a note read expands into a name-only note list", () => {
+    const { renderExecutionRoundToolPanel } = load({
+        contextLoaderKind: (name) => (name === "memory_note" ? "note" : ""),
+    });
+
+    const single = renderExecutionRoundToolPanel({ round_id: "r1" }, {
+        tool_call_id: "call-note",
+        tool_name: "memory_note",
+        status: "success",
+        arguments_text: '{"ref":"nb16a5"}',
+        output_text: "# 单节点任务长命令\n\n## 触发\n\n正文内容",
+    }, 0);
+    assert.match(single, /task-trace-note-list/);
+    assert.match(single, /<span class="task-trace-note-name"[^>]*>单节点任务长命令<\/span>/);
+    assert.match(single, /<details class="task-trace-note-details">/);
+    // 正文住在行下的折叠体里，列表行本身不放 id。
+    assert.match(single, /<\/summary>\s*<div class="code-block task-trace-code"[^>]*># 单节点任务长命令/);
+    assert.doesNotMatch(single, />nb16a5</);
+
+    const batch = renderExecutionRoundToolPanel({ round_id: "r2" }, {
+        tool_call_id: "call-notes",
+        tool_name: "memory_note",
+        status: "success",
+        arguments_text: '{"refs":["nb16a5","nc99zz"]}',
+        output_text: JSON.stringify({
+            notes: {
+                nb16a5: "# 标题一\n正文一",
+                nc99zz: "触发摘要第二份\n正文二",
+            },
+            errors: {},
+        }),
+    }, 0);
+    assert.equal((batch.match(/task-trace-note-details/g) || []).length, 2);
+    assert.match(batch, />标题一</);
+    assert.match(batch, />触发摘要第二份</);
+    assert.doesNotMatch(batch, />nb16a5</);
+    assert.doesNotMatch(batch, />nc99zz</);
 });
 
 test("textless rounds stay separate sections instead of one merged strip", () => {

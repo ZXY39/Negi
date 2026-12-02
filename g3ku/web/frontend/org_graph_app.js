@@ -6953,9 +6953,8 @@ function buildCeoContextLoadNotice(toolName = "", targetId = "") {
             : "\u5df2\u52a0\u8f7d skill";
     }
     if (loaderKind === "note") {
-        return normalizedTargetId
-            ? `\u8bfb\u53d6\u8bb0\u5fc6 ${normalizedTargetId}`
-            : "\u8bfb\u53d6\u8bb0\u5fc6";
+        // 读 note 的提醒只说这一件事，注意句柄/note id 不进界面文案。
+        return "\u8bfb\u53d6\u8bb0\u5fc6";
     }
     return normalizedTargetId
         ? `\u5df2\u52a0\u8f7d\u5de5\u5177 ${normalizedTargetId}`
@@ -7030,7 +7029,10 @@ function maybeShowCeoContextLoadNotice(turn, { toolName = "", status = "", detai
     // 读不出 status 就不弹：写记忆这件事宁可没提示，也不能给出一条编出来的"已提交"。
     if (loaderKind === "memory" && !memoryNotice) return false;
     const noticeText = memoryNotice ? memoryNotice.text : buildCeoContextLoadNotice(normalizedTool, targetId);
-    const signature = `${normalizedTool}:${targetId || noticeText}`;
+    // note 提醒的文案不再带句柄：按文案去重，一轮里读多份 note 只留一条「读取记忆」。
+    const signature = loaderKind === "note"
+        ? `${normalizedTool}:${noticeText}`
+        : `${normalizedTool}:${targetId || noticeText}`;
     if (keys?.has(signature)) return true;
     keys?.add(signature);
     showCeoContextLoadNotice(noticeText, {

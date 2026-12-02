@@ -232,22 +232,26 @@ test("memory_note loads surface as a note notice instead of a tool row", () => {
     assert.equal(notice.dataset.noticeKind, "note");
     assert.ok(notice.className.split(" ").includes("is-note"), "unexpected classes: " + notice.className);
     assert.equal(notice.children[0].innerHTML, '<i data-lucide="notebook-pen"></i>');
-    assert.equal(notice.children[1].textContent, "读取记忆 nb16a5");
+    assert.equal(notice.children[1].textContent, "读取记忆");
 });
 
-test("live memory_note events take the note name from arguments before note body text", () => {
-    const { applyCeoToolEventToTurn, U } = loadApp();
+test("live memory_note events share one 读取记忆 notice per turn", () => {
+    const { maybeShowCeoContextLoadNotice, applyCeoToolEventToTurn, U } = loadApp();
     const turn = { source: "user", listEl: new StubHTMLElement(), flowEl: new StubHTMLElement() };
 
     const item = applyCeoToolEventToTurn(turn, {
         status: "success",
         tool_name: "memory_note",
         arguments_text: '{"ref":"nb16a5"}',
-        output_text: '{"ref":"wrong-note"}',
+        output_text: "# 标题\n正文",
     });
 
     assert.equal(item, null);
-    assert.equal(U.ceoContextLoadNotice.children[0].children[1].textContent, "读取记忆 nb16a5");
+    assert.equal(U.ceoContextLoadNotice.children[0].children[1].textContent, "读取记忆");
+
+    // 同一轮再读另一份 note：文案相同，不叠第二条一样的提醒。
+    maybeShowCeoContextLoadNotice(turn, { toolName: "memory_note", status: "success", detailTexts: ['{"ref":"nc99zz"}'] });
+    assert.equal(U.ceoContextLoadNotice.children.length, 1);
 });
 
 test("a failed note read shows no notice and keeps its own target out of the text", () => {

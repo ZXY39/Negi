@@ -271,6 +271,45 @@ const TASK_NODE_MODEL_RETRY_LIVE_STATES = new Set(["retrying", "waiting_upstream
 // 否则选中节点自己的标签会停在打开抽屉那一刻。
 let treeVisualRefreshRaf = 0;
 
+// memory_note 的成功返回有两种形状：单条直接回 note 正文，refs 批量回
+// `{notes, errors}`。列表的名字取正文首行（Markdown 标题或触发摘要句），
+// 句柄只在正文读不出名字时兜底——模型侧的 id 不进标题。
+function noteReadEntry(bodyText, fallbackName = "") {
+    const body = String(bodyText || "").trim();
+    const firstLine = body.split(/\r?\n/).map((line) => line.trim()).find(Boolean) || "";
+    const heading = firstLine.match(/^#+\s+(.+)$/);
+    const name = (heading ? heading[1] : firstLine).trim() || String(fallbackName || "").trim();
+    return { name, body, failed: false };
+}
+
+function noteReadEntriesFromStep(step) {
+    const raw = String(step?.output_text || "").trim();
+    if (!raw) return [];
+    let payload = null;
+    if (raw.startsWith("{")) {
+        try {
+            payload = JSON.parse(raw);
+        } catch {
+            payload = null;
+        }
+    }
+    const notes = payload && typeof payload === "object" && !Array.isArray(payload) ? payload.notes : null;
+    // 解析不出来（老摘要档的 160 字预览等）就退回整份输出，由正文车道展示。
+    if (!notes || typeof notes !== "object" || Array.isArray(notes)) return [noteReadEntry(raw)];
+    const entries = Object.entries(notes).map(([ref, body]) => noteReadEntry(body, ref));
+    const errors = payload.errors && typeof payload.errors === "object" && !Array.isArray(payload.errors)
+        ? payload.errors
+        : {};
+    Object.entries(errors).forEach(([ref, message]) => {
+        entries.push({
+            name: String(ref || "").trim() || "未命名 note",
+            body: String(message || "").trim() || "读取失败",
+            failed: true,
+        });
+    });
+    return entries;
+}
+
 function contextLoadDisplayFor(step) {
     if (typeof ceoContextLoaderKind !== "function") return null;
     const toolName = String(step?.tool_name || "").trim();
@@ -291,11 +330,13 @@ function contextLoadDisplayFor(step) {
     return {
         kind,
         targetId,
+        noteEntries: kind === "note" ? noteReadEntriesFromStep(step) : null,
         riskLevel: typeof resolveCeoContextLoadNoticeRiskLevel === "function"
             ? resolveCeoContextLoadNoticeRiskLevel(kind, targetId)
             : "medium",
         iconName: contextLoadIconName(kind),
-        title: kind === "note" && targetId ? `${baseTitle} ${targetId}` : baseTitle,
+        // 句柄/note id 不进标题：读 note 统一叫「读取记忆」，其它加载器也只写动作名。
+        title: baseTitle,
         body: contextLoadBodyFromStep(step),
     };
 }
@@ -314,7 +355,27 @@ function traceHasContextLoadStep(trace) {
     return steps.some((step) => !!contextLoadDisplayFor(step));
 }
 
+// 「读取记忆」面板：先列笔记列表（正文首行当名字，句柄不占行），点开某一行
+// 才在行下展开那份 note 的正文。复制按钮挂在每行摘要上，单份正文仍可直接复制。
+function renderNoteReadList(entries) {
+    const rows = entries.map((entry) => `
+        <div class="task-trace-field task-trace-note-item${entry.failed ? " is-error" : ""}">
+            <details class="task-trace-note-details">
+                <summary class="task-trace-note-summary">
+                    <span class="task-trace-note-name" title="${esc(entry.name)}">${esc(entry.name)}</span>
+                    ${entry.failed ? "" : '<button type="button" class="task-trace-copy" aria-label="复制 note 内容" title="复制 note 内容"><i data-lucide="copy"></i></button>'}
+                </summary>
+                <div class="code-block task-trace-code" data-empty-text="暂无内容">${esc(entry.body)}</div>
+            </details>
+        </div>
+    `).join("");
+    return `<div class="task-trace-note-list">${rows}</div>`;
+}
+
 function renderContextLoadBodyField(contextLoad, step) {
+    if (contextLoad.kind === "note" && Array.isArray(contextLoad.noteEntries) && contextLoad.noteEntries.length) {
+        return renderNoteReadList(contextLoad.noteEntries);
+    }
     if (contextLoad.body) {
         return renderTraceField("内容", contextLoad.body, "暂无内容", { copyable: true });
     }
@@ -403,7 +464,7 @@ function renderExecutionRoundToolChip(round, step, toolIndex) {
             ? contextLoadIconHtml
             : (renderTraceToolStatusIcon(status) || contextLoadIconHtml))
         : renderTraceToolStatusIcon(status);
-    const titleAttr = contextLoad?.targetId ? ` title="${esc(contextLoad.targetId)}"` : "";
+    const titleAttr = contextLoad?.targetId && contextLoad.kind !== "note" ? ` title="${esc(contextLoad.targetId)}"` : "";
     return `
         <button
             type="button"
@@ -425,7 +486,7 @@ function renderExecutionRoundToolPanel(round, step, toolIndex) {
     const contextLoad = contextLoadDisplayFor(step);
     if (contextLoad) {
         return `
-        <section class="task-trace-round-panel is-context-load" data-tool-key="${esc(toolKey)}" hidden>
+        <section class="task-trace-round-panel is-context-load is-${esc(contextLoad.kind)}" data-tool-key="${esc(toolKey)}" hidden>
             ${renderContextLoadBodyField(contextLoad, step)}
         </section>
     `;
