@@ -874,6 +874,16 @@ const pStatus = (v) => String(v || "").trim().toLowerCase();
 const MD_TOKEN_MARKER = "\uE000";
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const activeSessionId = () => String(S.activeSessionId || ApiClient.getActiveSessionId()).trim() || ApiClient.getActiveSessionId();
+// 轨迹根的会话锚点：轨道渲染的测试沙箱不带 ApiClient，取不到会话键时留空
+// （节点侧与默认作用域解析都按本地走），不能为此抛错打断渲染。
+function traceNoteSessionKey() {
+    const stateId = String(S?.activeSessionId || "").trim();
+    if (stateId) return stateId;
+    if (typeof ApiClient !== "undefined" && typeof ApiClient.getActiveSessionId === "function") {
+        return String(ApiClient.getActiveSessionId() || "").trim();
+    }
+    return "";
+}
 
 function activeSessionItem() {
     const key = activeSessionId();
@@ -5634,7 +5644,7 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false } 
     // 「读取记忆」面板要按本会话的记忆域把句柄换回实名：把作用域锚点挂在轨迹根上，
     // 面板展开时 hydrateNoteReadNames 从这里取会话键。
     if (turn.listEl) {
-        turn.listEl.dataset.noteSessionKey = activeSessionId();
+        turn.listEl.dataset.noteSessionKey = traceNoteSessionKey();
     }
     // 框默认折叠；用户此前展开过的话由 applyCeoTurnTraceViewState 按 flowOpen 还原。
     refreshCeoFlowUsage(turn);

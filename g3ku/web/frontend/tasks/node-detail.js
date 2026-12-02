@@ -274,14 +274,15 @@ let treeVisualRefreshRaf = 0;
 // memory_note 的成功返回有两种形状：单条直接回 note 正文，refs 批量回
 // `{notes, errors}`。行标题是「note 名：正文首行」（首行为 Markdown 标题或
 // 触发摘要句）；单条读取的 note 名从入参 ref 取，批量读取的 key 就是请求的 ref。
-function noteReadEntry(bodyText, noteName = "") {
+// 句柄形状的 ref 先原样显示，面板展开时再批量换回实名（见 hydrateNoteReadNames）。
+function noteReadEntry(bodyText, noteRef = "") {
     const body = String(bodyText || "").trim();
     const firstLine = body.split(/\r?\n/).map((line) => line.trim()).find(Boolean) || "";
     const heading = firstLine.match(/^#+\s+(.+)$/);
     const title = (heading ? heading[1] : firstLine).trim();
-    const name = String(noteName || "").trim();
-    const label = name && title ? `${name}：${title}` : (name || title);
-    return { name: label, body, failed: false };
+    const ref = String(noteRef || "").trim();
+    const label = ref && title ? `${ref}：${title}` : (ref || title);
+    return { ref, title, label, body, failed: false };
 }
 
 // 单条读取的结果正文里没有 note 名，名字只在入参上：整份 JSON 直接解析，
@@ -323,8 +324,11 @@ function noteReadEntriesFromStep(step) {
         ? payload.errors
         : {};
     Object.entries(errors).forEach(([ref, message]) => {
+        const noteRef = String(ref || "").trim();
         entries.push({
-            name: String(ref || "").trim() || "未命名 note",
+            ref: noteRef,
+            title: "",
+            label: noteRef || "未命名 note",
             body: String(message || "").trim() || "读取失败",
             failed: true,
         });
@@ -380,11 +384,15 @@ function traceHasContextLoadStep(trace) {
 // 「读取记忆」面板：行标题是「note 名：正文首行」；点整行展开，展开体右上角
 // 放复制按钮（贴着正文上沿、无外圈），列表行本身不带任何常驻控件。
 function renderNoteReadList(entries) {
-    const rows = entries.map((entry) => `
+    const rows = entries.map((entry) => {
+        const noteRef = String(entry.ref || "").trim();
+        const refAttr = noteRef ? ` data-note-ref="${esc(noteRef)}"` : "";
+        const titleAttr = entry.title ? ` data-note-title="${esc(entry.title)}"` : "";
+        return `
         <div class="task-trace-field task-trace-note-item${entry.failed ? " is-error" : ""}">
             <details class="task-trace-note-details">
                 <summary class="task-trace-note-summary">
-                    <span class="task-trace-note-name" title="${esc(entry.name)}">${esc(entry.name)}</span>
+                    <span class="task-trace-note-name"${refAttr}${titleAttr} title="${esc(entry.label)}">${esc(entry.label)}</span>
                 </summary>
                 <div class="task-trace-note-body">
                     ${entry.failed ? "" : '<button type="button" class="task-trace-copy task-trace-note-copy" aria-label="复制 note 内容" title="复制 note 内容"><i data-lucide="copy"></i></button>'}
@@ -392,8 +400,61 @@ function renderNoteReadList(entries) {
                 </div>
             </details>
         </div>
-    `).join("");
+    `;
+    }).join("");
     return `<div class="task-trace-note-list">${rows}</div>`;
+}
+
+// 句柄 → 实名的会话内缓存：同一份 note 在多次展开/重建里只解析一次。
+const NOTE_NAME_RESOLVE_CACHE = new Map();
+const NOTE_NAME_RESOLVE_INFLIGHT = new Set();
+
+function applyResolvedNoteName(span, resolvedName) {
+    const title = String(span.dataset.noteTitle || "").trim();
+    const label = resolvedName && title ? `${resolvedName}：${title}` : (resolvedName || title || span.textContent);
+    span.textContent = label;
+    span.title = label;
+}
+
+// 面板展开时补全行标题：常驻块给模型的是不带主题的句柄，列表要显示 note 名。
+// 解析按所在会话的记忆域走（轨迹根上的 data-note-session-key），失败保留原句柄。
+function hydrateNoteReadNames(root) {
+    if (!(root instanceof HTMLElement)) return;
+    if (typeof ApiClient === "undefined" || typeof ApiClient.resolveMemoryNoteNames !== "function") return;
+    const spans = Array.from(root.querySelectorAll(".task-trace-note-name[data-note-ref]"));
+    if (!spans.length) return;
+    const pending = [];
+    spans.forEach((span) => {
+        if (!(span instanceof HTMLElement)) return;
+        const ref = String(span.dataset.noteRef || "").trim();
+        if (!ref || !/^[nc][0-9a-f]{5}$/.test(ref)) return;
+        const cached = NOTE_NAME_RESOLVE_CACHE.get(ref);
+        if (cached !== undefined) {
+            if (cached && cached !== ref) applyResolvedNoteName(span, cached);
+            return;
+        }
+        pending.push({ span, ref });
+    });
+    const refs = [...new Set(pending.map((item) => item.ref))].filter((ref) => !NOTE_NAME_RESOLVE_INFLIGHT.has(ref));
+    if (!refs.length) return;
+    refs.forEach((ref) => NOTE_NAME_RESOLVE_INFLIGHT.add(ref));
+    const sessionHost = typeof root.closest === "function" ? root.closest("[data-note-session-key]") : null;
+    const sessionKey = String(sessionHost?.dataset?.noteSessionKey || "").trim();
+    void ApiClient.resolveMemoryNoteNames(refs, { sessionKey })
+        .then((names) => {
+            refs.forEach((ref) => {
+                const resolved = String(names?.[ref] || "").trim() || ref;
+                NOTE_NAME_RESOLVE_CACHE.set(ref, resolved);
+            });
+            pending.forEach(({ span, ref }) => {
+                const resolved = NOTE_NAME_RESOLVE_CACHE.get(ref);
+                if (resolved && resolved !== ref) applyResolvedNoteName(span, resolved);
+            });
+        })
+        .catch(() => null)
+        .finally(() => {
+            refs.forEach((ref) => NOTE_NAME_RESOLVE_INFLIGHT.delete(ref));
+        });
 }
 
 function renderContextLoadBodyField(contextLoad, step) {
@@ -591,7 +652,10 @@ function setTraceRoundActiveTool(roundHost, nextToolKey = "") {
         const isActive = normalizedToolKey && String(panel.dataset.toolKey || "").trim() === normalizedToolKey;
         panel.hidden = !isActive;
         panel.classList.toggle("is-active", !!isActive);
-        if (isActive) hydrateTraceOutputBlocks(panel);
+        if (isActive) {
+            hydrateTraceOutputBlocks(panel);
+            hydrateNoteReadNames(panel);
+        }
     });
 }
 

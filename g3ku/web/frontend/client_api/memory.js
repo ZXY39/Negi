@@ -74,6 +74,23 @@
         return data.item || null;
     },
 
+    // 轨迹里的 note 引用是模型拿到的句柄：批量换回实名再显示。
+    // 带 session_key 时按该会话的记忆域解析（隔离域先、本地兜后）。
+    async resolveMemoryNoteNames(refs = [], { sessionKey = "", scope = "" } = {}) {
+        const normalized = (Array.isArray(refs) ? refs : [])
+            .map((item) => String(item || "").trim())
+            .filter(Boolean);
+        if (!normalized.length) return {};
+        const data = await this._request("GET", "/api/memory/note-names", {
+            params: {
+                refs: normalized.join(","),
+                ...(String(sessionKey || "").trim() ? { session_key: String(sessionKey).trim() } : {}),
+                ...scopeParams(scope),
+            },
+        });
+        return data.names && typeof data.names === "object" ? data.names : {};
+    },
+
     async getCurrentMemories(scope = "") {
         const data = await this._request("GET", "/api/memory/current", {
             params: scopeParams(scope),

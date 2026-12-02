@@ -302,3 +302,88 @@ def test_consolidation_note_browser_wires_the_read_only_lane() -> None:
     assert "def list_consolidation_categories(self)" in runtime_py
     # 常驻行仍只渲染可用分类：浏览面放宽不能顺手把断链印进上下文
     assert 'if not entry["unusable"]' in runtime_py
+
+
+def test_memory_note_names_endpoint_resolves_handles(monkeypatch: pytest.MonkeyPatch) -> None:
+    """轨迹列表要把常驻块句柄换回实名：端点只收形状合法的 ref，解析不出的原样返回。"""
+    api_client_js = "\n".join(
+        _source(name)
+        for name in (
+            "g3ku/web/frontend/client_api/core.js",
+            "g3ku/web/frontend/client_api/memory.js",
+        )
+    )
+    assert "async resolveMemoryNoteNames(refs = [], { sessionKey = \"\", scope = \"\" } = {})" in api_client_js
+    assert '"/api/memory/note-names"' in api_client_js
+
+    class _StubMemoryManager:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def resolve_note_ref(self, ref: str) -> str:
+            self.calls.append(ref)
+            return {"nb3ca2": "note_play_dialogue_script"}.get(ref, ref)
+
+    stub_manager = _StubMemoryManager()
+    monkeypatch.setattr(admin_rest, "_runtime_memory_manager", lambda scope="": stub_manager)
+    app = FastAPI()
+    app.include_router(admin_rest.router, prefix="/api")
+    client = TestClient(app)
+
+    response = client.get("/api/memory/note-names", params={"refs": "nb3ca2,note_play_a,bad-ref"})
+    assert response.status_code == 200
+    assert response.json() == {
+        "ok": True,
+        "names": {
+            "nb3ca2": "note_play_dialogue_script",
+            "note_play_a": "note_play_a",
+        },
+    }
+    assert stub_manager.calls == ["nb3ca2", "note_play_a"]
+
+    empty = client.get("/api/memory/note-names", params={"refs": "bad-ref"})
+    assert empty.status_code == 200
+    assert empty.json() == {"ok": True, "names": {}}
+    assert stub_manager.calls == ["nb3ca2", "note_play_a"]
+
+
+def test_memory_note_names_endpoint_follows_the_session_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    """带会话键时按该会话的读取顺序解析（隔离域先、本地兜后），不走管理页作用域。"""
+
+    class _StubView:
+        def resolve_note_ref(self, ref: str) -> str:
+            return "note_group_ports" if ref == "n106dd" else ref
+
+    class _StubRouter:
+        def __init__(self) -> None:
+            self.sessions: list[str] = []
+
+        def view_for_session(self, session_key: str) -> _StubView:
+            self.sessions.append(session_key)
+            return _StubView()
+
+    class _StubAgent:
+        def __init__(self) -> None:
+            self.memory_scope_router = _StubRouter()
+
+    agent = _StubAgent()
+    monkeypatch.setattr(admin_rest, "get_agent", lambda: agent)
+
+    def _unexpected_manager(scope: str = ""):
+        raise AssertionError("session_key must resolve through the session memory view")
+
+    monkeypatch.setattr(admin_rest, "_runtime_memory_manager", _unexpected_manager)
+    app = FastAPI()
+    app.include_router(admin_rest.router, prefix="/api")
+    client = TestClient(app)
+
+    response = client.get(
+        "/api/memory/note-names",
+        params={"refs": "n106dd,c106dd", "session_key": "qq:group:123"},
+    )
+    assert response.status_code == 200
+    assert response.json()["names"] == {
+        "n106dd": "note_group_ports",
+        "c106dd": "c106dd",
+    }
+    assert agent.memory_scope_router.sessions == ["qq:group:123"]

@@ -115,6 +115,27 @@ class MemoryScopeView:
             raise FileNotFoundError(normalized)
         return self.local_manager.load_note(normalized)
 
+    def resolve_note_ref(self, ref: str) -> str:
+        """把句柄换算成实名，解析顺序与 read_note 相同：隔离域先、本地兜后。
+
+        界面按会话展示 note 名时用这一份，句柄才不会因为域不同落到别的 note 上。
+        """
+        normalized = str(ref or "").strip()
+        if not normalized:
+            return ""
+        if self.kind in {"group", "dm"} and self.isolated_manager is not None:
+            resolver = getattr(self.isolated_manager, "resolve_note_ref", None)
+            if callable(resolver):
+                resolved = str(resolver(normalized) or "").strip()
+                if resolved and resolved != normalized:
+                    return resolved
+        if not self.include_local_memory:
+            return normalized
+        resolver = getattr(self.local_manager, "resolve_note_ref", None)
+        if not callable(resolver):
+            return normalized
+        return str(resolver(normalized) or "").strip() or normalized
+
 
 class MemoryScopeRouter:
     def __init__(

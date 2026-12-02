@@ -4357,6 +4357,62 @@ async def get_memory_note(ref: str, scope: str = Query('')):
     }
 
 
+@router.get('/memory/note-names')
+async def resolve_memory_note_names(
+    refs: str = Query(''),
+    scope: str = Query(''),
+    session_key: str = Query(''),
+):
+    """批量把 note 句柄换算成实名，供轨迹里的「读取记忆」列表显示。
+
+    轨迹里的 note 引用是模型调用时的令牌（常驻块印出的句柄），列表要显示名字就
+    必须回到产生这份轨迹的记忆域里解析：带 `session_key` 时按该会话的读取顺序
+    （隔离域先、本地兜后）换算，否则走管理页当前作用域。解析不出的引用原样返回，
+    前端保留令牌而不是编一个名字。
+    """
+    requested: list[str] = []
+    for item in str(refs or '').split(','):
+        normalized = item.strip()
+        if not normalized or normalized in requested:
+            continue
+        if not MEMORY_NOTE_REF_RE.fullmatch(normalized) and not MEMORY_NOTE_HANDLE_RE.fullmatch(normalized):
+            continue
+        requested.append(normalized)
+        if len(requested) >= 50:
+            break
+    if not requested:
+        return {'ok': True, 'names': {}}
+    view = None
+    normalized_session = str(session_key or '').strip()
+    if normalized_session:
+        router = getattr(get_agent(), 'memory_scope_router', None)
+        if router is not None:
+            try:
+                view = router.view_for_session(normalized_session)
+            except Exception:
+                view = None
+    if view is not None and callable(getattr(view, 'resolve_note_ref', None)):
+        resolver = view.resolve_note_ref
+    else:
+        manager = _runtime_memory_manager(scope)
+        resolver = getattr(manager, 'resolve_note_ref', None)
+        if not callable(resolver):
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    'code': 'memory_note_unavailable',
+                    'message': '记忆 note 名暂不可解析，请稍后刷新。',
+                },
+            )
+    names: dict[str, str] = {}
+    for ref in requested:
+        try:
+            names[ref] = str(resolver(ref) or '').strip() or ref
+        except Exception:
+            names[ref] = ref
+    return {'ok': True, 'names': names}
+
+
 @router.post('/memory/notes/{ref}/update')
 async def update_memory_note(request: Request, ref: str, payload: dict | None = Body(default=None)):
     manager = _runtime_memory_manager(_memory_scope_from_request(request))

@@ -236,8 +236,9 @@ test("a note read expands into a note-name plus first-line list", () => {
     assert.match(single, /task-trace-note-list/);
     assert.match(
         single,
-        /<span class="task-trace-note-name"[^>]*>note_play_svg_ride_anim：骑行\/蹬踏 SVG 动画<\/span>/,
+        /<span class="task-trace-note-name"[^>]*data-note-ref="note_play_svg_ride_anim"[^>]*>note_play_svg_ride_anim：骑行\/蹬踏 SVG 动画<\/span>/,
     );
+    assert.match(single, /data-note-title="骑行\/蹬踏 SVG 动画"/);
     // 行内只有标题，复制按钮住进展开体右上角；行外观不再带三角折叠钮。
     const summary = single.match(/<summary class="task-trace-note-summary">([\s\S]*?)<\/summary>/)?.[1] || "";
     assert.doesNotMatch(summary, /task-trace-copy/);
@@ -260,6 +261,8 @@ test("a note read expands into a note-name plus first-line list", () => {
     assert.equal((batch.match(/task-trace-note-details/g) || []).length, 2);
     assert.match(batch, />note_play_a：标题一</);
     assert.match(batch, />note_play_b：触发摘要第二份</);
+    assert.match(batch, /data-note-ref="note_play_a"/);
+    assert.match(batch, /data-note-ref="note_play_b"/);
 
     // 三角折叠钮与复制按钮外圈都已撤掉；复制按钮浮在展开体右上角。
     const css = fs.readFileSync(path.join(FRONTEND, "..", "org_graph.css"), "utf8");
