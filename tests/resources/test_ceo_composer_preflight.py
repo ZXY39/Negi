@@ -271,9 +271,9 @@ def test_frontdoor_send_preflight_snapshot_adds_memory_note_prompt_only_on_first
     assert initial_note["role"] == "user"
     assert initial_note["content"] == (
         "System note for this turn only:\n"
-        "当前记忆块中可能存在与问题相关的notes，"
-        "如果有关note内容没出现在上下文，回复前必须调用 `memory_note` 读取相关note 正文，"
-        "不得只凭外部简要记忆说明行继续处理。"
+        "当前记忆块中可能存在与问题相关的一个或多个notes，"
+        "如果note内容没出现在上下文，回复前必须调用 `memory_note` 读取相关note 正文，"
+        "不得只凭外部简要记忆说明行继续处理，有关记忆无note则可不读取。"
     )
     assert "（不限于本轮更新通知中的 note）" not in initial_note["content"]
     assert "（不限于本轮更新通知中的 note）" in notified["request_messages"][-1]["content"]
