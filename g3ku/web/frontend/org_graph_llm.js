@@ -118,7 +118,6 @@
     U.llmEditorBackdrop = document.getElementById("llm-editor-backdrop");
     U.modelRolesCancel = document.getElementById("model-roles-cancel-btn");
     U.modelIterationsToggle = document.getElementById("model-iterations-toggle-btn");
-    U.modelIterationsInput = document.getElementById("model-iterations-value-input");
     U.modelList = U.llmBindingsList || U.modelList;
   }
 
@@ -1814,17 +1813,9 @@
       U.modelRolesSave.hidden = !dirty;
       U.modelRolesSave.disabled = state.loading || state.saving;
     }
-    const iterationsOpen = !!S.modelCatalog.roleIterationsOpen;
     if (U.modelIterationsToggle) {
       U.modelIterationsToggle.hidden = false;
       U.modelIterationsToggle.disabled = state.loading || state.saving;
-      U.modelIterationsToggle.setAttribute("aria-expanded", iterationsOpen ? "true" : "false");
-    }
-    if (U.modelIterationsInput) {
-      U.modelIterationsInput.hidden = !iterationsOpen;
-      if (iterationsOpen && document.activeElement !== U.modelIterationsInput) {
-        U.modelIterationsInput.value = String(modelScopeIterations("ceo") ?? -1);
-      }
     }
     renderHint();
     renderBindings();
@@ -2356,28 +2347,6 @@
     refs();
     bindList();
     U.llmConfigCreate?.addEventListener("click", () => void openCreateModal());
-    U.modelIterationsToggle?.addEventListener("click", () => {
-      S.modelCatalog.roleIterationsOpen = !S.modelCatalog.roleIterationsOpen;
-      renderAll();
-      if (S.modelCatalog.roleIterationsOpen) U.modelIterationsInput?.focus();
-    });
-    U.modelIterationsInput?.addEventListener("input", () => {
-      const raw = String(U.modelIterationsInput.value || "").trim();
-      const parsed = raw === "" ? -1 : Number.parseInt(raw, 10);
-      if (!Number.isInteger(parsed) || parsed < -1) {
-        U.modelIterationsInput.classList.add("is-invalid");
-        return;
-      }
-      U.modelIterationsInput.classList.remove("is-invalid");
-      const next = parsed < 0 ? null : parsed;
-      ["ceo", "execution", "inspection"].forEach((scope) => {
-        S.modelCatalog.roleIterationDrafts[scope] = next;
-      });
-      syncModelRoleDraftState();
-      if (U.modelRolesSave) U.modelRolesSave.hidden = !S.modelCatalog.rolesDirty;
-      if (U.modelRolesCancel) U.modelRolesCancel.hidden = !S.modelCatalog.rolesDirty;
-      renderHint();
-    });
     U.llmEditorBackdrop?.addEventListener("click", closeEditor);
     // 确认键的重点色：任何一格改动都当场重判，不等面板重绘（重绘会把光标从格子里踢出去）。
     // 用微任务而不是靠注册顺序：各字段的 input 处理器要先把格子里的值搬进 state，
@@ -2638,16 +2607,6 @@
   };
   window.handleModelRoleEditorAction = async function handleModelRoleEditorAction() {
     if (!S.modelCatalog.rolesDirty) return;
-    if (U.modelIterationsInput && !U.modelIterationsInput.hidden) {
-      const raw = String(U.modelIterationsInput.value || "").trim();
-      const parsed = raw === "" ? -1 : Number.parseInt(raw, 10);
-      if (!Number.isInteger(parsed) || parsed < -1) {
-        llmState().error = "最大轮数必须是不小于 -1 的整数，-1 代表不限制";
-        showToast({ title: "保存失败", text: llmState().error, kind: "error" });
-        renderAll();
-        return;
-      }
-    }
     try {
       syncRoleIterationDraftsFromInputs({ requireValid: true });
     } catch (error) {

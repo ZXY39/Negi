@@ -14009,23 +14009,6 @@ a.artifact-item-link:focus-visible {
     height: 14px;
 }
 
-.model-iterations-toolbar-input {
-    width: 76px;
-    min-height: 34px;
-    padding: 0 10px;
-    border-radius: 10px;
-    border: 1px solid var(--border-strong);
-    background: var(--bg-surface-inner);
-    color: var(--text-primary);
-    font: inherit;
-    text-align: center;
-}
-
-.model-iterations-toolbar-input.is-invalid {
-    border-color: color-mix(in srgb, #ef4444 56%, var(--border-strong));
-    box-shadow: 0 0 0 3px color-mix(in srgb, #ef4444 14%, transparent);
-}
-
 @media (max-width: 1200px) {
     .model-routing-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -19586,8 +19569,11 @@ a.artifact-item-link:focus-visible {
     line-height: 1.35;
     letter-spacing: -0.01em;
 }
-/* 模型列表列：标题在左、搜索框占满剩下的宽度，右缘与本列卡片同线；
-   列头因此与另两列同高，三条列表从同一条基线开始。 */
+/* 模型列表列：标题在左、搜索框靠右；搜索框与组列的「新建组」同宽（同一颗
+   --model-column-action-width），列头因此与另两列同高，三条列表从同一条基线开始。 */
+#view-models {
+    --model-column-action-width: 88px;
+}
 #view-models .llm-bindings-panel .panel-header.model-shared-header {
     flex-direction: row;
     align-items: center;
@@ -19597,13 +19583,20 @@ a.artifact-item-link:focus-visible {
     flex: 0 0 auto;
 }
 #view-models .llm-bindings-panel .model-shared-actions {
-    flex: 1 1 auto;
+    flex: 0 0 auto;
     min-width: 0;
+    width: var(--model-column-action-width);
 }
 #view-models .llm-bindings-panel .model-shared-actions .resource-search {
     width: 100%;
     max-width: none;
     min-width: 0;
+}
+#view-models .llm-groups-panel .model-shared-actions {
+    width: var(--model-column-action-width);
+}
+#view-models .llm-groups-panel .model-shared-actions > .toolbar-btn {
+    width: 100%;
 }
 
 /* 3 · 模型页：三条列表同一间距，卡片左缘与列头标题对齐；组卡 / 模型卡 / 链上瓦片同一表面。
@@ -19674,16 +19667,24 @@ a.artifact-item-link:focus-visible {
     background: color-mix(in srgb, var(--ui-brand) 88%, var(--ui-on-brand));
     color: var(--ui-on-brand);
 }
+/* 模型页头部五颗动作钮同宽：保存键不能因为两字标签就和邻键不是一套控件；
+   120px 容得下最长的「安全审查词替换」。 */
+#view-models .model-page-actions > .toolbar-btn {
+    min-width: 120px;
+    justify-content: center;
+}
 /* 配置窗口的确认键：窗口内的内容一变就填重点色——「点了它就落盘」这件事要在按之前就说出来。
    判据由 JS 挂 `.is-dirty`（组弹窗与模型配置编辑面板两处同源）。
    带 `:not(:disabled)` 是为了「保存中…」那档退回禁用形，不把进行中的键画得还能再点一次。 */
 #model-group-dialog .toolbar-btn.is-dirty:not(:disabled),
+#model-iterations-dialog .toolbar-btn.is-dirty:not(:disabled),
 #llm-editor-shell .toolbar-btn.is-dirty:not(:disabled) {
     border-color: var(--dialog-dirty-accent);
     background: var(--dialog-dirty-accent);
     color: var(--dialog-dirty-accent-text);
 }
 #model-group-dialog .toolbar-btn.is-dirty:not(:disabled):hover,
+#model-iterations-dialog .toolbar-btn.is-dirty:not(:disabled):hover,
 #llm-editor-shell .toolbar-btn.is-dirty:not(:disabled):hover {
     border-color: color-mix(in srgb, var(--dialog-dirty-accent) 88%, var(--dialog-dirty-accent-text));
     background: color-mix(in srgb, var(--dialog-dirty-accent) 88%, var(--dialog-dirty-accent-text));

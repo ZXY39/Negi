@@ -173,6 +173,45 @@ function syncLoadBalanceGroupDialogSummary() {
     syncLoadBalanceGroupConfirmAffordance();
 }
 
+function syncModelIterationsDialogAffordance() {
+    const confirm = U.modelIterationsConfirm;
+    if (!confirm) return;
+    const dialog = S.modelCatalog.iterationsDialog;
+    confirm.classList.toggle("is-dirty", Boolean(dialog.open) && !dialog.saving && modelIterationsDialogDirty());
+    confirm.disabled = Boolean(dialog.saving);
+    confirm.textContent = dialog.saving ? "保存中…" : "保存";
+}
+
+function renderModelIterationsDialog() {
+    const backdrop = U.modelIterationsBackdrop;
+    const body = U.modelIterationsDialogBody;
+    if (!backdrop || !body) return;
+    const dialog = S.modelCatalog.iterationsDialog;
+    if (!dialog.open) {
+        backdrop.hidden = true;
+        backdrop.classList.remove("is-open");
+        U.modelIterationsDialog?.setAttribute("aria-hidden", "true");
+        body.replaceChildren();
+        syncModelIterationsDialogAffordance();
+        return;
+    }
+    body.innerHTML = `
+        ${MODEL_ITERATIONS_DIALOG_SCOPES.map((scope) => `
+        <label class="resource-field">
+            <span class="resource-field-label">${esc(modelScopeLabel(scope))}</span>
+            <input class="resource-search spinless-number-input" type="number" min="-1" step="1"
+                inputmode="numeric" value="${esc(String(dialog.values?.[scope] ?? "-1"))}"
+                title="-1 代表不限制" aria-label="${esc(modelScopeLabel(scope))}最大轮数"
+                data-iterations-dialog-scope="${esc(scope)}">
+        </label>`).join("")}
+        <p class="subtitle">-1 代表不限制。保存后立即对后续轮次生效。</p>
+        ${dialog.error ? `<p class="model-group-dialog-error" role="alert">${esc(dialog.error)}</p>` : ""}`;
+    backdrop.hidden = false;
+    backdrop.classList.add("is-open");
+    U.modelIterationsDialog?.setAttribute("aria-hidden", "false");
+    syncModelIterationsDialogAffordance();
+}
+
 function renderModelGroupColumn() {
     if (!U.modelGroupList) return;
     if (U.modelGroupCreate) U.modelGroupCreate.disabled = S.modelCatalog.loading || S.modelCatalog.saving;

@@ -189,6 +189,121 @@ async function deleteLoadBalanceGroupDraft(groupKey) {
     return true;
 }
 
+function modelIterationsDialogSnapshot() {
+    const source = activeRoleIterations();
+    const values = {};
+    MODEL_ITERATIONS_DIALOG_SCOPES.forEach((scope) => {
+        const raw = source?.[scope];
+        values[scope] = raw == null || String(raw).trim() === "" ? "-1" : String(raw);
+    });
+    return values;
+}
+
+function openModelIterationsDialog() {
+    const values = modelIterationsDialogSnapshot();
+    S.modelCatalog.iterationsDialog = {
+        open: true,
+        values,
+        baseline: { ...values },
+        error: "",
+        saving: false,
+    };
+    renderModelIterationsDialog();
+    U.modelIterationsDialogBody?.querySelector("[data-iterations-dialog-scope]")?.focus?.();
+    return true;
+}
+
+function closeModelIterationsDialog() {
+    if (!S.modelCatalog.iterationsDialog.open) return false;
+    S.modelCatalog.iterationsDialog = {
+        open: false,
+        values: {},
+        baseline: {},
+        error: "",
+        saving: false,
+    };
+    renderModelIterationsDialog();
+    return true;
+}
+
+function setModelIterationsDialogField(scope, value) {
+    const dialog = S.modelCatalog.iterationsDialog;
+    const key = String(scope || "").trim();
+    if (!dialog.open || !MODEL_ITERATIONS_DIALOG_SCOPES.includes(key)) return false;
+    dialog.values[key] = String(value ?? "");
+    dialog.error = "";
+    syncModelIterationsDialogAffordance();
+    return true;
+}
+
+function parseModelIterationsDialogValue(raw) {
+    const text = String(raw ?? "").trim();
+    if (text === "") return { ok: true, value: null };
+    const parsed = Number(text);
+    if (!Number.isInteger(parsed) || parsed < -1) return { ok: false, value: null };
+    return { ok: true, value: parsed < 0 ? null : parsed };
+}
+
+function modelIterationsDialogDirty() {
+    const dialog = S.modelCatalog.iterationsDialog;
+    if (!dialog.open) return false;
+    return MODEL_ITERATIONS_DIALOG_SCOPES.some((scope) => (
+        String(dialog.values?.[scope] ?? "").trim() !== String(dialog.baseline?.[scope] ?? "").trim()
+    ));
+}
+
+// 弹窗的保存是这一处配置的落盘点：只提交三条车道的 maxIterations，链与组保持
+// 服务端现状；页面上没保存的链拖动草稿也不会被顺手提交（与组弹窗同一条车道语义）。
+async function confirmModelIterationsDialog() {
+    const dialog = S.modelCatalog.iterationsDialog;
+    if (!dialog.open || dialog.saving) return false;
+    const parsedValues = {};
+    for (const scope of MODEL_ITERATIONS_DIALOG_SCOPES) {
+        const parsed = parseModelIterationsDialogValue(dialog.values?.[scope]);
+        if (!parsed.ok) {
+            dialog.error = "最大轮数必须是不小于 -1 的整数，-1 代表不限制";
+            renderModelIterationsDialog();
+            return false;
+        }
+        parsedValues[scope] = parsed.value;
+    }
+    const updates = Object.fromEntries(
+        MODEL_ITERATIONS_DIALOG_SCOPES.map((scope) => [scope, { maxIterations: parsedValues[scope] }]),
+    );
+    dialog.saving = true;
+    dialog.error = "";
+    syncModelIterationsDialogAffordance();
+    try {
+        const payload = await ApiClient.updateLlmRoutes(updates);
+        const savedIterations = payload?.roleIterations || payload?.role_iterations || {};
+        S.modelCatalog.roleIterations = normalizeRoleIterations({
+            ...S.modelCatalog.roleIterations,
+            ...savedIterations,
+        });
+        if (S.modelCatalog.roleEditing) {
+            // 会话开着时把这三条车道的轮数草稿同步成刚落盘的值，
+            // 否则之后保存链草稿会拿旧轮数把这次结果写回去。
+            MODEL_ITERATIONS_DIALOG_SCOPES.forEach((scope) => {
+                const value = savedIterations[scope] === undefined ? parsedValues[scope] : savedIterations[scope];
+                S.modelCatalog.roleIterationDrafts[scope] = value == null || String(value).trim() === ""
+                    ? null
+                    : Number(value);
+            });
+            syncModelRoleDraftState();
+        }
+        if (typeof window.adoptLlmModelCatalog === "function") window.adoptLlmModelCatalog(payload);
+        closeModelIterationsDialog();
+        renderModelCatalog();
+        hint("全局最大轮数已保存。");
+        return true;
+    } catch (error) {
+        dialog.saving = false;
+        dialog.error = `保存失败：${String(error?.message || "请重试")}`;
+        renderModelIterationsDialog();
+        return false;
+    }
+}
+
 
 async function loadModels() {
     S.modelCatalog.loading = true;

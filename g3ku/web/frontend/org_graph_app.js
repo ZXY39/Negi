@@ -9,6 +9,8 @@ const EMPTY_MODEL_ROLES = () => ({ ceo: [], execution: [], inspection: [], memor
 const DEFAULT_MODEL_DEFAULTS = () => ({ ceo: "", execution: "", inspection: "", memory: "" });
 const DEFAULT_ROLE_ITERATIONS = () => ({ ceo: null, execution: null, inspection: null, memory: null });
 const DEFAULT_ROLE_CONCURRENCY = () => ({ ceo: null, execution: null, inspection: null, memory: 1 });
+// 全局最大轮数弹窗只写这三条车道：记忆 Agent 不参与轮数配置。
+const MODEL_ITERATIONS_DIALOG_SCOPES = ["ceo", "execution", "inspection"];
 const TREE_SCALE_MIN = 0.12;
 const TREE_SCALE_MAX = 3.5;
 const TREE_SCALE_FACTOR = 1.12;
@@ -336,6 +338,15 @@ const S = {
             saving: false,
             baseline: { name: "", rounds: "", modelKeys: [] },
         },
+        // 全局最大轮数弹窗：只覆盖 主/执行/检验 三条车道；值用输入框原文保存，
+        // 空串与 -1 都按不限制（null）落盘。
+        iterationsDialog: {
+            open: false,
+            values: {},
+            baseline: {},
+            error: "",
+            saving: false,
+        },
         defaults: DEFAULT_MODEL_DEFAULTS(),
         loading: false,
         saving: false,
@@ -624,6 +635,13 @@ const U = {
     modelGroupTitle: document.getElementById("model-group-title"),
     modelGroupCancel: document.getElementById("model-group-cancel-btn"),
     modelGroupConfirm: document.getElementById("model-group-confirm-btn"),
+    modelIterationsToggle: document.getElementById("model-iterations-toggle-btn"),
+    modelIterationsBackdrop: document.getElementById("model-iterations-backdrop"),
+    modelIterationsDialog: document.getElementById("model-iterations-dialog"),
+    modelIterationsDialogBody: document.getElementById("model-iterations-dialog-body"),
+    modelIterationsClose: document.getElementById("model-iterations-close-btn"),
+    modelIterationsCancel: document.getElementById("model-iterations-cancel-btn"),
+    modelIterationsConfirm: document.getElementById("model-iterations-confirm-btn"),
     modelDetailEmpty: document.getElementById("model-detail-empty"),
     modelDetail: document.getElementById("model-detail-content"),
     modelBackdrop: document.getElementById("model-detail-backdrop"),
@@ -12054,6 +12072,24 @@ function bindModelPage() {
     U.modelGroupClose?.addEventListener("click", () => closeLoadBalanceGroupDialog());
     U.modelGroupBackdrop?.addEventListener("click", (e) => {
         if (e.target === U.modelGroupBackdrop) closeLoadBalanceGroupDialog();
+    });
+    U.modelIterationsToggle?.addEventListener("click", () => openModelIterationsDialog());
+    U.modelIterationsDialogBody?.addEventListener("input", (e) => {
+        const input = e.target.closest("[data-iterations-dialog-scope]");
+        if (input instanceof HTMLInputElement) {
+            setModelIterationsDialogField(String(input.dataset.iterationsDialogScope || ""), input.value);
+        }
+    });
+    U.modelIterationsConfirm?.addEventListener("click", () => void confirmModelIterationsDialog());
+    U.modelIterationsCancel?.addEventListener("click", () => closeModelIterationsDialog());
+    U.modelIterationsClose?.addEventListener("click", () => closeModelIterationsDialog());
+    U.modelIterationsBackdrop?.addEventListener("click", (e) => {
+        if (e.target === U.modelIterationsBackdrop) closeModelIterationsDialog();
+    });
+    document.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        if (!S.modelCatalog.iterationsDialog.open) return;
+        closeModelIterationsDialog();
     });
     // 组行拖进右侧任意角色链：ref 用 group token，链上的落位与模型走同一套 drop 逻辑。
     U.modelGroupList?.addEventListener("dragstart", (e) => {

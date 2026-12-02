@@ -729,8 +729,7 @@
                     <div class="resource-header-actions model-page-actions">
                         <button id="llm-config-create-btn" class="toolbar-btn ghost" type="button">添加配置</button>
                         <button id="content-policy-btn" class="toolbar-btn ghost" type="button">安全审查词替换</button>
-                        <button id="model-iterations-toggle-btn" class="toolbar-btn ghost" type="button" hidden aria-expanded="false">最大轮数</button>
-                        <input id="model-iterations-value-input" class="spinless-number-input model-iterations-toolbar-input" type="number" min="-1" step="1" inputmode="numeric" value="-1" title="-1 代表不限制" aria-label="最大轮数" hidden>
+                        <button id="model-iterations-toggle-btn" class="toolbar-btn ghost" type="button" hidden aria-haspopup="dialog">全局最大轮数</button>
                         <button id="model-roles-save-btn" class="toolbar-btn success" type="button" hidden>保存</button>
                         <button id="model-roles-cancel-btn" class="toolbar-btn ghost" type="button" hidden>取消修改</button>
                     </div>
@@ -760,7 +759,7 @@
                             </div>
                             <div class="model-shared-actions">
                                 <input id="model-search-input" class="resource-search" type="search"
-                                    placeholder="搜索模型ID / Provider / 模型">
+                                    placeholder="搜索模型ID / Provider / 模型" aria-label="搜索模型" title="搜索模型ID / Provider / 模型">
                             </div>
                         </div>
                         <div id="llm-bindings-list" class="model-shared-list" data-model-available-list="bindings">
@@ -792,6 +791,24 @@
                         <div class="confirm-actions">
                             <button id="model-group-cancel-btn" class="toolbar-btn ghost" type="button">取消</button>
                             <button id="model-group-confirm-btn" class="toolbar-btn success" type="button">确定</button>
+                        </div>
+                    </section>
+                </div>
+
+                <div id="model-iterations-backdrop" class="confirm-backdrop" hidden>
+                    <section id="model-iterations-dialog" class="confirm-dialog model-iterations-dialog" role="dialog"
+                        aria-modal="true" aria-labelledby="model-iterations-title" tabindex="-1">
+                        <div class="confirm-header">
+                            <h2 id="model-iterations-title">全局最大轮数</h2>
+                            <button id="model-iterations-close-btn" class="icon-btn dialog-close-btn" type="button"
+                                aria-label="关闭全局最大轮数">
+                                <i data-lucide="x" aria-hidden="true"></i>
+                            </button>
+                        </div>
+                        <div id="model-iterations-dialog-body" class="project-settings-body"></div>
+                        <div class="confirm-actions">
+                            <button id="model-iterations-cancel-btn" class="toolbar-btn ghost" type="button">取消</button>
+                            <button id="model-iterations-confirm-btn" class="toolbar-btn success" type="button">保存</button>
                         </div>
                     </section>
                 </div>
