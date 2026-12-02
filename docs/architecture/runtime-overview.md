@@ -575,7 +575,7 @@ main/ 侧所有持久化写在磁盘满（ENOSPC / SQLITE_FULL）条件下的行
 - dream 使用独立 `memory_agent_dream.md` 提示词，分 review 与 apply 两阶段。review 输入与普通回合共用同一份记忆面：全部常驻行的完整行卡（全局行号、memory_id、source、`created_at`、`updated_at`、完整 `memory_body`；正文保持存储原文，若正文没有提到归属 note，第一行元数据给 `note_ref=<真实 ref>`，已含则不重复）、全部 note ref 列表、人设行、归并区导航与上一批 note 回收报告；note 索引只给紧凑摘要，section 卡与候选对由 `memory_read_notes` 按需读取，压缩行全文由 `memory_read_entry` 补读。dream 不做候选选择：常驻行卡始终全量展开，全量输入超过模型窗口时显式失败并保留 pending，不静默退回子集。review 通过 `memory_dream_plan` 提交完整覆盖清单、action groups 与 uncertain；覆盖集合必须等于当前全部常驻 id 与 note ref，计划在首次落地前写入 `.g3ku/memory-requests/dream_plan_<request_id>.json`。apply 逐组读取当前相关行卡，按稳定 id 对应的新行号走 `memory_apply_batch` → 预览 → `memory_apply_confirm` → 提交；每组确认只结束该组，运行时刷新快照后继续下一组。模型可 merge/replace 产物 `adds`、改写/删除行、改 note 与已有归并分类，但不得新建分类或引入新事实；`already_satisfied` 与 `operator_request` 都不是 dream 出口。每个 review/apply 模型循环的轮数上限固定为 48，普通批次沿用 memory 角色的 `max_iterations`。完整成功只写一条聚合 ops；部分失败或取消保留已提交 group，终态为 `partially_applied` 或 `operator_cancelled`，不自动重放整份计划。dream 自己的提交在 `memory_revisions` 记 `op=dream`，调度与结算都跳过它；终态 ops 带 `dream_mode` / `dream_scope_key` / `dream_base_revision` / `dream_reason` / `dream_plan_path` / `dream_plan_summary` / `dream_group_results`，旧 cluster 行继续按 `dream_cluster_key` 读取。
 - `.g3ku/memory-requests/` 存暴露请求元数据的 memory 请求 artifact；processed 行可以指向这些路径供后续取证。dream 的 review plan 在首次 apply 前写成 `dream_plan_<request_id>.json`，终态行用 `dream_plan_path` 指回，计划不进入长期记忆。每份工件在写盘时就带上**这一发自己的 `usage`（input / output / cache_read 三项）与 `usage_counted`**，判据只有一条：provider 回包里三项有任一非 0。`usage_counted` 逐发相加就是终态行与停车记录上的 `usage_counted_requests`，它与同一行的 `usage` 合计同源：429/超时/上游错误被转成 error 回包的那一发不落进这个数，发送前被本地窗口闸门拒发的那一轮连工件都没有、同样不在数里；一次 `chat()` 内部走到的链位与换 key 重发只交出最后那一份回包，前面几发的 token 本来也没进账。它与同一行的 `request_count`（并入这一批的队列请求条数）不同源：一批可以合并多条队列请求却只发一两轮模型（零变更批 1 跳、变更批 2 跳）。管理面把 `usage_counted_requests` 当「请求数」显示、把 `request_count` 当「合并条数」显示，两个读数并列且互不冒充，合同见 `web-and-admin.md`「Memory Management Page And Admin Contract」。
 - `memory/notes/note_persona.md` 是人设正文的唯一载体。它由保留名归属，不是 memories 行，因此不进常驻字数、压缩候选、退场判据与行号定义域；孤儿回收、`reconcile-notes` 与 `doctor_report` 都不把它当孤儿，普通记忆的 `note_ref` 不能指向它，归并环节也不能用同名分类 note 占它。记忆 agent 只看到一行 `人设描述:note <句柄>`，正文按需 `memory_read_note`。
-- `memory/groups/<scope>/` 是群聊记忆根：每个群一个独立 `MemoryManager`（sqlite、`MEMORY.md`、notes、index、queue/review_state 与 worker），布局与本地一致，并由 `MemoryScopeRouter` 按需创建、LRU 缓存。群 manager 不读人设 note。
+- `memory/groups/<scope>/` 与 `memory/dms/<scope>/` 是群/第三方私聊记忆根：每个隔离域一个独立 `MemoryManager`（sqlite、`MEMORY.md`、notes、index、queue/review_state 与 worker），布局与本地一致，并由 `MemoryScopeRouter` 按需创建、按 kind+scope LRU 缓存。隔离 manager 不读人设 note。数据根 `memory/local-sync.json` 存逐会话本地同步覆盖（本机授权状态，不随配置包迁移）。
 
 维护边界：
 
@@ -584,7 +584,7 @@ main/ 侧所有持久化写在磁盘满（ENOSPC / SQLITE_FULL）条件下的行
 
 运行时合同：
 
-- `## 长期记忆` 快照注入在稳定前缀的固定位置（`system` 之后、全部历史之前，即 message index 1），所以它的字节变化等价于把身后整段历史重铺一遍。取数因此是**会话级冻结**：`adopted_memory_snapshot_text()` 在会话首次 prompt 组装时读一次 `MEMORY.md`，把这份投影**逐字节原样**钉在会话状态上（前门不二次渲染记忆行：块里既没有 id 也没有来源头要剥，任何再派生都会在 index 1 造出镜像本身没有的字节；文档末尾的归并区同样原样带过，否则归并 agent 改一次分类 note 首行就会在会话中途改动 index 1 的字节；内部 memory agent 使用另一份完整行卡，不读取这份冻结投影），之后所有 provider 往返——包括同一轮内的多次工具往返——复用同一份字节。冻结值在**压缩边界更新**：内联 `token_compression` 轮末与手动压缩各更新一次（两处都先冲刷复核窗口并落盘记忆批次，再读盘；手动压缩跑在回合外，单独接一次）。非压缩跳不重印也不读快照；空闲不是边界。压缩之后的变化仍由修订流增量投递（下一条）。读盘瞬时失败（记忆 worker 正在重写 `MEMORY.md`）保留上一份冻结值且不盖采纳时间戳，一次失败不得把整会话钉成空记忆。不同会话因此可以呈现文档的不同版本——这是规则本身；会话内的新鲜度由增量车道保证，不靠每跳改写基座。群会话冻结的是本地 + 群块的组合投影（`MemoryScopeView.snapshot_text()`），群块变化由 `group_memory_cursor` 增量投递。缓存口径与 artifact 判读见 `context-and-cache-troubleshooting.md`「长期记忆的头部基座与增量」。
+- `## 长期记忆` 快照注入在稳定前缀的固定位置（`system` 之后、全部历史之前，即 message index 1），所以它的字节变化等价于把身后整段历史重铺一遍。取数因此是**会话级冻结**：`adopted_memory_snapshot_text()` 在会话首次 prompt 组装时读一次 `MEMORY.md`，把这份投影**逐字节原样**钉在会话状态上（前门不二次渲染记忆行：块里既没有 id 也没有来源头要剥，任何再派生都会在 index 1 造出镜像本身没有的字节；文档末尾的归并区同样原样带过，否则归并 agent 改一次分类 note 首行就会在会话中途改动 index 1 的字节；内部 memory agent 使用另一份完整行卡，不读取这份冻结投影），之后所有 provider 往返——包括同一轮内的多次工具往返——复用同一份字节。冻结值在**压缩边界更新**：内联 `token_compression` 轮末与手动压缩各更新一次（两处都先冲刷复核窗口并落盘记忆批次，再读盘；手动压缩跑在回合外，单独接一次）。非压缩跳不重印也不读快照；空闲不是边界。压缩之后的变化仍由修订流增量投递（下一条）。读盘瞬时失败（记忆 worker 正在重写 `MEMORY.md`）保留上一份冻结值且不盖采纳时间戳，一次失败不得把整会话钉成空记忆。不同会话因此可以呈现文档的不同版本——这是规则本身；会话内的新鲜度由增量车道保证，不靠每跳改写基座。隔离视图冻结的是 `MemoryScopeView.snapshot_text()` 的组合投影：自己的群/DM 块，加上同步开启时的本地块；本地块变化由 `memory_cursor` 投递，隔离块变化由 `group_memory_cursor` 投递（DM 标题换成 `### Private chat memory updates`）。记忆分域/同步签名变化是 fresh turn 的合法重采纳边界，理由记 `memory_scope_change`。缓存口径与 artifact 判读见 `context-and-cache-troubleshooting.md`「长期记忆的头部基座与增量」。
 - `memory_update(content=...)` 只向单一记忆队列入队，不内联修改已提交记忆；CEO 侧的记住、修改、忘记都从这一个入口进，载荷是自然语言，不传记忆 id——把它解析成具体 id 是内部 memory agent 负责的事。**一次调用交任意数量的要求**：实盘曾把 38 条记忆要求发成 38 次调用（同一轮并行工具调用），38 条队列行边到边落地，被记忆 worker 的 1 秒节拍切成两批，内部 agent 因此多跑一轮并重复付一次常驻记忆块；这条约束钉在工具的函数级 `description` 上（字段级 description 在 provider 边界会被剥掉，写在那里等于没写），由 `tests/resources/test_memory_update_contract.py` 钉住它能穿过 `_provider_visible_tool_contract`。
 - 记忆提交的**可见变化**另有一条按修订消费的车道：每次改变居民行渲染结果或 note 正文的提交在记忆库里写一条 `memory_revisions`（`added_ids` / `changed_ids` / `retired_ids` / `changed_note_refs` 与渲染后的行；退场行渲染成 `Deleted memories:` 一节），noop 与只动计数器的提交不写。note-only 修订也写非空通知：按 ref 去重，已存在文件报 `Updated notes: - <ref> (<kind>, updated_at=YYYY-MM-DD HH:mm)`，已删除文件报 `Removed notes: - <ref> (<kind>)`；同一窗口内先改后删只报删除。会话台账记 `memory_cursor{rev, base_rev, initialized}`，在唯一投递点（`_frontdoor_send_preflight_snapshot` 的 `_apply_frontdoor_skill_roster_notice`）把 `rev` 之后的增量、skill 增删（新增可读 / 删除收回）、`operator_action_cursor` 之后的控制台动作、上一轮没发出去的表情包（键 + 原因；台账 `sticker_failures_pending` 每轮整表替换、投一次就清，截断回卷时一并撤账）与渠道回复里没发出去的本地媒体（引用 + 原因；台账 `media_failures_pending` 按引用并入去重、投一次就清，截断回卷时一并撤账；写入点是 relay 与出站 drain 共用的附件提取，两处都走 `external_events.record_channel_media_failures`）合成同一条 `[RUNTIME_NOTICE]` 尾部消息；表情包一节排在最前——它对应的是模型自己上一轮的动作，与"谁改了配置"那类外部事实不同源；媒体失败一节紧随其后（同一类事实：引用过、用户没收到）。首次投递只把游标对齐到当前修订——index 1 的基座就是那份文档；压缩边界更新基座后游标同样对齐到最新。增量不按大小或归并类型改投整篇：删除与归并退场都以 `Deleted memories:` 行走增量，整份文档只在头部基座的初始化与压缩更新时出现。游标随提示一起进入请求体基线；提示行被压缩裁掉后，那些增量不重投（压缩边界见本文「Frontdoor Context Compression」）。控制台动作的写入点、作用域与保留期见 `tool-and-skill-system.md`「Pinned Static Declarations」。
 - `RuntimeAgentSession` 把自主复核窗口缓冲在 `memory/review_state.json`，并在四个时点自动入队直接 `write` 批次：配置的普通轮窗口阈值（默认 5 轮）、缓冲轮次躺够 1 小时的按龄冲刷（`stale_buffer`）、token 压缩冲刷（`token_compression`）、会话结束/删除冲刷（`session_boundary`）。按龄冲刷存在是因为攒不满轮次窗口是常态：一两轮就停的会话（渠道会话尤其如此）永远凑不到 5 轮，缓冲里的用户消息、工具记录与最终回复就一条也不会送达内部 memory agent。扫描器只挂在记忆 worker 的节拍上（每 60 秒看一次、每次最多倒 2 个会话、按最老优先、阈值与节拍都是常数），并且自己抢记忆 worker lease：web 与 worker 两个进程各有一个 1 秒 tick，lease 保证同一个会话不被两个进程各倒一次；它只入队，所以也不会把一次内部 memory agent 往返顶到用户请求那一跳上（这正是旧空闲边界那一档不冲刷复核窗口的原因；该边界现已移除，结论不变）。终态台账用 `trigger_sources` 记这一批是从哪个时点倒出来的，"靠龄倒了几次"数这个字段，不靠日志。token 压缩冲刷只看“当轮内联压缩真实发生”这一事件信号：会话级标志在回合内任一请求压缩 applied 时置位、轮首清零，不读跨轮残留的 `frontdoor_history_shrink_reason`——后者是“baseline 为何比上一轮短”的解释（合同见 `context-and-cache-troubleshooting.md`「Shrink 原因与压缩边界」），不是当轮压缩事件，用它判冲刷会把上一轮的压缩算到本轮头上。不支持的冲刷来源必须保持缓冲窗口原样，不得制造队列行。压缩轮末的这一步跑在**交付之后的后台任务**里（`_schedule_memory_review_flush_after_compression`）：`message_end` 不等它——一次批次是同步跑完的多跳内部往返（记忆角色上限 8 跳），实盘把出站正文压后 696.7 秒，而记忆更新另有通知带出，用户不需要在回复前等它。任务内部保持同一顺序：先冲刷并落盘批次、再读盘换头部版本。同一会话同时只跑一个，后到的并入下一次压缩轮（缓冲轮次是耐久行，这一轮不冲不会丢内容）；后台失败只记日志，不把异常甩给事件循环，超过 30 秒完成时落一行 `memory compression flush finished off the delivery path`。复核载荷与用户在界面看到的可见面一致：用户轮记录用户消息与助手回复；心跳/cron 内部轮只记录可见的助手回复与工具记录，隐藏事件束提示词不进载荷；调用 `silent` 的静默轮不入队（见「静默回复（`silent` 工具）」）。`assistant_text` 是**出站投影**而不是模型原文：表情包标记换成 `[已发表情包：<包>/<分类>/<序号>]`，序号一律是**实际发出那一张**的注册编号——模型写索引形式时就是它点名的 N，写类别形式时由运行时从发出文件的文件名补出（`registry.index_of`）。用户对屏幕上那一张图表态，只记到分类的话这条偏好在长期记忆里解不出是哪张图；编号 mint 后永不复用，所以这个键长期可反查。解析不到或整行语法不成立的行记 `[表情包未发出：…]`（键保持模型原写的形状）并发一条 `sticker_send_failed` 审计事件（`g3ku/stickers/marker.py` 的 `StickerReply.memory_text`）；同一次解析还把键与原因（`undelivered_reasons`：包/分类/序号不存在、语法不识别、文件缺失、内容被替换、超出每轮发送上限）整表挂进通知台账 `sticker_failures_pending`，下一跳以「上一轮未发出的表情包」节回给模型：解析失败带键与原因的回执，模型不必靠分类清单反推。配额超限（含 cap=0 停发开关）同样算"没出去"，原因单列，与解析失败同一节回执。理由与"心跳轮不投隐藏提示词"是同一条：摘要模型不该读到传输细节，更不该把一张没发出去的图记成发过。每轮载荷有四块：`[turn_id]`、`user_messages:`、`tool_records:` 与 `assistant_text:`，其中 `tool_records:` 只在本次仍有未见过的记录时才出现。`tool_records` 是本轮 `turns[].tools[]` 的扁平 JSON 数组，每条带 `key` / `tool_call_id` / `turn_id` / `seq` / `mid_text` / `tool_name` / `status` / `is_error` / `arguments_text` / `output_text`，出参只此一份——`output_preview_text` 是节点账本那条车道的列名，复核记录不复制它：复制等于把同一段正文写两遍，每条原子的尺寸翻倍，更容易落到"拆到原子也装不下"那一档。尺寸不做裁剪：记录时全量捕获、不设每轮条数上限，失败与成功的调用一起带（防错规则要的是"失败前试了什么"），超容量交拆片与发送闸门处置。工具记录按会话已上报的 `reported_tool_keys` 跨轮去重（上限 5000；空 `tool_call_id` 用内容指纹），**去重发生在渲染之前**：`record_turn_for_review` 把过滤后的记录集交给 `_review_turn_payload`，正文与游标因此同源——只推进游标而把整轮原始 `turns` 交给渲染器，等于同一条记录在它出现的每一轮都重送一次，队列里看不出重复，只有内部 memory agent 的批次字节会涨。`review_state.json` 只维护 `pending_turns` 与 `reported_tool_keys`：冲刷只清缓冲轮次、保留 `reported_tool_keys`（普通窗口、token 压缩冲刷与按龄冲刷）；会话结束/删除冲刷在入队后连同该会话复核状态一并清除。摘除轮次按轮次指纹（`turn_id` + 载荷文本）逐条删，写回是"把本会话的状态盖到刚读到的最新副本上"（`_merge_review_session_state` / `_clear_review_turns` / `_pop_review_session_state`，读-改-写在同一把锁内完成）：整份按内存副本覆盖会把另一个会话刚 append 的那一轮抹掉，而那条轮次从此哪儿也不会再去——`_io_lock` 只在进程内互斥，进程之间的互斥靠记忆 worker lease。
@@ -640,37 +640,47 @@ main/ 侧所有持久化写在磁盘满（ENOSPC / SQLITE_FULL）条件下的行
 长期记忆按**作用域**路由，路由层是 `g3ku/runtime/memory_scope_router.py` 的
 `MemoryScopeRouter` / `MemoryScopeView`，每个会话一个视图：
 
-- 本地会话（`web:` / `internal:` / CLI）：读写工作区本地 manager。
+- 本地会话（`web:` / `internal:` / CLI）与 owner 外部私聊：读写工作区本地 manager。
 - 群聊会话（`session_trust.is_multi_party_chat`：注册表 `chat_type` 为 `group` / `guild`，
-  缺 `chat_type` 时按 `external_key` 前缀回退）：只读本群块；写只进本群 manager，根在
+  缺 `chat_type` 时按 `external_key` 前缀回退）：写只进本群 manager，根在
   `<workspace>/memory/groups/<safe-scope>-<hash>/`（配置深拷贝，路径相对群根，因此每个群
-  有自己的 sqlite、`MEMORY.md`、notes、index、queue 与 worker）。模型可见块 =
-  `## 群聊长期记忆` 一节；本地长期记忆与本地笔记不加载。人设仍取本地那一份。作用域键只由
-  `bridge_id:external_key` 决定，与设备及转录会话键无关：同一桥账号 + 同一群在新设备上
-  解析到同一目录，配置包导入的群记忆随该群重新出现而继续生效；不同桥账号即使
-  `external_key` 相同也是不同作用域。
-- 第三方私聊：读本地记忆与人设，**没有可写管理器**；`memory_update` 返回可读拒绝，
-  复核窗口不接收它的轮次。
-- 群 manager 以 `persona_enabled=False` 创建：`persona_text()` 恒为空、`set_persona()` 拒绝，
-  记忆 agent 提示词改为"本记忆域是群聊记忆，不含人设"；群成员提供的内容按价值准入，
-  不按发送者身份拒绝，写入按群级内容表述、不写成操作员的个人偏好。
-- manager 实例按作用域 LRU 缓存（上限 32，逐出即 `close()`）；管理面 `list_scopes()` 只读
-  注册表与磁盘上的群目录（导入的群在注册表还没有会话时也可查看/整理），不创建实例。
-- 通知车道有两条游标：`memory_cursor`（本地增量，只投给读本地记忆的会话：本地与
-  第三方私聊）与 `group_memory_cursor`（群增量，只投给该群，渲染为
-  `### Group memory updates`）；压缩跳两者同时归零。人设增量对所有会话同源投递。
-- 会话复核、冲刷与 `run_due_batch_once` 都走 `view.review_manager`；写侧没有额外的信任门，
-  写到哪里由作用域决定。会话删除时的边界冲刷也按同一路由取 manager（群聊冲本群，
-  第三方私聊没有可写 manager 就跳过）；群目录不随会话删除，管理页按注册表与磁盘目录继续列出它。
-  人设只有 `memory/notes/note_persona.md` 这一份，没有按会话隔离的第三方人设。
+  有自己的 sqlite、`MEMORY.md`、notes、index、queue 与 worker）。模型可见块为
+  `## 群聊长期记忆`；人设仍取本地那一份。作用域键只由 `bridge_id:external_key` 决定，
+  与设备及转录会话键无关。
+- 第三方私聊：与群同级，读写自己的 manager，根在
+  `<workspace>/memory/dms/dm-<safe-scope>-<hash>/`，拥有独立的 sqlite、`MEMORY.md`、
+  notes/index、复核状态、queue 与 worker；模型可见块为 `## 私聊长期记忆`。它不写本地，
+  本地内容不可见，除非该会话被显式开启“本地记忆同步”。owner 私聊仍走本地 manager；
+  升级/降级只切换当前视图，不复制或删除另一侧的目录。
+- `memory_sync_settings` 只控制**读侧**是否带本地长期记忆与本地 notes：本地/owner 私聊
+  默认开启，群/第三方私聊默认关闭。设置是三态 `inherit / enabled / disabled`，落盘在
+  数据根 `memory/local-sync.json`；`inherit` 随身份动态计算，显式覆盖跨身份保留。
+  关闭同步不改变写入、复核或自动整理归属：群/DM 永远写自己的隔离域。本地会话关闭
+  同步后仍写本地 manager，只是不把本地块、notes 与本地增量注入该会话。
+- 隔离 manager 以 `persona_enabled=False` 创建：`persona_text()` 恒为空、`set_persona()` 拒绝，
+  记忆 agent 提示词按 `scope_kind` 区分“群聊记忆/第三方私聊记忆”，都不含人设。
+- manager 实例按 kind+scope LRU 缓存（上限 32，逐出即 `close()`）；管理面 `list_scopes()`
+  只读注册表与磁盘目录（导入的群/DM 在注册表还没有会话时也可查看/整理），不创建实例。
+- 通知车道有两条游标：`memory_cursor`（本地增量，只投给 `include_local_memory=True` 的视图）
+  与 `group_memory_cursor`（隔离域增量；群渲染为 `### Group memory updates`，DM 渲染为
+  `### Private chat memory updates`）；压缩跳两者同时归零。人设增量对所有会话同源投递。
+- 会话复核、冲刷与 `run_due_batch_once` 都走 `view.review_manager`；写到哪里由作用域决定。
+  会话删除时的边界冲刷按同一路由取 manager；群/DM 目录不随会话删除，管理页按注册表与
+  磁盘目录继续列出它。人设只有 `memory/notes/note_persona.md` 这一份。
+- 记忆分域/同步变化只在 **fresh turn 入口**检查 `context_signature`（kind + scope + 是否带本地）。
+  签名变化时重采纳基座（`adoption_reason=memory_scope_change`）、重置记忆游标并刷新提示词
+  缓存戳；同一回合的后续工具往返保持 append-only。关闭本地同步或切换隔离域后，历史
+  `[RUNTIME_NOTICE]` 里超出当前范围的记忆小节会从模型投影中剥除，转录原文不改写。
+  取证边界详见 `context-and-cache-troubleshooting.md`「长期记忆的头部基座与增量」。
 - **continuous 根节点**按任务的 originating session_key（`task.session_id`）问进程内活动路由
-  （`active_memory_scope_router()`）取同一份视图：群源任务只读本群、写进本群，本地与
-  第三方私聊源只读本地。节点道不携带前门视图，也不在 `main/` 里直接持有记忆管理器——投影文本由
-  `MainRuntimeService._node_memory_snapshot_supplier` 经 side-channel 递给节点道。
+  （`active_memory_scope_router()`）取同一份视图：群源任务只读/写本群，DM 源只读/写本 DM，
+  本地与 owner 私聊源只读/写本地；本地同步门在同一视图上生效。节点道不携带前门视图——
+  投影文本、作用域签名与增量由 `MainRuntimeService` 的 side-channel 递给节点道。
   **只有 continuous 根节点**（`is_continuous_metadata` 且无 `parent_node_id`、且非验收节点）
   拿得到记忆块与记忆工具；子节点与验收节点两者都没有。节点**不接复核窗口**：它只通过
-  `memory_update` 主动入队，因此入队量由模型调用决定，不随节点轮数线性膨胀。
-  节点侧的基座冻结与重印边界归 `context-and-cache-troubleshooting.md`「跨普通 fresh turn 的 tool schema churn」。
+  `memory_update` 主动入队。节点记忆头缓存键包含同一作用域签名，只在 fresh node turn 或
+  压缩重印边界换版本。
+- 人设只有 `memory/notes/note_persona.md` 这一份，没有按会话隔离的第三方人设。
 
 ## 人设块、人设 note 与身份
 

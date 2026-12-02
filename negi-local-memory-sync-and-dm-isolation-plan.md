@@ -1,7 +1,7 @@
 # Negi 本地记忆同步设置与第三方私聊隔离记忆实施计划
 
 - 日期：2026-12-02
-- 状态：**待批准，未开始实现**
+- 状态：**已实现并完成单元/API/浏览器验收**
 - 范围：记忆管理页按会话控制本地长期记忆的上下文同步；第三方私聊获得独立、可读写的长期记忆域；身份与设置变化无需重启即可在新回合生效。
 - 本文是实施与交接的唯一计划载体。批准后按阶段实施、逐阶段验证并提交；本轮不修改运行时代码。
 
@@ -389,21 +389,26 @@
 
 ## 11. 当前进度与交接
 
-### 已完成
+### 实施提交
 
-- 已阅读架构索引与 runtime、sandbox、web/admin、external API、context/cache 相关契约。
-- 已核对路由、前门、节点、身份、管理 API/UI、配置包和主要测试落点。
-- 已确定默认矩阵、三态覆盖、DM 独立根、fresh-turn 即时生效与不迁移授权的方案。
-- 已创建本计划文件；**未修改实现代码、未运行测试、未创建 commit**。
+- P0 `0a57674d`：三态同步策略存储、默认矩阵、持久化/坏文件测试与计划。
+- P1 `59e558b5`：群/DM 通用隔离路由、`memory/dms`、DM 提示词、管理作用域、配置包。
+- P2 `a0b4b11a`：前门/节点本地同步门、`context_signature`、fresh-turn 重采纳、游标重置、历史通知过滤、请求工件溯源。
+- P3 `222c7fc8`：「当操作员」对既有 `mcp:` DM 立即升降信任；QQ Master 路径复用既有信任入口。
+- P4 `53c85729`：`/api/memory/local-sync/sessions`、批量保存、审计、前端设置弹窗、私聊 scope 标签。
+- 收尾提交包含：架构文档更新、memory CLI 的 DM scope/doctor、本文状态与本验收记录。
 
-### 待做
+### 已完成验证
 
-- 等计划批准后依次实施 P0–P5；每阶段更新本节进度、测试结果与 commit hash。
-- 若调整“显式覆盖跨身份保留”或“本地会话关闭同步后仍写本地”的默认决策，先改本文第 3 节再实施。
+- `ruff check .`：全树通过。
+- `scripts/check_architecture_docs.py`：0 error；仅保留既有 `config-and-models.md:227` 日期警告。
+- 单元/集成：P2 扩展批次 412 passed / 8 skipped；P4 批次 70 passed；CLI+配置包 81 passed；smoke 与身份/前端/admin 合计 227 passed。
+- 真服务：优雅重启 18790；`GET /api/memory/scopes` 返回 `kind=dm`；`GET /api/memory/local-sync/sessions` 返回本地/私聊/群与默认值；`PUT` 保存、回读、恢复 `inherit` 均成功，数据根 `memory/local-sync.json` 与 `memory/admin_audit.jsonl` 落盘正确。
+- 真浏览器（Chrome/Playwright）：记忆页按钮与弹窗可见；36 个本地会话、17 个外部私聊分组；本地默认勾选、DM 默认不勾选；勾选变更→保存→重开回读一致；17 个 DM scope 可在选择器切换；截图 `work/memory-local-sync-dialog.png`、`work/memory-page-private-scope.png`。测试设置已恢复。
+- 真模型回合：临时本地会话请求工件 `memory_snapshot` 为 `{"signature":"local:-:local=1","kind":"local","includes_local":true,"scope_key":""}`，`adoption_reason=session_first_request`；临时会话已删除。关闭同步的第二个浏览器回合因上游/排队未在验收窗口内发出首个模型请求，已通过 WebSocket `client.pause_turn` 清理，未生成工件；`local=0` 分支由 `test_fresh_turn_scope_change_replaces_frozen_snapshot`、`test_local_sync_override_controls_reads_but_not_writes` 与路由签名测试覆盖。
 
 ### 交接约束
 
-- 遵守 `AGENTS.md`：实现前重读相关架构文档，完成后使用 `negi-architecture-maintenance` 并提及更新文档。
-- 不改任何冻结品牌/协议标识，不做无关重构。
-- 每阶段独立提交，运行相关 pytest、smoke 与 ruff；运行时和 UI 最终必须真服务、真浏览器验收。
-- 共享工作树不使用 `git stash`；不覆盖用户未提交改动，不用 destructive git 命令清理现场。
+- 默认决策已固化：同步只控读侧；群/DM 写入永远隔离；显式覆盖跨身份保留；本地/owner 关闭同步仍写本地。
+- 不改任何冻结品牌/协议标识；后续扩展必须保持 `memory_scope_change` 只在 fresh turn/压缩边界重印。
+- 共享工作树不使用 `git stash`；提交时只暂存本功能文件，避免带上仓库已有未跟踪验收产物。

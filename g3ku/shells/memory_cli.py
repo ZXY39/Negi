@@ -31,8 +31,20 @@ def build_memory_app(console) -> typer.Typer:
         scope_key = str(scope or "").strip()
         manager_kwargs: dict[str, object] = {}
         if scope_key:
-            workspace = Path(workspace) / "memory" / "groups" / scope_key
-            manager_kwargs = {"scope_label": scope_key, "persona_enabled": False}
+            workspace_root = Path(workspace)
+            group_dir = workspace_root / "memory" / "groups" / scope_key
+            dm_dir = workspace_root / "memory" / "dms" / scope_key
+            scope_kind = (
+                "dm"
+                if dm_dir.exists() or (not group_dir.exists() and scope_key.startswith("dm-"))
+                else "group"
+            )
+            workspace = workspace_root / "memory" / ("dms" if scope_kind == "dm" else "groups") / scope_key
+            manager_kwargs = {
+                "scope_label": scope_key,
+                "scope_kind": scope_kind,
+                "persona_enabled": False,
+            }
         if read_only_init:
             try:
                 manager = memory_agent_runtime.MemoryManager(
@@ -50,17 +62,20 @@ def build_memory_app(console) -> typer.Typer:
             manager = memory_agent_runtime.MemoryManager(workspace, mem_cfg, **manager_kwargs)
         return config, mem_cfg, manager
 
-    def _group_scope_names(config) -> list[str]:
-        base = Path(config.workspace_path) / "memory" / "groups"
-        if not base.is_dir():
-            return []
-        return sorted(
-            child.name
-            for child in base.iterdir()
-            if child.is_dir() and not child.is_symlink()
-        )
+    def _isolated_scope_names(config) -> list[str]:
+        names: list[str] = []
+        for dirname in ("groups", "dms"):
+            base = Path(config.workspace_path) / "memory" / dirname
+            if not base.is_dir():
+                continue
+            names.extend(
+                child.name
+                for child in base.iterdir()
+                if child.is_dir() and not child.is_symlink()
+            )
+        return sorted(names)
 
-    _scope_option = typer.Option('', '--scope', help='Memory scope: empty = local, otherwise a group scope key')
+    _scope_option = typer.Option('', '--scope', help='Memory scope: empty = local, otherwise a group/DM scope key')
 
     def _disabled() -> None:
         console.print('[yellow]Memory is disabled in tools/memory_runtime/resource.yaml -> settings.enabled[/yellow]')
@@ -260,13 +275,13 @@ def build_memory_app(console) -> typer.Typer:
         ),
         scope: str = _scope_option,
     ):
-        """默认扫描本地记忆与全部群记忆；`--scope` 只查一个域。"""
+        """默认扫描本地记忆与全部群/DM 记忆；`--scope` 只查一个域。"""
         base_config, mem_cfg = _load_settings()
         if not mem_cfg.enabled:
             _disabled()
             raise typer.Exit(1)
         scope_key = str(scope or "").strip()
-        names = [scope_key] if scope_key else ["", *_group_scope_names(base_config)]
+        names = [scope_key] if scope_key else ["", *_isolated_scope_names(base_config)]
         all_ok = True
         for name in names:
             _config, _mem_cfg, manager = _load_runtime_manager(read_only_init=True, scope=name)

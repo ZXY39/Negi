@@ -282,7 +282,7 @@
   `event_subscription` 创建订阅时把单订阅 token 写入调用方给出的 `credential_file`，位置只能落在当前会话的 `session-workspaces/` 或 `temp/ceo|tasks/` 之内；Negi 库只存哈希。连接器读取它，工具结果、日志、仓库与记忆都不得出现明文。订阅轮换会原子替换同一文件，删除订阅后文件可手动清理。
 
 - `memory/`（安装根）
-  本地记忆目录；`memory/groups/<scope>/memory/` 是每个群各自的记忆根（同样的 mirror / sqlite / notes / index / queue），由 `MemoryScopeRouter` 按需创建。排障入口详见本文档「Memory Queue Workflow」章节。
+  本地记忆目录；`memory/groups/<scope>/memory/` 与 `memory/dms/<scope>/memory/` 是每个群/第三方私聊各自的记忆根（同样的 mirror / sqlite / notes / index / queue），由 `MemoryScopeRouter` 按需创建。排障入口详见本文档「Memory Queue Workflow」章节。逐会话本地同步覆盖在数据根 `memory/local-sync.json`（不是安装根）。
 
 - `memory/notes/note_persona.md`（安装根，位于 `memory/notes/`）
   人设正文的保留 note。它不是 memories 行，不进常驻字数、压缩、退场与行号；孤儿回收、`reconcile-notes` 与 `doctor_report` 都跳过它。设置页在空与非空两种状态都可直接写（铅笔编辑覆写，runtime 未就绪时直接写这份文件），每次保存记一条 operator action 并在记忆链存在时入队复核；也可以在会话里让记忆 agent 改（`note_edits` / `note_upserts`），或在记忆页的 note 编辑面直接改；没有删除入口。配置包的人设面同时带上这份 note 与 `my_image/`，合同见 `config-and-models.md`「Config Bundle Export And Import」。
@@ -649,9 +649,10 @@ IM 渠道有两条：内置官方 QQ 适配器（`g3ku/qq_official/`，进程内
   回执里的 `channel_auto_rejected` / `policy_auto_rejected` 区分渠道无审批面与纯策略打回。
 - **读文件被拒**（`outside the allowed roots`）→ 读根只有该会话的上传目录与 temp 目录；宿主工作区、
   `.g3ku`、`memory/` 不在其中。要给它文件就走渠道上传，不要改 `restrict_to_workspace`（运行时根优先于它）。
-- **它想记住但被拒绝**（`memory_update` 返回 `ok:false`）→ 只有第三方私聊会这样：它没有可写记忆域。
-  群聊写入进 `<workspace>/memory/groups/<scope>/`，不会落到本地记忆；三档路由见
-  `sandbox-execution-plane.md`「记忆分域」。
+- **它想记住但被拒绝**（`memory_update` 返回 `ok:false`）→ 正常群/第三方私聊都有可写隔离域，
+  这条只说明当前视图没有 `writable_manager`（旧装配或测试替身）。群写入进
+  `<workspace>/memory/groups/<scope>/`，DM 写入 `<workspace>/memory/dms/<scope>/`，
+  都不会落到本地记忆；三档路由见 `sandbox-execution-plane.md`「记忆分域」。
 - **会话信任级与该群不符**（本该是第三方却被当成操作员，或反之）→ 看 `.g3ku/external-sessions/registry.json`
   该条目的 `chat_type` 与 `trust`；`trust` 只降不升，改配置里的白名单不会把既有条目抬回去，需要操作员显式重建会话。
 - 判据与工具面总表见 `sandbox-execution-plane.md`「Debugging Entry Points」。
@@ -869,7 +870,7 @@ For the queued Markdown memory runtime, the first operator checks should be:
 4. Inspect `memory/failed.jsonl` for parked failed batches: each row carries `category` (`provider_error` / `window_refusal` / `protocol` / `agent_fault` / `capacity` / `capacity_noop`), `status` (`parked` / `requeued`), retry counters and a full `error_history`. A non-empty file means some turns of memory are waiting for a success signal or an operator decision. `capacity` is the ladder's last rung: that batch never fit, its payload is held verbatim, and the queue kept flowing. `capacity_noop` is a consolidation that ran clean and declared these rows have no category - discarding it is what re-arms consolidation for that same candidate set, so leaving it parked is a deliberate "stop asking", not a forgotten failure. `agent_fault` is a deterministic write fault (the batch could not be turned into a document at all): retrying it asks the model again rather than replaying the same answer, and it never rejoins the queue on its own; read `last_error_text` for the reason.
 5. Inspect `memory/ops.jsonl` for the latest terminal batch history (`applied`, `precheck_failed`, `operator_discarded`, `partially_applied`). A dream row carries `dream_plan_summary` and `dream_group_results`; `partially_applied` means earlier groups are already committed and only the failed/cancelled remainder needs a fresh review. Note files removed by the orphan sweep appear as `note_reaped` change entries carrying the reason the store stopped owning them (`memory_deleted` / `ref_dropped` / `unreferenced`) — that is the only evidence trail for a note that is not on disk. A user saying "it did not remember" is diagnosed here, not in the worker log: every request that entered the queue ends as exactly one terminal row, so a missing row means the request never reached the queue.
 6. If a processed row exposes `request_artifact_paths`, inspect the referenced files under `.g3ku/memory-requests/` before blaming prompt assembly or the provider adapter.
-7. Use `negi memory current`, `negi memory queue`, `negi memory flush`, and `negi memory dream --once` when you need a quick operator view without manually opening files. Group memory uses the same commands with `--scope <群作用域键>` (keys and titles come from `GET /api/memory/scopes`), and `negi memory doctor` scans the local scope plus every group under `memory/groups/` by default.
+7. Use `negi memory current`, `negi memory queue`, `negi memory flush`, and `negi memory dream --once` when you need a quick operator view without manually opening files. Group and DM memory use the same commands with `--scope <群/DM 作用域键>` (keys and titles come from `GET /api/memory/scopes`), and `negi memory doctor` scans the local scope plus every isolated root under `memory/groups/` and `memory/dms/` by default.
 8. If the queue head is stuck in `processing`, inspect `.g3ku/config.json -> models.roles.memory` before debugging the frontend.
 
 Dream operator workflow:

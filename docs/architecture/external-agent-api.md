@@ -75,11 +75,15 @@
 `external_trust` 仍是唯一判据。气泡标签只对渠道会话的用户行下发，web 会话没有。
 
 MCP 网关的身份由 `sender.id = "negi-mcp"` 表达（常量 `GATEWAY_SENDER_ID`，`g3ku/runtime/session_trust.py`），
-**每回合都带**而不是只在建会话时带：信任是逐条入站按 min 合并的，所以撤掉授权后下一条消息就把会话降回第三方。
+**每回合都带**而不是只在建会话时带：普通入站仍按 min 合并，所以撤掉授权后下一条消息也会把会话降回第三方。
 这个 id 在不在白名单里由「外部接入」页 token 行的「当操作员」开关决定——开启要项目解锁口令、收回不要，
 写入的就是 `externalApi.tokens.<id>.trustedSenders`（控件契约见 `web-and-admin.md`「External Access Page Contract」）。
-命中时该桥的会话按操作员处理：档位默认 `unrestricted`、长期记忆可读可写、人设取操作员那份、任务族可派，
-四扇门读的都是同一个信任级。
+除改配置外，开关还会通过 `ExternalSessionRegistry.set_mcp_operator_trust()` **立即重算该桥既有 `mcp:`
+命名空间 DM 的持久信任**：开启升 owner、关闭降 `third_party_dm`，QQ/OpenAI 兼容和其它 sender
+命名空间不动。响应带 `operator_sessions_updated` 与 `operator_sessions_error`，后者非空表示配置已
+保存但既有会话未切换。命中时该桥的会话按操作员处理：档位默认 `unrestricted`、长期记忆可读可写、
+人设取操作员那份、任务族可派，四扇门读的都是同一个信任级；记忆分域在下一 fresh turn 按新身份
+重采纳，不要求额外入站消息。QQ 的 Master 注册/注销同样直接更新既有 DM 信任（见「内置官方 QQ 适配器」）。
 
 ### 会话状态读数（`GET /sessions/{id}/state`）
 
