@@ -272,14 +272,34 @@ const TASK_NODE_MODEL_RETRY_LIVE_STATES = new Set(["retrying", "waiting_upstream
 let treeVisualRefreshRaf = 0;
 
 // memory_note 的成功返回有两种形状：单条直接回 note 正文，refs 批量回
-// `{notes, errors}`。列表的名字取正文首行（Markdown 标题或触发摘要句），
-// 句柄只在正文读不出名字时兜底——模型侧的 id 不进标题。
-function noteReadEntry(bodyText, fallbackName = "") {
+// `{notes, errors}`。行标题是「note 名：正文首行」（首行为 Markdown 标题或
+// 触发摘要句）；单条读取的 note 名从入参 ref 取，批量读取的 key 就是请求的 ref。
+function noteReadEntry(bodyText, noteName = "") {
     const body = String(bodyText || "").trim();
     const firstLine = body.split(/\r?\n/).map((line) => line.trim()).find(Boolean) || "";
     const heading = firstLine.match(/^#+\s+(.+)$/);
-    const name = (heading ? heading[1] : firstLine).trim() || String(fallbackName || "").trim();
-    return { name, body, failed: false };
+    const title = (heading ? heading[1] : firstLine).trim();
+    const name = String(noteName || "").trim();
+    const label = name && title ? `${name}：${title}` : (name || title);
+    return { name: label, body, failed: false };
+}
+
+// 单条读取的结果正文里没有 note 名，名字只在入参上：整份 JSON 直接解析，
+// 摘要档的压缩入参退到宽松提取（ref 是第一个键，截断也通常还在）。
+function noteRequestedRef(step) {
+    const raw = String(step?.arguments_text || "").trim();
+    if (!raw) return "";
+    try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            const ref = String(parsed.ref || "").trim();
+            if (ref) return ref;
+        }
+    } catch {
+        // 压缩摘要不是合法 JSON：走下面的键值提取。
+    }
+    const match = raw.match(/\bref"?\s*[:=]\s*"?([A-Za-z0-9_.\-/]+)/);
+    return String(match?.[1] || "").trim();
 }
 
 function noteReadEntriesFromStep(step) {
@@ -290,12 +310,14 @@ function noteReadEntriesFromStep(step) {
         try {
             payload = JSON.parse(raw);
         } catch {
-            payload = null;
+            // 截断的批量 JSON（老摘要档的预览）解析不了：退回输出车道，别把半截 JSON 当名字。
+            return [];
         }
     }
     const notes = payload && typeof payload === "object" && !Array.isArray(payload) ? payload.notes : null;
-    // 解析不出来（老摘要档的 160 字预览等）就退回整份输出，由正文车道展示。
-    if (!notes || typeof notes !== "object" || Array.isArray(notes)) return [noteReadEntry(raw)];
+    if (!notes || typeof notes !== "object" || Array.isArray(notes)) {
+        return [noteReadEntry(raw, noteRequestedRef(step))];
+    }
     const entries = Object.entries(notes).map(([ref, body]) => noteReadEntry(body, ref));
     const errors = payload.errors && typeof payload.errors === "object" && !Array.isArray(payload.errors)
         ? payload.errors
@@ -355,17 +377,19 @@ function traceHasContextLoadStep(trace) {
     return steps.some((step) => !!contextLoadDisplayFor(step));
 }
 
-// 「读取记忆」面板：先列笔记列表（正文首行当名字，句柄不占行），点开某一行
-// 才在行下展开那份 note 的正文。复制按钮挂在每行摘要上，单份正文仍可直接复制。
+// 「读取记忆」面板：行标题是「note 名：正文首行」；点整行展开，展开体右上角
+// 放复制按钮（贴着正文上沿、无外圈），列表行本身不带任何常驻控件。
 function renderNoteReadList(entries) {
     const rows = entries.map((entry) => `
         <div class="task-trace-field task-trace-note-item${entry.failed ? " is-error" : ""}">
             <details class="task-trace-note-details">
                 <summary class="task-trace-note-summary">
                     <span class="task-trace-note-name" title="${esc(entry.name)}">${esc(entry.name)}</span>
-                    ${entry.failed ? "" : '<button type="button" class="task-trace-copy" aria-label="复制 note 内容" title="复制 note 内容"><i data-lucide="copy"></i></button>'}
                 </summary>
-                <div class="code-block task-trace-code" data-empty-text="暂无内容">${esc(entry.body)}</div>
+                <div class="task-trace-note-body">
+                    ${entry.failed ? "" : '<button type="button" class="task-trace-copy task-trace-note-copy" aria-label="复制 note 内容" title="复制 note 内容"><i data-lucide="copy"></i></button>'}
+                    <div class="code-block task-trace-code" data-empty-text="暂无内容">${esc(entry.body)}</div>
+                </div>
             </details>
         </div>
     `).join("");

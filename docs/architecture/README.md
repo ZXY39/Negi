@@ -276,7 +276,7 @@ Start here when you are new to the repository or when a change crosses subsystem
 - exec 终止命令的拦/放不符预期（只读查询带 `Stop-Process` 字样被整条拒、重启 explorer 等非 Negi 进程被拦、或指向 Negi/通配/管道输入却被放行）→ `operations-and-maintenance.md`「任务执行了全局进程清理 / Web 与 worker 同时退出」（宿主护栏按目标身份判定，独立于执行模式与审批）
 - 受限档「允许使用的工具列表」里 `mention_member` / `schedule_wake` 没有勾选框、打开不动保存一次这两颗就从名单消失、或派发族勾了不生效 → `sandbox-execution-plane.md`「受限档（`limited`）」+ `web-and-admin.md`「Composer Risk Panel」
 - 回合卡在半截、下方一直转圈，刷新网页才同步到最终回复（本地与渠道会话同症状，转录里其实已有完整回复）→ `web-and-admin.md`「CEO Websocket Lane Failure Contract」
-- 节点详情页的「加载 skill / 加载 tool / 更新记忆 / 读取记忆」chip 风险色全部同一档、读取记忆 chip 展开后没有逐条 note 列表（或列表拿句柄当名字、点行不展开正文），或契约不在场时直接调用工具的那一行仍画成普通工具行（会话轨道/节点卡片） → `web-and-admin.md`「Context Loader Notices」
+- 节点详情页或会话执行流程里的「加载 skill / 加载 tool / 更新记忆 / 读取记忆」chip 风险色全部同一档、读取记忆 chip 展开后没有「note 名：内容首行」的逐条列表、点行不展开正文、展开体右上角没有复制入口，或契约不在场时直接调用工具的那一行仍画成普通工具行 → `web-and-admin.md`「Context Loader Notices」
 - 模型调完 `show_sticker_category` 后那轮正文被折进执行流程、会话里看不到「已加载表情」提示，或刷新后想确认表情拼图那次调用去哪了 → `web-and-admin.md`「Context Loader Notices」+「CEO Turn Timeline Rendering Contract」（成功调用只弹 live-only 气泡、不进轨道；该轮正文拼进最终回复）
 - 连点表情包页的启用/停用弹出 `HTTP 500`、停用整包后包内缩略图没有全部变灰，或删掉一张图后展开的分类自己收起 → `web-and-admin.md`「Sticker Pack Page And Admin Contract」（`sticker_rename_busy` 的异步重试与右上角状态行、包级灰度、展开态随快照迁移）
 - 工具面板的「参数」只有 48 字调用提示、超长入参点开也不回补 → `web-and-admin.md`「CEO Turn Timeline Rendering Contract」（`arguments_truncated` 标记与 `tool-arguments` 按需回取车道）

@@ -4578,8 +4578,8 @@ textarea {
     background: transparent;
 }
 
-/* 「读取记忆」面板：先列 note 名称，点开某一行才在行下展开那份正文。
-   行本身承担点击语义（整行可点），没有额外容器与常驻动作按钮。 */
+/* 「读取记忆」面板：行标题是「note 名：正文首行」，整行点击展开；不画折叠箭头，
+   也没有常驻动作控件。 */
 .task-trace-note-list {
     display: grid;
     gap: 2px;
@@ -4615,7 +4615,7 @@ textarea {
     display: none;
 }
 
-/* 名字是这一行唯一的信息：句柄/note id 不出现，正文首行（标题或触发摘要）顶格读出。 */
+/* 名字是这一行唯一的信息：「note 名：正文首行」顶格读出，过长单行省略。 */
 .task-trace-note-name {
     flex: 1 1 auto;
     min-width: 0;
@@ -4631,25 +4631,46 @@ textarea {
     color: var(--status-failed-text, #ef4444);
 }
 
-/* 与其它折叠行同款的细折角箭头：折叠朝下，展开后转上。 */
-.task-trace-note-summary::after {
-    content: "";
-    width: 8px;
-    height: 8px;
-    flex-shrink: 0;
-    border-right: 2px solid currentColor;
-    border-bottom: 2px solid currentColor;
-    transform: rotate(45deg);
-    opacity: 0.72;
-    transition: transform var(--transition-fast);
-}
-
-.task-trace-note-details[open] > .task-trace-note-summary::after {
-    transform: rotate(-135deg);
-}
-
-.task-trace-note-details[open] > .task-trace-code {
+/* 展开体是正文的定位盒：复制按钮浮在右上角，正文右侧让出图标宽度。 */
+.task-trace-note-body {
+    position: relative;
     margin-top: var(--space-2);
+}
+
+.task-trace-note-body .task-trace-code {
+    padding: 0 30px 0 0;
+}
+
+/* 复制按钮只有图标本身：不套圆、不加底色，悬停只换颜色。 */
+.task-trace-note-item .task-trace-note-copy {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 22px;
+    height: 22px;
+    border: 0;
+    background: transparent;
+    color: var(--text-muted);
+    opacity: 0.75;
+}
+
+.task-trace-note-item .task-trace-note-copy:hover {
+    border: 0;
+    background: transparent;
+    color: var(--text-primary);
+    opacity: 1;
+}
+
+.task-trace-note-item .task-trace-note-copy.is-copied {
+    border: 0;
+    background: transparent;
+    color: var(--status-success-text);
+}
+
+.task-trace-note-item .task-trace-note-copy.is-copy-failed {
+    border: 0;
+    background: transparent;
+    color: var(--status-failed-text);
 }
 
 .task-trace-field {

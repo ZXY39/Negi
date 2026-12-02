@@ -221,7 +221,7 @@ test("memory tools carry their own loader title instead of 加载内容", () => 
     assert.doesNotMatch(chip, /nb16a5/);
 });
 
-test("a note read expands into a name-only note list", () => {
+test("a note read expands into a note-name plus first-line list", () => {
     const { renderExecutionRoundToolPanel } = load({
         contextLoaderKind: (name) => (name === "memory_note" ? "note" : ""),
     });
@@ -230,34 +230,41 @@ test("a note read expands into a name-only note list", () => {
         tool_call_id: "call-note",
         tool_name: "memory_note",
         status: "success",
-        arguments_text: '{"ref":"nb16a5"}',
-        output_text: "# 单节点任务长命令\n\n## 触发\n\n正文内容",
+        arguments_text: '{"ref":"note_play_svg_ride_anim"}',
+        output_text: "# 骑行/蹬踏 SVG 动画\n\n## 触发\n\n正文内容",
     }, 0);
     assert.match(single, /task-trace-note-list/);
-    assert.match(single, /<span class="task-trace-note-name"[^>]*>单节点任务长命令<\/span>/);
-    assert.match(single, /<details class="task-trace-note-details">/);
-    // 正文住在行下的折叠体里，列表行本身不放 id。
-    assert.match(single, /<\/summary>\s*<div class="code-block task-trace-code"[^>]*># 单节点任务长命令/);
-    assert.doesNotMatch(single, />nb16a5</);
+    assert.match(
+        single,
+        /<span class="task-trace-note-name"[^>]*>note_play_svg_ride_anim：骑行\/蹬踏 SVG 动画<\/span>/,
+    );
+    // 行内只有标题，复制按钮住进展开体右上角；行外观不再带三角折叠钮。
+    const summary = single.match(/<summary class="task-trace-note-summary">([\s\S]*?)<\/summary>/)?.[1] || "";
+    assert.doesNotMatch(summary, /task-trace-copy/);
+    assert.match(single, /<div class="task-trace-note-body">\s*<button type="button" class="task-trace-copy task-trace-note-copy"/);
+    assert.match(single, /<\/summary>\s*<div class="task-trace-note-body">[\s\S]*task-trace-code[^>]*># 骑行\/蹬踏 SVG 动画/);
 
     const batch = renderExecutionRoundToolPanel({ round_id: "r2" }, {
         tool_call_id: "call-notes",
         tool_name: "memory_note",
         status: "success",
-        arguments_text: '{"refs":["nb16a5","nc99zz"]}',
+        arguments_text: '{"refs":["note_play_a","note_play_b"]}',
         output_text: JSON.stringify({
             notes: {
-                nb16a5: "# 标题一\n正文一",
-                nc99zz: "触发摘要第二份\n正文二",
+                note_play_a: "# 标题一\n正文一",
+                note_play_b: "触发摘要第二份\n正文二",
             },
             errors: {},
         }),
     }, 0);
     assert.equal((batch.match(/task-trace-note-details/g) || []).length, 2);
-    assert.match(batch, />标题一</);
-    assert.match(batch, />触发摘要第二份</);
-    assert.doesNotMatch(batch, />nb16a5</);
-    assert.doesNotMatch(batch, />nc99zz</);
+    assert.match(batch, />note_play_a：标题一</);
+    assert.match(batch, />note_play_b：触发摘要第二份</);
+
+    // 三角折叠钮与复制按钮外圈都已撤掉；复制按钮浮在展开体右上角。
+    const css = fs.readFileSync(path.join(FRONTEND, "..", "org_graph.css"), "utf8");
+    assert.doesNotMatch(css, /\.task-trace-note-summary::after/);
+    assert.match(css, /\.task-trace-note-item \.task-trace-note-copy \{[^}]*position:\s*absolute[^}]*border:\s*0[^}]*background:\s*transparent/);
 });
 
 test("textless rounds stay separate sections instead of one merged strip", () => {
