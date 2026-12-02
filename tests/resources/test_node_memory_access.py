@@ -116,7 +116,7 @@ def test_group_origin_node_reads_and_notifies_only_the_group_scope(tmp_path: Pat
     view = SimpleNamespace(
         kind="group",
         local_manager=local_manager,
-        group_manager=group_manager,
+        isolated_manager=group_manager,
         snapshot_text=lambda: "## 群聊长期记忆\n群记忆",
     )
     monkeypatch.setattr(

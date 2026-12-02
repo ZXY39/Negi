@@ -4945,12 +4945,12 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                 return None
             return {"actions": [], "latest_id": latest}
         view = _memory_view_for_session(self._loop, session_key)
-        group_key = str(getattr(view, "group_key", "") or "") if view is not None else ""
+        scope_key = str(getattr(view, "scope_key", "") or "") if view is not None else ""
         try:
             return lister(
                 after_id=int(cursor_id or 0),
                 audiences=(AUDIENCE_FRONTDOOR, AUDIENCE_ALL),
-                scopes=scope_keys_for_frontdoor(session_key, group_key=group_key),
+                scopes=scope_keys_for_frontdoor(session_key, scope_key=scope_key),
                 limit=MAX_ACTIONS_PER_NOTICE,
             )
         except Exception:
@@ -4992,9 +4992,9 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         initialized: bool = False,
         session_key: str = "",
     ) -> dict[str, Any] | None:
-        """群聊专属记忆块的增量：只有群会话有独立游标，私聊返回 None。"""
+        """隔离域记忆块的增量：群与第三方私聊各有独立游标，本地域返回 None。"""
         view = _memory_view_for_session(self._loop, session_key)
-        manager = getattr(view, "group_manager", None) if view is not None else None
+        manager = getattr(view, "isolated_manager", None) if view is not None else None
         return self._frontdoor_memory_delta_from(
             manager, since_rev=since_rev, initialized=initialized
         )

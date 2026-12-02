@@ -1,10 +1,10 @@
 """记忆分域：本地 / 群聊 / 第三方私聊。
 
 不变量：
-- 本地会话读写本地 manager；群会话读写本群 manager；第三方私聊只读本地。
-- 群会话模型可见块 = 「## 群聊长期记忆」；本地长期记忆与本地笔记都不可见。
-- 群 manager 不碰人设 note；群写入不落本地 manager。
-- 群记忆增量走独立游标与独立小节，压缩跳同时归零；本地记忆增量不投群会话。
+- 本地会话读写本地 manager；群与第三方私聊各写自己的隔离 manager。
+- 群/DM 模型可见块只含自己的域；本地长期记忆与本地笔记都不可见。
+- 隔离 manager 不碰人设 note；写入不落本地 manager。
+- 群/DM 记忆增量走独立游标与独立小节，压缩跳同时归零。
 """
 
 from __future__ import annotations
@@ -20,8 +20,10 @@ import pytest
 import g3ku.runtime.external_sessions as external_sessions
 from g3ku.config.schema import MemoryToolsConfig
 from g3ku.runtime.memory_scope_router import (
+    DM_MEMORY_DIRNAME,
     GROUP_MEMORY_DIRNAME,
     MemoryScopeRouter,
+    _dm_key_for_entry,
     _group_key_for_entry,
 )
 from g3ku.runtime.skill_roster_notice import (
@@ -82,7 +84,7 @@ def _router(tmp_path, monkeypatch, entries=()):
     return router, local
 
 
-def test_router_routes_local_group_and_readonly_dm(tmp_path, monkeypatch) -> None:
+def test_router_routes_local_group_and_isolated_dm(tmp_path, monkeypatch) -> None:
     router, local = _router(
         tmp_path,
         monkeypatch,
@@ -92,30 +94,38 @@ def test_router_routes_local_group_and_readonly_dm(tmp_path, monkeypatch) -> Non
         assert router.view_for_session("web:ceo-1").kind == "local"
         group_view = router.view_for_session("ext:qq-official-1:group-a")
         assert group_view.kind == "group"
-        assert group_view.review_manager is group_view.group_manager
-        assert group_view.group_key
+        assert group_view.review_manager is group_view.isolated_manager
+        assert group_view.scope_key
         dm_view = router.view_for_session("ext:qq-official-1:dm-a")
-        assert dm_view.kind == "readonly_local"
-        assert dm_view.review_manager is None
-        assert dm_view.writable_manager is None
+        assert dm_view.kind == "dm"
+        assert dm_view.review_manager is dm_view.isolated_manager
+        assert dm_view.writable_manager is dm_view.isolated_manager
+        assert dm_view.scope_key.startswith("dm-")
     finally:
         router.close()
         local.close()
 
 
-def test_review_manager_for_session_routes_scope_without_creating_empty_group(tmp_path, monkeypatch) -> None:
+def test_review_manager_for_session_routes_scope_without_creating_empty_store(tmp_path, monkeypatch) -> None:
     entry = _group_entry()
-    router, local = _router(tmp_path, monkeypatch, entries=[entry, _dm_entry()])
+    dm = _dm_entry()
+    router, local = _router(tmp_path, monkeypatch, entries=[entry, dm])
     try:
         assert router.review_manager_for_session("web:ceo-1") is local
-        assert router.review_manager_for_session("ext:qq-official-1:dm-a") is None
-        # 从未写过记忆的群：删除会话不该凭空建出一个空作用域。
+        # 从未写过记忆的群/DM：删除会话不该凭空建出一个空作用域。
+        assert router.review_manager_for_session(dm.session_key) is None
         assert router.review_manager_for_session(entry.session_key) is None
-        scope = router.group_root / _group_key_for_entry(entry, fallback=entry.session_key)
-        scope.mkdir(parents=True)
-        manager = router.review_manager_for_session(entry.session_key)
-        assert manager is not None and manager is not local
-        assert str(manager.workspace) == str(scope)
+        group_scope = router.group_root / _group_key_for_entry(entry, fallback=entry.session_key)
+        group_scope.mkdir(parents=True)
+        group_manager = router.review_manager_for_session(entry.session_key)
+        assert group_manager is not None and group_manager is not local
+        assert str(group_manager.workspace) == str(group_scope)
+
+        dm_scope = router.dm_root / _dm_key_for_entry(dm, fallback=dm.session_key)
+        dm_scope.mkdir(parents=True)
+        dm_manager = router.review_manager_for_session(dm.session_key)
+        assert dm_manager is not None and dm_manager is not local and dm_manager is not group_manager
+        assert str(dm_manager.workspace) == str(dm_scope)
     finally:
         router.close()
         local.close()
@@ -126,16 +136,19 @@ def test_group_snapshot_is_the_group_block_only(tmp_path, monkeypatch) -> None:
     try:
         local.memory_file.write_text("本地规则：回答先给结论。\n", encoding="utf-8")
         view = router.view_for_session("ext:qq-official-1:group-a")
-        view.group_manager.memory_file.write_text("群规则：这个群只看周报。\n", encoding="utf-8")
+        view.isolated_manager.memory_file.write_text("群规则：这个群只看周报。\n", encoding="utf-8")
         text = view.snapshot_text()
         assert "本地规则" not in text
         assert text == "## 群聊长期记忆\n群规则：这个群只看周报。"
         # 群块为空时也不回落到本地：本地记忆对群会话不可见。
-        view.group_manager.memory_file.write_text("", encoding="utf-8")
+        view.isolated_manager.memory_file.write_text("", encoding="utf-8")
         assert view.snapshot_text() == ""
-        # 私聊仍然只读本地那一份
+        # 第三方私聊也只读自己的域，不回落本地。
         dm = router.view_for_session("ext:qq-official-1:dm-a")
-        assert dm.snapshot_text() == "本地规则：回答先给结论。"
+        assert dm.snapshot_text() == ""
+        dm.isolated_manager.memory_file.write_text("私聊规则：先确认再动手。\n", encoding="utf-8")
+        assert dm.snapshot_text() == "## 私聊长期记忆\n私聊规则：先确认再动手。"
+        assert "本地规则" not in dm.snapshot_text()
     finally:
         router.close()
         local.close()
@@ -145,7 +158,7 @@ def test_group_manager_is_isolated_from_local_memory_and_persona(tmp_path, monke
     router, local = _router(tmp_path, monkeypatch, entries=[_group_entry()])
     try:
         view = router.view_for_session("ext:qq-official-1:group-a")
-        group_manager = view.group_manager
+        group_manager = view.isolated_manager
         assert group_manager.workspace != local.workspace
         assert group_manager.persona_enabled is False
         assert group_manager.persona_text() == ""
@@ -170,21 +183,66 @@ def test_group_manager_is_isolated_from_local_memory_and_persona(tmp_path, monke
         local.close()
 
 
-def test_group_note_read_stays_in_the_group_scope(tmp_path, monkeypatch) -> None:
+def test_isolated_note_reads_stay_in_their_scope(tmp_path, monkeypatch) -> None:
     router, local = _router(tmp_path, monkeypatch, entries=[_group_entry(), _dm_entry()])
     try:
         local.notes_dir.mkdir(parents=True, exist_ok=True)
         (local.notes_dir / "note_local1.md").write_text("本地笔记正文", encoding="utf-8")
         view = router.view_for_session("ext:qq-official-1:group-a")
-        view.group_manager.notes_dir.mkdir(parents=True, exist_ok=True)
-        (view.group_manager.notes_dir / "note_group1.md").write_text("群笔记正文", encoding="utf-8")
+        view.isolated_manager.notes_dir.mkdir(parents=True, exist_ok=True)
+        (view.isolated_manager.notes_dir / "note_group1.md").write_text("群笔记正文", encoding="utf-8")
 
         assert "群笔记正文" in view.read_note("note_group1")
         with pytest.raises(FileNotFoundError):
             view.read_note("note_local1")
-        # 私聊仍可读本地 note。
+
         dm = router.view_for_session("ext:qq-official-1:dm-a")
-        assert "本地笔记正文" in dm.read_note("note_local1")
+        dm.isolated_manager.notes_dir.mkdir(parents=True, exist_ok=True)
+        (dm.isolated_manager.notes_dir / "note_dm1.md").write_text("私聊笔记正文", encoding="utf-8")
+        assert "私聊笔记正文" in dm.read_note("note_dm1")
+        with pytest.raises(FileNotFoundError):
+            dm.read_note("note_local1")
+    finally:
+        router.close()
+        local.close()
+
+
+def test_dm_manager_is_isolated_and_uses_dm_prompt(tmp_path, monkeypatch) -> None:
+    router, local = _router(tmp_path, monkeypatch, entries=[_dm_entry()])
+    try:
+        local.memory_file.write_text("本地规则：回答先给结论。\n", encoding="utf-8")
+        view = router.view_for_session("ext:qq-official-1:dm-a")
+        dm_manager = view.isolated_manager
+        assert dm_manager is not None
+        assert dm_manager.workspace == tmp_path / "memory" / DM_MEMORY_DIRNAME / view.scope_key
+        assert dm_manager.workspace != local.workspace
+        assert dm_manager.persona_enabled is False
+        assert dm_manager.scope_kind == "dm"
+        assert dm_manager.persona_text() == ""
+
+        result = asyncio.run(
+            dm_manager.enqueue_write_request(
+                session_key="ext:qq-official-1:dm-a",
+                decision_source="user",
+                payload_text="记住这段私聊只看周报。",
+                trigger_source="memory_update_tool",
+            )
+        )
+        assert result["status"] == "queued"
+        dm_queue = (dm_manager.workspace / "memory" / "queue.jsonl").read_text(encoding="utf-8")
+        assert "只看周报" in dm_queue
+        local_queue = (local.workspace / "memory" / "queue.jsonl").read_text(encoding="utf-8")
+        assert "只看周报" not in local_queue
+
+        from g3ku.agent.memory_agent_runtime import MemoryBatch
+
+        prompt = dm_manager._memory_agent_user_prompt(
+            batch=MemoryBatch(op="write"),
+            snapshot_text="",
+            repair_reason="",
+        )
+        assert "第三方私聊记忆" in prompt
+        assert "群聊记忆" not in prompt
     finally:
         router.close()
         local.close()
@@ -210,15 +268,15 @@ def test_group_entry_without_chat_type_is_still_a_group_scope(tmp_path, monkeypa
         local.close()
 
 
-def test_frontdoor_local_memory_delta_is_not_delivered_to_group_sessions() -> None:
+def test_frontdoor_local_memory_delta_is_not_delivered_to_isolated_scopes() -> None:
     from g3ku.runtime.frontdoor._ceo_runtime_ops import CeoFrontDoorRuntimeOps
 
     local_manager = SimpleNamespace(
         latest_memory_revision=lambda: 3,
         memory_notice_delta=lambda since_rev: {"rev": 3, "text": "本地增量", "rebase": False},
     )
-    group_view = SimpleNamespace(kind="group", local_manager=local_manager, group_manager=None)
-    dm_view = SimpleNamespace(kind="readonly_local", local_manager=local_manager, group_manager=None)
+    group_view = SimpleNamespace(kind="group", local_manager=local_manager, isolated_manager=None)
+    dm_view = SimpleNamespace(kind="dm", local_manager=local_manager, isolated_manager=None)
 
     def _view_for(key: str):
         return group_view if "group" in str(key) else dm_view
@@ -228,26 +286,20 @@ def test_frontdoor_local_memory_delta_is_not_delivered_to_group_sessions() -> No
         memory_scope_router=SimpleNamespace(view_for_session=_view_for),
         memory_manager=local_manager,
     )
-    assert (
-        ops._frontdoor_memory_notice_provider(
-            since_rev=2,
-            base_rev=2,
-            initialized=True,
-            session_key="ext:qq-official-1:group-a",
+    for session_key in ("ext:qq-official-1:group-a", "ext:qq-official-1:dm-a"):
+        assert (
+            ops._frontdoor_memory_notice_provider(
+                since_rev=2,
+                base_rev=2,
+                initialized=True,
+                session_key=session_key,
+            )
+            is None
         )
-        is None
-    )
-    dm_delta = ops._frontdoor_memory_notice_provider(
-        since_rev=2,
-        base_rev=2,
-        initialized=True,
-        session_key="ext:qq-official-1:dm-a",
-    )
-    assert dm_delta is not None and dm_delta["text"] == "本地增量"
 
 
 def test_router_lists_scopes_and_resolves_admin_scope(tmp_path, monkeypatch) -> None:
-    router, local = _router(tmp_path, monkeypatch, entries=[_group_entry()])
+    router, local = _router(tmp_path, monkeypatch, entries=[_group_entry(), _dm_entry()])
     try:
         scopes = router.list_scopes()
         assert scopes[0]["kind"] == "local"
@@ -256,8 +308,15 @@ def test_router_lists_scopes_and_resolves_admin_scope(tmp_path, monkeypatch) -> 
         assert group_scope[0]["title"] == "测试群"
         key = group_scope[0]["scope"]
         assert router.manager_for_scope(key) is not None
+        dm_scope = [item for item in scopes if item["kind"] == "dm"]
+        assert len(dm_scope) == 1
+        assert dm_scope[0]["title"] == "私聊"
+        dm_key = dm_scope[0]["scope"]
+        assert dm_key.startswith("dm-")
+        assert router.manager_for_scope(dm_key) is not None
         assert router.manager_for_scope("missing-scope") is None
         assert (tmp_path / "memory" / GROUP_MEMORY_DIRNAME / key).is_dir()
+        assert (tmp_path / "memory" / DM_MEMORY_DIRNAME / dm_key).is_dir()
     finally:
         router.close()
         local.close()
@@ -316,22 +375,22 @@ def test_memory_update_tool_routes_to_the_group_manager() -> None:
     assert group.calls[0]["session_key"] == "ext:qq-official-1:group-a"
 
 
-def test_memory_update_tool_refuses_readonly_third_party_dm() -> None:
+def test_memory_update_tool_routes_to_the_isolated_dm_manager() -> None:
     from g3ku.agent.tools.memory_update import MemoryUpdateTool
 
     local = _FakeWritableManager()
-    view = SimpleNamespace(writable_manager=None, review_manager=None, kind="readonly_local")
+    dm = _FakeWritableManager()
+    view = SimpleNamespace(writable_manager=dm, review_manager=dm, kind="dm")
     tool = MemoryUpdateTool(manager=local)
     payload = asyncio.run(
         tool.execute(
-            content="记住我的生日",
+            content="记住这段私聊约定",
             __g3ku_runtime={"session_key": "ext:qq-official-1:dm-a", "memory_view": view},
         )
     )
-    body = json.loads(payload)
-    assert body["ok"] is False
-    assert body["reason"] == "memory_read_only"
-    assert not local.calls
+    assert json.loads(payload)["status"] == "queued"
+    assert dm.calls and not local.calls
+    assert dm.calls[0]["session_key"] == "ext:qq-official-1:dm-a"
 
 
 def test_memory_note_tool_reads_through_the_scope_view() -> None:
@@ -365,7 +424,7 @@ def test_admin_memory_scopes_endpoint_lists_local_and_groups(monkeypatch) -> Non
     assert payload["items"][1]["scope"] == "grp-1"
 
 
-def test_config_bundle_round_trips_group_memory(tmp_path) -> None:
+def test_config_bundle_round_trips_isolated_memory(tmp_path) -> None:
     from g3ku.config import config_bundle
     from g3ku.security import get_bootstrap_security_service
 
@@ -377,11 +436,15 @@ def test_config_bundle_round_trips_group_memory(tmp_path) -> None:
     )
     local = _manager(source)
     group = _manager(source / "memory" / "groups" / "grp-1")
+    dm = _manager(source / "memory" / "dms" / "dm-1")
     try:
         local.memory_file.write_text("本地记忆\n", encoding="utf-8")
         group.memory_file.write_text("群记忆\n", encoding="utf-8")
         group.notes_dir.mkdir(parents=True, exist_ok=True)
         (group.notes_dir / "note_group1.md").write_text("群笔记\n", encoding="utf-8")
+        dm.memory_file.write_text("私聊记忆\n", encoding="utf-8")
+        dm.notes_dir.mkdir(parents=True, exist_ok=True)
+        (dm.notes_dir / "note_dm1.md").write_text("私聊笔记\n", encoding="utf-8")
         service = get_bootstrap_security_service(source)
         service.setup_initial_realm(password="owner-password")
         archive = Path(
@@ -393,6 +456,7 @@ def test_config_bundle_round_trips_group_memory(tmp_path) -> None:
             )["path"]
         )
     finally:
+        dm.close()
         group.close()
         local.close()
 
@@ -405,10 +469,13 @@ def test_config_bundle_round_trips_group_memory(tmp_path) -> None:
         password="bundle-password",
         scopes=("memory",),
     )
-    assert result["memory_entry_count"] >= 3
+    assert result["memory_entry_count"] >= 5
     group_root = target / "memory" / "groups" / "grp-1" / "memory"
     assert (group_root / "MEMORY.md").read_text(encoding="utf-8").strip() == "群记忆"
     assert (group_root / "notes" / "note_group1.md").read_text(encoding="utf-8").strip() == "群笔记"
+    dm_root = target / "memory" / "dms" / "dm-1" / "memory"
+    assert (dm_root / "MEMORY.md").read_text(encoding="utf-8").strip() == "私聊记忆"
+    assert (dm_root / "notes" / "note_dm1.md").read_text(encoding="utf-8").strip() == "私聊笔记"
 
 
 LONG_GROUP_SCOPE = (
@@ -456,13 +523,35 @@ def test_group_scope_key_is_stable_across_devices_for_the_same_account_and_group
     # 不同桥账号是不同作用域，不因为群名相同就串记忆。
     assert _group_key_for_entry(original, fallback="x") != _group_key_for_entry(other_account, fallback="y")
 
+    dm_original = SimpleNamespace(
+        bridge_id="qq-official-1903529517",
+        external_key="qq:c2c:peer",
+        session_key="ext:device-a:dm",
+    )
+    dm_same_account = SimpleNamespace(
+        bridge_id="qq-official-1903529517",
+        external_key="qq:c2c:peer",
+        session_key="ext:device-b:dm",
+    )
+    dm_other_account = SimpleNamespace(
+        bridge_id="qq-official-2000000000",
+        external_key="qq:c2c:peer",
+        session_key="ext:device-c:dm",
+    )
+    assert _dm_key_for_entry(dm_original, fallback="x") == _dm_key_for_entry(dm_same_account, fallback="y")
+    assert _dm_key_for_entry(dm_original, fallback="x") != _dm_key_for_entry(dm_other_account, fallback="y")
+    assert _dm_key_for_entry(dm_original, fallback="x").startswith("dm-")
 
-def test_router_discovers_imported_group_scopes_without_a_registry_entry(tmp_path, monkeypatch) -> None:
+
+def test_router_discovers_imported_isolated_scopes_without_a_registry_entry(tmp_path, monkeypatch) -> None:
     imported = tmp_path / "memory" / GROUP_MEMORY_DIRNAME / LONG_GROUP_SCOPE / "memory"
     imported.mkdir(parents=True)
     (imported / "MEMORY.md").write_text("导入的群记忆\n", encoding="utf-8")
     hidden = tmp_path / "memory" / GROUP_MEMORY_DIRNAME / ".hidden" / "memory"
     hidden.mkdir(parents=True)
+    imported_dm = tmp_path / "memory" / DM_MEMORY_DIRNAME / "dm-imported" / "memory"
+    imported_dm.mkdir(parents=True)
+    (imported_dm / "MEMORY.md").write_text("导入的私聊记忆\n", encoding="utf-8")
 
     router, local = _router(tmp_path, monkeypatch, entries=[])
     try:
@@ -471,10 +560,16 @@ def test_router_discovers_imported_group_scopes_without_a_registry_entry(tmp_pat
         assert len(discovered) == 1
         assert discovered[0]["kind"] == "group"
         assert discovered[0]["session_key"] == ""
+        discovered_dm = [item for item in scopes if item["scope"] == "dm-imported"]
+        assert len(discovered_dm) == 1
+        assert discovered_dm[0]["kind"] == "dm"
         assert all(item["scope"] != ".hidden" for item in scopes)
         manager = router.manager_for_scope(LONG_GROUP_SCOPE)
         assert manager is not None
         assert manager.snapshot_text().strip() == "导入的群记忆"
+        dm_manager = router.manager_for_scope("dm-imported")
+        assert dm_manager is not None
+        assert dm_manager.snapshot_text().strip() == "导入的私聊记忆"
         assert router.manager_for_scope("../escape") is None
     finally:
         router.close()

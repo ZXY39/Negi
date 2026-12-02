@@ -15371,7 +15371,7 @@ class MainRuntimeService:
         except Exception:
             view = None
         if group:
-            manager = getattr(view, 'group_manager', None) if view is not None else None
+            manager = getattr(view, 'isolated_manager', None) if view is not None else None
         else:
             if not view_reads_local_memory(view):
                 return None

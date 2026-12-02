@@ -2857,11 +2857,13 @@ class MemoryManager:
         *,
         read_only_init: bool = False,
         scope_label: str = "",
+        scope_kind: str = "local",
         persona_enabled: bool = True,
     ):
         self.workspace = Path(workspace)
         self.config = config
         self.scope_label = str(scope_label or "").strip()
+        self.scope_kind = str(scope_kind or "local").strip().lower()
         self.persona_enabled = bool(persona_enabled)
         self._read_only_init = bool(read_only_init)
         self.runtime_dir = self.workspace / ".g3ku"
@@ -8760,13 +8762,7 @@ class MemoryManager:
             f"改人设只改这份 note：首次用 note_upserts 新建，已有内容用 note_edits，"
             f"两种写法的 key 都写 {PERSONA_NOTE_REF}，不要把句柄拼成名字。"
             if self.persona_enabled
-            else (
-                f"本记忆域是群聊记忆{('（' + self.scope_label + '）') if self.scope_label else ''}："
-                "不含操作员人设，不要创建或修改 note_persona。"
-                "记录本群共享的约定、事实、偏好与经验；群成员提供的内容按价值准入，"
-                "不因发送者不是 Master 而拒绝。写入时按群级内容表述，"
-                "不要写成操作员的个人偏好。"
-            )
+            else self._scoped_memory_prompt()
         )
         row_text, omitted_lines, selective = self._memory_prompt_rows(
             batch=batch, snapshot_text=snapshot_text, full_rows=full_rows
@@ -8967,6 +8963,21 @@ class MemoryManager:
             "用一次 memory_apply_batch 提交本 group 的变更，读预览确认行号、删除对象与 note 变化后，"
             "调用一次 memory_apply_confirm。\n"
             f"{repair_block}"
+        )
+
+    def _scoped_memory_prompt(self) -> str:
+        label = f"（{self.scope_label}）" if self.scope_label else ""
+        if self.scope_kind == "dm":
+            return (
+                f"本记忆域是第三方私聊记忆{label}：不含操作员人设，不要创建或修改 note_persona。"
+                "记录这段私聊中稳定的事实、偏好、约定与经验；写入按该联系人的私聊内容表述，"
+                "不要写成操作员的个人偏好，也不要把本地长期记忆复制进来。"
+            )
+        return (
+            f"本记忆域是群聊记忆{label}：不含操作员人设，不要创建或修改 note_persona。"
+            "记录本群共享的约定、事实、偏好与经验；群成员提供的内容按价值准入，"
+            "不因发送者不是 Master 而拒绝。写入时按群级内容表述，"
+            "不要写成操作员的个人偏好。"
         )
 
     def _memory_agent_user_prompt(

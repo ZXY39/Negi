@@ -56,17 +56,17 @@ def format_operator_action(action: str) -> str:
     return f"The user (operator) {text} from the console."
 
 
-def scope_keys_for_frontdoor(session_key: Any, *, group_key: str = "") -> tuple[str, ...]:
+def scope_keys_for_frontdoor(session_key: Any, *, scope_key: str = "") -> tuple[str, ...]:
     """Scopes a front-door session can see.
 
-    Local memory is read by every session (group sessions include it), group
-    memory only by the matching group, and tier/tool-list changes only by the
-    session they were made on.
+    Local memory actions remain visible to owner/local sessions, the matching
+    group or DM scope sees its own memory actions, and tier/tool-list changes
+    only reach the session they were made on.
     """
     keys = [SCOPE_GLOBAL, session_scope(session_key), memory_scope("")]
-    normalized_group = str(group_key or "").strip()
-    if normalized_group:
-        keys.append(memory_scope(normalized_group))
+    normalized_scope = str(scope_key or "").strip()
+    if normalized_scope:
+        keys.append(memory_scope(normalized_scope))
     ordered: list[str] = []
     for key in keys:
         if key not in ordered:

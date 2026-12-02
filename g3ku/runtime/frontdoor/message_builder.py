@@ -1458,11 +1458,11 @@ class CeoMessageBuilder:
             memory_view is not None
             and str(getattr(memory_view, 'kind', '') or '').strip() == 'group'
         )
-        # readonly_local 只可能是第三方私聊：本地会话不走渠道块，群聊是 group。
+        # dm 只可能是第三方私聊：本地会话不走渠道块，群聊是 group。
         third_party_dm = bool(
             channel_session
             and memory_view is not None
-            and str(getattr(memory_view, 'kind', '') or '').strip() == 'readonly_local'
+            and str(getattr(memory_view, 'kind', '') or '').strip() == 'dm'
         )
         split_prompt_builder = callable(getattr(self._prompt_builder, 'build_base_prompt', None))
         prompt_refresh_stamp = ''

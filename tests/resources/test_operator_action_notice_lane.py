@@ -47,7 +47,7 @@ def _provider(store: GovernanceStore, *, session_key: str = "web:operator-action
             "actions": store.list_operator_actions(
                 after_id=cursor_id,
                 audiences=(oa.AUDIENCE_FRONTDOOR, oa.AUDIENCE_ALL),
-                scopes=oa.scope_keys_for_frontdoor(session_key, group_key=group_key),
+                scopes=oa.scope_keys_for_frontdoor(session_key, scope_key=group_key),
                 limit=oa.MAX_ACTIONS_PER_NOTICE,
             ),
             "latest_id": store.latest_operator_action_id(),
@@ -80,7 +80,7 @@ def test_action_store_filters_audience_and_scope(store: GovernanceStore) -> None
     frontdoor_rows = store.list_operator_actions(
         after_id=0,
         audiences=(oa.AUDIENCE_FRONTDOOR, oa.AUDIENCE_ALL),
-        scopes=oa.scope_keys_for_frontdoor("group-session", group_key="group-1"),
+        scopes=oa.scope_keys_for_frontdoor("group-session", scope_key="group-1"),
         limit=20,
     )
     assert [row["id"] for row in frontdoor_rows] == [
@@ -91,7 +91,7 @@ def test_action_store_filters_audience_and_scope(store: GovernanceStore) -> None
     other_group_rows = store.list_operator_actions(
         after_id=0,
         audiences=(oa.AUDIENCE_FRONTDOOR, oa.AUDIENCE_ALL),
-        scopes=oa.scope_keys_for_frontdoor("group-session", group_key="group-2"),
+        scopes=oa.scope_keys_for_frontdoor("group-session", scope_key="group-2"),
         limit=20,
     )
     assert [row["id"] for row in other_group_rows] == [global_frontdoor["id"]]
@@ -161,7 +161,7 @@ def test_operator_actions_render_before_state_sections() -> None:
 
 def test_node_scope_only_carries_global_actions() -> None:
     assert oa.scope_keys_for_node() == (oa.SCOPE_GLOBAL,)
-    keys = oa.scope_keys_for_frontdoor("web:abc", group_key="g1")
+    keys = oa.scope_keys_for_frontdoor("web:abc", scope_key="g1")
     assert oa.SCOPE_GLOBAL in keys
     assert oa.session_scope("web:abc") in keys
     assert oa.memory_scope("") in keys
@@ -200,7 +200,7 @@ def test_frontdoor_provider_aligns_then_queries_session_scopes() -> None:
         {
             "after_id": 9,
             "audiences": (oa.AUDIENCE_FRONTDOOR, oa.AUDIENCE_ALL),
-            "scopes": oa.scope_keys_for_frontdoor("web:abc", group_key=""),
+            "scopes": oa.scope_keys_for_frontdoor("web:abc", scope_key=""),
             "limit": oa.MAX_ACTIONS_PER_NOTICE,
         }
     ]
