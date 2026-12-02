@@ -2,7 +2,7 @@
 kind: tool
 name: content_open
 display_name: Content Open
-description: Open one excerpt from a content ref or absolute file path; with both ref and path, return per-target results.
+description: "Read an excerpt from a content ref or file path. Lines: start_line/end_line; single-line or oversized content: start_char/end_char (1-based code points)."
 tool_result_delivery_contract: runtime_managed
 protocol: mcp
 mcp:
@@ -49,7 +49,7 @@ parameters:
   required: []
 governance:
   display_name: Content Open
-  description: Open one excerpt from a content ref or absolute file path; with both ref and path, return per-target results.
+  description: "Read an excerpt from a content ref or file path. Lines: start_line/end_line; single-line or oversized content: start_char/end_char (1-based code points)."
   risk_level: low
   destructive: false
   allowed_roles:

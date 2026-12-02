@@ -4876,15 +4876,16 @@ async def test_acceptance_node_build_messages_does_not_append_dynamic_tool_contr
             for item in messages
         )
         assert extract_node_dynamic_contract_payload(messages) is None
-        # 验收车道同判据：content_open 带契约块才可调用，无块不放行。
+        # 验收车道同判据：content_open 是常驻内置，可见即可调用，不要求契约块在场。
         assert "content_open" in service._callable_tool_names_for_node(
             task=task,
             node=acceptance,
             request_messages=[_contract_block_message("content_open")],
         )
-        assert "content_open" not in service._callable_tool_names_for_node(
+        assert "content_open" in service._callable_tool_names_for_node(
             task=task,
             node=acceptance,
+            visible_tool_names=["exec", "submit_final_result", "load_tool_context", "content_open"],
             request_messages=[],
         )
     finally:

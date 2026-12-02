@@ -10,6 +10,10 @@ CEO_FIXED_BUILTIN_TOOL_NAMES: tuple[str, ...] = (
     "load_skill_context",
     "load_tool_context",
     "exec",
+    # exec 截断/外置后的续读原语：走候选车道时第一次调用只交回契约，每次续读都白跑
+    # 一轮模型请求。用法说明住在工具 description 与 toolskill，不需要契约投递那一跳。
+    "content_open",
+    "content_search",
     "memory_update",
     "memory_note",
     # 选图是每轮都要现取的回合内动作：走候选车道时第一次调用只交回契约、不渲染拼图，
@@ -21,6 +25,9 @@ NODE_FIXED_BUILTIN_TOOL_NAMES: tuple[str, ...] = (
     "submit_final_result",
     "spawn_child_nodes",
     "exec",
+    # 与 exec 同档：截断复开提醒指向这两个工具，不能再要一跳契约投递。
+    "content_open",
+    "content_search",
     "load_skill_context",
     "load_tool_context",
 )

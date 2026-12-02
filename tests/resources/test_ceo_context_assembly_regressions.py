@@ -929,14 +929,21 @@ async def test_message_builder_adds_contract_present_tools_to_callable_list() ->
         contract_present_tool_names=["filesystem_write"],
     )
 
-    assert result.tool_names == ["load_tool_context", "filesystem_write", *SYNTHETIC_RESIDENT_TOOL_NAMES]
-    assert "content_open" in result.candidate_tool_names
-    assert "content_search" in result.candidate_tool_names
+    assert result.tool_names == [
+        "load_tool_context",
+        "content_open",
+        "content_search",
+        "filesystem_write",
+        *SYNTHETIC_RESIDENT_TOOL_NAMES,
+    ]
+    # content_open / content_search 是常驻内置：不再占候选行。
+    assert "content_open" not in result.candidate_tool_names
+    assert "content_search" not in result.candidate_tool_names
     assert "agent_browser" in result.candidate_tool_names
 
 
 @pytest.mark.asyncio
-async def test_message_builder_adds_contract_present_content_tool_to_callable_list() -> None:
+async def test_message_builder_makes_content_tools_callable_without_contract_block() -> None:
     prompt_builder = _PromptBuilder()
     memory_manager = _MemoryManager(response="")
     builder = CeoMessageBuilder(loop=_loop(memory_manager), prompt_builder=prompt_builder)
@@ -957,11 +964,17 @@ async def test_message_builder_adds_contract_present_content_tool_to_callable_li
             ],
         },
         persisted_session=None,
-        contract_present_tool_names=["content_open"],
+        contract_present_tool_names=[],
     )
 
-    assert result.tool_names == ["load_tool_context", "content_open", *SYNTHETIC_RESIDENT_TOOL_NAMES]
-    assert result.candidate_tool_names == ["content_search"]
+    # 常驻内置不需要契约块：两个 content 工具都直接进 callable，候选行留空。
+    assert result.tool_names == [
+        "load_tool_context",
+        "content_open",
+        "content_search",
+        *SYNTHETIC_RESIDENT_TOOL_NAMES,
+    ]
+    assert result.candidate_tool_names == []
 
 
 @pytest.mark.asyncio

@@ -246,7 +246,8 @@ _SPAWN_CHILDREN_TOOL_NAME = 'spawn_child_nodes'
 # 节点记忆基座在钉住块里的小节标题，与会话道 index 1 那块同名：模型读到的形状一致。
 NODE_MEMORY_HEAD_HEADING = '## 长期记忆'
 # exec 截断提醒的幂等标记：这句只出现在这里注入的提醒开头，同一结果第二次注入按它判。
-# 文案不许写"已自动加载"——台账删除后没有任何东西被自动加载，契约要模型自己取。
+# 文案只指续读入口：content_open / content_search 是常驻内置，参数细节住工具 description
+# 与 toolskill，不在这里重印第二份。
 _EXEC_TRUNCATION_REOPEN_MARKER = '⚠️ exec 输出未整篇交付到本轮上下文。'
 _READ_ONLY_REPEAT_SOFT_REJECT_LIMIT = 3
 _INVALID_FINAL_SUBMISSION_LIMIT = 5
@@ -4563,11 +4564,10 @@ class ReActToolLoop:
         *,
         results: list[dict[str, Any]],
     ) -> int:
-        """exec 结果被截断时在该结果里注入读取指引。
+        """exec 结果被截断时在该结果里注入续读指引。
 
-        背景：exec 是执行/CEO 节点里立即可用的 fixed builtin，但长输出只返 head/tail
-        preview；content_open 能按行/字符精确读本地文件，却是带 toolskill 的候选工具，
-        契约不在场时调用它先取回契约。这里只在本轮 exec 结果里把这条出路告知模型。
+        exec 与 content_open / content_search 都是立即可用的 fixed builtin；长输出只返
+        head/tail preview 或被统一信封外置，这里只在本轮 exec 结果里指出续读入口。
         返回本次注入提醒的次数（幂等：同一结果只注入一次）。
         """
         reminded_count = 0
@@ -4595,20 +4595,9 @@ class ReActToolLoop:
                 continue  # 已在注入过提醒，避免重复
             reminder = (
                 f"\n\n{_EXEC_TRUNCATION_REOPEN_MARKER}"
-                "content_open 能按行/字符精确读取本地文件，但它的契约说明不在本轮上下文里："
-                "直接调用它，这一跳会先把契约说明返回给你（那一跳不执行），"
-                "或先 load_tool_context(tool_id=\"content_open\") 再调用：\n"
-                "  content_open(path=<目标路径>, start_line=<起>, end_line=<止>)   # 多行源码（grep -n 给行号）\n"
-                "  content_open(path=<目标路径>, start_char=<起>, end_char=<止>)  # 单行/需字符定位\n"
-                "结果已被外置时，上面这条结果文本自带 `content_open(ref=...)`，按那个 ref 复开即可；"
-                "exec 捕获环丢过中段时，那个 ref 背后是完整输出（不是头尾摘录）："
-                "用 content_search(ref=..., query=...) 直接搜中段拿行号，再按该行号前后取一个 "
-                "start_line/end_line 区间复开，不要为了看中段重跑命令。"
-                "目标超过导航整读上限时 content_open / content_search 会拒绝"
-                "并给出 exec 定向提取的出路，按那条出路走，不要对同一目标反复重试。"
-                "要对本地文件取权威行号，用 content_search 或 exec 里的 rg -n，不要按节选肉眼数。"
-                "字符偏移为 1-based Unicode code point（非字节偏移）；多行源码优先用 start_line，"
-                "start_char 仅用于单行/超长内容。"
+                "完整内容用 content_open 续读：结果已外置时按本结果的 ref 复开"
+                "（找中段先 content_search(ref=…, query=…) 定位行号，不要为重看中段重跑命令）；"
+                "本地文件用 content_open(path=…, start_line=…, end_line=…)。"
             )
             tool_message['content'] = f"{raw_content}{reminder}"
             result['tool_message'] = tool_message

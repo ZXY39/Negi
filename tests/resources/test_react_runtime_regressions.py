@@ -1664,7 +1664,7 @@ def test_load_tool_context_projection_reports_promotion_and_keeps_fingerprint_st
 def test_hydration_targets_reject_names_that_are_not_the_visible_tool() -> None:
     """一条记录就是一个工具：只有请求名与它同名才拿到提升承诺，旧族名/单体名一律不给。"""
     service = object.__new__(MainRuntimeService)
-    visible_tool = SimpleNamespace(tool_id='content_open')
+    visible_tool = SimpleNamespace(tool_id='content_describe')
 
     assert service._tool_context_hydration_targets(
         requested_tool_id='content',
@@ -1677,10 +1677,16 @@ def test_hydration_targets_reject_names_that_are_not_the_visible_tool() -> None:
         actor_role='execution',
     ) == []
     assert service._tool_context_hydration_targets(
-        requested_tool_id='content_open',
+        requested_tool_id='content_describe',
         visible_tool=visible_tool,
         actor_role='execution',
-    ) == ['content_open']
+    ) == ['content_describe']
+    # fixed builtin 没有 hydration target：常驻即可调用，load 只是只读 toolskill。
+    assert service._tool_context_hydration_targets(
+        requested_tool_id='content_open',
+        visible_tool=SimpleNamespace(tool_id='content_open'),
+        actor_role='execution',
+    ) == []
 
 
 def test_execution_selector_admits_contract_present_concrete_tools_and_ignores_stale_monolith_names() -> None:
@@ -1877,7 +1883,9 @@ def test_execution_selector_keeps_governance_visible_executors_promotable_after_
 
     # 治理可见、契约不在场的执行器仍留在候选里，可以 load 回来
     assert 'content_describe' in selection['candidate_tool_names']
-    assert 'content_search' in selection['candidate_tool_names']
+    # content_search 是常驻内置：直接进 callable，不再占候选行
+    assert 'content_search' not in selection['candidate_tool_names']
+    assert 'content_search' in selection['tool_names']
     # callable 面不因治理可见而变宽；provider 清单是按角色钉住的说明书，本来就含这些名字
     assert 'content_describe' not in selection['tool_names']
     assert 'content_describe' in selection['provider_tool_names']
@@ -8030,9 +8038,10 @@ def test_remind_content_open_reopen_on_exec_truncation() -> None:
     assert results[0]["tool_message"]["content"].startswith("<EXEC_TRUNC>")
     content = str(results[0]["tool_message"]["content"])
     assert "exec 输出未整篇交付到本轮上下文" in content
-    # 文案承诺的出路必须真存在：没有任何"自动加载"，模型自己取契约。
-    assert "已自动加载" not in content
-    assert 'load_tool_context(tool_id="content_open")' in content
+    # 两个续读工具都是常驻内置：文案只指入口，不再引导加载契约。
+    assert "content_open" in content
+    assert "content_search" in content
+    assert "load_tool_context" not in content
     # 非截断 exec 与其它工具不被改动。
     assert results[1]["tool_message"]["content"] == "<EXEC_OK>"
     assert results[2]["tool_message"]["content"] == "<OPEN>"

@@ -2,7 +2,7 @@
 kind: tool
 name: content_search
 display_name: Content Search
-description: Search one content ref or absolute file path for text. When both `ref` and `path` are provided, attempt both targets and return per-target results.
+description: Search a content ref or file path for text; returns line hits with optional before/after context. Open the excerpt with content_open afterwards.
 tool_result_delivery_contract: runtime_managed
 protocol: mcp
 mcp:
@@ -46,7 +46,7 @@ parameters:
     - query
 governance:
   display_name: Content Search
-  description: Search one content ref or absolute file path for text. When both `ref` and `path` are provided, attempt both targets and return per-target results.
+  description: Search a content ref or file path for text; returns line hits with optional before/after context. Open the excerpt with content_open afterwards.
   risk_level: low
   destructive: false
   allowed_roles:
