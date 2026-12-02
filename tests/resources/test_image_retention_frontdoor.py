@@ -130,6 +130,44 @@ def test_current_turn_upload_is_not_duplicated_into_appendix(
     assert session._frontdoor_image_ledger[0]["added_turn"] == "t1"
 
 
+def test_estimate_lane_does_not_mutate_ledger_or_anchor(
+    runner: CreateAgentCeoFrontDoorRunner, tmp_path: Path
+) -> None:
+    path = _png(tmp_path)
+    ledger = [
+        {
+            "path": str(path),
+            "display_name": "a.png",
+            "mime_type": "image/png",
+            "sha256": "",
+            "source": "upload",
+            "added_turn": "t1",
+            "retired_reason": "",
+        }
+    ]
+    session = SimpleNamespace(
+        _frontdoor_image_ledger=list(ledger),
+        _frontdoor_image_anchor=5,
+        _frontdoor_image_last_shrink_reason="",
+        _frontdoor_token_compression_applied_turn=False,
+    )
+    state = {
+        "user_input": {"metadata": {"_transcript_turn_id": "t2"}},
+        "frontdoor_history_shrink_reason": "manual_compression",
+    }
+    runner._apply_image_retention_to_live_request(
+        request_messages=[{"role": "system", "content": "S"}, {"role": "user", "content": "u"}],
+        payloads=[],
+        state=state,
+        session=session,
+        model_refs=["vision"],
+        commit=False,
+    )
+    assert session._frontdoor_image_anchor == 5
+    assert session._frontdoor_image_last_shrink_reason == ""
+    assert session._frontdoor_image_ledger[0]["retired_reason"] == ""
+
+
 def test_disabled_flag_falls_back_to_single_hop_overlay(
     runner: CreateAgentCeoFrontDoorRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

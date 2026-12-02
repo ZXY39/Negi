@@ -2167,6 +2167,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         state: dict[str, Any],
         session: Any,
         model_refs: list[str],
+        commit: bool = True,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
         """把台账里的图重展开成固定位置附录；durable 投影仍不含像素与附录。"""
         from g3ku.runtime import image_retention
@@ -2226,7 +2227,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         last_shrink_reason = str(getattr(session, "_frontdoor_image_last_shrink_reason", "") or "")
         if shrink_reason != last_shrink_reason:
             compaction_applied = True
-        if session is not None:
+        if session is not None and commit:
             session._frontdoor_image_last_shrink_reason = shrink_reason
         model_info = self._resolve_frontdoor_send_model_context_window(model_refs=model_refs)
         ledger, decisions = image_retention.retire(
@@ -2252,7 +2253,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         durable = strip_multimodal_blocks_from_message_records(
             [item for item in live_messages if not image_retention.is_appendix_message(item)]
         )
-        if session is not None:
+        if session is not None and commit:
             session._frontdoor_image_ledger = ledger
             session._frontdoor_image_anchor = anchor
         debug = {
@@ -2364,6 +2365,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                 state=state_for_request,
                 session=runtime_session,
                 model_refs=list(state_for_request.get("model_refs") or []),
+                commit=bool(deliver_runtime_notices),
             )
             retention_diagnostics = dict(
                 state_for_request.get("frontdoor_token_preflight_diagnostics") or {}
