@@ -2,7 +2,7 @@
 kind: tool
 name: filesystem_write
 display_name: Filesystem Write
-description: Write file content to disk.
+description: "Write or replace a whole file with full content. path may be absolute, project-relative, a bare name, or {temp}/-prefixed (task temp dir). For partial changes use filesystem_edit instead of rewriting the whole file."
 tool_result_delivery_contract: runtime_managed
 protocol: mcp
 mcp:
@@ -38,7 +38,7 @@ parameters:
     - content
 governance:
   display_name: Filesystem Write
-  description: Write file content to disk.
+  description: "Write or replace a whole file with full content. path may be absolute, project-relative, a bare name, or {temp}/-prefixed (task temp dir). For partial changes use filesystem_edit instead of rewriting the whole file."
   risk_level: high
   destructive: true
   allowed_roles:

@@ -2,7 +2,7 @@ schema_version: 1
 kind: tool
 display_name: "发送节点消息"
 name: send_message
-description: Send a message to task nodes in this session's tasks or to peer sessions by short id; a list is one-to-many; unlinked ids link on delivery.
+description: "Send a message to task nodes or to peer sessions by short id. Task-level changes go to the task id (root node only); address a single node only for node-specific matters, and never broadcast one text to many nodes. Unlinked session ids link on delivery; put long material in ref and keep content a summary."
 tool_result_delivery_contract: runtime_managed
 source:
   type: ''
@@ -41,7 +41,7 @@ parameters:
   required: [to, content]
 governance:
   display_name: Send Message
-  description: Send a frontdoor message to execution nodes.
+  description: "Send a message to task nodes or to peer sessions by short id. Task-level changes go to the task id (root node only); address a single node only for node-specific matters, and never broadcast one text to many nodes. Unlinked session ids link on delivery; put long material in ref and keep content a summary."
   risk_level: low
   destructive: false
   allowed_roles:

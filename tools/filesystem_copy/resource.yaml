@@ -2,7 +2,7 @@ schema_version: 1
 kind: tool
 name: filesystem_copy
 display_name: Filesystem Copy
-description: Copy one or more files or directory trees to new absolute destinations.
+description: "Copy files or directory trees with operations=[{source, destination}] (absolute paths). Directory sources may only copy into destinations that do not already exist; existing destination directories are rejected even with overwrite=true."
 tool_result_delivery_contract: runtime_managed
 protocol: mcp
 mcp:
@@ -48,7 +48,7 @@ parameters:
     - operations
 governance:
   display_name: Filesystem Copy
-  description: Copy one or more files or directory trees to new absolute destinations.
+  description: "Copy files or directory trees with operations=[{source, destination}] (absolute paths). Directory sources may only copy into destinations that do not already exist; existing destination directories are rejected even with overwrite=true."
   risk_level: high
   destructive: true
   allowed_roles:

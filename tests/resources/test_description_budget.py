@@ -11,6 +11,7 @@ from g3ku.resources.description_limits import (
     TOOL_DESCRIPTION_MAX_CHARS,
 )
 from g3ku.resources.manager import ResourceManager
+from g3ku.runtime.tool_visibility import CEO_FIXED_BUILTIN_TOOL_NAMES, NODE_FIXED_BUILTIN_TOOL_NAMES
 
 
 def _write_skill(workspace: Path, name: str, description: str) -> Path:
@@ -497,21 +498,41 @@ def test_no_repo_pack_authors_a_description_that_its_manifest_does_not_carry() -
 
 
 def test_repo_tool_manifests_fit_the_description_budget() -> None:
+    """带清单工具默认 160；常驻内置（fixed builtin）豁免，description 按必要内容写全。"""
+    resident = set(CEO_FIXED_BUILTIN_TOOL_NAMES) | set(NODE_FIXED_BUILTIN_TOOL_NAMES)
     root = Path(__file__).resolve().parents[2] / 'tools'
     over = []
     for manifest_path in sorted(root.glob('*/resource.yaml')):
         payload = yaml.safe_load(manifest_path.read_text(encoding='utf-8')) or {}
+        name = str(payload.get('name') or manifest_path.parent.name).strip()
+        if name in resident:
+            continue
         description = str(payload.get('description') or '').strip()
         if len(description) > TOOL_DESCRIPTION_MAX_CHARS:
-            over.append((manifest_path.parent.name, len(description)))
+            over.append((name, len(description)))
     assert over == [], f'tool descriptions over {TOOL_DESCRIPTION_MAX_CHARS}: {over}'
+
+
+def test_resident_builtin_tools_are_exempt_from_the_description_budget(tmp_path: Path) -> None:
+    """常驻内置只有系统自带工具能进入，描述按必要内容写全；同长度的普通工具仍被拒。"""
+    for name, expected_available in (('filesystem_write', True), ('custom_long_tool', False)):
+        manager = ResourceManager(tmp_path)
+        try:
+            _write_tool(tmp_path, name, 'short handler text', manifest_description='RESIDENTLONG ' * 30)
+            manager.reload_now()
+            descriptor = manager.get_tool_descriptor(name)
+            assert descriptor is not None
+            assert descriptor.available is expected_available, (name, descriptor.errors)
+        finally:
+            manager.close()
 
 
 def test_synthetic_resident_control_tools_sit_outside_the_budget_lane() -> None:
     """这道闸只打在 manager 的装载路径上：合成常驻控制工具根本不经过它。
 
-    分界线不是"要不要预热/算不算内置"，是有没有 `tools/<name>/resource.yaml`——
-    `create_async_task` / `task_summary` 免预热，却是资源包，照旧受限（上一条用例管它们）。
+    分界线不是"要不要预热/算不算内置"，是有没有 `tools/<name>/resource.yaml`：
+    合成工具没有清单所以根本不经过这道闸；资源包形态的常驻内置由 fixed builtin 豁免条款
+    覆盖（见上一条用例），普通候选与第三方安装的工具照旧受限。
     这几颗没有 toolskill 正文可搬，函数级描述就是唯一的模型可见载体，所以允许写到
     需要那么长；判据正文仍只许住提示词，那条分工由 `test_acceptance_gating_contract.py` 钉。
 

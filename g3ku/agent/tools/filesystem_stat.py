@@ -48,7 +48,9 @@ class FilesystemStatTool(Tool):
     @property
     def model_description(self) -> str:
         return (
-            "Measure files/dirs: existence, real size, mtime, bounded listings; never searches contents or modifies."
+            "Measure files/dirs: existence, real size, mtime, bounded listings; never searches contents or modifies. "
+            "Directory listings are the authoritative source of real file names and on-disk sizes; content tools only "
+            "show placeholders for binary files. Use content_search for one file's text or exec across a subtree."
         )
 
     @property

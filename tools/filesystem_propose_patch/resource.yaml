@@ -2,7 +2,7 @@
 kind: tool
 name: filesystem_propose_patch
 display_name: Filesystem Propose Patch
-description: Create a patch artifact without modifying the file.
+description: "Create a patch artifact without modifying the file: path + old_text + new_text, optional summary. Use it when the change should be reviewed or applied later instead of written immediately."
 tool_result_delivery_contract: runtime_managed
 protocol: mcp
 mcp:
@@ -38,7 +38,7 @@ parameters:
     - new_text
 governance:
   display_name: Filesystem Propose Patch
-  description: Create a patch artifact without modifying the file.
+  description: "Create a patch artifact without modifying the file: path + old_text + new_text, optional summary. Use it when the change should be reviewed or applied later instead of written immediately."
   risk_level: medium
   destructive: false
   allowed_roles:

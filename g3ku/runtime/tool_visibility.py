@@ -14,6 +14,16 @@ CEO_FIXED_BUILTIN_TOOL_NAMES: tuple[str, ...] = (
     # 一轮模型请求。用法说明住在工具 description 与 toolskill，不需要契约投递那一跳。
     "content_open",
     "content_search",
+    # 前门高频消息与文件原语：候选车道第一次调用只交回契约，每次写文件/发消息都白跑
+    # 一轮模型请求。节点侧 send_message 是 NodeRunner 注入的内部工具，不进这份名单。
+    "send_message",
+    "filesystem_write",
+    "filesystem_edit",
+    "filesystem_copy",
+    "filesystem_move",
+    "filesystem_delete",
+    "filesystem_propose_patch",
+    "filesystem_stat",
     "memory_update",
     "memory_note",
     # 选图是每轮都要现取的回合内动作：走候选车道时第一次调用只交回契约、不渲染拼图，
@@ -28,6 +38,14 @@ NODE_FIXED_BUILTIN_TOOL_NAMES: tuple[str, ...] = (
     # 与 exec 同档：截断复开提醒指向这两个工具，不能再要一跳契约投递。
     "content_open",
     "content_search",
+    # 节点每次写文件都要先用上的文件原语，与前门同档常驻；allowed_roles 仍决定可见性。
+    "filesystem_write",
+    "filesystem_edit",
+    "filesystem_copy",
+    "filesystem_move",
+    "filesystem_delete",
+    "filesystem_propose_patch",
+    "filesystem_stat",
     "load_skill_context",
     "load_tool_context",
 )

@@ -1512,16 +1512,16 @@ def test_filesystem_edit_provider_visible_schema_is_a_flat_text_pair(tmp_path: P
 
         assert list((schema or {}).get('required') or []) == required
         # Derived model-surface fields are optional by contract: the universal timeout
-        # argument and `reuse_args` are injected for every tool, so the flatness check
-        # compares only what the tool itself declares.
+        # argument is injected, while `reuse_args` is skipped for resident built-ins such as
+        # filesystem_edit, so the flatness check compares only what the tool itself declares.
         declared = {
             name: payload
             for name, payload in properties.items()
             if name not in {'timeout_seconds', 'reuse_args'}
         }
         assert set(declared) == set(required)
-        assert 'reuse_args' in properties
-        assert properties['reuse_args'].get('type') == 'boolean'
+        # filesystem_edit 是常驻内置：`reuse_args` 不再注入，它不走契约暂存道。
+        assert 'reuse_args' not in properties
         assert 'reuse_args' not in (schema or {}).get('required') or []
         # No object on the model surface: a nested locator beside a required
         # sibling is where a replacement gets put into the locator instead.

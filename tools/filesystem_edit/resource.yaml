@@ -2,7 +2,7 @@
 kind: tool
 name: filesystem_edit
 display_name: Filesystem Edit
-description: Replace one exact text region in one file. old_text must match the file verbatim and appear once.
+description: "Replace one exact text region in one file. old_text must match the file verbatim and appear exactly once; extend it with neighboring lines until unique. new_text='' deletes the region. Model-facing call shape is path + old_text + new_text."
 tool_result_delivery_contract: runtime_managed
 protocol: mcp
 mcp:
@@ -99,7 +99,7 @@ model_parameters:
     - new_text
 governance:
   display_name: Filesystem Edit
-  description: Replace one exact text region in one file. old_text must match the file verbatim and appear once.
+  description: "Replace one exact text region in one file. old_text must match the file verbatim and appear exactly once; extend it with neighboring lines until unique. new_text='' deletes the region. Model-facing call shape is path + old_text + new_text."
   risk_level: high
   destructive: true
   allowed_roles:

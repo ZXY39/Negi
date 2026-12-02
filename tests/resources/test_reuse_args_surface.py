@@ -74,7 +74,7 @@ def _surface(tool: Tool) -> dict:
 
 
 def test_authorized_contract_tool_gets_the_field() -> None:
-    body = _surface(_FixtureTool("filesystem_edit"))
+    body = _surface(_FixtureTool("agent_browser"))
     properties = body["parameters"]["properties"]
     assert REUSE_ARGS_PARAMETER_NAME in properties
     assert properties[REUSE_ARGS_PARAMETER_NAME]["type"] == "boolean"
@@ -98,7 +98,7 @@ def test_fixed_builtins_and_argument_less_tools_do_not_get_the_field() -> None:
 
 
 def test_field_never_enters_required() -> None:
-    body = _surface(_FixtureTool("filesystem_write"))
+    body = _surface(_FixtureTool("agent_browser"))
     assert REUSE_ARGS_PARAMETER_NAME not in (body["parameters"].get("required") or [])
     # 原有必填不动。
     assert body["parameters"]["required"] == ["path"]
@@ -106,7 +106,7 @@ def test_field_never_enters_required() -> None:
 
 def test_injection_is_idempotent_and_keeps_existing_properties() -> None:
     tool = _FixtureTool(
-        "content_open",
+        "agent_browser",
         parameters={
             "type": "object",
             "properties": {REUSE_ARGS_PARAMETER_NAME: {"type": "string"}, "ref": {"type": "string"}},
@@ -125,7 +125,7 @@ def test_injection_is_idempotent_and_keeps_existing_properties() -> None:
 
 
 def test_both_provider_surfaces_agree_on_the_field() -> None:
-    tool = _FixtureTool("filesystem_edit")
+    tool = _FixtureTool("agent_browser")
     frontdoor_schema = _provider_tool_schema(tool)
     node_schemas = ReActToolLoop._render_provider_tool_schemas(
         provider_tool_names=["filesystem_edit"],
@@ -209,6 +209,6 @@ def test_node_lane_exemption_does_not_reuse_the_ceo_names() -> None:
 
 def test_universal_timeout_surface_is_untouched() -> None:
     """`timeout_seconds` 是既有注入，新字段不得把它挤掉或改名。"""
-    properties = _surface(_FixtureTool("filesystem_edit"))["parameters"]["properties"]
+    properties = _surface(_FixtureTool("agent_browser"))["parameters"]["properties"]
     assert "timeout_seconds" in properties
     assert "path" in properties

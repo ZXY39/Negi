@@ -1599,12 +1599,12 @@ class FilesystemActionTool:
     @property
     def description(self) -> str:
         return {
-            'write': 'Write file content to disk.',
-            'edit': 'Replace one exact text region in one file with new_text.',
-            'copy': 'Copy one or more files or directory trees to new absolute destinations.',
-            'move': 'Move one or more files or directory trees to new absolute destinations.',
-            'delete': 'Delete one or more files or directory paths.',
-            'propose_patch': 'Create a patch artifact without modifying the file.',
+            'write': 'Write or replace a whole file with full content. path may be absolute, project-relative, a bare name, or {temp}/-prefixed (task temp dir). For partial changes use filesystem_edit instead of rewriting the whole file.',
+            'edit': "Replace one exact text region in one file. old_text must match the file verbatim and appear exactly once; extend it with neighboring lines until unique. new_text='' deletes the region. Model-facing call shape is path + old_text + new_text.",
+            'copy': 'Copy files or directory trees with operations=[{source, destination}] (absolute paths). Directory sources may only copy into destinations that do not already exist; existing destination directories are rejected even with overwrite=true.',
+            'move': 'Move files or directory trees with operations=[{source, destination}] (absolute paths). Directory sources may only move into destinations that do not already exist; existing destination directories are rejected even with overwrite=true. Successful moves delete the original source.',
+            'delete': 'Delete files or directory paths (destructive; double-check every path). paths is an array of absolute paths; recursive=true is required for directory deletion. allow_missing treats already-missing targets as successful.',
+            'propose_patch': 'Create a patch artifact without modifying the file: path + old_text + new_text, optional summary. Use it when the change should be reviewed or applied later instead of written immediately.',
         }.get(self._action, self.name)
 
     @property

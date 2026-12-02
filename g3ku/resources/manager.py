@@ -30,6 +30,11 @@ from g3ku.resources.models import (
     ToolResourceDescriptor,
 )
 from g3ku.resources.registry import DiscoveryResult, ResourceRegistry
+from g3ku.runtime.tool_visibility import CEO_FIXED_BUILTIN_TOOL_NAMES, NODE_FIXED_BUILTIN_TOOL_NAMES
+
+# 常驻内置只有系统自带工具能进入（用户新增工具不会出现在这两份名单里），其 description
+# 按必要内容写全，不受 160 预算；候选与第三方安装的工具仍受预算，防止稳定前缀被包作者放大。
+_RESIDENT_BUILTIN_TOOL_NAMES = frozenset(CEO_FIXED_BUILTIN_TOOL_NAMES) | frozenset(NODE_FIXED_BUILTIN_TOOL_NAMES)
 
 _MANAGER_CACHE: dict[str, "ResourceManager"] = {}
 _MANAGER_CACHE_LOCK = threading.RLock()
@@ -622,11 +627,15 @@ class ResourceManager:
             if descriptor.available:
                 instance = self._loader.load_tool(descriptor, services=services)
                 if instance is not None:
-                    budget_errors = self._description_budget_errors(
-                        "tool",
-                        descriptor.name,
-                        self._tool_model_description(instance),
-                        source=self._tool_model_description_source(descriptor, instance),
+                    budget_errors = (
+                        []
+                        if descriptor.name in _RESIDENT_BUILTIN_TOOL_NAMES
+                        else self._description_budget_errors(
+                            "tool",
+                            descriptor.name,
+                            self._tool_model_description(instance),
+                            source=self._tool_model_description_source(descriptor, instance),
+                        )
                     )
                     if budget_errors:
                         descriptor.available = False

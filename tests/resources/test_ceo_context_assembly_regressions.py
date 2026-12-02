@@ -786,7 +786,7 @@ async def test_message_builder_does_not_append_runtime_tool_contract_tail() -> N
         ("append a new line to the existing file", "filesystem_edit"),
     ],
 )
-async def test_message_builder_prefers_specific_filesystem_candidates_for_write_intents(
+async def test_message_builder_makes_filesystem_tools_callable_for_write_intents(
     query_text: str,
     expected_tool_id: str,
 ) -> None:
@@ -824,8 +824,16 @@ async def test_message_builder_prefers_specific_filesystem_candidates_for_write_
         persisted_session=None,
     )
 
-    assert result.tool_names == ["load_tool_context", "exec", *SYNTHETIC_RESIDENT_TOOL_NAMES]
-    assert expected_tool_id in result.candidate_tool_names
+    # filesystem_* 是常驻内置：写意图工具直接可调用，不再占候选行。
+    assert result.tool_names == [
+        "load_tool_context",
+        "exec",
+        "filesystem_write",
+        "filesystem_edit",
+        "filesystem_delete",
+        *SYNTHETIC_RESIDENT_TOOL_NAMES,
+    ]
+    assert expected_tool_id not in result.candidate_tool_names
 
 
 @pytest.mark.asyncio

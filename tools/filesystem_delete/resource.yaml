@@ -2,7 +2,7 @@
 kind: tool
 name: filesystem_delete
 display_name: Filesystem Delete
-description: Delete one or more files or directory paths.
+description: "Delete files or directory paths (destructive; double-check every path). paths is an array of absolute paths; recursive=true is required for directory deletion. allow_missing treats already-missing targets as successful."
 tool_result_delivery_contract: runtime_managed
 protocol: mcp
 mcp:
@@ -39,7 +39,7 @@ parameters:
     - paths
 governance:
   display_name: Filesystem Delete
-  description: Delete one or more files or directory paths.
+  description: "Delete files or directory paths (destructive; double-check every path). paths is an array of absolute paths; recursive=true is required for directory deletion. allow_missing treats already-missing targets as successful."
   risk_level: high
   destructive: true
   allowed_roles:

@@ -50,7 +50,9 @@ _NOT_HYDRATED_NOTE = (
     '「{name}」的契约说明不在本轮上下文里：直接调用会先把说明返回给你（那一跳不执行），'
     '也可以先 load_tool_context(tool_id="{name}") 取回说明再调用。'
 )
-_NO_LOAD_NEEDED_NOTE = '「{name}」是常驻内置工具，无需加载说明即可直接调用；它没有可加载的 toolskill。'
+# 常驻内置可能有 toolskill（exec / content_open / filesystem_*），只是调用不再依赖它在场；
+# 文案不得宣称"没有可加载的 toolskill"，否则模型需要细节时也不会再去读。
+_NO_LOAD_NEEDED_NOTE = '「{name}」是常驻内置工具，无需加载说明即可直接调用。'
 
 # 待修复 ≠ 收回权限：名字进 `denied_tools` 是 repair 状态的派生结果（实时授权读拿不到它），
 # 说成"角色无权限"模型就去查 RBAC，而真正超限的那份文本它一次也没看见。原因由装载路径记进

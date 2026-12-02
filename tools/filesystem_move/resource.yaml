@@ -2,7 +2,7 @@ schema_version: 1
 kind: tool
 name: filesystem_move
 display_name: Filesystem Move
-description: Move one or more files or directory trees to new absolute destinations.
+description: "Move files or directory trees with operations=[{source, destination}] (absolute paths). Directory sources may only move into destinations that do not already exist; existing destination directories are rejected even with overwrite=true. Successful moves delete the original source."
 tool_result_delivery_contract: runtime_managed
 protocol: mcp
 mcp:
@@ -48,7 +48,7 @@ parameters:
     - operations
 governance:
   display_name: Filesystem Move
-  description: Move one or more files or directory trees to new absolute destinations.
+  description: "Move files or directory trees with operations=[{source, destination}] (absolute paths). Directory sources may only move into destinations that do not already exist; existing destination directories are rejected even with overwrite=true. Successful moves delete the original source."
   risk_level: high
   destructive: true
   allowed_roles:

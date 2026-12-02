@@ -2,7 +2,7 @@ schema_version: 1
 kind: tool
 name: filesystem_stat
 display_name: Filesystem Stat
-description: "Measure files/dirs: existence, real size, mtime, bounded listings; never searches contents or modifies."
+description: "Measure files/dirs: existence, real size, mtime, bounded listings; never searches contents or modifies. Directory listings are the authoritative source of real file names and on-disk sizes; content tools only show placeholders for binary files. Use content_search for one file's text or exec across a subtree."
 tool_result_delivery_contract: runtime_managed
 protocol: mcp
 mcp:
@@ -35,7 +35,7 @@ parameters:
     - paths
 governance:
   display_name: Measure Paths
-  description: "Measure files/dirs: existence, real size, mtime, bounded listings; never searches contents or modifies."
+  description: "Measure files/dirs: existence, real size, mtime, bounded listings; never searches contents or modifies. Directory listings are the authoritative source of real file names and on-disk sizes; content tools only show placeholders for binary files. Use content_search for one file's text or exec across a subtree."
   risk_level: low
   destructive: false
   allowed_roles:
