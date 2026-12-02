@@ -315,6 +315,8 @@ _NODE_TOKEN_COMPRESSION_RULES = (
     "未完成的待办事项、失败信息及其原因、重要引用与文件路径；\n"
     "- 上游（主 Agent 或用户）在历史中途对本任务目标、方式、优先级或分工提出的变更要求，"
     "必须逐条保留它要求的动作，不得改写成已经这样做的既成事实；\n"
+    "- 已读图片的视觉结论（内容、位置、颜色、编号、尺寸关系）必须写进摘要，"
+    "并保留图片路径；压缩后像素不在上下文里，需要看图用 content_open 重开；\n"
     "- 丢弃与目标无关的中间过程、已完成的重复尝试和纯工具调用流水；\n"
 )
 # 单发与分块共用的反续写收口：两份形状必须逐字共用这一段，否则分出来的块拿到更弱
@@ -559,6 +561,8 @@ class ReActToolLoop:
         request_seed_source = ''
         request_seed_message_count = 0
         pending_content_open_image_payloads: list[dict[str, Any]] = []
+        node_image_compaction_applied = False
+        node_context_window_tokens = 0
         current_model_refs: list[str] = []
         orphan_tool_result_strikes = 0
         repair_overlay_text: str | None = None
@@ -908,7 +912,18 @@ class ReActToolLoop:
             prompt_cache_model_refs = current_model_refs
             if current_model_routes is not None and list(current_model_routes.load_balance_group_keys or []):
                 prompt_cache_model_refs = [f'route:{current_model_routes.signature()}']
-            if pending_content_open_image_payloads:
+            if self._image_retention_settings()['enabled']:
+                request_messages = self._apply_node_image_retention(
+                    request_messages=request_messages,
+                    payloads=pending_content_open_image_payloads,
+                    node=node,
+                    image_multimodal_enabled=image_multimodal_enabled,
+                    context_window_tokens=node_context_window_tokens,
+                    compaction=node_image_compaction_applied,
+                )
+                node_image_compaction_applied = False
+                pending_content_open_image_payloads = []
+            elif pending_content_open_image_payloads:
                 request_messages = self._append_content_open_image_overlay_to_request_messages(
                     request_messages,
                     payloads=pending_content_open_image_payloads,
@@ -1023,6 +1038,8 @@ class ReActToolLoop:
                     )
                     compression_final_tokens = int(compression_estimate_payload.get('final_estimate_tokens') or 0)
                     context_window_tokens = int(token_preflight_diagnostics.get('context_window_tokens') or 0)
+                    node_context_window_tokens = context_window_tokens
+                    node_image_compaction_applied = True
                     if context_window_tokens <= 0 or compression_final_tokens <= context_window_tokens:
                         provider_tool_names = list(compression_provider_tool_names)
                         tool_schemas = list(compression_tool_schemas)
@@ -10540,6 +10557,88 @@ class ReActToolLoop:
             return None
         target = payload.get('runtime_image_target')
         return dict(payload) if isinstance(target, dict) and str(target.get('path') or '').strip() else None
+
+    def _image_retention_settings(self) -> dict[str, Any]:
+        from g3ku.config.live_runtime import get_runtime_config
+        from g3ku.runtime import image_retention
+
+        cfg = getattr(get_runtime_config(), 'image_retention', None)
+        return {
+            'enabled': bool(getattr(cfg, 'enabled', True)),
+            'max_count': int(getattr(cfg, 'max_count', image_retention.DEFAULT_MAX_COUNT)),
+            'max_bytes': int(getattr(cfg, 'max_bytes', image_retention.DEFAULT_MAX_BYTES)),
+            'token_ratio': float(getattr(cfg, 'token_ratio', image_retention.DEFAULT_TOKEN_RATIO)),
+            'target_ratio': float(getattr(cfg, 'target_ratio', image_retention.DEFAULT_TARGET_RATIO)),
+        }
+
+    def _apply_node_image_retention(
+        self,
+        *,
+        request_messages: list[dict[str, Any]],
+        payloads: list[dict[str, Any]],
+        node: Any,
+        image_multimodal_enabled: bool,
+        context_window_tokens: int,
+        compaction: bool,
+    ) -> list[dict[str, Any]]:
+        """节点道同一套台账/退休语义；台账落 node.metadata，跨唤醒与重启可重展开。"""
+        from g3ku.runtime import image_retention
+
+        settings = self._image_retention_settings()
+        metadata = dict(getattr(node, 'metadata', {}) or {})
+        ledger = image_retention.normalize_ledger(metadata.get('image_retention_ledger'))
+        raw_anchor = metadata.get('image_retention_anchor')
+        anchor = int(raw_anchor) if isinstance(raw_anchor, int) and raw_anchor >= 0 else None
+        occurrences = []
+        for item in list(payloads or []):
+            if not isinstance(item, dict):
+                continue
+            target = dict(item.get('runtime_image_target') or {})
+            path = str(target.get('path') or '').strip()
+            if not path:
+                continue
+            occurrences.append(
+                {
+                    'path': path,
+                    'display_name': str(target.get('display_name') or '').strip(),
+                    'mime_type': str(target.get('mime_type') or item.get('mime_type') or '').strip(),
+                }
+            )
+        ledger, _added, _dupes = image_retention.record_occurrences(
+            ledger, occurrences, turn_id='', source='content_open'
+        )
+        ledger, _decisions = image_retention.retire(
+            ledger,
+            context_window_tokens=int(context_window_tokens or 0),
+            max_count=settings['max_count'],
+            max_bytes=settings['max_bytes'],
+            token_ratio=settings['token_ratio'],
+            target_ratio=settings['target_ratio'],
+            compaction=bool(compaction),
+        )
+        if compaction:
+            anchor = None
+        blocks = (
+            image_retention.build_appendix_blocks(ledger)
+            if ledger and image_multimodal_enabled
+            else []
+        )
+        live_messages, anchor = image_retention.inject_appendix(request_messages, blocks, anchor=anchor)
+        node_id = str(getattr(node, 'node_id', '') or '')
+        mutator = getattr(self._log_service, 'update_node_metadata', None)
+        if node_id and callable(mutator):
+            def _mutate(current: dict[str, Any]) -> dict[str, Any]:
+                next_metadata = dict(current or {})
+                next_metadata['image_retention_ledger'] = ledger
+                next_metadata['image_retention_anchor'] = anchor
+                return next_metadata
+
+            try:
+                mutator(node_id, _mutate)
+            except Exception:
+                # 落盘失败只影响重启后能否重展开，不影响本跳发送。
+                pass
+        return live_messages
 
     def _content_open_image_overlay_message_blocks(
         self,

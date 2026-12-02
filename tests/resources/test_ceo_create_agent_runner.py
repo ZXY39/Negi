@@ -4612,18 +4612,21 @@ def test_frontdoor_send_preflight_snapshot_adds_content_open_image_overlay_only_
         tool_schemas=[],
     )
 
-    live_blocks = [
-        block
-        for block in list(snapshot["request_messages"][-1]["content"] or [])
-        if isinstance(block, dict)
-    ]
-    # 末位那条 user 记录就是当轮契约/阶段位置：图片载体必须**折进**它的原文字，
-    # 直接替换会让这一跳收不到 callable_tools（节点道一直是折叠口径，两条道同形）。
-    folded_text = str(live_blocks[0].get("text") or "")
-    assert "Please inspect the reopened image" in folded_text
-    assert "图片已通过 content_open 打开，视觉内容已附带在本轮上下文中" in folded_text
-    assert any(block.get("type") == "image_url" for block in live_blocks)
-    assert snapshot["durable_request_messages"][-1]["content"] == folded_text
+    from g3ku.runtime import image_retention
+
+    live = list(snapshot["request_messages"])
+    appendix = [item for item in live if image_retention.is_appendix_message(item)]
+    assert len(appendix) == 1
+    blocks = list(appendix[0]["content"])
+    assert blocks[0]["text"] == image_retention.CARRIER_TEXT
+    assert any(block.get("type") == "image_url" for block in blocks)
+    assert str(image_path) in "\n".join(str(block.get("text") or "") for block in blocks)
+    # 动态契约/当轮 user 仍是末条：附录插在它之前，锚点固定。
+    assert live[-1]["content"] == "Please inspect the reopened image"
+    durable = list(snapshot["durable_request_messages"])
+    assert not any(image_retention.is_appendix_message(item) for item in durable)
+    assert "image_url" not in json.dumps(durable, ensure_ascii=False)
+    assert durable[-1]["content"] == "Please inspect the reopened image"
 
 
 

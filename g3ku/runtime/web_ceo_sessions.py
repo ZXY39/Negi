@@ -1068,6 +1068,16 @@ def _normalized_message_records(values: Any) -> list[dict[str, Any]]:
     return [dict(item) for item in list(values or []) if isinstance(item, dict)]
 
 
+def _normalized_image_ledger(values: Any) -> list[dict[str, Any]]:
+    from g3ku.runtime.image_retention import normalize_ledger
+
+    return normalize_ledger(values)
+
+
+def _normalized_image_anchor(value: Any) -> int | None:
+    return int(value) if isinstance(value, int) and value >= 0 else None
+
+
 def strip_multimodal_blocks_from_message_records(values: Any) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
     for raw in list(values or []):
@@ -1262,6 +1272,9 @@ def _normalized_completed_continuity_snapshot(payload: Any) -> dict[str, Any] | 
         # 而 CEO-only 回合没有 task/node 帧、请求工件里也只有 request_messages。
         "frontdoor_selection_debug": dict(payload.get("frontdoor_selection_debug") or {}),
         "provider_tool_schema_names": _normalized_name_list(payload.get("provider_tool_schema_names")),
+        # 图片保留台账与附录锚点：白名单装配，不列出来就落不了盘，重启后像素无法重展开。
+        "frontdoor_image_ledger": _normalized_image_ledger(payload.get("frontdoor_image_ledger")),
+        "frontdoor_image_anchor": _normalized_image_anchor(payload.get("frontdoor_image_anchor")),
         # 钉进头部的静态声明原文与重印代数。同样是白名单装配：不列出来就落不了盘，
         # 于是重启后第一跳按当轮可见集重渲头部，头部一改身后全部前缀重付。
         # 原文不 strip——那是上一跳真发出去的字节。

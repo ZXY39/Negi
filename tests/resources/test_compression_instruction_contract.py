@@ -71,6 +71,20 @@ def test_frontdoor_compression_keeps_changed_requirements_and_language() -> None
     assert "使用与历史消息一致的语言" in frontdoor_ops._FRONTDOOR_TOKEN_COMPRESSION_GUARDRAIL
 
 
+def test_both_lanes_keep_visual_conclusions_and_image_paths_in_summary() -> None:
+    """压缩后像素不在上下文里：视觉结论与路径必须进摘要，否则模型只能整批重读图。"""
+    frontdoor_rules = frontdoor_ops._FRONTDOOR_TOKEN_COMPRESSION_RULES
+    node_rules = node_ops._NODE_TOKEN_COMPRESSION_RULES
+    for rules in (frontdoor_rules, node_rules):
+        assert "已读图片的视觉结论" in rules
+        assert "content_open" in rules
+    assert frontdoor_rules in frontdoor_ops._FRONTDOOR_TOKEN_COMPRESSION_INSTRUCTION
+    assert frontdoor_rules in frontdoor_ops._FRONTDOOR_TOKEN_COMPRESSION_CHUNK_INSTRUCTION_TEMPLATE.format(
+        chunk_index=1,
+        chunk_count=2,
+    )
+
+
 def test_chunk_request_shape_survives_the_wire_role_invariant() -> None:
     """块请求过发送咽喉点后形状不变：只有一份首位 system，末位仍是那条 user 指令。
 

@@ -1274,6 +1274,16 @@ class UpdateCheckConfig(Base):
     git_path: str = ""
 
 
+class ImageRetentionConfig(Base):
+    """图片跨轮保留与退休预算。关闭即回退到"当轮用户图 + content_open 单跳"。"""
+
+    enabled: bool = True
+    max_count: int = 20
+    max_bytes: int = 20 * 1024 * 1024
+    token_ratio: float = 0.05
+    target_ratio: float = 0.025
+
+
 class Config(BaseSettings):
     """Root configuration for g3ku."""
 
@@ -1290,6 +1300,7 @@ class Config(BaseSettings):
     stt: SttConfig = Field(default_factory=SttConfig)
     update_check: UpdateCheckConfig = Field(default_factory=UpdateCheckConfig)
     stickers: StickersConfig = Field(default_factory=StickersConfig)
+    image_retention: ImageRetentionConfig = Field(default_factory=ImageRetentionConfig)
 
     @model_validator(mode="after")
     def _validate_model_runtime_contract(self) -> "Config":

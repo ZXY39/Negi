@@ -257,6 +257,9 @@ class RuntimeAgentSession:
         self._frontdoor_repair_required_skill_items: list[dict[str, Any]] = []
         self._frontdoor_selection_debug: dict[str, Any] = {}
         self._frontdoor_request_body_messages: list[dict[str, Any]] = []
+        # 图片保留台账与附录锚点：durable 基线仍是纯文本，像素按台账在装配期重展开。
+        self._frontdoor_image_ledger: list[dict[str, Any]] = []
+        self._frontdoor_image_anchor: int | None = None
         self._frontdoor_history_shrink_reason: str = ""
         self._frontdoor_pending_shrink_reason: str = ""
         self._frontdoor_token_preflight_diagnostics: dict[str, Any] = {}
@@ -680,6 +683,13 @@ class RuntimeAgentSession:
         self._frontdoor_provider_tool_schema_names = self._normalized_name_list(
             payload.get("provider_tool_schema_names")
         )
+        # 台账与 roster 同一条纪律：载荷没带这个键时不动，缺键不等于"没有保留过图"。
+        if "frontdoor_image_ledger" in payload:
+            from g3ku.runtime.image_retention import normalize_ledger
+
+            self._frontdoor_image_ledger = normalize_ledger(payload.get("frontdoor_image_ledger"))
+            anchor = payload.get("frontdoor_image_anchor")
+            self._frontdoor_image_anchor = int(anchor) if isinstance(anchor, int) and anchor >= 0 else None
         # 钉住的头部原文与重印代数：载荷没带这些键时不动——手动压缩重写出来的那份本来就不带，
         # 覆盖成空等于下一跳整段重渲头部（头部一改就顶掉身后全部前缀）。
         if "pinned_contract_text" in payload or "skill_roster_epoch" in payload:
@@ -1032,6 +1042,11 @@ class RuntimeAgentSession:
                         getattr(self, "_frontdoor_provider_tool_schema_names", [])
                     )
                 ),
+                # 图片保留台账：不落盘的话重启后像素无法重展开，模型手里只剩路径。
+                "frontdoor_image_ledger": copy.deepcopy(
+                    getattr(self, "_frontdoor_image_ledger", []) or []
+                ),
+                "frontdoor_image_anchor": getattr(self, "_frontdoor_image_anchor", None),
                 # 钉进头部的静态声明原文与它的重印代数。不落盘的话，重启后第一跳只能按当轮
                 # 可见集重渲头部——可见集在停机期间动过一次（增删 skill）就让头部少一行或多
                 # 一行，头部一改身后全部前缀重付。名单过期本身由一次性提示与

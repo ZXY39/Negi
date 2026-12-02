@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from g3ku.agent.tools.base import Tool
 from g3ku.providers.base import LLMResponse, ToolCallRequest
@@ -1735,7 +1736,7 @@ def test_node_runtime_image_gate_takes_conservative_chain_intersection(monkeypat
 def test_node_runtime_builds_content_open_image_overlay_message_blocks(tmp_path: Path):
     loop = _react_loop_for_content_open_image_overlay()
     image_path = tmp_path / 'demo.png'
-    image_path.write_bytes(b'\x89PNG\r\n\x1a\nsmall')
+    Image.new('RGB', (32, 32), (10, 120, 200)).save(image_path, format='PNG')
 
     payload = {
         'ok': True,
@@ -1762,7 +1763,7 @@ def test_node_runtime_content_open_image_overlay_degrades_missing_image(tmp_path
     """缺图不得抛出：该构造点在工具错误道之外，异常会把整个节点打成 error-pause。"""
     loop = _react_loop_for_content_open_image_overlay()
     good_path = tmp_path / 'good.png'
-    good_path.write_bytes(b'\x89PNG\r\n\x1a\nsmall')
+    Image.new('RGB', (32, 32), (10, 120, 200)).save(good_path, format='PNG')
     missing_path = tmp_path / 'hallucinated.png'
 
     def _payload(path: Path) -> dict:
@@ -1811,7 +1812,7 @@ def test_node_runtime_content_open_image_overlay_degrades_non_file_image_target(
     )
 
     assert not any(block.get('type') == 'image_url' for block in blocks)
-    assert any('未能附带' in str(block.get('text')) for block in blocks if block.get('type') == 'text')
+    assert any('[图片未进请求]' in str(block.get('text')) for block in blocks if block.get('type') == 'text')
 
 
 def test_node_runtime_strip_content_open_image_overlay_from_durable_messages() -> None:

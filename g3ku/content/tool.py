@@ -90,7 +90,7 @@ class ContentTool:
             'resolved_ref': resolved_ref,
             'wrapper_ref': wrapper_ref,
             'wrapper_depth': wrapper_depth,
-            'summary': f'Image {display_name} was opened via content_open and will be attached to the next multimodal request.',
+            'summary': f'Image {display_name} was opened via content_open; its visual content is attached to multimodal requests and retained until context-budget retirement.',
             'multimodal_open_pending': True,
             'runtime_image_target': {
                 'path': path,

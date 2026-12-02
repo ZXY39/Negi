@@ -310,6 +310,8 @@ _FRONTDOOR_TOKEN_COMPRESSION_RULES = (
     "- 保留事实、用户要求、时间约束、已确认结论、已完成工作、待办事项、关键引用和重要失败信息；\n"
     "- 用户在历史中途对目标、方式、优先级或分工提出的变更要求，"
     "必须逐条保留它要求的动作，不得改写成已经这样做的既成事实；\n"
+    "- 已读图片的视觉结论（内容、位置、颜色、编号、尺寸关系）必须写进摘要，"
+    "并保留图片路径；压缩后像素不在上下文里，需要看图用 content_open 重开；\n"
 )
 # 单发与分块共用的反续写收口：两份形状必须逐字共用这一段，否则分出来的块拿到更弱
 # 的"不要继续对话"约束——而分块恰恰是最容易被块尾历史带着续写的那一发。
@@ -1040,9 +1042,15 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         cls,
         request_messages: list[dict[str, Any]] | None,
     ) -> list[dict[str, Any]]:
+        from g3ku.runtime import image_retention
+
         durable = strip_multimodal_blocks_from_message_records(
             _mid_insert.strip_for_stage(
-                request_messages,
+                [
+                    item
+                    for item in list(request_messages or [])
+                    if not image_retention.is_appendix_message(item)
+                ],
                 stage=_mid_insert.STAGE_DURABLE,
                 lane=_mid_insert.LANE_FRONTDOOR,
             )
@@ -2138,6 +2146,117 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             tool_schemas=tool_schemas,
         )
 
+    def _image_retention_settings(self) -> dict[str, Any]:
+        from g3ku.config.live_runtime import get_runtime_config
+        from g3ku.runtime import image_retention
+
+        cfg = getattr(get_runtime_config(), "image_retention", None)
+        return {
+            "enabled": bool(getattr(cfg, "enabled", True)),
+            "max_count": int(getattr(cfg, "max_count", image_retention.DEFAULT_MAX_COUNT)),
+            "max_bytes": int(getattr(cfg, "max_bytes", image_retention.DEFAULT_MAX_BYTES)),
+            "token_ratio": float(getattr(cfg, "token_ratio", image_retention.DEFAULT_TOKEN_RATIO)),
+            "target_ratio": float(getattr(cfg, "target_ratio", image_retention.DEFAULT_TARGET_RATIO)),
+        }
+
+    def _apply_image_retention_to_live_request(
+        self,
+        *,
+        request_messages: list[dict[str, Any]],
+        payloads: list[dict[str, Any]],
+        state: dict[str, Any],
+        session: Any,
+        model_refs: list[str],
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+        """把台账里的图重展开成固定位置附录；durable 投影仍不含像素与附录。"""
+        from g3ku.runtime import image_retention
+
+        settings = self._image_retention_settings()
+        ledger = list(getattr(session, "_frontdoor_image_ledger", []) or [])
+        anchor = getattr(session, "_frontdoor_image_anchor", None)
+        user_input = state.get("user_input") if isinstance(state.get("user_input"), dict) else {}
+        metadata = user_input.get("metadata") if isinstance(user_input.get("metadata"), dict) else {}
+        turn_id = str(metadata.get("_transcript_turn_id") or "").strip()
+        image_enabled, _display = self._ceo_image_multimodal_for_request(model_refs)
+
+        upload_occurrences = [
+            {
+                "path": str(item.get("path") or "").strip(),
+                "display_name": str(item.get("name") or "").strip(),
+                "mime_type": str(item.get("mime_type") or item.get("mimeType") or "").strip(),
+            }
+            for item in list(metadata.get("web_ceo_uploads") or [])
+            if isinstance(item, dict) and str(item.get("kind") or "").strip().lower() == "image"
+        ]
+        open_occurrences = []
+        for raw in list(payloads or []):
+            payload = self._content_open_image_overlay_payload(raw)
+            if not payload:
+                continue
+            target = dict(payload.get("runtime_image_target") or {})
+            open_occurrences.append(
+                {
+                    "path": str(target.get("path") or "").strip(),
+                    "display_name": str(target.get("display_name") or "").strip(),
+                    "mime_type": str(target.get("mime_type") or payload.get("mime_type") or "").strip(),
+                }
+            )
+        if open_occurrences and not image_enabled:
+            # 保留旧契约：这一发收不了图时点名模型配置并给恢复指令，而不是静默丢图。
+            live_messages, durable_messages = self._append_content_open_image_overlay_to_live_request_messages(
+                request_messages=request_messages,
+                payloads=payloads,
+                model_refs=model_refs,
+            )
+            return live_messages, durable_messages, {"enabled": True, "image_multimodal_enabled": False}
+        ledger, added_uploads, _ = image_retention.record_occurrences(
+            ledger, upload_occurrences, turn_id=turn_id, source="upload"
+        )
+        ledger, added_opens, duplicates = image_retention.record_occurrences(
+            ledger, open_occurrences, turn_id=turn_id, source="content_open"
+        )
+        compaction_applied = bool(getattr(session, "_frontdoor_token_compression_applied_turn", False))
+        model_info = self._resolve_frontdoor_send_model_context_window(model_refs=model_refs)
+        ledger, decisions = image_retention.retire(
+            ledger,
+            current_turn=turn_id,
+            context_window_tokens=int(model_info.get("context_window_tokens") or 0),
+            max_count=settings["max_count"],
+            max_bytes=settings["max_bytes"],
+            token_ratio=settings["token_ratio"],
+            target_ratio=settings["target_ratio"],
+            compaction=compaction_applied,
+        )
+        if compaction_applied:
+            anchor = None
+        # 当轮上传图已由 user 消息承载，附录再附一份就是同请求两份像素。
+        visible = [
+            entry
+            for entry in ledger
+            if not (entry.get("source") == "upload" and entry.get("added_turn") == turn_id)
+        ]
+        blocks = image_retention.build_appendix_blocks(visible) if visible and image_enabled else []
+        live_messages, anchor = image_retention.inject_appendix(request_messages, blocks, anchor=anchor)
+        durable = strip_multimodal_blocks_from_message_records(
+            [item for item in live_messages if not image_retention.is_appendix_message(item)]
+        )
+        if session is not None:
+            session._frontdoor_image_ledger = ledger
+            session._frontdoor_image_anchor = anchor
+        debug = {
+            "enabled": True,
+            "image_multimodal_enabled": bool(image_enabled),
+            "added_uploads": added_uploads,
+            "added_opens": added_opens,
+            "duplicate_opens": len(duplicates),
+            "live_images": sum(1 for entry in ledger if not entry.get("retired_reason")),
+            "retired": [
+                {"path": item.entry.get("path"), "reason": item.reason} for item in decisions
+            ],
+            "anchor": anchor,
+        }
+        return live_messages, durable, debug
+
     def _frontdoor_send_preflight_snapshot(
         self,
         *,
@@ -2222,7 +2341,24 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             for item in list(state_for_request.get("pending_content_open_image_payloads") or [])
             if isinstance(item, dict)
         ]
-        if pending_content_open_image_payloads:
+        if self._image_retention_settings()["enabled"]:
+            (
+                request_messages,
+                durable_request_messages,
+                retention_debug,
+            ) = self._apply_image_retention_to_live_request(
+                request_messages=request_messages,
+                payloads=pending_content_open_image_payloads,
+                state=state_for_request,
+                session=runtime_session,
+                model_refs=list(state_for_request.get("model_refs") or []),
+            )
+            retention_diagnostics = dict(
+                state_for_request.get("frontdoor_token_preflight_diagnostics") or {}
+            )
+            retention_diagnostics["image_retention"] = retention_debug
+            state_for_request["frontdoor_token_preflight_diagnostics"] = retention_diagnostics
+        elif pending_content_open_image_payloads:
             request_messages, durable_request_messages = self._append_content_open_image_overlay_to_live_request_messages(
                 request_messages=request_messages,
                 payloads=pending_content_open_image_payloads,
@@ -2295,6 +2431,17 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                 previous_tools_record_basis=str(latest_record.get("tools_record_basis") or "proxy").strip(),
                 current_tools_record_basis=str(actual_tools_record_basis).strip(),
             )
+        # 附录增删改的是历史中段字节，上一跳 usage 不再是可比锚点：这一跳退回全量估算。
+        retention_debug = dict(
+            (state_for_request.get("frontdoor_token_preflight_diagnostics") or {}).get("image_retention") or {}
+        )
+        if (
+            retention_debug.get("added_opens")
+            or retention_debug.get("added_uploads")
+            or retention_debug.get("retired")
+        ):
+            comparable_to_previous_request = False
+            delta_estimate_tokens = 0
         # 锚点取的是上一跳的真实 usage；投影修正量当前恒为 0。
         previous_effective_input_tokens = max(
             0,
