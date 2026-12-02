@@ -4626,21 +4626,23 @@ textarea {
     color: var(--status-failed-text, #ef4444);
 }
 
-/* 展开体是正文的定位盒：复制按钮浮在右上角，正文右侧让出图标宽度。 */
+/* 展开体是正文的定位盒：复制按钮浮在右上角、滚动条的左侧，正文右侧
+   让出滚动条 + 图标宽度，长行不钻到按钮底下。 */
 .task-trace-note-body {
     position: relative;
     margin-top: var(--space-2);
 }
 
 .task-trace-note-body .task-trace-code {
-    padding: 0 30px 0 0;
+    padding: 0 48px 0 0;
 }
 
-/* 复制按钮只有图标本身：不套圆、不加底色，悬停只换颜色。 */
+/* 复制按钮只有图标本身：不套圆、不加底色，悬停只换颜色。
+   右侧让开滚动条（12px）与间隙，按钮不能压在滚动条或滚动箭头上。 */
 .task-trace-note-item .task-trace-note-copy {
     position: absolute;
     top: 0;
-    right: 0;
+    right: 20px;
     width: 22px;
     height: 22px;
     border: 0;
