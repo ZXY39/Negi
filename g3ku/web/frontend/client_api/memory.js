@@ -17,6 +17,20 @@
         return { items: data.items || [] };
     },
 
+    async getMemoryLocalSyncSessions() {
+        const data = await this._request("GET", "/api/memory/local-sync/sessions", {
+            requestKey: "memory:local-sync",
+        });
+        return { items: data.items || [] };
+    },
+
+    async updateMemoryLocalSyncSessions(items) {
+        return this._request("PUT", "/api/memory/local-sync/sessions", {
+            body: { items: Array.isArray(items) ? items : [] },
+            timeoutMs: 30000,
+        });
+    },
+
     async getMemoryQueue({ limit = 20, offset = 0, scope = "" } = {}) {
         const data = await this._request("GET", "/api/memory/queue", {
             params: { limit, offset, ...scopeParams(scope) },

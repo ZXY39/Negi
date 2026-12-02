@@ -2066,6 +2066,94 @@ function renderMemoryAdminActions() {
     U.memoryAdminActions.replaceChildren();
 }
 
+function renderMemoryLocalSyncRow(item) {
+    const key = String(item?.session_key || "").trim();
+    const mode = memoryLocalSyncMode(item);
+    const checked = memoryLocalSyncChecked(item);
+    const customized = mode !== "inherit";
+    const defaultLabel = item?.default_enabled ? "默认同步" : "默认不同步";
+    const metaParts = [
+        String(item?.identity_label || "").trim(),
+        defaultLabel,
+        customized ? "手动设置" : "跟随默认",
+    ].filter(Boolean);
+    if (item?.hidden) metaParts.push("已隐藏");
+    const disabled = Boolean(ensureMemoryLocalSyncState().busy || ensureMemoryLocalSyncState().loading);
+    return `
+        <div class="memory-local-sync-row">
+            <div class="memory-local-sync-row-text">
+                <span class="memory-local-sync-row-title">${esc(item?.title || key)}</span>
+                <span class="memory-local-sync-row-meta">${esc(metaParts.join(" · "))}</span>
+            </div>
+            <label class="ui-checkbox-row">
+                <input class="ui-checkbox-input" type="checkbox" data-memory-local-sync-session="${esc(key)}"
+                    ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}
+                    aria-label="${esc(`将 ${item?.title || key} 同步到本地记忆`)}">
+                <span class="ui-checkbox-box" aria-hidden="true"></span>
+                <span>同步</span>
+            </label>
+        </div>
+    `;
+}
+
+function renderMemoryLocalSyncBody() {
+    const state = ensureMemoryLocalSyncState();
+    if (state.loading) {
+        return '<div class="empty-state compact">正在加载会话同步设置...</div>';
+    }
+    if (state.error) {
+        return `
+            <div class="memory-local-sync-error" role="alert">
+                <p>${esc(state.error)}</p>
+                <button type="button" class="toolbar-btn ghost" data-memory-local-sync-retry>重新加载</button>
+            </div>
+        `;
+    }
+    if (!state.items.length) {
+        return '<div class="empty-state compact">当前没有可配置的会话。</div>';
+    }
+    const groups = [
+        { kind: "local", title: "本地会话" },
+        { kind: "dm", title: "外部私聊" },
+        { kind: "group", title: "群会话" },
+    ];
+    const groupHtml = groups.map((group) => {
+        const items = state.items.filter((item) => String(item?.session_kind || "") === group.kind);
+        if (!items.length) return "";
+        return `
+            <section class="memory-local-sync-group">
+                <h3 class="memory-local-sync-group-title">${esc(group.title)}<span>${items.length}</span></h3>
+                <div class="memory-local-sync-list">${items.map(renderMemoryLocalSyncRow).join("")}</div>
+            </section>
+        `;
+    }).join("");
+    return `
+        <p class="memory-local-sync-intro">同步开启后，该会话可以读取本地长期记忆与本地 notes；它自己产生的新记忆仍写入本会话所属的记忆域。群聊和第三方私聊默认关闭，本地会话与操作员私聊默认开启。</p>
+        ${groupHtml}
+    `;
+}
+
+function renderMemoryLocalSyncSettings() {
+    const state = ensureMemoryLocalSyncState();
+    if (U.memoryLocalSyncBackdrop) {
+        U.memoryLocalSyncBackdrop.hidden = !state.open;
+        U.memoryLocalSyncBackdrop.classList.toggle("is-open", state.open);
+        U.memoryLocalSyncBackdrop.setAttribute("aria-hidden", state.open ? "false" : "true");
+    }
+    if (U.memoryLocalSyncDialog) {
+        U.memoryLocalSyncDialog.setAttribute("aria-hidden", state.open ? "false" : "true");
+    }
+    if (U.memoryLocalSyncBody) {
+        setInnerHtmlPreservingScroll(U.memoryLocalSyncBody, renderMemoryLocalSyncBody());
+    }
+    if (U.memoryLocalSyncSave) {
+        U.memoryLocalSyncSave.disabled = state.loading || state.busy || !memoryLocalSyncDirty();
+        U.memoryLocalSyncSave.textContent = state.busy ? "保存中..." : "保存";
+    }
+    if (U.memoryLocalSyncClose) U.memoryLocalSyncClose.disabled = state.busy;
+    if (U.memoryLocalSyncCancel) U.memoryLocalSyncCancel.disabled = state.busy;
+}
+
 function renderMemoryMetaItem(label, value) {
     return `<span class="memory-card-meta-item"><span class="memory-card-meta-label">${esc(label)}</span><span class="memory-card-meta-value">${esc(value)}</span></span>`;
 }

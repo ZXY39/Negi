@@ -17188,6 +17188,113 @@ a.artifact-item-link:focus-visible {
     line-height: 1.35;
 }
 
+.memory-local-sync-dialog {
+    width: min(720px, calc(calc(100vw / var(--ui-zoom, 1)) - 48px));
+    max-height: min(820px, calc(calc(100vh / var(--ui-zoom, 1)) - 48px));
+}
+
+.memory-local-sync-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-4);
+    min-height: 120px;
+    overflow-y: auto;
+}
+
+.memory-local-sync-intro {
+    margin: 0;
+    color: var(--ui-text-secondary);
+    font-size: 13px;
+    line-height: 1.55;
+}
+
+.memory-local-sync-group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-2);
+}
+
+.memory-local-sync-group-title {
+    display: flex;
+    align-items: center;
+    gap: var(--ui-space-2);
+    margin: 0;
+    color: var(--ui-text);
+    font-size: 13px;
+}
+
+.memory-local-sync-group-title span {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--ui-bg-subtle);
+    color: var(--ui-text-secondary);
+    font-size: 11px;
+}
+
+.memory-local-sync-list {
+    border: 1px solid var(--ui-border);
+    border-radius: var(--ui-radius-control);
+    background: var(--ui-bg-surface);
+    overflow: hidden;
+}
+
+.memory-local-sync-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ui-space-4);
+    padding: 11px var(--ui-space-3);
+    border-bottom: 1px solid var(--ui-border);
+}
+
+.memory-local-sync-row:last-child {
+    border-bottom: 0;
+}
+
+.memory-local-sync-row-text {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+.memory-local-sync-row-title {
+    overflow: hidden;
+    color: var(--ui-text);
+    font-size: 13px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.memory-local-sync-row-meta {
+    color: var(--ui-text-secondary);
+    font-size: 12px;
+    line-height: 1.35;
+}
+
+.memory-local-sync-row .ui-checkbox-row {
+    flex: none;
+}
+
+.memory-local-sync-error {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--ui-space-2);
+    color: var(--ui-danger);
+    font-size: 13px;
+}
+
+.memory-local-sync-error p {
+    margin: 0;
+}
+
 .memory-card {
     border: 1px solid var(--ui-border);
     border-radius: var(--ui-radius-control);

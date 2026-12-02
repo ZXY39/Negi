@@ -643,6 +643,7 @@
                                 <option value="">本地记忆</option>
                             </select>
                         </label>
+                        <button id="memory-local-sync-btn" class="toolbar-btn ghost" type="button" aria-haspopup="dialog">本地记忆同步设置</button>
                         <button id="memory-view-current-btn" class="toolbar-btn ghost" type="button">查看记忆</button>
                         <button id="memory-index-notes-btn" class="toolbar-btn ghost" type="button">已归并记忆</button>
                         <button id="memory-dream-btn" class="toolbar-btn ghost" type="button">整理记忆</button>
@@ -694,6 +695,26 @@
                             <div id="memory-processed-info" class="resource-page-indicator" aria-live="polite">共 0 项
                             </div>
                             <button id="memory-processed-more-btn" class="toolbar-btn ghost" type="button">加载更多</button>
+                        </div>
+                    </section>
+                </div>
+                <div id="memory-local-sync-backdrop" class="confirm-backdrop" hidden aria-hidden="true">
+                    <section id="memory-local-sync-dialog" class="confirm-dialog memory-local-sync-dialog"
+                        role="dialog" aria-modal="true" aria-labelledby="memory-local-sync-title" tabindex="-1">
+                        <div class="confirm-header">
+                            <div>
+                                <h2 id="memory-local-sync-title">本地记忆同步设置</h2>
+                                <p class="subtitle">控制哪些会话能读取本地长期记忆与本地 notes；写入归属不会改变。</p>
+                            </div>
+                            <button id="memory-local-sync-close-btn" class="icon-btn dialog-close-btn" type="button"
+                                aria-label="关闭本地记忆同步设置">
+                                <i data-lucide="x" aria-hidden="true"></i>
+                            </button>
+                        </div>
+                        <div id="memory-local-sync-body" class="project-settings-body memory-local-sync-body"></div>
+                        <div class="confirm-actions">
+                            <button id="memory-local-sync-cancel-btn" class="toolbar-btn ghost" type="button">取消</button>
+                            <button id="memory-local-sync-save-btn" class="toolbar-btn success" type="button" disabled>保存</button>
                         </div>
                     </section>
                 </div>

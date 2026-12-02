@@ -160,6 +160,36 @@ def set_session_mode(session_key: Any, mode: Any) -> str:
     return normalized
 
 
+def set_session_modes(items: list[tuple[Any, Any]]) -> int:
+    """Apply several overrides atomically; returns the number that changed."""
+    normalized_items: list[tuple[str, str]] = []
+    for raw_key, raw_mode in list(items or []):
+        key = str(raw_key or "").strip()
+        mode = normalize_mode(raw_mode)
+        if not key:
+            raise ValueError("session_key_required")
+        if not mode:
+            raise ValueError("local_sync_mode_invalid")
+        normalized_items.append((key, mode))
+    with _LOCK:
+        overrides = dict(_load_locked())
+        changed = 0
+        for key, mode in normalized_items:
+            current = overrides.get(key, MODE_INHERIT)
+            if current == mode:
+                continue
+            changed += 1
+            if mode == MODE_INHERIT:
+                overrides.pop(key, None)
+            else:
+                overrides[key] = mode
+        if changed:
+            _write_locked(overrides)
+            _OVERRIDES.clear()
+            _OVERRIDES.update(overrides)
+    return changed
+
+
 def clear_session_mode(session_key: Any) -> None:
     set_session_mode(session_key, MODE_INHERIT)
 
@@ -204,4 +234,5 @@ __all__ = [
     "reset_memory_sync_settings",
     "session_kind",
     "set_session_mode",
+    "set_session_modes",
 ]

@@ -1,0 +1,173 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+import g3ku.runtime.external_sessions as external_sessions
+from g3ku.deployment import data_root as data_root_module
+from g3ku.runtime import memory_sync_settings
+from main.api import admin_rest
+
+
+class _Sessions:
+    def list_sessions(self):
+        return [
+            {"key": "web:ceo-1", "title": "本地一"},
+            {"key": "internal:hidden", "title": "内部"},
+        ]
+
+
+class _Registry:
+    def get_by_session_key(self, session_key):
+        return next(
+            (entry for entry in self.list_entries() if entry.session_key == session_key),
+            None,
+        )
+
+    def list_entries(self):
+        return [
+            SimpleNamespace(
+                session_key="ext:bridge:dm-third",
+                bridge_id="bridge",
+                external_key="qq:c2c:third",
+                chat_type="dm",
+                trust="third_party_dm",
+                title="外部联系人",
+                hidden=False,
+            ),
+            SimpleNamespace(
+                session_key="ext:bridge:dm-owner",
+                bridge_id="bridge",
+                external_key="qq:c2c:owner",
+                chat_type="dm",
+                trust="owner",
+                title="操作员私聊",
+                hidden=False,
+            ),
+            SimpleNamespace(
+                session_key="ext:bridge:group",
+                bridge_id="bridge",
+                external_key="qq:group:g1",
+                chat_type="group",
+                trust="third_party_group",
+                title="测试群",
+                hidden=True,
+            ),
+        ]
+
+
+@pytest.fixture(autouse=True)
+def _isolated_runtime(tmp_path, monkeypatch):
+    monkeypatch.setenv(data_root_module.DATA_DIR_ENV, str(tmp_path / "data"))
+    data_root_module.reset_cache()
+    memory_sync_settings.reset_memory_sync_settings()
+    fake_registry = _Registry()
+    monkeypatch.setattr(
+        external_sessions,
+        "get_external_session_registry",
+        lambda *args, **kwargs: fake_registry,
+    )
+    fake_agent = SimpleNamespace(
+        sessions=_Sessions(),
+        memory_manager=SimpleNamespace(workspace=tmp_path / "workspace"),
+    )
+    monkeypatch.setattr(admin_rest, "get_agent", lambda: fake_agent)
+    try:
+        yield tmp_path
+    finally:
+        memory_sync_settings.reset_memory_sync_settings()
+        data_root_module.reset_cache()
+
+
+def test_local_sync_catalog_defaults_and_hidden_rows(monkeypatch) -> None:
+    body = asyncio.run(admin_rest.get_memory_local_sync_sessions())
+    items = {item["session_key"]: item for item in body["items"]}
+
+    assert set(items) == {
+        "web:ceo-1",
+        "ext:bridge:dm-third",
+        "ext:bridge:dm-owner",
+        "ext:bridge:group",
+    }
+    assert items["web:ceo-1"]["session_kind"] == "local"
+    assert items["web:ceo-1"]["default_enabled"] is True
+    assert items["web:ceo-1"]["effective_enabled"] is True
+
+    assert items["ext:bridge:dm-third"]["identity_label"] == "第三方私聊"
+    assert items["ext:bridge:dm-third"]["default_enabled"] is False
+    assert items["ext:bridge:dm-third"]["effective_enabled"] is False
+
+    assert items["ext:bridge:dm-owner"]["identity_label"] == "操作员私聊"
+    assert items["ext:bridge:dm-owner"]["default_enabled"] is True
+
+    assert items["ext:bridge:group"]["identity_label"] == "群会话"
+    assert items["ext:bridge:group"]["default_enabled"] is False
+    assert items["ext:bridge:group"]["hidden"] is True
+
+
+def test_local_sync_batch_save_persists_audits_and_returns_effective_state(tmp_path) -> None:
+    body = asyncio.run(
+        admin_rest.update_memory_local_sync_sessions(
+            payload={
+                "items": [
+                    {"session_key": "web:ceo-1", "mode": "disabled"},
+                    {"session_key": "ext:bridge:dm-third", "mode": "enabled"},
+                    {"session_key": "ext:bridge:group", "mode": "inherit"},
+                ]
+            }
+        )
+    )
+    items = {item["session_key"]: item for item in body["items"]}
+    assert body["changed"] == 2
+    assert body["audit_logged"] is True
+    assert items["web:ceo-1"]["effective_enabled"] is False
+    assert items["web:ceo-1"]["customized"] is True
+    assert items["ext:bridge:dm-third"]["effective_enabled"] is True
+    assert items["ext:bridge:dm-third"]["override_enabled"] is True
+    assert items["ext:bridge:group"]["customized"] is False
+
+    memory_sync_settings.reset_memory_sync_settings()
+    assert memory_sync_settings.effective_local_sync("web:ceo-1") is False
+    assert (
+        memory_sync_settings.effective_local_sync(
+            "ext:bridge:dm-third",
+            entry=_Registry().list_entries()[0],
+        )
+        is True
+    )
+
+    workspace = tmp_path / "workspace"
+    audit_lines = (workspace / "memory" / "admin_audit.jsonl").read_text(encoding="utf-8").splitlines()
+    record = json.loads(audit_lines[-1])
+    assert record["action"] == "local_memory_sync_update"
+    assert record["changed"] == 2
+    assert "content" not in json.dumps(record)
+
+
+def test_local_sync_batch_rejects_unknown_and_invalid_without_partial_write() -> None:
+    with pytest.raises(HTTPException) as unknown:
+        asyncio.run(
+            admin_rest.update_memory_local_sync_sessions(
+                payload={
+                    "items": [
+                        {"session_key": "web:ceo-1", "mode": "disabled"},
+                        {"session_key": "web:missing", "mode": "enabled"},
+                    ]
+                }
+            )
+        )
+    assert unknown.value.detail["code"] == "local_sync_session_unknown"
+    assert memory_sync_settings.get_session_mode("web:ceo-1") == memory_sync_settings.MODE_INHERIT
+
+    with pytest.raises(HTTPException) as invalid:
+        asyncio.run(
+            admin_rest.update_memory_local_sync_sessions(
+                payload={"items": [{"session_key": "web:ceo-1", "mode": "sometimes"}]}
+            )
+        )
+    assert invalid.value.detail["code"] == "local_sync_mode_invalid"
+    assert memory_sync_settings.get_session_mode("web:ceo-1") == memory_sync_settings.MODE_INHERIT

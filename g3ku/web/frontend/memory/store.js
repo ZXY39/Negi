@@ -1,6 +1,6 @@
 // 记忆页状态层：三列加载与分页、轮询、失败提示。渲染在 org_graph_app.js。
 
-// 作用域："" = 本地；其余是群作用域键（/api/memory/scopes 返回）。
+// 作用域："" = 本地；其余是群/私聊隔离作用域键（/api/memory/scopes 返回）。
 function ensureMemoryScopeState() {
     if (typeof S.memoryScope !== "string") S.memoryScope = "";
     if (!Array.isArray(S.memoryScopes)) S.memoryScopes = [];
@@ -12,6 +12,111 @@ function memoryScopeQuery() {
     return S.memoryScope;
 }
 
+function ensureMemoryLocalSyncState() {
+    if (!S.memoryLocalSync || typeof S.memoryLocalSync !== "object") {
+        S.memoryLocalSync = {
+            open: false,
+            loading: false,
+            busy: false,
+            error: "",
+            items: [],
+            draft: {},
+        };
+    }
+    const state = S.memoryLocalSync;
+    if (typeof state.loading !== "boolean") state.loading = false;
+    if (typeof state.busy !== "boolean") state.busy = false;
+    if (typeof state.error !== "string") state.error = "";
+    if (!Array.isArray(state.items)) state.items = [];
+    if (!state.draft || typeof state.draft !== "object") state.draft = {};
+    return state;
+}
+
+function memoryLocalSyncInitialMode(item) {
+    if (item?.override_enabled === true) return "enabled";
+    if (item?.override_enabled === false) return "disabled";
+    return "inherit";
+}
+
+function memoryLocalSyncMode(item) {
+    const state = ensureMemoryLocalSyncState();
+    const key = String(item?.session_key || "");
+    return Object.prototype.hasOwnProperty.call(state.draft, key)
+        ? String(state.draft[key] || "inherit")
+        : memoryLocalSyncInitialMode(item);
+}
+
+function memoryLocalSyncChecked(item) {
+    const mode = memoryLocalSyncMode(item);
+    if (mode === "enabled") return true;
+    if (mode === "disabled") return false;
+    return Boolean(item?.default_enabled);
+}
+
+function memoryLocalSyncDirty() {
+    const state = ensureMemoryLocalSyncState();
+    return Object.keys(state.draft || {}).length > 0;
+}
+
+function setMemoryLocalSyncSession(sessionKey, checked) {
+    const state = ensureMemoryLocalSyncState();
+    const key = String(sessionKey || "").trim();
+    const item = state.items.find((entry) => String(entry?.session_key || "") === key);
+    if (!item || state.busy) return;
+    const initial = memoryLocalSyncInitialMode(item);
+    let next = "inherit";
+    if (checked) next = item.default_enabled ? "inherit" : "enabled";
+    else next = item.default_enabled ? "disabled" : "inherit";
+    if (next === initial) delete state.draft[key];
+    else state.draft[key] = next;
+    renderMemoryLocalSyncSettings();
+}
+
+function memoryLocalSyncChanges() {
+    const state = ensureMemoryLocalSyncState();
+    return Object.entries(state.draft || {})
+        .map(([session_key, mode]) => ({ session_key, mode }))
+        .filter((item) => item.session_key && item.mode);
+}
+
+async function loadMemoryLocalSyncSessions() {
+    const state = ensureMemoryLocalSyncState();
+    state.loading = true;
+    state.error = "";
+    renderMemoryLocalSyncSettings();
+    try {
+        const payload = await ApiClient.getMemoryLocalSyncSessions();
+        state.items = Array.isArray(payload?.items) ? payload.items : [];
+        state.draft = {};
+    } catch (error) {
+        state.error = String(error?.message || "同步设置加载失败").trim() || "同步设置加载失败";
+    } finally {
+        state.loading = false;
+        renderMemoryLocalSyncSettings();
+    }
+}
+
+async function openMemoryLocalSyncSettings() {
+    const state = ensureMemoryLocalSyncState();
+    if (state.open) return;
+    state.open = true;
+    state.items = [];
+    state.draft = {};
+    renderMemoryLocalSyncSettings();
+    await loadMemoryLocalSyncSessions();
+}
+
+function closeMemoryLocalSyncSettings() {
+    const state = ensureMemoryLocalSyncState();
+    if (state.busy) return;
+    state.open = false;
+    state.loading = false;
+    state.error = "";
+    state.items = [];
+    state.draft = {};
+    renderMemoryLocalSyncSettings();
+}
+
 function memoryScopeKindLabel() {
     ensureMemoryScopeState();
     const current = S.memoryScope;
@@ -20,7 +125,8 @@ function memoryScopeKindLabel() {
     const kind = String(item?.kind || "").trim().toLowerCase();
     if (kind === "local") return "本地";
     if (kind === "group") return "群";
-    return current ? "群" : "本地";
+    if (kind === "dm") return "私聊";
+    return current ? "隔离" : "本地";
 }
 
 function renderMemoryScopeOptions() {

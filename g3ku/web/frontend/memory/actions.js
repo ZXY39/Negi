@@ -1,6 +1,43 @@
 // 记忆写路径：失败停车重试/放弃、note 保存、浏览器解压/删除/编辑保存。
 // 状态与渲染仍在 memory/store.js 与 org_graph_app.js。
 
+async function runMemoryLocalSyncSave() {
+    const state = ensureMemoryLocalSyncState();
+    if (state.busy || state.loading) return;
+    const items = memoryLocalSyncChanges();
+    if (!items.length) {
+        closeMemoryLocalSyncSettings();
+        return;
+    }
+    state.busy = true;
+    state.error = "";
+    renderMemoryLocalSyncSettings();
+    try {
+        const payload = await ApiClient.updateMemoryLocalSyncSessions(items);
+        state.items = Array.isArray(payload?.items) ? payload.items : [];
+        state.draft = {};
+        state.busy = false;
+        closeMemoryLocalSyncSettings();
+        showToast({
+            title: "同步设置已保存",
+            text: "新的本地记忆范围会在各会话下一回合生效。",
+            kind: "success",
+            durationMs: 4200,
+        });
+        await loadMemoryScopes({ force: true });
+    } catch (error) {
+        state.busy = false;
+        state.error = String(error?.message || "保存失败，请稍后重试").trim() || "保存失败，请稍后重试";
+        renderMemoryLocalSyncSettings();
+        showToast({
+            title: "同步设置保存失败",
+            text: state.error,
+            kind: "error",
+            durationMs: 5200,
+        });
+    }
+}
+
 async function runMemoryNoteSave(ref, body) {
     const preview = S.memoryNotePreview;
     if (preview.saving) return;

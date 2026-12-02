@@ -570,6 +570,13 @@ const U = {
     auditPageNext: document.getElementById("audit-page-next"),
     auditRefresh: document.getElementById("audit-refresh-btn"),
     memoryAdminActions: document.getElementById("memory-admin-actions"),
+    memoryLocalSyncBtn: document.getElementById("memory-local-sync-btn"),
+    memoryLocalSyncBackdrop: document.getElementById("memory-local-sync-backdrop"),
+    memoryLocalSyncDialog: document.getElementById("memory-local-sync-dialog"),
+    memoryLocalSyncBody: document.getElementById("memory-local-sync-body"),
+    memoryLocalSyncClose: document.getElementById("memory-local-sync-close-btn"),
+    memoryLocalSyncCancel: document.getElementById("memory-local-sync-cancel-btn"),
+    memoryLocalSyncSave: document.getElementById("memory-local-sync-save-btn"),
     memoryRefresh: document.getElementById("memory-refresh-btn"),
     memoryViewCurrent: document.getElementById("memory-view-current-btn"),
     memoryIndexNotes: document.getElementById("memory-index-notes-btn"),
@@ -11605,6 +11612,23 @@ function bindCeoFeedAndNav() {
 
 
 function bindMemoryAndAudit() {
+    U.memoryLocalSyncBtn?.addEventListener("click", () => void openMemoryLocalSyncSettings());
+    U.memoryLocalSyncClose?.addEventListener("click", () => closeMemoryLocalSyncSettings());
+    U.memoryLocalSyncCancel?.addEventListener("click", () => closeMemoryLocalSyncSettings());
+    U.memoryLocalSyncSave?.addEventListener("click", () => void runMemoryLocalSyncSave());
+    U.memoryLocalSyncBackdrop?.addEventListener("click", (event) => {
+        if (event.target === U.memoryLocalSyncBackdrop) closeMemoryLocalSyncSettings();
+    });
+    U.memoryLocalSyncBody?.addEventListener("change", (event) => {
+        const input = event.target instanceof HTMLInputElement ? event.target : null;
+        if (!input || !input.matches("[data-memory-local-sync-session]")) return;
+        setMemoryLocalSyncSession(input.dataset.memoryLocalSyncSession || "", input.checked);
+    });
+    U.memoryLocalSyncBody?.addEventListener("click", (event) => {
+        if (!(event.target instanceof Element)) return;
+        if (!event.target.closest("[data-memory-local-sync-retry]")) return;
+        void loadMemoryLocalSyncSessions();
+    });
     U.memoryRefresh?.addEventListener("click", () => void loadMemoryView({ force: true }));
     U.memoryViewCurrent?.addEventListener("click", () => void openMemoryBrowser());
     U.memoryIndexNotes?.addEventListener("click", () => void openMemoryNoteBrowser());

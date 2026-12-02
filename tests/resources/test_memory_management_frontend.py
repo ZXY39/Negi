@@ -140,6 +140,54 @@ def _run_app_script(body: str, exports: list[str]) -> dict[str, object]:
     return _run_node_script(script)
 
 
+def test_memory_local_sync_settings_surface_and_row_states() -> None:
+    html_source = (REPO_ROOT / "g3ku/web/frontend/org_graph.html").read_text(encoding="utf-8")
+    memory_html = _memory_view_fragment(html_source)
+    app_js = _memory_frontend_source()
+    api_js = (REPO_ROOT / "g3ku/web/frontend/client_api/memory.js").read_text(encoding="utf-8")
+
+    assert 'id="memory-local-sync-btn"' in memory_html
+    assert "本地记忆同步设置" in memory_html
+    assert 'id="memory-local-sync-dialog"' in memory_html
+    assert 'id="memory-local-sync-body"' in memory_html
+    assert 'id="memory-local-sync-save-btn"' in memory_html
+    assert "function openMemoryLocalSyncSettings()" in app_js
+    assert "function closeMemoryLocalSyncSettings()" in app_js
+    assert "function renderMemoryLocalSyncSettings()" in app_js
+    assert "function renderMemoryLocalSyncBody()" in app_js
+    assert "function setMemoryLocalSyncSession(" in app_js
+    assert "function runMemoryLocalSyncSave()" in app_js
+    assert "getMemoryLocalSyncSessions()" in api_js
+    assert "updateMemoryLocalSyncSessions(items)" in api_js
+    assert "它自己产生的新记忆仍写入本会话所属的记忆域" in app_js
+
+    result = _run_app_script(
+        """
+        context.__testExports.S.memoryLocalSync = {
+          open: true,
+          loading: false,
+          busy: false,
+          error: "",
+          items: [
+            { session_key: "web:a", title: "本地会话", session_kind: "local", identity_label: "本地会话", default_enabled: true, override_enabled: null, effective_enabled: true },
+            { session_key: "ext:b", title: "第三方", session_kind: "dm", identity_label: "第三方私聊", default_enabled: false, override_enabled: true, effective_enabled: true, hidden: false },
+            { session_key: "ext:c", title: "群", session_kind: "group", identity_label: "群会话", default_enabled: false, override_enabled: null, effective_enabled: false, hidden: true },
+          ],
+          draft: {},
+        };
+        __out.rows = context.__testExports.S.memoryLocalSync.items.map(context.__testExports.renderMemoryLocalSyncRow).join("");
+        __out.body = context.__testExports.renderMemoryLocalSyncBody();
+        """,
+        ["renderMemoryLocalSyncRow", "renderMemoryLocalSyncBody", "S"],
+    )
+    rows = str(result["rows"])
+    body = str(result["body"])
+    assert "本地会话 · 默认同步 · 跟随默认" in rows
+    assert "第三方私聊 · 默认不同步 · 手动设置" in rows
+    assert "群会话 · 默认不同步 · 跟随默认 · 已隐藏" in rows
+    assert "本地会话" in body and "外部私聊" in body and "群会话" in body
+
+
 def test_memory_management_view_uses_detail_modal_and_toasts_instead_of_page_banners() -> None:
     html_source = (REPO_ROOT / "g3ku/web/frontend/org_graph.html").read_text(encoding="utf-8")
     memory_html = _memory_view_fragment(html_source)

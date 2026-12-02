@@ -3520,12 +3520,212 @@ def _runtime_memory_manager(scope: str = ''):
 
 @router.get('/memory/scopes')
 async def get_memory_scopes():
-    """记忆作用域清单：本地 + 外部会话注册表里出现过的群。"""
+    """记忆作用域清单：本地 + 外部会话注册表里出现过的群/DM。"""
     agent = get_agent()
     router = getattr(agent, 'memory_scope_router', None)
     if router is None:
         return {'ok': True, 'items': [{'scope': '', 'kind': 'local', 'title': '本地记忆', 'session_key': ''}]}
     return {'ok': True, 'items': list(router.list_scopes() or [])}
+
+
+def _memory_local_sync_catalog() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    from g3ku.runtime import memory_sync_settings
+    from g3ku.runtime.external_sessions import get_external_session_registry
+    from g3ku.runtime.session_trust import session_trust
+
+    agent = get_agent()
+    session_manager = getattr(agent, 'sessions', None)
+    if session_manager is None:
+        raise HTTPException(status_code=503, detail='session_manager_unavailable')
+    items: list[dict[str, Any]] = []
+    entries: dict[str, Any] = {}
+
+    def _item(
+        *,
+        session_key: str,
+        title: str,
+        kind: str,
+        trust: str,
+        origin: str,
+        hidden: bool,
+        entry: Any = None,
+    ) -> dict[str, Any]:
+        default_enabled = memory_sync_settings.default_local_sync(session_key, entry=entry)
+        mode = memory_sync_settings.get_session_mode(session_key)
+        override_enabled = (
+            None
+            if mode == memory_sync_settings.MODE_INHERIT
+            else mode == memory_sync_settings.MODE_ENABLED
+        )
+        effective_enabled = memory_sync_settings.effective_local_sync(session_key, entry=entry)
+        if kind == 'local':
+            identity_label = '本地会话'
+        elif kind == 'group':
+            identity_label = '群会话'
+        elif trust == 'owner':
+            identity_label = '操作员私聊'
+        else:
+            identity_label = '第三方私聊'
+        return {
+            'session_key': session_key,
+            'title': title or session_key,
+            'session_kind': kind,
+            'session_origin': origin,
+            'trust': trust,
+            'identity_label': identity_label,
+            'hidden': bool(hidden),
+            'default_enabled': bool(default_enabled),
+            'override_enabled': override_enabled,
+            'effective_enabled': bool(effective_enabled),
+            'customized': override_enabled is not None,
+        }
+
+    try:
+        local_sessions = list(session_manager.list_sessions() or [])
+    except Exception:
+        local_sessions = []
+    for row in local_sessions:
+        session_key = str((row or {}).get('key') or '').strip()
+        if not session_key.startswith('web:'):
+            continue
+        entry = None
+        items.append(
+            _item(
+                session_key=session_key,
+                title=str((row or {}).get('title') or '').strip(),
+                kind='local',
+                trust='owner',
+                origin='local',
+                hidden=False,
+                entry=entry,
+            )
+        )
+        entries[session_key] = entry
+
+    try:
+        registry_entries = list(get_external_session_registry().list_entries() or [])
+    except Exception:
+        registry_entries = []
+    for entry in registry_entries:
+        session_key = str(getattr(entry, 'session_key', '') or '').strip()
+        if not session_key or session_key in entries:
+            continue
+        kind = memory_sync_settings.session_kind(session_key, entry=entry)
+        if kind == 'local':
+            continue
+        items.append(
+            _item(
+                session_key=session_key,
+                title=(
+                    str(getattr(entry, 'title', '') or '').strip()
+                    or str(getattr(entry, 'external_key', '') or '').strip()
+                    or session_key
+                ),
+                kind=kind,
+                trust=session_trust(session_key),
+                origin='external',
+                hidden=bool(getattr(entry, 'hidden', False)),
+                entry=entry,
+            )
+        )
+        entries[session_key] = entry
+    items.sort(
+        key=lambda item: (
+            0 if item['session_kind'] == 'local' else 1 if item['session_kind'] == 'dm' else 2,
+            str(item['title']).lower(),
+            item['session_key'],
+        )
+    )
+    return items, entries
+
+
+@router.get('/memory/local-sync/sessions')
+async def get_memory_local_sync_sessions():
+    items, _entries = _memory_local_sync_catalog()
+    return {'ok': True, 'items': items}
+
+
+@router.put('/memory/local-sync/sessions')
+async def update_memory_local_sync_sessions(payload: dict | None = Body(default=None)):
+    from g3ku.runtime import memory_sync_settings
+
+    body = dict(payload or {})
+    raw_items = body.get('items')
+    if not isinstance(raw_items, list):
+        raise HTTPException(
+            status_code=400,
+            detail={'code': 'local_sync_items_required', 'message': 'items must be an array'},
+        )
+    _items, known = _memory_local_sync_catalog()
+    updates: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            raise HTTPException(
+                status_code=400,
+                detail={'code': 'local_sync_item_invalid', 'message': 'each item must be an object'},
+            )
+        session_key = str(raw.get('session_key') or raw.get('sessionKey') or '').strip()
+        mode = memory_sync_settings.normalize_mode(raw.get('mode'))
+        if not session_key or session_key not in known:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    'code': 'local_sync_session_unknown',
+                    'message': 'unknown session',
+                    'session_key': session_key,
+                },
+            )
+        if not mode:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    'code': 'local_sync_mode_invalid',
+                    'message': 'mode must be inherit, enabled or disabled',
+                    'session_key': session_key,
+                },
+            )
+        if session_key in seen:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    'code': 'local_sync_session_duplicate',
+                    'message': 'duplicate session',
+                    'session_key': session_key,
+                },
+            )
+        seen.add(session_key)
+        updates.append((session_key, mode))
+    changed = memory_sync_settings.set_session_modes(updates)
+    agent = get_agent()
+    audit_logged = False
+    audit_error = ''
+    try:
+        manager = getattr(agent, 'memory_manager', None)
+        if manager is None:
+            raise RuntimeError('memory_manager_unavailable')
+        _append_memory_admin_audit_event(
+            manager,
+            {
+                'action': 'local_memory_sync_update',
+                'changed': changed,
+                'items': [
+                    {'session_key': session_key, 'mode': mode}
+                    for session_key, mode in updates
+                ],
+            },
+        )
+        audit_logged = True
+    except Exception as exc:  # noqa: BLE001 - 设置已落盘，审计失败要可见但不回滚
+        audit_error = str(exc or 'memory_admin_audit_write_failed').strip()
+    items, _entries = _memory_local_sync_catalog()
+    return {
+        'ok': True,
+        'items': items,
+        'changed': changed,
+        'audit_logged': audit_logged,
+        'audit_error': audit_error,
+    }
 
 
 def _memory_admin_mutations_enabled() -> bool:
