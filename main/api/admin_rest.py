@@ -1240,6 +1240,17 @@ async def update_external_api_token(bridge_id: str, payload: dict | None = Body(
         revealed = secrets.token_urlsafe(32)
         entry.token = revealed
     save_config(cfg)
+    operator_sessions_updated = 0
+    operator_sessions_error = ''
+    if operator_changed:
+        try:
+            from g3ku.runtime.external_sessions import get_external_session_registry
+
+            operator_sessions_updated = get_external_session_registry().set_mcp_operator_trust(
+                key, operator_state
+            )
+        except Exception as exc:  # noqa: BLE001 - 配置已保存，响应必须说清会话未切换
+            operator_sessions_error = str(exc or 'operator_sessions_update_failed').strip()
     await _refresh_runtime_after_save('admin_external_api_token_update')
     if operator_changed:
         audit_events.emit_audit_event(
@@ -1247,9 +1258,21 @@ async def update_external_api_token(bridge_id: str, payload: dict | None = Body(
             'warning',
             'operator_grant_changed',
             'external bridge operator grant changed',
-            detail={'bridge_id': key, 'operator': operator_state, 'actor': 'operator'},
+            detail={
+                'bridge_id': key,
+                'operator': operator_state,
+                'sessions_updated': operator_sessions_updated,
+                'sessions_error': operator_sessions_error,
+                'actor': 'operator',
+            },
         )
-    response = {'ok': True, 'bridge_id': key, **_external_api_payload(cfg)}
+    response = {
+        'ok': True,
+        'bridge_id': key,
+        'operator_sessions_updated': operator_sessions_updated,
+        'operator_sessions_error': operator_sessions_error,
+        **_external_api_payload(cfg),
+    }
     if revealed is not None:
         response['token'] = revealed
     return response

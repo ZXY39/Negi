@@ -308,6 +308,41 @@ class ExternalSessionRegistry:
                 self._save()
             return entry
 
+    def set_mcp_operator_trust(self, bridge_id: str, enabled: bool) -> int:
+        """Apply the external-access operator switch to existing MCP DM sessions.
+
+        The switch authorizes the fixed ``negi-mcp`` sender and owns the ``mcp:``
+        namespace, so this is the matching explicit admin-side upgrade/downgrade.
+        QQ, OpenAI-compat and other sender namespaces are untouched.
+        """
+        from g3ku.runtime.session_trust import (
+            TRUST_OWNER,
+            TRUST_THIRD_PARTY_DM,
+            is_multi_party_chat,
+        )
+
+        bridge = normalize_bridge_id(bridge_id)
+        target = TRUST_OWNER if enabled else TRUST_THIRD_PARTY_DM
+        changed = 0
+        with self._lock:
+            for entry in self._entries.values():
+                if entry.bridge_id != bridge:
+                    continue
+                if is_multi_party_chat(
+                    chat_type=getattr(entry, "chat_type", ""),
+                    external_key=getattr(entry, "external_key", ""),
+                ):
+                    continue
+                if not str(entry.external_key or "").startswith("mcp:"):
+                    continue
+                if entry.trust == target:
+                    continue
+                entry.trust = target
+                changed += 1
+            if changed:
+                self._save()
+        return changed
+
     def clear_owner_trust(self, bridge_id: str) -> int:
         """Drop owner trust from every DM of one bridge (Master unregister).
 

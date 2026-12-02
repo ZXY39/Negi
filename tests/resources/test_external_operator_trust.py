@@ -24,6 +24,7 @@ from g3ku.runtime.external_sessions import (
 from g3ku.runtime.session_trust import (
     TRUST_OWNER,
     TRUST_THIRD_PARTY_DM,
+    TRUST_THIRD_PARTY_GROUP,
     note_inbound_session_shape,
     session_trust,
 )
@@ -98,6 +99,25 @@ def test_forged_gateway_sender_without_grant_stays_third_party(registry) -> None
     assert trust == TRUST_THIRD_PARTY_DM
     assert session_trust(key) == TRUST_THIRD_PARTY_DM
     assert session_policy(key).restricted is True
+
+
+def test_admin_operator_switch_updates_existing_mcp_sessions_only(registry) -> None:
+    mcp_key = _new_session(registry, "mcp:existing")
+    qq_key = _new_session(registry, "qq:c2c:peer")
+    other_key = _new_session(registry, "openai:someone")
+
+    assert registry.set_mcp_operator_trust("qoder", True) == 1
+    assert session_trust(mcp_key) == TRUST_OWNER
+    assert session_trust(qq_key) == TRUST_THIRD_PARTY_DM
+    assert session_trust(other_key) == TRUST_THIRD_PARTY_DM
+
+    assert registry.set_mcp_operator_trust("qoder", False) == 1
+    assert session_trust(mcp_key) == TRUST_THIRD_PARTY_DM
+
+    group_key = _new_session(registry, "mcp:group-placeholder")
+    registry.get_by_session_key(group_key).chat_type = "group"
+    assert registry.set_mcp_operator_trust("qoder", True) == 1
+    assert session_trust(group_key) == TRUST_THIRD_PARTY_GROUP
 
 
 def test_last_proactive_at_persists_across_registry_reload(registry) -> None:

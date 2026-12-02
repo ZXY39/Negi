@@ -238,8 +238,21 @@ def _saved_token_entry() -> dict:
     return payload["externalApi"]["tokens"]["mcp"]
 
 
-def test_external_api_token_operator_grant_requires_unlock_password(client: TestClient) -> None:
+def test_external_api_token_operator_grant_requires_unlock_password(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """「当操作员」开启要项目口令，关闭不要（收回权限不该被自己锁在门外）。"""
+    calls: list[tuple[str, bool]] = []
+
+    class _Registry:
+        def set_mcp_operator_trust(self, bridge_id: str, enabled: bool) -> int:
+            calls.append((bridge_id, enabled))
+            return 2
+
+    monkeypatch.setattr(
+        "g3ku.runtime.external_sessions.get_external_session_registry",
+        lambda: _Registry(),
+    )
     client.post("/api/external-api/tokens", json={"bridge_id": "mcp"})
     assert client.get("/api/external-api/settings").json()["items"][0]["operator"] is False
 
@@ -260,6 +273,7 @@ def test_external_api_token_operator_grant_requires_unlock_password(client: Test
     )
     assert granted.status_code == 200
     assert granted.json()["items"][0]["operator"] is True
+    assert granted.json()["operator_sessions_updated"] == 2
     # 「当操作员」就是把网关固定身份写进白名单；开关与常量必须同一个字符串。
     from g3ku.runtime.session_trust import GATEWAY_SENDER_ID
 
@@ -269,7 +283,9 @@ def test_external_api_token_operator_grant_requires_unlock_password(client: Test
     revoked = client.patch("/api/external-api/tokens/mcp", json={"operator": False})
     assert revoked.status_code == 200
     assert revoked.json()["items"][0]["operator"] is False
+    assert revoked.json()["operator_sessions_updated"] == 2
     assert _saved_token_entry()["trustedSenders"] == []
+    assert calls == [("mcp", True), ("mcp", False)]
 
 
 def test_external_api_token_operator_grant_preserves_manual_senders(client: TestClient) -> None:
