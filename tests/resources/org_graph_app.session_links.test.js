@@ -191,6 +191,20 @@ test("channel tab shows channel rows with bridge label; draft survives tab switc
     assert.deepEqual(calls, [["web:ceo-a", ["ext:qq-official:abc123", "web:ceo-b"]]]);
 });
 
+test("channel tab tag prefers the channel group remark label", async () => {
+    const { S, U, openCeoSessionLinkDialog, setCeoSessionLinkTab } = loadApp();
+    S.ceoSessions = SESSIONS;
+    // 分组标题由后端按备注解析（QQ 账号备注 / 桥接 token 备注优先）。
+    S.ceoChannelGroups = [
+        { channel_id: "ext:qq-official", label: "主号", items: [SESSIONS[2]] },
+    ];
+    await openCeoSessionLinkDialog("web:ceo-a");
+    setCeoSessionLinkTab("channel");
+    const html = String(U.ceoSessionLinkList.innerHTML);
+    assert.ok(html.includes(">主号</span>"), "tag syncs with the channel remark");
+    assert.ok(!html.includes(">QQ</span>"), "generic type label is not used when a remark exists");
+});
+
 test("save sends checked ids and closes the dialog", async () => {
     const calls = [];
     const { S, U, openCeoSessionLinkDialog, saveCeoSessionLinks, ceoSessionLinkState } = loadApp({

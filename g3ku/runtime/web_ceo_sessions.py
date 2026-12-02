@@ -2195,6 +2195,15 @@ def _channel_label(channel_id: str) -> str:
     return CHINA_CHANNEL_LABELS.get(raw, raw or "渠道")
 
 
+def channel_group_label(channel_id: str) -> str:
+    """渠道分组标题的公共出口：目录快照与 `ceo.sessions.patch` 共用这一判据。
+
+    备注优先（QQ 按账号备注、桥接按 token 备注），没有备注才退化成渠道名；
+    两个推送路径读同一函数，同一渠道不会在一处显示备注、另一处显示类型名。
+    """
+    return _channel_label(channel_id)
+
+
 def _channel_title(parsed) -> str:
     label = _channel_label(parsed.channel)
     if parsed.thread_id:
@@ -2689,7 +2698,7 @@ def build_ceo_session_catalog(
         if bucket is None:
             bucket = {
                 "channel_id": channel_id,
-                "label": _channel_label(channel_id),
+                "label": channel_group_label(channel_id),
                 "items": [],
             }
             grouped[channel_id] = bucket

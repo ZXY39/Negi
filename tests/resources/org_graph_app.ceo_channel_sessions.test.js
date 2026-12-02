@@ -206,6 +206,35 @@ test("applyCeoSessionPatch routes channel items into channel groups, never the l
     assert.equal(S.ceoChannelGroups[0].items[0].is_running, true);
 });
 
+test("applyCeoSessionPatch names groups by the backend channel_label remark", () => {
+    const { S, applyCeoSessionPatch } = loadApp();
+
+    S.activeSessionId = "web:local-1";
+    S.ceoLocalSessions = [{ session_id: "web:local-1", session_family: "local", title: "本地会话" }];
+    S.ceoChannelGroups = [{ channel_id: "ext:qoder", label: "外部桥接", items: [] }];
+    S.ceoSessions = [...S.ceoLocalSessions];
+
+    // 已知分组：补丁带来备注就顺手刷新组标题，不必等下一次完整快照。
+    applyCeoSessionPatch({
+        active_session_id: "web:local-1",
+        active_session_family: "local",
+        channel_label: "Qoder",
+        item: extChannelItem({ session_id: "ext:qoder:dm:peer-1", channel_id: "ext:qoder" }),
+    });
+    assert.equal(S.ceoChannelGroups[0].label, "Qoder");
+
+    // 未知分组：首次出现就用备注建组，而不是先挂「外部桥接」退化名。
+    applyCeoSessionPatch({
+        active_session_id: "web:local-1",
+        active_session_family: "local",
+        channel_label: "巡检桥",
+        item: extChannelItem({ session_id: "ext:inspect:dm:peer-2", channel_id: "ext:inspect" }),
+    });
+    const created = S.ceoChannelGroups.find((group) => group.channel_id === "ext:inspect");
+    assert.equal(created.label, "巡检桥");
+    assert.equal(S.ceoChannelGroups.find((group) => group.channel_id === "ext:qoder").label, "Qoder");
+});
+
 test("applyCeoSessionPatch routes legacy-shaped items with channel key prefixes to channel groups", () => {
     const { S, applyCeoSessionPatch } = loadApp();
 

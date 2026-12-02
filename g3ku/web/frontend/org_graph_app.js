@@ -898,12 +898,27 @@ function deriveCeoChannelId(item = {}) {
 function displayChannelGroupLabel(channelId) {
     const raw = String(channelId || "").trim();
     if (raw.startsWith("ext:")) {
-        // 备注由后端写进 group.label；这里只是实时补丁新建未知分组时的兜底，
-        // 拿不到备注就退化成渠道名，不再拼「外部桥接 · <桥接 id>」。
+        // 备注由后端写进 group.label / patch 的 channel_label；这里只是拿不到分组标题时的
+        // 兜底，只按渠道类型命名，拿不到备注就退化成渠道名，不再拼「外部桥接 · <桥接 id>」。
         const bridgeId = raw.slice(4).trim().toLowerCase();
         return bridgeId === "qq-official" || bridgeId.startsWith("qq-official-") ? "QQ" : "外部桥接";
     }
     return displayChinaChannelLabel(raw);
+}
+
+function ceoChannelGroupLabel(channelId) {
+    const key = String(channelId || "").trim();
+    if (!key) return "";
+    const group = (Array.isArray(S.ceoChannelGroups) ? S.ceoChannelGroups : [])
+        .find((entry) => String(entry?.channel_id || "").trim() === key);
+    return String(group?.label || "").trim();
+}
+
+function displayCeoChannelTag(item) {
+    // 渠道备注优先：分组标题由后端按备注解析（QQ 账号备注 / 桥接 token 备注），
+    // 目录里还没有该分组时才退化成渠道类型名。
+    const channelId = deriveCeoChannelId(item);
+    return ceoChannelGroupLabel(channelId) || displayChannelGroupLabel(channelId) || "渠道";
 }
 
 function activeSessionIsReadonly() {
@@ -9214,6 +9229,7 @@ function applyCeoSessionPatch(payload = {}) {
     const sessionId = String(item.session_id || "").trim();
     if (!sessionId) return;
     const previousActiveId = activeSessionId();
+    const channelLabel = String(payload?.channel_label || "").trim();
     if (isChannelSessionItem(item)) {
         const targetChannelId = deriveCeoChannelId(item);
         let found = false;
@@ -9227,12 +9243,21 @@ function applyCeoSessionPatch(payload = {}) {
                 items.unshift(item);
                 found = true;
             }
-            return { ...group, items };
+            // 渠道备注由后端按账号备注 / 桥接 token 备注解析；补丁带着它就顺手刷新组标题，
+            // 备注改过之后不必等下一次完整快照。
+            const label = String(group?.channel_id || "").trim() === targetChannelId && channelLabel
+                ? channelLabel
+                : group?.label;
+            return { ...group, label, items };
         }));
         if (!found && targetChannelId) {
             S.ceoChannelGroups = normalizeCeoChannelGroups([
                 ...(S.ceoChannelGroups || []),
-                { channel_id: targetChannelId, label: displayChannelGroupLabel(targetChannelId), items: [item] },
+                {
+                    channel_id: targetChannelId,
+                    label: channelLabel || displayChannelGroupLabel(targetChannelId),
+                    items: [item],
+                },
             ]);
         }
     } else {
@@ -9597,7 +9622,7 @@ function renderCeoSessionLinkList() {
     host.innerHTML = items.map((item) => ceoSessionLinkRow(
         item,
         ceoSessionLinkState.draft.has(String(item.session_id)),
-        channelTab ? (displayChannelGroupLabel(deriveCeoChannelId(item)) || "渠道") : "本地",
+        channelTab ? displayCeoChannelTag(item) : "本地",
     )).join("");
 }
 

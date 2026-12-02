@@ -61,6 +61,7 @@ from g3ku.runtime.web_ceo_sessions import (
     build_local_ceo_session_item,
     build_session_summary,
     ceo_session_family,
+    channel_group_label,
     create_web_ceo_session,
     ensure_ceo_session_metadata,
     find_ceo_session_catalog_item,
@@ -340,17 +341,24 @@ def _publish_ceo_session_patch(
         item['preview_text'] = str(preview_text or '').strip()
     if message_count is not None:
         item['message_count'] = max(0, int(message_count))
+    data: dict[str, Any] = {
+        'item': item,
+        'active_session_id': active_session_id,
+        'active_session_family': ceo_session_family(active_session_id),
+    }
+    if _is_channel_session_id(key):
+        channel_id = str(item.get('channel_id') or '').strip()
+        if channel_id:
+            # 分组标题由后端按备注解析（账号备注 / 桥接 token 备注优先）。补丁带上它，
+            # 前端在未知分组首次出现时才能直接用备注建组，而不是让退化名留到下一次快照。
+            data['channel_label'] = channel_group_label(channel_id)
     registry.publish_global_ceo(
         build_envelope(
             channel='ceo',
             session_id=key,
             seq=registry.next_ceo_seq(key),
             type='ceo.sessions.patch',
-            data={
-                'item': item,
-                'active_session_id': active_session_id,
-                'active_session_family': ceo_session_family(active_session_id),
-            },
+            data=data,
         )
     )
 

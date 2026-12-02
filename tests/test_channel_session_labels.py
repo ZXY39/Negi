@@ -103,3 +103,64 @@ def test_catalog_groups_carry_each_qq_accounts_remark(monkeypatch, tmp_path: Pat
     }
     assert titles[first.session_key].startswith("qq · ")
     assert titles[second.session_key].startswith("第二个号 · ")
+
+
+def test_channel_patch_carries_the_remark_label(monkeypatch) -> None:
+    """补丁帧带 channel_label：前端按备注建组/刷新组标题，不落到类型名兜底。"""
+    from types import SimpleNamespace
+
+    from g3ku.runtime.api import websocket_ceo
+
+    _install_config(
+        monkeypatch,
+        accounts={},
+        tokens={"qoder": ExternalApiTokenConfig(token="t", label="Qoder")},
+    )
+    published: list[dict] = []
+
+    class _Registry:
+        def next_ceo_seq(self, _session_id: str) -> int:
+            return 7
+
+        def publish_global_ceo(self, envelope: dict) -> None:
+            published.append(envelope)
+
+    agent = SimpleNamespace(main_task_service=SimpleNamespace(registry=_Registry()))
+    monkeypatch.setattr(websocket_ceo, "resolve_active_ceo_session_id", lambda *_a, **_k: "web:local")
+    monkeypatch.setattr(websocket_ceo, "_session_is_running", lambda *_a, **_k: False)
+    monkeypatch.setattr(websocket_ceo, "_session_status", lambda *_a, **_k: "")
+    monkeypatch.setattr(
+        websocket_ceo,
+        "build_channel_ceo_session_item",
+        lambda *_a, **_k: {
+            "session_id": "ext:qoder:dm:peer-1",
+            "channel_id": "ext:qoder",
+            "session_family": "channel",
+        },
+    )
+
+    websocket_ceo._publish_ceo_session_patch(
+        agent=agent,
+        transcript_store=object(),
+        runtime_manager=object(),
+        state_store=object(),
+        session_id="ext:qoder:dm:peer-1",
+    )
+
+    assert published[0]["type"] == "ceo.sessions.patch"
+    assert published[0]["data"]["channel_label"] == "Qoder"
+
+    published.clear()
+    monkeypatch.setattr(
+        websocket_ceo,
+        "build_local_ceo_session_item",
+        lambda *_a, **_k: {"session_id": "web:ceo-1", "session_family": "local"},
+    )
+    websocket_ceo._publish_ceo_session_patch(
+        agent=agent,
+        transcript_store=object(),
+        runtime_manager=object(),
+        state_store=object(),
+        session_id="web:ceo-1",
+    )
+    assert "channel_label" not in published[0]["data"]
