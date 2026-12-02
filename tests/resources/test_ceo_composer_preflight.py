@@ -232,14 +232,14 @@ def test_frontdoor_send_preflight_snapshot_adds_memory_note_prompt_only_on_first
         *,
         declared: bool = True,
         repair_overlay_text: str = "",
-        memory_notice: bool = False,
+        memory_notice_heading: str = "",
     ) -> dict:
         messages = [dict(user_message)]
-        if memory_notice:
+        if memory_notice_heading:
             messages.append(
                 {
                     "role": "user",
-                    "content": "[RUNTIME_NOTICE]\n### Long-term memory updates\n- note_a",
+                    "content": f"[RUNTIME_NOTICE]\n{memory_notice_heading}\n- note_a",
                 }
             )
         return runner._frontdoor_send_preflight_snapshot(
@@ -265,7 +265,8 @@ def test_frontdoor_send_preflight_snapshot_adds_memory_note_prompt_only_on_first
     followup = _run(1)
     undeclared = _run(0, declared=False)
     repaired = _run(0, repair_overlay_text="Repair the previous response")
-    notified = _run(0, memory_notice=True)
+    notified = _run(0, memory_notice_heading="### Long-term memory updates")
+    dm_notified = _run(0, memory_notice_heading="### Private chat memory updates")
 
     initial_note = initial["request_messages"][-1]
     assert initial_note["role"] == "user"
@@ -275,8 +276,9 @@ def test_frontdoor_send_preflight_snapshot_adds_memory_note_prompt_only_on_first
         "如果note内容没出现在上下文，回复前必须调用 `memory_note` 读取相关note 正文，"
         "不得只凭外部简要记忆说明行继续处理，有关记忆无note则可不读取。"
     )
-    assert "（不限于本轮更新通知中的 note）" not in initial_note["content"]
-    assert "（不限于本轮更新通知中的 note）" in notified["request_messages"][-1]["content"]
+    assert "（不限于本轮更新通知中的有关note）" not in initial_note["content"]
+    assert "（不限于本轮更新通知中的有关note）" in notified["request_messages"][-1]["content"]
+    assert "（不限于本轮更新通知中的有关note）" in dm_notified["request_messages"][-1]["content"]
     assert runner._strip_frontdoor_turn_only_artifacts(initial["request_messages"]) == [user_message]
     assert followup["request_messages"] == [user_message]
     assert undeclared["request_messages"] == [user_message]

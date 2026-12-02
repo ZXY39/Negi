@@ -9,13 +9,14 @@ MEMORY_NOTE_READ_TURN_ONLY_OVERLAY = (
     "不得只凭外部简要记忆说明行继续处理，有关记忆无note则可不读取。"
 )
 MEMORY_NOTE_READ_TURN_ONLY_OVERLAY_WITH_UPDATE_NOTICE = (
-    "当前记忆块中可能存在与问题相关的一个或多个notes（不限于本轮更新通知中的 note），"
+    "当前记忆块中可能存在与问题相关的一个或多个notes（不限于本轮更新通知中的有关note），"
     "如果note内容没出现在上下文，回复前必须调用 `memory_note` 读取相关note 正文，"
     "不得只凭外部简要记忆说明行继续处理，有关记忆无note则可不读取。"
 )
 _MEMORY_UPDATE_NOTICE_MARKERS = (
     "### Long-term memory updates",
     "### Group memory updates",
+    "### Private chat memory updates",
 )
 
 

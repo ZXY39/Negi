@@ -267,6 +267,11 @@ def test_memory_note_turn_only_overlay_requires_first_memory_capable_attempt() -
         messages=[{"role": "user", "content": "[RUNTIME_NOTICE]\n### Group memory updates\n- note_a"}],
     )
     assert group_notified == MEMORY_NOTE_READ_TURN_ONLY_OVERLAY_WITH_UPDATE_NOTICE
+    dm_notified = loop._memory_note_turn_only_overlay(
+        **kwargs,
+        messages=[{"role": "user", "content": "[RUNTIME_NOTICE]\n### Private chat memory updates\n- note_a"}],
+    )
+    assert dm_notified == MEMORY_NOTE_READ_TURN_ONLY_OVERLAY_WITH_UPDATE_NOTICE
 
     messages = loop._apply_temporary_system_overlay(
         [{"role": "user", "content": "问题"}],
