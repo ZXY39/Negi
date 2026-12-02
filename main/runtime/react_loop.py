@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import inspect
 import json
@@ -10542,12 +10541,6 @@ class ReActToolLoop:
         target = payload.get('runtime_image_target')
         return dict(payload) if isinstance(target, dict) and str(target.get('path') or '').strip() else None
 
-    @staticmethod
-    def _content_open_image_data_url(*, path: str, mime_type: str) -> str:
-        encoded = base64.b64encode(Path(str(path or '')).expanduser().read_bytes()).decode('ascii')
-        normalized_mime = str(mime_type or 'image/png').strip() or 'image/png'
-        return f'data:{normalized_mime};base64,{encoded}'
-
     def _content_open_image_overlay_message_blocks(
         self,
         payloads: list[dict[str, Any]] | None,
@@ -10571,21 +10564,42 @@ class ReActToolLoop:
             display_name = str(target.get('display_name') or Path(path).name).strip() or path
             # 这里抛出的异常不在工具错误道内，会把整个节点打成 error-pause，模型既拿不到
             # 工具结果也看不到原因（docs/architecture/tool-and-skill-system.md「单张图问题
-            # 不中断整轮」契约）。缺图/读失败一律降级成文本说明。
-            if not Path(path).expanduser().is_file():
-                blocks.append({'type': 'text', 'text': f'[图片 {display_name} 文件不存在，未能附带]'})
-                continue
-            try:
-                data_url = self._content_open_image_data_url(path=path, mime_type=mime_type)
-            except OSError as exc:
+            # 不中断整轮」契约）。缺图/坏图/超限一律降级成"路径 + 原因"文本说明。
+            from g3ku.runtime import image_admission
+            from g3ku.runtime.image_capability import build_image_invalid_text
+            from g3ku.runtime.web_ceo_sessions import WEB_CEO_IMAGE_UPLOAD_MAX_BYTES
+
+            admission = image_admission.admit_image(
+                path,
+                display_name=display_name,
+                mime_type=mime_type,
+                max_bytes=WEB_CEO_IMAGE_UPLOAD_MAX_BYTES,
+            )
+            if not admission.ok:
                 blocks.append(
-                    {'type': 'text', 'text': f'[图片 {display_name} 读取失败（{describe_exception(exc)}），未能附带]'}
+                    {
+                        'type': 'text',
+                        'text': build_image_invalid_text(
+                            path=admission.path,
+                            reason_text=admission.reason_text,
+                        ),
+                    }
                 )
                 continue
+            if admission.scaled:
+                blocks.append(
+                    {
+                        'type': 'text',
+                        'text': (
+                            f'[图片 {admission.display_name} 已缩放到 '
+                            f'{admission.width}×{admission.height} 后附带]'
+                        ),
+                    }
+                )
             blocks.append(
                 {
                     'type': 'image_url',
-                    'image_url': {'url': data_url},
+                    'image_url': {'url': image_admission.image_data_url(admission)},
                 }
             )
         return blocks if len(blocks) > 1 else []

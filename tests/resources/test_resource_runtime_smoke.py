@@ -13,6 +13,7 @@ import pytest
 import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from g3ku.agent.tools.filesystem_mutation import FilesystemTool
 from g3ku.agent.tools.propose_patch import parse_patch_artifact
@@ -1114,7 +1115,7 @@ async def test_content_open_image_path_requires_multimodal_model(tmp_path: Path)
     shutil.copytree(REPO_ROOT / 'tools' / 'content_open', workspace / 'tools' / 'content_open')
 
     image_path = workspace / 'demo.png'
-    image_path.write_bytes(b'\x89PNG\r\n\x1a\nsmall')
+    Image.new('RGB', (32, 32), (10, 120, 200)).save(image_path, format='PNG')
 
     manager = ResourceManager(workspace, app_config=_resource_app_config())
     manager.reload_now(trigger='test-bind')
@@ -1143,7 +1144,7 @@ async def test_content_open_image_path_returns_runtime_managed_image_payload(tmp
     shutil.copytree(REPO_ROOT / 'tools' / 'content_open', workspace / 'tools' / 'content_open')
 
     image_path = workspace / 'demo.png'
-    image_path.write_bytes(b'\x89PNG\r\n\x1a\nsmall')
+    Image.new('RGB', (32, 32), (10, 120, 200)).save(image_path, format='PNG')
 
     manager = ResourceManager(workspace, app_config=_resource_app_config())
     manager.reload_now(trigger='test-bind')

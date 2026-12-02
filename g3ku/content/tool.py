@@ -119,6 +119,27 @@ class ContentTool:
             return None
         if not self._runtime_image_multimodal_enabled(runtime):
             return self._image_open_rejected_payload(self._runtime_image_model_display_name(runtime))
+        from g3ku.runtime import image_admission
+        from g3ku.runtime.image_capability import build_image_invalid_text
+        from g3ku.runtime.web_ceo_sessions import WEB_CEO_IMAGE_UPLOAD_MAX_BYTES
+
+        admission = image_admission.admit_image(
+            str(descriptor.get('path') or ''),
+            display_name=str(descriptor.get('display_name') or '').strip(),
+            mime_type=str(descriptor.get('mime_type') or '').strip(),
+            max_bytes=WEB_CEO_IMAGE_UPLOAD_MAX_BYTES,
+        )
+        if not admission.ok:
+            return {
+                'ok': False,
+                'content_kind': 'image',
+                'requested_path': admission.path,
+                'invalid_reason': admission.reason_code,
+                'error': build_image_invalid_text(
+                    path=admission.path,
+                    reason_text=admission.reason_text,
+                ),
+            }
         return self._image_open_success_payload(descriptor=descriptor, target=target)
 
     def _execute_operation(

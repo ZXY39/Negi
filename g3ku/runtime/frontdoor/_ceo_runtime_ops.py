@@ -55,8 +55,8 @@ from g3ku.resources.retired_schemas import (
     placeholder_tool_schema,
     schema_name,
 )
+from g3ku.runtime import image_admission, tool_arg_stash
 from g3ku.runtime import skill_roster_notice as _skill_roster_notice
-from g3ku.runtime import tool_arg_stash
 from g3ku.runtime.chunk_compression_plan import (
     CHUNK_MAX_CHUNKS,
     COMPRESSION_MAX_PASS_ROUNDS,
@@ -1458,22 +1458,6 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             return f"{text_value}\n\n{note}"
         return note or text_value
 
-    @staticmethod
-    def _web_ceo_image_data_url(path: Path, mime_type: str) -> str:
-        encoded = base64.b64encode(path.read_bytes()).decode("ascii")
-        return f"data:{mime_type};base64,{encoded}"
-
-    @staticmethod
-    def _frontdoor_image_upload_too_large_error(*, name: str, size_bytes: int) -> FrontdoorCompressionRuntimeError:
-        return FrontdoorCompressionRuntimeError(
-            code="web_ceo_image_too_large",
-            message=(
-                f"Image attachment {str(name or '').strip() or 'image'} exceeds the 5 MiB limit "
-                f"({int(size_bytes or 0)} bytes)."
-            ),
-            recoverable=True,
-        )
-
     @classmethod
     def _web_ceo_image_capability_note(
         cls,
@@ -1541,38 +1525,62 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         content_blocks: list[dict[str, Any]] = []
         if merged_text:
             content_blocks.append({"type": "text", "text": merged_text})
+        # 同一条消息里可能既有 web 上传又有外部桥接注入的 image_url 块；重建时
+        # 不能把后者抹成文本，否则外部附件的像素会凭空消失。
+        preserved_blocks = [
+            block
+            for block in self._request_content_block_list(content)
+            if isinstance(block, dict)
+            and str(block.get("type") or "").strip().lower() in {"image_url", "input_image"}
+        ]
         for item in uploads:
             if str(item.get("kind") or "").strip().lower() != "image":
                 continue
-            path, mime_type, _display_name = self._checked_web_ceo_image_upload(item)
+            admission = self._admit_web_ceo_image_upload(item)
+            if not admission.ok:
+                from g3ku.runtime.image_capability import build_image_invalid_text
+
+                content_blocks.append(
+                    {
+                        "type": "text",
+                        "text": build_image_invalid_text(
+                            path=admission.path,
+                            reason_text=admission.reason_text,
+                        ),
+                    }
+                )
+                continue
+            if admission.scaled:
+                content_blocks.append(
+                    {
+                        "type": "text",
+                        "text": (
+                            f"[图片 {admission.display_name} 已缩放到 "
+                            f"{admission.width}×{admission.height} 后附带]"
+                        ),
+                    }
+                )
             content_blocks.append(
                 {
                     "type": "image_url",
-                    "image_url": {"url": self._web_ceo_image_data_url(path, mime_type)},
+                    "image_url": {"url": image_admission.image_data_url(admission)},
                 }
             )
+        for block in preserved_blocks:
+            if block not in content_blocks:
+                content_blocks.append(block)
         if len(content_blocks) == 1 and content_blocks[0].get("type") == "text":
             return merged_text
         return content_blocks or merged_text
 
-    def _checked_web_ceo_image_upload(self, item: dict[str, Any]) -> tuple[Path, str, str]:
-        """上传图的两条硬校验（缺图 / 超 5 MiB）与展示身份，两条道共用同一个口径。"""
-        path = Path(str(item.get("path") or "")).expanduser()
-        if not path.exists() or not path.is_file():
-            raise FrontdoorCompressionRuntimeError(
-                code="web_ceo_image_missing",
-                message=f"Uploaded image is missing: {str(item.get('name') or path)}",
-                recoverable=True,
-            )
-        size_bytes = int(item.get("size") or 0) or int(path.stat().st_size or 0)
-        if size_bytes > WEB_CEO_IMAGE_UPLOAD_MAX_BYTES:
-            raise self._frontdoor_image_upload_too_large_error(
-                name=str(item.get("name") or path.name),
-                size_bytes=size_bytes,
-            )
-        mime_type = str(item.get("mime_type") or item.get("mimeType") or "image/png").strip() or "image/png"
-        display_name = str(item.get("name") or path.name).strip() or path.name
-        return path, mime_type, display_name
+    def _admit_web_ceo_image_upload(self, item: dict[str, Any]) -> image_admission.ImageAdmissionResult:
+        """上传图过本地准入；不通过返回原因码，由调用方降级成文本而不是中断整轮。"""
+        return image_admission.admit_image(
+            str(item.get("path") or ""),
+            display_name=str(item.get("name") or "").strip(),
+            mime_type=str(item.get("mime_type") or item.get("mimeType") or "").strip(),
+            max_bytes=WEB_CEO_IMAGE_UPLOAD_MAX_BYTES,
+        )
 
     @staticmethod
     def _request_content_block_list(content: Any) -> list[Any]:
@@ -1778,47 +1786,8 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         return payloads
 
     def _compress_image_bytes_within_limit(self, path: Path) -> tuple[bytes, str] | None:
-        """Best-effort compress an image so its bytes fit under the upload limit.
-
-        Returns ``(bytes, mime_type)`` on success, or ``None`` when the image cannot
-        be brought under ``WEB_CEO_IMAGE_UPLOAD_MAX_BYTES`` (or Pillow is unavailable).
-        """
-        try:
-            import io
-
-            from PIL import Image
-        except Exception:
-            return None
-        try:
-            with Image.open(path) as opened:
-                opened.load()
-                image = opened
-                if image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info):
-                    image = image.convert("RGBA")
-                    background = Image.new("RGB", image.size, (255, 255, 255))
-                    background.paste(image, mask=image.split()[-1])
-                    image = background
-                else:
-                    image = image.convert("RGB")
-                for quality in (85, 70, 55, 40, 30):
-                    buffer = io.BytesIO()
-                    image.save(buffer, format="JPEG", quality=quality, optimize=True)
-                    if buffer.tell() <= WEB_CEO_IMAGE_UPLOAD_MAX_BYTES:
-                        return buffer.getvalue(), "image/jpeg"
-                scaled = image
-                for _ in range(8):
-                    width, height = scaled.size
-                    scaled = scaled.resize(
-                        (max(1, int(width * 0.8)), max(1, int(height * 0.8))),
-                        Image.LANCZOS,
-                    )
-                    buffer = io.BytesIO()
-                    scaled.save(buffer, format="JPEG", quality=60, optimize=True)
-                    if buffer.tell() <= WEB_CEO_IMAGE_UPLOAD_MAX_BYTES:
-                        return buffer.getvalue(), "image/jpeg"
-            return None
-        except Exception:
-            return None
+        """Best-effort compress an image so its bytes fit under the upload limit."""
+        return image_admission.compress_image_bytes_within_limit(path, WEB_CEO_IMAGE_UPLOAD_MAX_BYTES)
 
     def _content_open_image_overlay_context_text(
         self,
@@ -1883,36 +1852,40 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             if not path_key or path_key in seen_paths:
                 continue
             display_name = str(target.get("display_name") or path.name)
-            if not path.exists() or not path.is_file():
-                seen_paths.add(path_key)
-                blocks.append({"type": "text", "text": f"[图片 {display_name} 文件不存在，未能附带]"})
-                continue
             seen_paths.add(path_key)
-            mime_type = str(target.get("mime_type") or payload.get("mime_type") or "image/png").strip() or "image/png"
-            size_bytes = int(path.stat().st_size or 0)
-            if size_bytes > WEB_CEO_IMAGE_UPLOAD_MAX_BYTES:
-                compressed = self._compress_image_bytes_within_limit(path)
-                if compressed is None:
-                    blocks.append(
-                        {
-                            "type": "text",
-                            "text": f"[图片 {display_name} 超过 5 MiB 上限（{size_bytes} 字节）且无法压缩到上限以内，未能附带]",
-                        }
-                    )
-                    continue
-                compressed_bytes, mime_type = compressed
-                encoded = base64.b64encode(compressed_bytes).decode("ascii")
+            admission = image_admission.admit_image(
+                path,
+                display_name=display_name,
+                mime_type=str(target.get("mime_type") or payload.get("mime_type") or "").strip(),
+                max_bytes=WEB_CEO_IMAGE_UPLOAD_MAX_BYTES,
+            )
+            if not admission.ok:
+                from g3ku.runtime.image_capability import build_image_invalid_text
+
                 blocks.append(
                     {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:{mime_type};base64,{encoded}"},
+                        "type": "text",
+                        "text": build_image_invalid_text(
+                            path=admission.path,
+                            reason_text=admission.reason_text,
+                        ),
                     }
                 )
                 continue
+            if admission.scaled:
+                blocks.append(
+                    {
+                        "type": "text",
+                        "text": (
+                            f"[图片 {admission.display_name} 已缩放到 "
+                            f"{admission.width}×{admission.height} 后附带]"
+                        ),
+                    }
+                )
             blocks.append(
                 {
                     "type": "image_url",
-                    "image_url": {"url": self._web_ceo_image_data_url(path, mime_type)},
+                    "image_url": {"url": image_admission.image_data_url(admission)},
                 }
             )
         return blocks if len(blocks) > 1 else []
@@ -9017,8 +8990,21 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             current_turn_user_content,
             model_refs=model_refs,
         )
+        # 全部图都准入失败时 content 里只剩"路径 + 原因"文本、没有 image 块；
+        # 若仍按"有图块"门控替换，模型就永远看不到失败原因。判据因此补上
+        # "本轮元数据声明了图片上传"，内部事件/cron 回合不适用。
+        current_turn_user_content_is_user_input = not cron_internal and not (
+            heartbeat_internal and internal_event_bundle_text
+        )
         current_turn_has_multimodal_uploads = self._message_content_has_multimodal_blocks(
             current_turn_user_content
+        ) or (
+            current_turn_user_content_is_user_input
+            and any(
+                str(item.get("kind") or "").strip().lower() == "image"
+                for item in list((metadata or {}).get("web_ceo_uploads") or [])
+                if isinstance(item, dict)
+            )
         )
         if session_request_body_messages:
             request_body_seed_messages = [

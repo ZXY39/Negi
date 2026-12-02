@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from g3ku.agent.tools.base import Tool
 from g3ku.agent.tools.memory_update import MemoryUpdateTool
@@ -4227,7 +4228,7 @@ async def test_prepare_turn_promotes_uploaded_image_only_into_live_request_when_
     monkeypatch.setattr(prompt_cache_contract, "build_session_prompt_cache_key", lambda **kwargs: "cache-key")
 
     image_path = tmp_path / "demo.png"
-    image_path.write_bytes(b"\x89PNG\r\n\x1a\nsmall")
+    Image.new("RGB", (32, 32), (10, 120, 200)).save(image_path, format="PNG")
     merged_text = _web_ceo_uploaded_image_note(text="Please inspect this image", image_path=image_path)
     multimodal_text = _web_ceo_multimodal_image_note(text="Please inspect this image")
 
@@ -4352,7 +4353,7 @@ async def test_prepare_turn_keeps_uploaded_image_as_text_only_when_binding_disab
     monkeypatch.setattr(prompt_cache_contract, "build_session_prompt_cache_key", lambda **kwargs: "cache-key")
 
     image_path = tmp_path / "demo.png"
-    image_path.write_bytes(b"\x89PNG\r\n\x1a\nsmall")
+    Image.new("RGB", (32, 32), (10, 120, 200)).save(image_path, format="PNG")
     merged_text = _web_ceo_uploaded_image_note(text="Please inspect this image", image_path=image_path)
 
     async def _resolve_for_actor(*, actor_role: str, session_id: str):
@@ -4435,9 +4436,15 @@ async def test_prepare_turn_keeps_uploaded_image_as_text_only_when_binding_disab
         tool_schemas=[],
     )
 
-    assert prepared["frontdoor_request_body_messages"][-1]["content"] == merged_text
-    assert prepared["frontdoor_live_request_messages"][-1]["content"] == merged_text
-    assert "input_image" not in json.dumps(preflight["provider_request_body"], ensure_ascii=False)
+    live_content = str(prepared["frontdoor_live_request_messages"][-1]["content"])
+    durable_content = str(prepared["frontdoor_request_body_messages"][-1]["content"])
+    assert live_content.startswith(merged_text)
+    assert durable_content.startswith(merged_text)
+    assert "[图片未进请求]" in live_content
+    assert str(image_path) in live_content
+    body_json = json.dumps(preflight["provider_request_body"], ensure_ascii=False)
+    assert "input_image" not in body_json
+    assert "image_url" not in body_json
 
 
 def test_prompt_contract_keeps_attachment_reopen_targets_in_request_messages(
@@ -4446,7 +4453,7 @@ def test_prompt_contract_keeps_attachment_reopen_targets_in_request_messages(
     docx_path = tmp_path / "resume.docx"
     docx_path.write_bytes(b"PK\x03\x04docx")
     image_path = tmp_path / "jd.png"
-    image_path.write_bytes(b"\x89PNG\r\n\x1a\nsmall")
+    Image.new("RGB", (32, 32), (10, 120, 200)).save(image_path, format="PNG")
 
     state = initial_persistent_state(
         user_input={
@@ -4579,7 +4586,7 @@ def test_frontdoor_send_preflight_snapshot_adds_content_open_image_overlay_only_
     )
 
     image_path = tmp_path / "opened.png"
-    image_path.write_bytes(b"\x89PNG\r\n\x1a\nsmall")
+    Image.new("RGB", (32, 32), (10, 120, 200)).save(image_path, format="PNG")
     state = {
         "messages": [
             {"role": "system", "content": "SYSTEM"},
@@ -4644,7 +4651,7 @@ def test_frontdoor_send_preflight_snapshot_rejects_content_open_image_overlay_wi
     )
 
     image_path = tmp_path / "opened.png"
-    image_path.write_bytes(b"\x89PNG\r\n\x1a\nsmall")
+    Image.new("RGB", (32, 32), (10, 120, 200)).save(image_path, format="PNG")
     state = {
         "messages": [
             {"role": "system", "content": "SYSTEM"},
@@ -4747,7 +4754,7 @@ def test_frontdoor_build_tool_runtime_context_includes_image_multimodal_enabled(
 
 
 @pytest.mark.asyncio
-async def test_prepare_turn_rejects_oversized_uploaded_image_when_binding_enabled(
+async def test_prepare_turn_degrades_invalid_uploaded_image_when_binding_enabled(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -4827,16 +4834,36 @@ async def test_prepare_turn_rejects_oversized_uploaded_image_when_binding_enable
         context=SimpleNamespace(loop=loop, session=session, session_key=session_key, on_progress=None)
     )
 
-    with pytest.raises(ceo_runtime_ops.FrontdoorCompressionRuntimeError, match="5 MiB"):
-        await runner._graph_prepare_turn(
-            initial_persistent_state(
-                user_input={
-                    "content": merged_text,
-                    "metadata": _web_ceo_upload_metadata(image_path),
-                }
-            ),
-            runtime=runtime,
-        )
+    prepared = await runner._graph_prepare_turn(
+        initial_persistent_state(
+            user_input={
+                "content": merged_text,
+                "metadata": _web_ceo_upload_metadata(image_path),
+            }
+        ),
+        runtime=runtime,
+    )
+
+    user_contents = [
+        message.get("content")
+        for message in prepared["messages"]
+        if str(message.get("role") or "") == "user"
+    ]
+    texts: list[str] = []
+    for content in user_contents:
+        if isinstance(content, list):
+            texts.extend(
+                str(block.get("text") or "")
+                for block in content
+                if isinstance(block, dict)
+            )
+        else:
+            texts.append(str(content))
+    flattened = "\n".join(texts)
+    assert "[图片未进请求]" in flattened
+    assert str(image_path).replace("\\", "/") in flattened.replace("\\", "/")
+    assert "文件损坏或不是有效图像" in flattened
+    assert "image_url" not in flattened
 
 
 def test_persist_frontdoor_actual_request_keeps_multimodal_artifact_but_strips_durable_baseline(

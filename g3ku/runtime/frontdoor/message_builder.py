@@ -18,6 +18,7 @@ from g3ku.core.timefmt import (
     strip_arrival_time_stamp,
 )
 from g3ku.llm_config.runtime_resolver import resolve_chat_target
+from g3ku.runtime import image_admission
 from g3ku.runtime.context.types import ContextAssemblyResult, RetrievedContextBundle
 from g3ku.runtime.frontdoor.capability_snapshot import (
     CapabilitySnapshot,
@@ -56,6 +57,7 @@ from g3ku.runtime.tool_visibility import (
     CEO_FIXED_BUILTIN_TOOL_NAMES,
 )
 from g3ku.runtime.web_ceo_sessions import (
+    WEB_CEO_IMAGE_UPLOAD_MAX_BYTES,
     internal_prompt_kind,
     is_internal_ceo_user_message,
     is_prompt_visible_message,
@@ -1238,7 +1240,9 @@ class CeoMessageBuilder:
         """把已失效的附件目标从清单里剔除（文件已不存在；已打开的条目由
         `_attachment_reopen_targets_from_uploads` 按 `opened` 标记摘除——成功打开
         的瞬间由运行时在 descriptor 上打标记，转录不存工具行、没有可回扫的
-        载体）。清单值自愈后，通知台账的 digest diff 会自动把陈旧条目宣布退役。
+        载体）。图片条目还要过本地准入：坏图/格式不支持/尺寸越界的目标
+        不再挂在清单里反复引导模型去开它（准入结果按路径+mtime 缓存，不重复解码）。
+        清单值自愈后，通知台账的 digest diff 会自动把陈旧条目宣布退役。
         剔除先于 8 条封顶执行，让名额让给未消费目标。"""
         kept: list[dict[str, str]] = []
         for raw in list(items or []):
@@ -1247,6 +1251,15 @@ class CeoMessageBuilder:
             path = str(raw.get('path') or '').strip()
             if path and not os.path.isfile(path):
                 continue
+            if path and str(raw.get('kind') or '').strip().lower() == 'image':
+                admission = image_admission.admit_image(
+                    path,
+                    display_name=str(raw.get('name') or '').strip(),
+                    mime_type=str(raw.get('mime_type') or '').strip(),
+                    max_bytes=WEB_CEO_IMAGE_UPLOAD_MAX_BYTES,
+                )
+                if not admission.ok:
+                    continue
             kept.append(raw)
         return kept
 

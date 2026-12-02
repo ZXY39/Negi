@@ -37,6 +37,17 @@ def build_image_degradation_text(*, path: str, display_name: str) -> str:
     )
 
 
+def build_image_invalid_text(*, path: str, reason_text: str) -> str:
+    """本地准入不通过：给绝对路径 + 原因 + 下一步，让模型能自查或转告用户。"""
+
+    return (
+        f"[图片未进请求] {str(path or INLINE_IMAGE_PATH_PLACEHOLDER).strip()} "
+        f"—— 原因：{str(reason_text or '').strip()}。"
+        f"请检查该文件是否存在、格式是否为 png/jpeg/gif/webp、尺寸与大小是否超限；"
+        f"可告知用户具体原因，或在修正后重新提供。"
+    )
+
+
 def message_content_has_image_blocks(content: Any) -> bool:
     """这条 message content 里是否还有图片块（字符串/None 恒 False）。"""
 
@@ -140,6 +151,7 @@ def degrade_image_blocks_in_messages(
 __all__ = [
     "INLINE_IMAGE_PATH_PLACEHOLDER",
     "build_image_degradation_text",
+    "build_image_invalid_text",
     "degrade_image_blocks_in_messages",
     "image_path_lookup_from_content",
     "message_content_has_image_blocks",

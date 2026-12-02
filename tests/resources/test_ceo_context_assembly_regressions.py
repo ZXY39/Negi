@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 import g3ku.runtime.frontdoor.message_builder as message_builder_module
 from g3ku.core.timefmt import strip_arrival_time_stamp
@@ -1453,7 +1454,7 @@ async def test_message_builder_surfaces_current_and_historical_attachment_reopen
     history_path = tmp_path / "history-report.pdf"
     history_path.write_text("history upload", encoding="utf-8")
     current_path = tmp_path / "current-jd.png"
-    current_path.write_bytes(b"\x89PNG\r\n\x1a\nsmall")
+    Image.new("RGB", (32, 32), (10, 120, 200)).save(current_path, format="PNG")
 
     persisted_session = Session(key="web:shared")
     persisted_session.add_message(
@@ -3467,7 +3468,7 @@ def test_attachment_reopen_marking_on_content_open_success(tmp_path: Path) -> No
 
     转录不存工具行——历史扫描没有载体，成功瞬间的标记是唯一持久落点。"""
     target = tmp_path / "shot.png"
-    target.write_bytes(b"png")
+    Image.new("RGB", (32, 32), (10, 120, 200)).save(target, format="PNG")
     descriptor = _attachment_upload_descriptor(target)
     saved: list[int] = []
 
@@ -3517,7 +3518,7 @@ def test_attachment_reopen_marking_on_content_open_success(tmp_path: Path) -> No
 
 def test_attachment_reopen_marking_ignores_failure_and_other_tools(tmp_path: Path) -> None:
     target = tmp_path / "shot2.png"
-    target.write_bytes(b"png")
+    Image.new("RGB", (32, 32), (10, 120, 200)).save(target, format="PNG")
     descriptor = _attachment_upload_descriptor(target)
 
     class _Store:
@@ -3552,7 +3553,7 @@ def test_attachment_reopen_marking_ignores_failure_and_other_tools(tmp_path: Pat
 
 def test_attachment_reopen_target_kept_when_never_opened(tmp_path: Path) -> None:
     target = tmp_path / "fresh.png"
-    target.write_bytes(b"png")
+    Image.new("RGB", (32, 32), (10, 120, 200)).save(target, format="PNG")
     rows = [
         {
             "role": "user",
@@ -3584,7 +3585,7 @@ def test_attachment_reopen_target_retired_when_file_missing(tmp_path: Path) -> N
 
 def test_attachment_reopen_target_opened_flag_short_circuits(tmp_path: Path) -> None:
     target = tmp_path / "acked.png"
-    target.write_bytes(b"png")
+    Image.new("RGB", (32, 32), (10, 120, 200)).save(target, format="PNG")
     descriptor = _attachment_upload_descriptor(target)
     descriptor["opened"] = True
     rows = [
@@ -3603,7 +3604,7 @@ def test_attachment_reopen_targets_still_capped_after_retirement(tmp_path: Path)
     paths: list[Path] = []
     for index in range(CeoMessageBuilder.ATTACHMENT_REOPEN_TARGET_LIMIT + 2):
         target = tmp_path / f"file-{index}.png"
-        target.write_bytes(b"png")
+        Image.new("RGB", (32, 32), (10, 120, 200)).save(target, format="PNG")
         paths.append(target)
     rows: list[dict] = []
     for target in paths:

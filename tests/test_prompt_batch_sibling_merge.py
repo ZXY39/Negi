@@ -13,6 +13,8 @@ import base64
 from pathlib import Path
 from types import SimpleNamespace
 
+from PIL import Image
+
 from g3ku.core.messages import UserInputMessage
 from g3ku.runtime.frontdoor._ceo_runtime_ops import CeoFrontDoorRuntimeOps
 
@@ -123,7 +125,7 @@ def test_merge_expands_sibling_web_uploads(tmp_path: Path) -> None:
     """兄弟输入按各自元数据展开：web 上传的图片要以 image_url 块进入合并结果。"""
     ops = _ops(multimodal=True)
     image_path = tmp_path / "up.png"
-    image_path.write_bytes(b"png-bytes")
+    Image.new("RGB", (32, 32), (10, 120, 200)).save(image_path, format="PNG")
     sibling = UserInputMessage(
         content="看图",
         metadata={
@@ -146,7 +148,7 @@ def test_merge_expands_sibling_web_uploads(tmp_path: Path) -> None:
 
     image_blocks = [block for block in merged if block.get("type") == "image_url"]
     assert len(image_blocks) == 1
-    expected_url = "data:image/png;base64," + base64.b64encode(b"png-bytes").decode("ascii")
+    expected_url = "data:image/png;base64," + base64.b64encode(image_path.read_bytes()).decode("ascii")
     assert image_blocks[0]["image_url"]["url"] == expected_url
     text_blocks = [block for block in merged if block.get("type") == "text"]
     assert any("看图" in str(block.get("text") or "") for block in text_blocks)
@@ -181,8 +183,8 @@ def test_merge_keeps_external_image_blocks_from_siblings() -> None:
 
 
 def test_merge_tolerates_missing_sibling_upload_image(tmp_path: Path) -> None:
-    """较早输入的上传临时文件过期/缺失时，合并降级为该输入原文并入，
-    不得把整批回合的请求构建拖失败（当前回合输入仍保持严格语义）。"""
+    """较早输入的上传临时文件过期/缺失时，合并降级为"原文 + 路径原因"文本并入，
+    不得把整批回合的请求构建拖失败，也不得让图凭空消失。"""
     ops = _ops(multimodal=True)
     sibling = UserInputMessage(
         content="看这张图",
@@ -209,14 +211,16 @@ def test_merge_tolerates_missing_sibling_upload_image(tmp_path: Path) -> None:
         model_refs=["managed:first"],
     )
 
-    assert merged == [
-        {"type": "text", "text": "看这张图"},
-        {"type": "text", "text": "结论"},
-    ]
+    assert not any(block.get("type") == "image_url" for block in merged)
+    flattened = "\n".join(str(block.get("text") or "") for block in merged)
+    assert "看这张图" in flattened
+    assert "[图片未进请求]" in flattened
+    assert str(tmp_path / "missing.png") in flattened
+    assert merged[-1] == {"type": "text", "text": "结论"}
 
 
 def test_merge_tolerates_missing_upload_when_sibling_content_is_blocks() -> None:
-    """sibling 内容是块列表且元数据引用缺失附件时，同样降级为原文块并入。"""
+    """sibling 内容是块列表且元数据引用缺失附件时，外部图块保留、缺失图降级为路径原因文本。"""
     ops = _ops(multimodal=True)
     sibling_blocks = [
         {"type": "text", "text": "带附件的消息"},
@@ -241,4 +245,10 @@ def test_merge_tolerates_missing_upload_when_sibling_content_is_blocks() -> None
         model_refs=["managed:first"],
     )
 
-    assert merged == [*sibling_blocks, {"type": "text", "text": "继续"}]
+    assert sibling_blocks[1] in merged
+    flattened = "\n".join(
+        str(block.get("text") or "") for block in merged if block.get("type") == "text"
+    )
+    assert "带附件的消息" in flattened
+    assert "[图片未进请求]" in flattened
+    assert merged[-1] == {"type": "text", "text": "继续"}
