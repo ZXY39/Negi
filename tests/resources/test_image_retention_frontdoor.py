@@ -130,6 +130,50 @@ def test_current_turn_upload_is_not_duplicated_into_appendix(
     assert session._frontdoor_image_ledger[0]["added_turn"] == "t1"
 
 
+def test_disabled_flag_falls_back_to_single_hop_overlay(
+    runner: CreateAgentCeoFrontDoorRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _png(tmp_path)
+    monkeypatch.setattr(
+        "g3ku.config.live_runtime.get_runtime_config",
+        lambda: SimpleNamespace(image_retention=SimpleNamespace(enabled=False)),
+    )
+    runner._frontdoor_prompt_contract = lambda **kwargs: SimpleNamespace(
+        request_messages=list(kwargs["state"].get("messages") or []),
+        prompt_cache_key="cache-key",
+        diagnostics={},
+    )
+    state = {
+        "messages": [
+            {"role": "system", "content": "S"},
+            {"role": "user", "content": "看图"},
+        ],
+        "model_refs": ["vision"],
+        "user_input": {"metadata": {"_transcript_turn_id": "t1"}},
+        "pending_content_open_image_payloads": [
+            {
+                "ok": True,
+                "content_kind": "image",
+                "mime_type": "image/png",
+                "multimodal_open_pending": True,
+                "runtime_image_target": {"path": str(path), "mime_type": "image/png"},
+            }
+        ],
+    }
+    snapshot = runner._frontdoor_send_preflight_snapshot(
+        state=state,
+        runtime=SimpleNamespace(context=SimpleNamespace(session=None, session_key="web:shared")),
+        tool_schemas=[],
+    )
+    live_tail = snapshot["request_messages"][-1]["content"]
+    assert any(
+        isinstance(block, dict) and block.get("type") == "image_url"
+        for block in live_tail
+    )
+    assert "图片已通过 content_open 打开" in str(live_tail[0].get("text"))
+    assert "image_url" not in str(snapshot["durable_request_messages"])
+
+
 def test_second_turn_appendix_carries_pixels_and_durable_stays_text(
     runner: CreateAgentCeoFrontDoorRunner, tmp_path: Path
 ) -> None:
