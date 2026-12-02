@@ -501,43 +501,6 @@ def test_manual_compression_strips_old_notice_and_resets_the_baseline() -> None:
     assert len(session._frontdoor_request_body_messages) == 1
 
 
-def test_frontdoor_delivery_publishes_one_internal_row_event() -> None:
-    """会话流那边发一条内部行事件；它只是显示面，模型侧那份提示不依赖它。"""
-    published: list[tuple[str, dict]] = []
-
-    class _Registry:
-        def next_ceo_seq(self, session_id: str) -> int:
-            return 7
-
-        def publish_ceo(self, session_id: str, envelope: dict) -> None:
-            published.append((session_id, envelope))
-
-    service = SimpleNamespace(
-        list_contract_visible_skill_resources=lambda *, actor_role, session_id: [_item("alpha"), _item("beta")],
-        list_effective_tool_names=lambda *, actor_role, session_id: ["exec", "filesystem_stat"],
-        _current_exec_runtime_policy_payload=lambda: {},
-        registry=_Registry(),
-    )
-    runner = create_agent_impl.CreateAgentCeoFrontDoorRunner(loop=SimpleNamespace(main_task_service=service))
-    _pin_head(["alpha"])
-    runner._apply_frontdoor_skill_roster_notice(
-        [{"role": "user", "content": "hello"}], session_key=SESSION_KEY
-    )
-
-    assert len(published) == 1
-    session_id, envelope = published[0]
-    assert session_id == SESSION_KEY
-    assert envelope["type"] == "ceo.skill.roster_notice"
-    assert [item["skill_id"] for item in envelope["data"]["items"]] == ["beta"]
-    assert envelope["seq"] == 7
-
-    # 已宣布过的不再发第二条
-    runner._apply_frontdoor_skill_roster_notice(
-        [{"role": "user", "content": "hello"}], session_key=SESSION_KEY
-    )
-    assert len(published) == 1
-
-
 def test_notice_copy_is_english_and_scope_bounded() -> None:
     """模型可见文案：英文、限定"本会话"、只给取正文入口，不写运行时承诺。"""
     text = notice.render_notice_text(

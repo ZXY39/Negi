@@ -4543,33 +4543,6 @@ function handleCeoInternalAck(payload = {}) {
     }, { scrollMode: "preserve" });
 }
 
-function ceoSkillRosterNoticeLabel(items = []) {
-    const names = (Array.isArray(items) ? items : [])
-        .map((item) => String(item?.skill_id || "").trim())
-        .filter(Boolean);
-    if (!names.length) return "";
-    if (names.length <= 3) return `Skills newly readable in this session: ${names.join(", ")}`;
-    return `Skills newly readable in this session: ${names.slice(0, 3).join(", ")} +${names.length - 3} more`;
-}
-
-// 会话中途新增可读技能：模型侧那份提示落在历史里（只投一次），这里只是同一件事的
-// 人可见内部行——套用户气泡会把系统注入写成用户说过的话，与 provenance 规矩打架。
-function handleCeoSkillRosterNotice(payload = {}) {
-    const label = ceoSkillRosterNoticeLabel(payload?.items || []);
-    if (!label || !U.ceoFeed) return null;
-    return mutateCeoFeed(() => {
-        const el = document.createElement("div");
-        el.className = "message system ceo-internal-ack is-skill-notice";
-        const content = document.createElement("div");
-        content.className = "msg-content ceo-internal-ack-content";
-        content.textContent = label;
-        el.appendChild(content);
-        ceoFeedAppendHost().appendChild(el);
-        icons();
-        return el;
-    }, { scrollMode: "preserve" });
-}
-
 function resetCeoFeed() {
     if (!U.ceoFeed) return;
     U.ceoFeed.replaceChildren();
@@ -5658,6 +5631,11 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false } 
     turn.railMetaLabel = ceoRailMetaLabel(turn, stickerSplit.railTurns) || `${descriptors.length} 组`;
     turn.lastExecutionTraceSummary = { turns: descriptors };
     turn.flowEl.hidden = false;
+    // 「读取记忆」面板要按本会话的记忆域把句柄换回实名：把作用域锚点挂在轨迹根上，
+    // 面板展开时 hydrateNoteReadNames 从这里取会话键。
+    if (turn.listEl) {
+        turn.listEl.dataset.noteSessionKey = activeSessionId();
+    }
     // 框默认折叠；用户此前展开过的话由 applyCeoTurnTraceViewState 按 flowOpen 还原。
     refreshCeoFlowUsage(turn);
     syncCeoFlowDotGeometry();

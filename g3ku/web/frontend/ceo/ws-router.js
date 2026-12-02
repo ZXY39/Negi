@@ -153,10 +153,6 @@ function handleCeoInternalAckFrame(payload) {
     handleCeoInternalAck(payload.data || {});
 }
 
-function handleCeoSkillRosterNoticeFrame(payload) {
-    handleCeoSkillRosterNotice(payload.data || {});
-}
-
 function handleCeoEditForkGatesFrame(payload, effectiveSessionId) {
     applyCeoEditForkGates(payload.data || {}, effectiveSessionId);
 }
@@ -211,9 +207,6 @@ const CEO_WS_HANDLERS = {
     },
     "ceo.internal.ack": (payload, effectiveSessionId) => {
         if (effectiveSessionId === activeSessionId()) handleCeoInternalAckFrame(payload);
-    },
-    "ceo.skill.roster_notice": (payload, effectiveSessionId) => {
-        if (effectiveSessionId === activeSessionId()) handleCeoSkillRosterNoticeFrame(payload);
     },
     "ceo.reasoning.delta": handleCeoReasoningDeltaFrame,
     "ceo.reply.delta": handleCeoReplyDeltaFrame,

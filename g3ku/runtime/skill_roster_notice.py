@@ -173,8 +173,7 @@ def deliver_for_scope(
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
     """每跳唯一动作：记账 + 有未宣布的就投一条。
 
-    返回（消息或 None，本次宣布的 skill 条目）；None 表示本轮不追加提示。调用方拿条目
-    去发前端事件，两条信息同源，不再回头扫文本。
+    返回（消息或 None，本次宣布的 skill 条目）；None 表示本轮不追加提示。
 
     `memory_provider(since_rev=..., base_rev=...)` 返回 `{rev, text, rebase}`：记忆增量
     与 skill 名单合成同一条消息，游标随消息一起推进（同一次投递、同一份耐久基线）。
