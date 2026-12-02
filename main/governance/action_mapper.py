@@ -39,8 +39,8 @@ DEFAULT_TOOL_GOVERNANCE: dict[str, dict[str, Any]] = {
         'description': 'Queue a natural-language request to remember, revise, or forget long-term memory.',
         'risk_level': 'medium',
         'destructive': True,
-        # 角色粒度只到 execution；"只有 continuous 根节点看得见"那道种类门在
-        # MainRuntimeService._node_memory_tools_allowed，不在这里。
+        # 角色粒度只到 execution：记忆工具的可见与执行只按本表（RBAC），不按节点种类设门；
+        # continuous 根节点限制只作用于记忆同步，见 MainRuntimeService._node_memory_sync_allowed。
         'allowed_roles': WRITE_ALLOWED_ROLES,
     },
     'memory_note': {

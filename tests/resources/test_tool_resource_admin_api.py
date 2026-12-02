@@ -5543,8 +5543,8 @@ async def test_tool_resources_mark_core_tools_and_keep_skill_context_tools_indep
             'memory_note',
             'memory_runtime',
         }
-        # 角色粒度到 execution；"只有 continuous 根节点看得见"那道种类门在
-        # MainRuntimeService._node_memory_tools_allowed，不在治理默认表里。
+        # 角色粒度到 execution：记忆工具的可见与执行只按治理 RBAC，不按节点种类设门；
+        # continuous 根节点限制只作用于记忆同步（MainRuntimeService._node_memory_sync_allowed）。
         assert items['memory_update'].allowed_roles == ['ceo', 'execution']
         assert items['memory_note'].allowed_roles == ['ceo', 'execution']
         assert items['memory_update'].agent_visible is True

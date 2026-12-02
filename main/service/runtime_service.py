@@ -13837,7 +13837,6 @@ class MainRuntimeService:
         task,
         node_kind: str,
         declared: list[str] | None,
-        node: Any = None,
     ) -> dict[str, Any]:
         """派发方声明的工具名 → 预置契约消息 + 回执。纯读，不落任何跨跳状态。
 
@@ -13858,9 +13857,6 @@ class MainRuntimeService:
             for name in list(self.list_effective_tool_names(actor_role=actor_role, session_id=session_id) or [])
             if str(name or '').strip()
         }
-        if node is not None and not self._node_memory_tools_allowed(node):
-            # 首跳构建才有节点记录：种类门在这里落地，派发时那份预解析只是观测。
-            visible_names -= self.NODE_MEMORY_TOOL_NAMES
         candidates: list[dict[str, Any]] = []
         dropped: list[dict[str, str]] = []
         for name in names:
@@ -14836,7 +14832,7 @@ class MainRuntimeService:
         把失败读成"记忆为空"会在头部抹掉整块字节，等于每次读盘抖动都破一次缓存。
         冻结与重印边界由 react_loop 按 roster epoch 管，这里只取当刻值。
         """
-        if not self._node_memory_tools_allowed(node):
+        if not self._node_memory_sync_allowed(node):
             return ''
         session_key = str(getattr(task, 'session_id', '') or '').strip()
         if not session_key:
@@ -15316,13 +15312,11 @@ class MainRuntimeService:
             'selection': selection,
         }
 
-    NODE_MEMORY_TOOL_NAMES = frozenset({'memory_update', 'memory_note'})
+    def _node_memory_sync_allowed(self, node: NodeRecord) -> bool:
+        """只有 continuous 根节点把长期记忆同步进上下文：记忆块基座、作用域签名、增量通知。
 
-    def _node_memory_tools_allowed(self, node: NodeRecord) -> bool:
-        """只有 continuous 根节点看得见记忆工具。
-
-        RBAC 是角色粒度：放开到 execution 会让所有执行节点都看见它，所以种类门必须另加
-        一道，且在**可见集**层面排除——不是进了名单再在调用时拒。
+        这是同步面的门，不是工具可见性门：`memory_note` / `memory_update` 的可见与执行
+        只按 RBAC（`allowed_roles`），与节点种类无关。
         """
         return bool(
             is_continuous_metadata(getattr(node, 'metadata', None))
@@ -15331,16 +15325,16 @@ class MainRuntimeService:
         )
 
     def _node_visible_tool_names(self, *, node: NodeRecord, actor_role: str, session_key: str) -> list[str]:
-        """节点可见工具名的唯一取数口：角色可见集再过一道记忆工具种类门。"""
-        names = self._normalized_tool_name_list(
+        """节点可见工具名的唯一取数口：角色可见集。
+
+        `node` 保留在签名里：以后若再加节点种类门，必须在这里落地，而不是在派发字典另算。
+        """
+        return self._normalized_tool_name_list(
             list(self.list_effective_tool_names(actor_role=actor_role, session_id=session_key) or [])
         )
-        if self._node_memory_tools_allowed(node):
-            return names
-        return [name for name in names if name not in self.NODE_MEMORY_TOOL_NAMES]
 
     def _node_memory_scope_supplier(self, *, task, node: NodeRecord) -> dict[str, Any]:
-        if not self._node_memory_tools_allowed(node):
+        if not self._node_memory_sync_allowed(node):
             return {}
         session_key = str(getattr(task, 'session_id', '') or '').strip()
         if not session_key:
@@ -15376,7 +15370,7 @@ class MainRuntimeService:
         节点会带着旧记忆一直跑到下一次压缩。群源节点只投群增量：它的读侧不含本地记忆。
         """
         _ = base_rev
-        if not self._node_memory_tools_allowed(node):
+        if not self._node_memory_sync_allowed(node):
             return None
         session_key = str(getattr(task, 'session_id', '') or '').strip()
         if not session_key:
@@ -15419,13 +15413,6 @@ class MainRuntimeService:
         visible_tool_names = self._node_visible_tool_names(
             node=node, actor_role=actor_role, session_key=session_key
         )
-        if not self._node_memory_tools_allowed(node):
-            allowed_names = set(visible_tool_names)
-            visible_tool_records = [
-                record
-                for record in visible_tool_records
-                if str(getattr(record, 'name', '') or '').strip() in allowed_names
-            ]
         return {
             'session_key': session_key,
             'actor_role': actor_role,
@@ -15896,7 +15883,6 @@ class MainRuntimeService:
             task=task,
             node_kind=str(getattr(node, 'node_kind', '') or ''),
             declared=declared,
-            node=node,
         )
         seed_messages = [dict(item) for item in list(resolved.get('messages') or []) if isinstance(item, dict)]
         # 构建期只补新出现的丢弃，派发时那一份要留着：两个时刻的 reason 合在一起才是这条名单

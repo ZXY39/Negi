@@ -164,6 +164,7 @@ def _build_service(tmp_path: Path) -> tuple[MainRuntimeService, ResourceManager]
     (workspace / 'tools').mkdir(parents=True, exist_ok=True)
     _write_tool(workspace, 'seed_a')
     _write_tool(workspace, 'seed_b')
+    _write_tool(workspace, 'memory_note')
     _write_tool(workspace, 'seed_ceo_only', roles=('ceo',))
     _write_tool(workspace, 'seed_repair', missing_path='externaltools/seed_repair/runtime.ok')
     _write_tool(workspace, 'seed_no_skill', toolskill_body=None)
@@ -216,6 +217,21 @@ async def test_resolver_accepts_visible_tools_in_declaration_order(tmp_path: Pat
         assert [item['tool'] for item in resolved['accepted']] == ['seed_b', 'seed_a']
         assert resolved['dropped'] == []
         assert all(int(item['chars']) > 0 for item in resolved['accepted'])
+    finally:
+        await _shutdown(service, manager)
+
+
+@pytest.mark.asyncio
+async def test_resolver_accepts_memory_tools_for_the_node_lane(tmp_path: Path) -> None:
+    """记忆工具只看 RBAC：节点道种子名单不再被种类门静默扣成 `dropped`。"""
+    service, manager = _build_service(tmp_path)
+    try:
+        resolved = service.resolve_node_seed_contracts(
+            task=_task_stub(), node_kind='execution', declared=['memory_note']
+        )
+        assert resolved['seed_tools'] == ['memory_note']
+        assert [item['tool'] for item in resolved['accepted']] == ['memory_note']
+        assert resolved['dropped'] == []
     finally:
         await _shutdown(service, manager)
 

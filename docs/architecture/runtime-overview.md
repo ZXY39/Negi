@@ -677,7 +677,9 @@ main/ 侧所有持久化写在磁盘满（ENOSPC / SQLITE_FULL）条件下的行
   本地与 owner 私聊源只读/写本地；本地同步门在同一视图上生效。节点道不携带前门视图——
   投影文本、作用域签名与增量由 `MainRuntimeService` 的 side-channel 递给节点道。
   **只有 continuous 根节点**（`is_continuous_metadata` 且无 `parent_node_id`、且非验收节点）
-  拿得到记忆块与记忆工具；子节点与验收节点两者都没有。节点**不接复核窗口**：它只通过
+  把长期记忆**同步进上下文**：记忆块、作用域签名与增量通知，子节点与验收节点都没有。
+  记忆**工具面**（`memory_note` / `memory_update`）只按 RBAC，与节点种类无关：任意节点都
+  按角色可见、按契约在场调用。节点**不接复核窗口**：它只通过
   `memory_update` 主动入队。节点记忆头缓存键包含同一作用域签名，只在 fresh node turn 或
   压缩重印边界换版本。
 - 人设只有 `memory/notes/note_persona.md` 这一份，没有按会话隔离的第三方人设。

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from g3ku.runtime.context.node_context_selection import NodeContextSelectionResult
 from g3ku.runtime.frontdoor.tool_contract import (
     clear_pinned_contract_stores,
     restore_pinned_contract_state,
@@ -71,15 +72,15 @@ def _tool(tool_id: str, roles: list[str]) -> ToolRecord:
     )
 
 
-def test_memory_tools_only_visible_to_continuous_root(tmp_path: Path) -> None:
+def test_memory_sync_allowed_only_for_continuous_root(tmp_path: Path) -> None:
     service = _service(tmp_path)
-    assert service._node_memory_tools_allowed(_node()) is True
-    assert service._node_memory_tools_allowed(_node(continuous=False)) is False
-    assert service._node_memory_tools_allowed(_node(parent="node:parent")) is False
-    assert service._node_memory_tools_allowed(_node(kind="acceptance")) is False
+    assert service._node_memory_sync_allowed(_node()) is True
+    assert service._node_memory_sync_allowed(_node(continuous=False)) is False
+    assert service._node_memory_sync_allowed(_node(parent="node:parent")) is False
+    assert service._node_memory_sync_allowed(_node(kind="acceptance")) is False
 
 
-def test_visible_tool_names_drop_memory_tools_for_other_nodes(tmp_path: Path, monkeypatch) -> None:
+def test_visible_tool_names_keep_memory_tools_for_any_node(tmp_path: Path, monkeypatch) -> None:
     service = _service(tmp_path)
     monkeypatch.setattr(
         service,
@@ -91,8 +92,53 @@ def test_visible_tool_names_drop_memory_tools_for_other_nodes(tmp_path: Path, mo
         node=_node(continuous=False), actor_role="execution", session_key="web:x"
     )
     assert "memory_update" in root and "memory_note" in root
-    assert "memory_update" not in child and "memory_note" not in child
+    # 工具面只按 RBAC：非 continuous 子节点照旧保留两个记忆工具。
+    assert "memory_update" in child and "memory_note" in child
     assert "exec" in child
+
+
+class _NamedTool:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+
+def test_tool_provider_dispatches_memory_tools_for_non_continuous_node() -> None:
+    """宣传与派发同一个答案：RBAC 可见的记忆工具在任意节点都拿到实例。"""
+    memory_note = _NamedTool("memory_note")
+    memory_update = _NamedTool("memory_update")
+    service = object.__new__(MainRuntimeService)
+    service.store = SimpleNamespace(
+        get_task=lambda task_id: SimpleNamespace(task_id=task_id, session_id="web:shared", metadata={}),
+    )
+    service._resource_manager = SimpleNamespace(
+        tool_instances=lambda: {"memory_note": memory_note, "memory_update": memory_update}
+    )
+    service._builtin_tool_cache = None
+    service._node_context_selection_cache = {
+        ("task:mem", "node:child"): {
+            "selection": NodeContextSelectionResult(selected_tool_names=[], candidate_tool_names=[])
+        }
+    }
+    service.list_effective_tool_names = lambda *, actor_role, session_id: [
+        "exec",
+        "memory_note",
+        "memory_update",
+        "submit_final_result",
+    ]
+    service._actor_role_for_node = lambda node: "execution"
+    node = SimpleNamespace(
+        task_id="task:mem",
+        node_id="node:child",
+        node_kind="execution",
+        can_spawn_children=False,
+        metadata={},
+        parent_node_id="node:parent",
+    )
+
+    provided = service._tool_provider(node)
+
+    assert provided["memory_note"] is memory_note
+    assert provided["memory_update"] is memory_update
 
 
 def test_snapshot_supplier_returns_empty_for_other_nodes(tmp_path: Path) -> None:
