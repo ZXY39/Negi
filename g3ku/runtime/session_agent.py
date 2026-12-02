@@ -260,6 +260,7 @@ class RuntimeAgentSession:
         # 图片保留台账与附录锚点：durable 基线仍是纯文本，像素按台账在装配期重展开。
         self._frontdoor_image_ledger: list[dict[str, Any]] = []
         self._frontdoor_image_anchor: int | None = None
+        self._frontdoor_image_last_shrink_reason: str = ""
         self._frontdoor_history_shrink_reason: str = ""
         self._frontdoor_pending_shrink_reason: str = ""
         self._frontdoor_token_preflight_diagnostics: dict[str, Any] = {}

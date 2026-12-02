@@ -2216,6 +2216,18 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             ledger, open_occurrences, turn_id=turn_id, source="content_open"
         )
         compaction_applied = bool(getattr(session, "_frontdoor_token_compression_applied_turn", False))
+        # 手动压缩/编辑截断不走内联压缩标志，但同样重写历史：收缩原因变化即边界，
+        # 附录锚点随之失效，台账全退。
+        shrink_reason = str(
+            state.get("frontdoor_history_shrink_reason")
+            or getattr(session, "_frontdoor_history_shrink_reason", "")
+            or ""
+        ).strip()
+        last_shrink_reason = str(getattr(session, "_frontdoor_image_last_shrink_reason", "") or "")
+        if shrink_reason != last_shrink_reason:
+            compaction_applied = True
+        if session is not None:
+            session._frontdoor_image_last_shrink_reason = shrink_reason
         model_info = self._resolve_frontdoor_send_model_context_window(model_refs=model_refs)
         ledger, decisions = image_retention.retire(
             ledger,
