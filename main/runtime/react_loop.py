@@ -657,6 +657,24 @@ class ReActToolLoop:
                         for item in list(refreshed_history or [])
                         if isinstance(item, dict)
                     ]
+            # 记忆分域/本地同步只在新回合第一跳改变历史可见性；同一回合的后续跳保持
+            # append-only，不在中途重写已发出的请求链。
+            if attempts == 1:
+                scope_meta = self._node_memory_scope_meta(runtime_context)
+                if scope_meta:
+                    message_history = _skill_roster_notice.filter_memory_notices_for_scope(
+                        message_history,
+                        include_local=bool(scope_meta.get('includes_local', True)),
+                        isolated_kind=str(scope_meta.get('kind') or ''),
+                    )
+                    if isinstance(fresh_turn_request_seed_messages, list):
+                        fresh_turn_request_seed_messages = (
+                            _skill_roster_notice.filter_memory_notices_for_scope(
+                                fresh_turn_request_seed_messages,
+                                include_local=bool(scope_meta.get('includes_local', True)),
+                                isolated_kind=str(scope_meta.get('kind') or ''),
+                            )
+                        )
             # 投影先于选择：在场判据要按本轮**真正会发出去**的那份正文判，而选择组 callable、
             # 派发字典做准入，两者都在同一跳里消费台账。判据排在它们后面（原来排在写帧前）
             # 就等于"新一轮照旧宣传并放行无契约的工具"，实盘 task:92ad2fe69148 的 01:37:03 跳
@@ -692,6 +710,8 @@ class ReActToolLoop:
                 task_id=str(task.task_id),
                 node_id=str(node.node_id),
                 memory_snapshot_supplier=runtime_context.get('memory_snapshot_supplier'),
+                memory_scope_supplier=runtime_context.get('memory_scope_supplier'),
+                refresh_memory_scope=(attempts == 1),
             )
             # 每跳只算一次在场索引（D12），下传给这一跳的所有消费点（执行准入、冲动投递、
             # 观测读数）。各消费点各自重算会造出"同一轮里两个答案"，那正是本次要消灭的漂移。
@@ -970,6 +990,8 @@ class ReActToolLoop:
                     task_id=str(task.task_id),
                     node_id=str(node.node_id),
                     memory_snapshot_supplier=runtime_context.get('memory_snapshot_supplier'),
+                    memory_scope_supplier=runtime_context.get('memory_scope_supplier'),
+                    refresh_memory_scope=True,
                 )
                 compression_provider_tool_names = self._normalized_name_list(
                     list(tool_schema_selection.get('pinned_provider_tool_names') or [])
@@ -4040,6 +4062,8 @@ class ReActToolLoop:
         task_id: str = '',
         node_id: str = '',
         memory_snapshot_supplier: Any = None,
+        memory_scope_supplier: Any = None,
+        refresh_memory_scope: bool = False,
     ) -> list[dict[str, Any]]:
         """把静态声明钉进 system 首条；名单/策略没变时逐字节幂等，追加链不受扰。
 
@@ -4072,7 +4096,9 @@ class ReActToolLoop:
         memory_text = self._node_memory_head_text(
             scope_key=scope_key,
             supplier=memory_snapshot_supplier,
+            scope_supplier=memory_scope_supplier,
             epoch=epoch,
+            refresh_scope=refresh_memory_scope,
         )
         if memory_text:
             roster_text = f'{roster_text}\n\n{NODE_MEMORY_HEAD_HEADING}\n{memory_text}'
@@ -4084,21 +4110,37 @@ class ReActToolLoop:
             return base_messages
         return [new_head, *base_messages[1:]]
 
-    def _node_memory_head_text(self, *, scope_key: str, supplier: Any, epoch: Any) -> str:
-        """记忆基座在两次重印之间逐字节冻结，只在 roster epoch 跳变那一跳取新值。
+    def _node_memory_head_text(
+        self,
+        *,
+        scope_key: str,
+        supplier: Any,
+        scope_supplier: Any = None,
+        epoch: Any,
+        refresh_scope: bool = False,
+    ) -> str:
+        """记忆基座在两次重印之间逐字节冻结，只在 roster epoch 或作用域签名变化时取新值。
 
         进程载体空了（worker 重启、钉住表 LRU 顶掉）时先从已恢复的头部原文里读回那一段，
         而不是重新取数：重取会改掉刚恢复的字节，等于重启后额外破一次缓存。取数失败保留
         上一份冻结值——把失败读成"记忆为空"会在头部抹掉整块字节。
         """
         key = str(scope_key or '').strip()
+        scope_signature = self._node_memory_scope_signature(scope_supplier)
         cache = getattr(self, '_node_memory_head_cache', None)
         if cache is None:
             cache = {}
             self._node_memory_head_cache = cache
         cached = cache.get(key)
+        old_text = str(cached[2] or '') if cached is not None and len(cached) >= 3 else ''
+        old_signature = str(cached[1] or '') if cached is not None and len(cached) >= 3 else ''
         if cached is not None and cached[0] == epoch:
-            return cached[1]
+            if (
+                not refresh_scope
+                or not scope_signature
+                or scope_signature == old_signature
+            ):
+                return old_text
         text: str | None = None
         if cached is None:
             carrier_text = str(self._node_pinned_head_carrier(key).get('text') or '')
@@ -4114,9 +4156,34 @@ class ReActToolLoop:
             if isinstance(supplied, str):
                 text = supplied
         if text is None:
-            return cached[1] if cached is not None else ''
-        cache[key] = (epoch, text)
+            return old_text
+        if old_signature and scope_signature and old_signature != scope_signature:
+            _skill_roster_notice.reset_memory_cursor(key)
+        cache[key] = (epoch, scope_signature or old_signature, text)
         return text
+
+    @staticmethod
+    def _node_memory_scope_meta(runtime_context: dict[str, Any] | None) -> dict[str, Any]:
+        supplier = (runtime_context or {}).get('memory_scope_supplier')
+        if not callable(supplier):
+            return {}
+        try:
+            payload = supplier()
+        except Exception:
+            return {}
+        return dict(payload) if isinstance(payload, dict) else {}
+
+    @classmethod
+    def _node_memory_scope_signature(cls, supplier: Any) -> str:
+        if not callable(supplier):
+            return ''
+        try:
+            payload = supplier()
+        except Exception:
+            return ''
+        if not isinstance(payload, dict):
+            return ''
+        return str(payload.get('signature') or '').strip()
 
     @staticmethod
     def _node_exec_runtime_policy_payload(runtime_context: dict[str, Any] | None) -> dict[str, Any] | None:

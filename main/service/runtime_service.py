@@ -985,6 +985,7 @@ class MainRuntimeService:
         self.node_runner._skill_roster_supplier = self._node_skill_roster_supplier
         # 长期记忆投影的同一条 side-channel：只有 continuous 根节点拿得到正文。
         self.node_runner._memory_snapshot_supplier = self._node_memory_snapshot_supplier
+        self.node_runner._memory_scope_supplier = self._node_memory_scope_supplier
         self.node_runner._memory_notice_provider = self._node_memory_notice_provider
         # 控制台操作的一次性通知取数口：节点只收工具/skill 的全局动作，与 skill 取数口
         # 同一条 side-channel（react_loop 没有 service 引用）。
@@ -15338,6 +15339,27 @@ class MainRuntimeService:
             return names
         return [name for name in names if name not in self.NODE_MEMORY_TOOL_NAMES]
 
+    def _node_memory_scope_supplier(self, *, task, node: NodeRecord) -> dict[str, Any]:
+        if not self._node_memory_tools_allowed(node):
+            return {}
+        session_key = str(getattr(task, 'session_id', '') or '').strip()
+        if not session_key:
+            return {}
+        from g3ku.runtime.memory_scope_router import active_memory_scope_router
+
+        try:
+            router = active_memory_scope_router()
+            if router is None:
+                return {}
+            view = router.view_for_session(session_key)
+        except Exception:
+            return {}
+        return {
+            'signature': str(getattr(view, 'context_signature', '') or '').strip(),
+            'kind': str(getattr(view, 'kind', '') or '').strip(),
+            'includes_local': bool(getattr(view, 'include_local_memory', True)),
+        }
+
     def _node_memory_notice_provider(
         self,
         *,
@@ -15376,9 +15398,18 @@ class MainRuntimeService:
             if not view_reads_local_memory(view):
                 return None
             manager = getattr(view, 'local_manager', None) if view is not None else self.memory_manager
-        return memory_notice_delta_from(
+        delta = memory_notice_delta_from(
             manager, since_rev=int(since_rev or 0), initialized=bool(initialized)
         )
+        if (
+            group
+            and isinstance(delta, dict)
+            and str(getattr(view, 'kind', '') or '') == 'dm'
+        ):
+            from g3ku.runtime.skill_roster_notice import DM_MEMORY_NOTICE_HEADING
+
+            delta = {**delta, 'heading': DM_MEMORY_NOTICE_HEADING}
+        return delta
 
     def _node_context_selection_inputs(self, *, task, node: NodeRecord) -> dict[str, Any]:
         session_key = str(getattr(task, 'session_id', '') or 'web:shared').strip() or 'web:shared'

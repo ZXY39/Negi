@@ -51,6 +51,7 @@ from g3ku.runtime.sender_stamp import (
 )
 from g3ku.runtime.session_keys import is_channel_session_key
 from g3ku.runtime.session_trust import qq_owner_openids
+from g3ku.runtime.skill_roster_notice import filter_memory_notices_for_scope
 from g3ku.runtime.tool_visibility import (
     CEO_FIXED_BUILTIN_TOOL_NAMES,
 )
@@ -85,6 +86,12 @@ MEMORY_SNAPSHOT_ADOPTION_FIRST_REQUEST = "session_first_request"
 # 压缩边界：上下文被整段重写，头部基座在这一跳更新到最新文档。
 MEMORY_SNAPSHOT_ADOPTION_TOKEN_COMPRESSION = "token_compression"
 MEMORY_SNAPSHOT_ADOPTION_MANUAL_COMPRESSION = "manual_compression"
+# 记忆分域/本地同步设置变化：fresh turn 的新边界，必须重采纳基座并重置增量游标。
+MEMORY_SNAPSHOT_ADOPTION_SCOPE_CHANGE = "memory_scope_change"
+MEMORY_SCOPE_SIGNATURE_ATTR = "_frontdoor_memory_scope_signature"
+MEMORY_SCOPE_KIND_ATTR = "_frontdoor_memory_scope_kind"
+MEMORY_SCOPE_INCLUDES_LOCAL_ATTR = "_frontdoor_memory_scope_includes_local"
+MEMORY_SCOPE_KEY_ATTR = "_frontdoor_memory_scope_key"
 
 # 人设块紧跟长期记忆块；两者都在 system 之后、整段历史之前。人设块同样冻结，
 # 中途变化走 `[RUNTIME_NOTICE]`，只在压缩边界重印。
@@ -107,6 +114,77 @@ def _memory_view_for_session(loop: Any, session_key: str) -> Any | None:
         return router.view_for_session(session_key)
     except Exception:
         return None
+
+
+def _set_memory_scope_attrs(session: Any, memory_view: Any | None) -> None:
+    if session is None or memory_view is None:
+        return
+    signature = str(getattr(memory_view, "context_signature", "") or "").strip()
+    if not signature:
+        return
+    setattr(session, MEMORY_SCOPE_SIGNATURE_ATTR, signature)
+    setattr(session, MEMORY_SCOPE_KIND_ATTR, str(getattr(memory_view, "kind", "") or "").strip())
+    setattr(
+        session,
+        MEMORY_SCOPE_INCLUDES_LOCAL_ATTR,
+        bool(getattr(memory_view, "include_local_memory", True)),
+    )
+    setattr(session, MEMORY_SCOPE_KEY_ATTR, str(getattr(memory_view, "scope_key", "") or "").strip())
+
+
+def memory_scope_provenance(session: Any) -> dict[str, Any]:
+    signature = str(getattr(session, MEMORY_SCOPE_SIGNATURE_ATTR, "") or "").strip()
+    if not signature:
+        return {}
+    return {
+        "signature": signature,
+        "kind": str(getattr(session, MEMORY_SCOPE_KIND_ATTR, "") or "").strip(),
+        "includes_local": bool(getattr(session, MEMORY_SCOPE_INCLUDES_LOCAL_ATTR, True)),
+        "scope_key": str(getattr(session, MEMORY_SCOPE_KEY_ATTR, "") or "").strip(),
+    }
+
+
+def refresh_memory_scope_for_fresh_turn(
+    session: Any,
+    *,
+    memory_manager: Any,
+    memory_view: Any | None,
+) -> bool:
+    """Apply a changed memory scope once at a fresh-turn entrance.
+
+    Returns True only when an already-adopted snapshot was replaced because the
+    scope/sync signature changed. The caller resets memory-notice cursors in
+    that case. Calls between model hops must not run this function.
+    """
+    if session is None or memory_manager is None:
+        return False
+    signature = str(getattr(memory_view, "context_signature", "") or "").strip()
+    frozen = getattr(session, MEMORY_SNAPSHOT_TEXT_ATTR, None)
+    previous = str(getattr(session, MEMORY_SCOPE_SIGNATURE_ATTR, "") or "").strip()
+    if not isinstance(frozen, str):
+        adopt_memory_snapshot(
+            session,
+            memory_manager=memory_manager,
+            reason=MEMORY_SNAPSHOT_ADOPTION_FIRST_REQUEST,
+            memory_view=memory_view,
+        )
+        return False
+    if not signature:
+        return False
+    if not previous:
+        # Sessions created before scope signatures existed keep their frozen bytes;
+        # the next real boundary will adopt normally.
+        _set_memory_scope_attrs(session, memory_view)
+        return False
+    if previous == signature:
+        return False
+    adopt_memory_snapshot(
+        session,
+        memory_manager=memory_manager,
+        reason=MEMORY_SNAPSHOT_ADOPTION_SCOPE_CHANGE,
+        memory_view=memory_view,
+    )
+    return True
 
 
 def _read_memory_snapshot_text(
@@ -155,6 +233,7 @@ def adopt_memory_snapshot(
     setattr(session, MEMORY_SNAPSHOT_TEXT_ATTR, text)
     setattr(session, MEMORY_SNAPSHOT_ADOPTED_AT_ATTR, datetime.now().astimezone().isoformat())
     setattr(session, MEMORY_SNAPSHOT_ADOPTION_REASON_ATTR, str(reason or "").strip())
+    _set_memory_scope_attrs(session, memory_view)
     return text
 
 
@@ -189,6 +268,7 @@ def memory_snapshot_provenance(session: Any) -> dict[str, Any]:
         "hash": hashlib.sha256(text.encode("utf-8")).hexdigest()[:12],
         "adopted_at": str(getattr(session, MEMORY_SNAPSHOT_ADOPTED_AT_ATTR, "") or ""),
         "adoption_reason": str(getattr(session, MEMORY_SNAPSHOT_ADOPTION_REASON_ATTR, "") or ""),
+        **memory_scope_provenance(session),
     }
 
 
@@ -1715,6 +1795,7 @@ class CeoMessageBuilder:
             'sandbox_tier': sandbox_tier,
             'same_session_turn_memory_filtered_count': same_session_turn_memory_filtered_count,
             'user_content': user_content if user_content is not None else query_text,
+            'memory_scope': memory_scope_provenance(session),
             'span_timings_ms': {
                 'retrieve_context_bundle': retrieval_elapsed_ms,
             },
@@ -1933,6 +2014,7 @@ class CeoMessageBuilder:
         sender_numbers: dict[str, int] | None = None,
         reprint_head: bool = False,
         fresh_system_prompt: str = "",
+        memory_scope: dict[str, Any] | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], str, bool]:
         turn_overlay_text = self._join_turn_overlay_sections(turn_overlay_parts)
         stable_messages = [
@@ -1977,6 +2059,13 @@ class CeoMessageBuilder:
                 pinned_text,
             )
             stable_messages = [merged_first, *list(stable_messages[1:])]
+        scope_meta = dict(memory_scope or {})
+        if scope_meta:
+            stable_messages = filter_memory_notices_for_scope(
+                stable_messages,
+                include_local=bool(scope_meta.get('includes_local', True)),
+                isolated_kind=str(scope_meta.get('kind') or ''),
+            )
         current_user_in_history = self._history_has_current_user(
             history_messages=stable_messages,
             query_text=query_text,
@@ -2053,6 +2142,7 @@ class CeoMessageBuilder:
             sender_numbers=sender_numbers,
             reprint_head=reprint_head,
             fresh_system_prompt=str(context_sources.get('system_prompt') or ''),
+            memory_scope=dict(context_sources.get('memory_scope') or {}),
         )
         # 这条路的头部来自上一跳的请求体种子，不保证首条仍是 system；没并进就不许尾块省略。
         if not pinned_contract_is_carried_by_head(stable_messages, pinned_contract_text):
@@ -2319,6 +2409,13 @@ class CeoMessageBuilder:
             for item in list(history_state.get("history_messages") or [])
             if isinstance(item, dict)
         ]
+        scope_meta = dict(context_sources.get('memory_scope') or {})
+        if scope_meta:
+            raw_history_messages = filter_memory_notices_for_scope(
+                raw_history_messages,
+                include_local=bool(scope_meta.get('includes_local', True)),
+                isolated_kind=str(scope_meta.get('kind') or ''),
+            )
         # 去重必须在 `_request_body_seed_records` 剥掉 metadata 之前做：身份依赖
         # `internal_prompt_kind`，只对比正文会把普通用户消息误当成内部提示词。
         raw_history_messages, internal_seed_messages = prepare_internal_prompt_seeds(

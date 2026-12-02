@@ -80,7 +80,7 @@ class MemoryNoteTool(Tool):
             except Exception:
                 view = None
         if view is not None and callable(getattr(view, "read_note", None)):
-            # 群聊只查本群；本地/第三方私聊查本地。群视图不回落读本地 note。
+            # 隔离域先查自己的 note；仅在本地同步开启时回落本地 note。
             read_note = view.read_note
         else:
             read_note = self._manager.load_note

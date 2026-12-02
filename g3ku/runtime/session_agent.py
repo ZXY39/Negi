@@ -32,6 +32,7 @@ from g3ku.runtime.frontdoor.message_builder import (
     _memory_view_for_session,
     adopt_memory_snapshot,
     adopt_persona,
+    refresh_memory_scope_for_fresh_turn,
 )
 from g3ku.runtime.frontdoor.state_models import CeoFrontdoorInterrupted
 from g3ku.runtime.frontdoor.turns import frontdoor_turns_for_turn, normalize_frontdoor_turns
@@ -2629,8 +2630,24 @@ class RuntimeAgentSession:
             return {}
         return snapshot
 
+    def _refresh_memory_scope_for_fresh_turn(self) -> None:
+        """应用跨回合的记忆分域/本地同步变化，并重置一次性记忆增量游标。"""
+        memory_manager = getattr(self._loop, "memory_manager", None)
+        if memory_manager is None:
+            return
+        memory_view = _memory_view_for_session(self._loop, self._state.session_key)
+        if not refresh_memory_scope_for_fresh_turn(
+            self,
+            memory_manager=memory_manager,
+            memory_view=memory_view,
+        ):
+            return
+        scope = _skill_roster_notice.session_scope_key(self._state.session_key)
+        if scope:
+            _skill_roster_notice.reset_memory_cursor(scope)
+
     def _memory_review_manager(self) -> Any | None:
-        """本会话可写的记忆管理器：本地 → 本地；群聊 → 本群；第三方私聊 → 无。
+        """本会话可写的记忆管理器：本地 → 本地；群 → 本群；私密 → 本私聊。
 
         无路由（旧装配/测试替身）时退回本地管理器，保持既有行为。
         """
@@ -4251,6 +4268,8 @@ class RuntimeAgentSession:
                 self._preserved_inflight_turn = copy.deepcopy(current_snapshot)
         else:
             self._preserved_inflight_turn = None
+        if reset_frontdoor_turn_state:
+            self._refresh_memory_scope_for_fresh_turn()
         cancel_token = self._loop.create_session_cancellation_token(self._state.session_key)
         self._active_cancel_token = cancel_token
         try:

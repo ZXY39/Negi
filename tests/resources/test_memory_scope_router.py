@@ -19,6 +19,8 @@ import pytest
 
 import g3ku.runtime.external_sessions as external_sessions
 from g3ku.config.schema import MemoryToolsConfig
+from g3ku.deployment import data_root as data_root_module
+from g3ku.runtime import memory_sync_settings
 from g3ku.runtime.memory_scope_router import (
     DM_MEMORY_DIRNAME,
     GROUP_MEMORY_DIRNAME,
@@ -33,6 +35,18 @@ from g3ku.runtime.skill_roster_notice import (
     notice_context_for,
     reset_memory_cursor,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolated_local_sync_store(tmp_path, monkeypatch):
+    monkeypatch.setenv(data_root_module.DATA_DIR_ENV, str(tmp_path / "data-root"))
+    data_root_module.reset_cache()
+    memory_sync_settings.reset_memory_sync_settings()
+    try:
+        yield
+    finally:
+        memory_sync_settings.reset_memory_sync_settings()
+        data_root_module.reset_cache()
 
 
 def _module():
@@ -149,6 +163,63 @@ def test_group_snapshot_is_the_group_block_only(tmp_path, monkeypatch) -> None:
         dm.isolated_manager.memory_file.write_text("私聊规则：先确认再动手。\n", encoding="utf-8")
         assert dm.snapshot_text() == "## 私聊长期记忆\n私聊规则：先确认再动手。"
         assert "本地规则" not in dm.snapshot_text()
+    finally:
+        router.close()
+        local.close()
+
+
+def test_local_sync_override_controls_reads_but_not_writes(tmp_path, monkeypatch) -> None:
+    router, local = _router(tmp_path, monkeypatch, entries=[_group_entry(), _dm_entry()])
+    try:
+        local.memory_file.write_text("本地规则\n", encoding="utf-8")
+        local.notes_dir.mkdir(parents=True, exist_ok=True)
+        (local.notes_dir / "note_local1.md").write_text("本地笔记\n", encoding="utf-8")
+
+        local_key = "web:ceo-1"
+        memory_sync_settings.set_session_mode(local_key, memory_sync_settings.MODE_DISABLED)
+        local_view = router.view_for_session(local_key)
+        assert local_view.snapshot_text() == ""
+        with pytest.raises(FileNotFoundError):
+            local_view.read_note("note_local1")
+        assert local_view.review_manager is local
+
+        group_key = "ext:qq-official-1:group-a"
+        memory_sync_settings.set_session_mode(group_key, memory_sync_settings.MODE_ENABLED)
+        group_view = router.view_for_session(group_key)
+        group_view.isolated_manager.memory_file.write_text("群规则\n", encoding="utf-8")
+        assert "本地规则" in group_view.snapshot_text()
+        assert "群规则" in group_view.snapshot_text()
+        assert "本地笔记" in group_view.read_note("note_local1")
+        assert group_view.review_manager is group_view.isolated_manager
+
+        dm_key = "ext:qq-official-1:dm-a"
+        memory_sync_settings.set_session_mode(dm_key, memory_sync_settings.MODE_ENABLED)
+        dm_view = router.view_for_session(dm_key)
+        dm_view.isolated_manager.memory_file.write_text("私聊规则\n", encoding="utf-8")
+        assert "本地规则" in dm_view.snapshot_text()
+        assert "私聊规则" in dm_view.snapshot_text()
+        assert dm_view.review_manager is dm_view.isolated_manager
+    finally:
+        router.close()
+        local.close()
+
+
+def test_context_signature_tracks_scope_and_local_sync(tmp_path, monkeypatch) -> None:
+    router, local = _router(tmp_path, monkeypatch, entries=[_group_entry(), _dm_entry()])
+    try:
+        local_key = "web:ceo-1"
+        before = router.view_for_session(local_key).context_signature
+        memory_sync_settings.set_session_mode(local_key, memory_sync_settings.MODE_DISABLED)
+        after = router.view_for_session(local_key).context_signature
+        assert before != after
+
+        group_key = "ext:qq-official-1:group-a"
+        group_default = router.view_for_session(group_key).context_signature
+        memory_sync_settings.set_session_mode(group_key, memory_sync_settings.MODE_ENABLED)
+        group_enabled = router.view_for_session(group_key).context_signature
+        assert group_default != group_enabled
+        assert ":local=0" in group_default
+        assert ":local=1" in group_enabled
     finally:
         router.close()
         local.close()

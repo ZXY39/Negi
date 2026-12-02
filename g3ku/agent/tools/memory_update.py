@@ -73,7 +73,7 @@ class MemoryUpdateTool(Tool):
             except Exception:
                 view = None
         if view is not None:
-            # 分域路由：群聊写本群专属块；本地写本地；第三方私聊没有可写管理器。
+            # 分域路由：群/DM 写各自隔离块；本地/owner 写本地。
             manager = getattr(view, "writable_manager", None)
             if manager is None:
                 return json.dumps(
@@ -82,10 +82,8 @@ class MemoryUpdateTool(Tool):
                         "status": "rejected",
                         "reason": "memory_read_only",
                         "message": (
-                            "Long-term memory is writable only from the operator's own session or "
-                            "from a group session (which writes that group's own block). "
-                            "This session is read-only, so nothing was queued. "
-                            "Do not retry; explain to the user that memory changes need the operator."
+                            "This session has no writable memory manager, so nothing was queued. "
+                            "Do not retry; explain to the user that memory changes are unavailable here."
                         ),
                     },
                     ensure_ascii=False,

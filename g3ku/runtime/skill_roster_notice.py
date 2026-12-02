@@ -46,6 +46,7 @@ SKILL_ROSTER_CARRIED_HEADING = '### Skills newly readable in this session (still
 # 长期记忆增量与 skill 名单共用一条通知消息；两节之间用空行分隔。
 MEMORY_NOTICE_HEADING = '### Long-term memory updates'
 GROUP_MEMORY_NOTICE_HEADING = '### Group memory updates'
+DM_MEMORY_NOTICE_HEADING = '### Private chat memory updates'
 SESSION_MODE_NOTICE_HEADING = '### Session mode'
 # 控制台操作的一次性声明：写明"这是操作员（用户）做的"，与状态差分行分开。
 OPERATOR_ACTIONS_HEADING = '### Operator actions (from the console)'
@@ -223,6 +224,7 @@ def deliver_for_scope(
             cursor = next_cursor
     context['memory_cursor'] = cursor
     group_memory_text = ''
+    group_memory_heading = GROUP_MEMORY_NOTICE_HEADING
     group_cursor = dict(context.get('group_memory_cursor') or {})
     if callable(group_memory_provider):
         try:
@@ -236,6 +238,9 @@ def deliver_for_scope(
         if isinstance(group_delta, dict):
             next_rev = max(int(group_delta.get('rev') or 0), 0)
             text = str(group_delta.get('text') or '').strip()
+            heading = str(group_delta.get('heading') or '').strip()
+            if heading:
+                group_memory_heading = heading
             if text:
                 group_memory_text = text
             next_cursor = {
@@ -415,6 +420,7 @@ def deliver_for_scope(
         removed_skills=removed_skills,
         memory_text=memory_text,
         group_memory_text=group_memory_text,
+        group_memory_heading=group_memory_heading,
         persona_text=persona_text,
         mode_text=mode_text,
         qq_identity_text=qq_identity_text,
@@ -470,6 +476,83 @@ def reset_persona_cursor(scope_key: str) -> None:
     context = notice_context_for(scope_key)
     context['persona_cursor'] = {'digest': '', 'initialized': False}
     set_notice_context(scope_key, context)
+
+
+def filter_memory_notice_for_scope(
+    message: Any,
+    *,
+    include_local: bool,
+    isolated_kind: str,
+) -> dict[str, Any] | None:
+    """Remove memory sections the current scope may no longer read.
+
+    Only model-visible runtime notices are filtered; transcripts stay intact.
+    Other sections in the same notice are preserved byte-for-byte.
+    """
+    if not isinstance(message, dict):
+        return message
+    if str(message.get('role') or '').strip().lower() != 'user':
+        return message
+    content = str(message.get('content') or '')
+    if not content.lstrip().startswith(SKILL_ROSTER_NOTICE_MARKERS):
+        return message
+    headings = {
+        MEMORY_NOTICE_HEADING,
+        GROUP_MEMORY_NOTICE_HEADING,
+        DM_MEMORY_NOTICE_HEADING,
+    }
+    keep = True
+    in_memory_section = False
+    changed = False
+    output: list[str] = []
+    for line in content.splitlines():
+        heading = line.strip()
+        if heading in headings:
+            in_memory_section = True
+            if heading == MEMORY_NOTICE_HEADING:
+                keep = bool(include_local)
+            elif heading == GROUP_MEMORY_NOTICE_HEADING:
+                keep = isolated_kind == 'group'
+            else:
+                keep = isolated_kind == 'dm'
+            changed = changed or not keep
+            if keep:
+                output.append(line)
+            continue
+        if heading.startswith('### '):
+            in_memory_section = False
+            keep = True
+            output.append(line)
+            continue
+        if keep or not in_memory_section:
+            output.append(line)
+    if not changed:
+        return message
+    filtered = '\n'.join(output).strip()
+    if not filtered or (
+        filtered.startswith(SKILL_ROSTER_NOTICE_MARKERS)
+        and len(filtered.splitlines()) == 1
+    ):
+        return None
+    return {**message, 'content': filtered}
+
+
+def filter_memory_notices_for_scope(
+    messages: list[dict[str, Any]] | None,
+    *,
+    include_local: bool,
+    isolated_kind: str,
+) -> list[dict[str, Any]]:
+    filtered: list[dict[str, Any]] = []
+    for item in list(messages or []):
+        next_item = filter_memory_notice_for_scope(
+            item,
+            include_local=include_local,
+            isolated_kind=isolated_kind,
+        )
+        if next_item is not None:
+            filtered.append(next_item)
+    return filtered
 
 
 def carry_for_scope(
@@ -1202,6 +1285,7 @@ def build_notice_message(
     removed_skills: list[Any] | None = None,
     memory_text: str = '',
     group_memory_text: str = '',
+    group_memory_heading: str = GROUP_MEMORY_NOTICE_HEADING,
     persona_text: str = '',
     mode_text: str = '',
     qq_identity_text: str = '',
@@ -1251,7 +1335,7 @@ def build_notice_message(
         sections.append('\n'.join([MEMORY_NOTICE_HEADING, memory_section]))
     group_memory_section = str(group_memory_text or '').strip()
     if group_memory_section:
-        sections.append('\n'.join([GROUP_MEMORY_NOTICE_HEADING, group_memory_section]))
+        sections.append('\n'.join([group_memory_heading, group_memory_section]))
     persona_section = str(persona_text or '').strip()
     if persona_section:
         sections.append(persona_section)
@@ -1397,7 +1481,10 @@ def drop_records_after(context: Any, *, cutoff_iso: str) -> dict[str, Any]:
 
 __all__ = [
     'CONTRACT_SECTION_ORDER',
+    'DM_MEMORY_NOTICE_HEADING',
     'MEMORY_NOTICE_HEADING',
+    'filter_memory_notice_for_scope',
+    'filter_memory_notices_for_scope',
     'OPERATOR_ACTIONS_HEADING',
     'RUNTIME_CONTRACT_UPDATE_HEADING',
     'RUNTIME_NOTICE_MARKER',

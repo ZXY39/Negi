@@ -3779,6 +3779,11 @@ class NodeRunner:
                 if callable(getattr(self, '_memory_snapshot_supplier', None))
                 else None
             ),
+            'memory_scope_supplier': (
+                (lambda: self._memory_scope_supplier(task=task, node=node))
+                if callable(getattr(self, '_memory_scope_supplier', None))
+                else None
+            ),
             # 记忆增量的一次性通知取数口：本地与群各一条游标，头部冻结期间的变化靠它纠正。
             'memory_notice_provider': (
                 (lambda **kwargs: self._memory_notice_provider(task=task, node=node, group=False, **kwargs))

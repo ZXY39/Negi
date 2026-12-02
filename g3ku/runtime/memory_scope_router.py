@@ -21,6 +21,7 @@ from typing import Any
 
 from loguru import logger
 
+from g3ku.runtime.memory_sync_settings import effective_local_sync
 from g3ku.runtime.session_keys import is_channel_session_key
 from g3ku.runtime.session_trust import (
     TRUST_OWNER,
@@ -57,6 +58,14 @@ class MemoryScopeView:
     local_manager: Any
     isolated_manager: Any | None = None
     scope_key: str = ""
+    include_local_memory: bool = True
+
+    @property
+    def context_signature(self) -> str:
+        return (
+            f"{self.kind}:{self.scope_key or '-'}:"
+            f"local={int(bool(self.include_local_memory))}"
+        )
 
     @property
     def review_manager(self) -> Any | None:
@@ -72,30 +81,39 @@ class MemoryScopeView:
 
     @property
     def reads_local_memory(self) -> bool:
-        """Only owner/local views read local long-term memory."""
-        return self.kind == "local"
+        return bool(self.include_local_memory)
 
     def snapshot_text(self) -> str:
-        if self.kind == "local":
-            return str(self.local_manager.snapshot_text() or "").strip()
-        isolated_text = (
-            str(self.isolated_manager.snapshot_text() or "").strip()
-            if self.isolated_manager is not None
-            else ""
-        )
-        if not isolated_text:
-            return ""
-        heading = "## 群聊长期记忆" if self.kind == "group" else "## 私聊长期记忆"
-        return f"{heading}\n{isolated_text}"
+        parts: list[str] = []
+        if self.include_local_memory:
+            local_text = str(self.local_manager.snapshot_text() or "").strip()
+            if local_text:
+                parts.append(local_text)
+        if self.kind in {"group", "dm"}:
+            isolated_text = (
+                str(self.isolated_manager.snapshot_text() or "").strip()
+                if self.isolated_manager is not None
+                else ""
+            )
+            if isolated_text:
+                heading = "## 群聊长期记忆" if self.kind == "group" else "## 私聊长期记忆"
+                parts.append(f"{heading}\n{isolated_text}")
+        return "\n".join(parts)
 
     def persona_text(self) -> str:
         return str(self.local_manager.persona_text() or "")
 
     def read_note(self, ref: str) -> str:
-        manager = self.isolated_manager if self.kind in {"group", "dm"} else self.local_manager
-        if manager is None:
-            raise FileNotFoundError(str(ref or ""))
-        return manager.load_note(str(ref or "").strip())
+        normalized = str(ref or "").strip()
+        if self.kind in {"group", "dm"} and self.isolated_manager is not None:
+            try:
+                return self.isolated_manager.load_note(normalized)
+            except FileNotFoundError:
+                if not self.include_local_memory:
+                    raise
+        if not self.include_local_memory:
+            raise FileNotFoundError(normalized)
+        return self.local_manager.load_note(normalized)
 
 
 class MemoryScopeRouter:
@@ -135,8 +153,14 @@ class MemoryScopeRouter:
                 local_manager=self.local_manager,
             )
         if not is_channel_session_key(key):
-            return MemoryScopeView(session_key=key, kind="local", local_manager=self.local_manager)
+            return MemoryScopeView(
+                session_key=key,
+                kind="local",
+                local_manager=self.local_manager,
+                include_local_memory=effective_local_sync(key),
+            )
         entry = self._entry_for_session(key)
+        include_local = effective_local_sync(key, entry=entry)
         if _is_group_entry(entry):
             scope_key = _group_key_for_entry(entry, fallback=key)
             manager = self._isolated_manager(
@@ -150,9 +174,15 @@ class MemoryScopeRouter:
                 local_manager=self.local_manager,
                 isolated_manager=manager,
                 scope_key=scope_key,
+                include_local_memory=include_local,
             )
         if session_trust(key) == TRUST_OWNER:
-            return MemoryScopeView(session_key=key, kind="local", local_manager=self.local_manager)
+            return MemoryScopeView(
+                session_key=key,
+                kind="local",
+                local_manager=self.local_manager,
+                include_local_memory=include_local,
+            )
         scope_key = _dm_key_for_entry(entry, fallback=key)
         manager = self._isolated_manager(
             "dm",
@@ -165,6 +195,7 @@ class MemoryScopeRouter:
             local_manager=self.local_manager,
             isolated_manager=manager,
             scope_key=scope_key,
+            include_local_memory=include_local,
         )
 
     def review_manager_for_session(self, session_key: Any) -> Any | None:

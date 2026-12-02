@@ -136,6 +136,52 @@ def test_group_origin_node_reads_and_notifies_only_the_group_scope(tmp_path: Pat
     assert group_delta is not None and group_delta["text"] == "群增量"
 
 
+def test_dm_origin_node_reads_and_notifies_its_isolated_scope(tmp_path: Path, monkeypatch) -> None:
+    from g3ku.runtime.skill_roster_notice import DM_MEMORY_NOTICE_HEADING
+
+    service = _service(tmp_path)
+    task = SimpleNamespace(session_id="ext:qq-official-1:dm-a")
+    local_manager = SimpleNamespace(
+        latest_memory_revision=lambda: 2,
+        memory_notice_delta=lambda since_rev: {"rev": 2, "text": "本地增量", "rebase": False},
+    )
+    dm_manager = SimpleNamespace(
+        latest_memory_revision=lambda: 4,
+        memory_notice_delta=lambda since_rev: {"rev": 4, "text": "私聊增量", "rebase": False},
+    )
+    view = SimpleNamespace(
+        kind="dm",
+        scope_key="dm-a",
+        include_local_memory=False,
+        context_signature="dm:dm-a:local=0",
+        local_manager=local_manager,
+        isolated_manager=dm_manager,
+        snapshot_text=lambda: "## 私聊长期记忆\n私聊记忆",
+    )
+    monkeypatch.setattr(
+        "g3ku.runtime.memory_scope_router.active_memory_scope_router",
+        lambda: SimpleNamespace(view_for_session=lambda key: view),
+    )
+    assert service._node_memory_snapshot_supplier(task=task, node=_node()) == "## 私聊长期记忆\n私聊记忆"
+    assert service._node_memory_scope_supplier(task=task, node=_node()) == {
+        "signature": "dm:dm-a:local=0",
+        "kind": "dm",
+        "includes_local": False,
+    }
+    assert (
+        service._node_memory_notice_provider(
+            task=task, node=_node(), group=False, since_rev=0, initialized=True
+        )
+        is None
+    )
+    dm_delta = service._node_memory_notice_provider(
+        task=task, node=_node(), group=True, since_rev=0, initialized=True
+    )
+    assert dm_delta is not None
+    assert dm_delta["text"] == "私聊增量"
+    assert dm_delta["heading"] == DM_MEMORY_NOTICE_HEADING
+
+
 def test_snapshot_supplier_reads_scope_view_and_reports_failure(tmp_path: Path, monkeypatch) -> None:
     service = _service(tmp_path)
     task = SimpleNamespace(session_id="web:x")
@@ -159,6 +205,47 @@ def test_snapshot_supplier_reads_scope_view_and_reports_failure(tmp_path: Path, 
 
 def _loop() -> ReActToolLoop:
     return object.__new__(ReActToolLoop)
+
+
+def test_memory_head_refreshes_on_scope_signature_change() -> None:
+    loop = _loop()
+    calls: list[int] = []
+    scope = {"signature": "local:-:local=1", "kind": "local", "includes_local": True}
+
+    def supplier():
+        calls.append(len(calls))
+        return f"memory-{len(calls)}"
+
+    def scope_supplier():
+        return dict(scope)
+
+    first = loop._node_memory_head_text(
+        scope_key="node:t:n",
+        supplier=supplier,
+        scope_supplier=scope_supplier,
+        epoch=1,
+        refresh_scope=True,
+    )
+    same = loop._node_memory_head_text(
+        scope_key="node:t:n",
+        supplier=supplier,
+        scope_supplier=scope_supplier,
+        epoch=1,
+        refresh_scope=False,
+    )
+    assert first == same == "memory-1"
+    assert len(calls) == 1
+
+    scope.update({"signature": "dm:dm-a:local=0", "kind": "dm", "includes_local": False})
+    changed = loop._node_memory_head_text(
+        scope_key="node:t:n",
+        supplier=supplier,
+        scope_supplier=scope_supplier,
+        epoch=1,
+        refresh_scope=True,
+    )
+    assert changed == "memory-2"
+    assert len(calls) == 2
 
 
 def test_memory_note_turn_only_overlay_requires_first_memory_capable_attempt() -> None:
