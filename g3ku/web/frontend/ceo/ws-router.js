@@ -9,21 +9,32 @@ function handleCeoSnapshotFrame(payload, effectiveSessionId) {
     S.ceoWsLastErrorCode = "";
     // 整帧快照解析成功 = 这条车道又干净了，重连预算重新充满。
     S.ceoWsParseResyncs = 0;
+    const partial = payload.data?.partial === true;
+    const previousEntry = getCeoSessionSnapshotCache(effectiveSessionId);
+    let messages = payload.data?.messages || [];
+    if (partial) {
+        const cachedMessages = previousEntry?.messages || [];
+        const cachedInflightRunning = String(previousEntry?.inflight_turn?.status || "").trim().toLowerCase() === "running";
+        messages = cachedInflightRunning ? cachedMessages : mergeCeoSnapshotTailMessages(cachedMessages, messages);
+    } else {
+        messages = mergeAuthoritativeCeoSnapshotMessages(previousEntry?.messages || [], messages);
+    }
     const snapshotEntry = {
         session_id: effectiveSessionId,
-        messages: payload.data?.messages || [],
+        messages,
         inflight_turn: payload.data?.inflight_turn || null,
         preserved_turn: payload.data?.preserved_turn || null,
         compression: payload.data?.compression || null,
     };
     if (effectiveSessionId) {
         setCeoSessionSnapshotCache(effectiveSessionId, snapshotEntry);
+        hideCeoSessionLoadingToast(effectiveSessionId);
     }
     // 快照自己也带会话级 compression：与 ceo.state 谁先到都能认领，恢复不依赖消息顺序。
     adoptCeoContextCompression(effectiveSessionId, payload.data?.compression);
     if (effectiveSessionId === activeSessionId()) {
         renderCeoSnapshot(
-            payload.data?.messages || [],
+            messages,
             payload.data?.inflight_turn || null,
             { sessionId: effectiveSessionId, preservedTurn: payload.data?.preserved_turn || null }
         );

@@ -7,6 +7,7 @@ SessionManager.get_or_create 在工作线程并发加载下的单实例保证。
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -137,6 +138,30 @@ def test_store_cache_invalidates_previous_entries() -> None:
     assert peek_ceo_catalog_cache("web:x") == {"marker": 2}
     invalidate_ceo_catalog_cache()
     assert peek_ceo_catalog_cache("web:x") is None
+
+
+@pytest.mark.asyncio
+async def test_concurrent_cold_catalog_builds_share_one_flight(monkeypatch, tmp_path: Path) -> None:
+    """WS 握手与 REST activate 同时 miss 缓存时，同一会话目录只构建一次。"""
+    _patch_workspace(monkeypatch, tmp_path)
+    store = _Store()
+    calls = 0
+    original_build = ceo_catalog_offload.build_ceo_session_catalog
+
+    def counting_build(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original_build(*args, **kwargs)
+
+    monkeypatch.setattr(ceo_catalog_offload, "build_ceo_session_catalog", counting_build)
+
+    first, second = await asyncio.gather(
+        build_ceo_session_catalog_async(store, active_session_id="web:shared"),
+        build_ceo_session_catalog_async(store, active_session_id="web:shared"),
+    )
+
+    assert first is second
+    assert calls == 1
 
 
 def test_session_manager_get_or_create_loads_once_under_threads(tmp_path: Path) -> None:

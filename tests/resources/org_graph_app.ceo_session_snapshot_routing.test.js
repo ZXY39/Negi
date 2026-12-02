@@ -86,6 +86,7 @@ function loadApp() {
         ${APP_CODE}
         this.__testExports = {
             S,
+            U,
             initCeoWs,
             getCeoSessionSnapshotCache,
             activeSessionId,
@@ -145,6 +146,17 @@ function loadApp() {
                 quiet: !!options?.quiet,
             });
             return Promise.resolve([]);
+        };
+        globalThis.__toastCalls = [];
+        globalThis.__toastClosed = 0;
+        U.toastTitle = U.toastTitle || { textContent: "" };
+        showToast = (options) => {
+            globalThis.__toastCalls.push(options);
+            U.toastTitle.textContent = String(options?.title || "");
+        };
+        closeToast = () => {
+            globalThis.__toastClosed += 1;
+            U.toastTitle.textContent = "";
         };
         ApiClient = {
             getCeoWsUrl: (sessionId) => 'ws://localhost/api/ws/ceo?session_id=' + encodeURIComponent(String(sessionId || '')),
@@ -839,4 +851,102 @@ test("snapshot.ceo caps the cached window at the feed render window", () => {
     assert.equal(entry?.messages?.length, 80);
     assert.equal(entry?.messages?.[0]?.content, "m21");
     assert.equal(entry?.messages?.[79]?.content, "m100");
+});
+
+test("cold session load shows a persistent spinning toast until the first snapshot arrives", () => {
+    const { S, initCeoWs, __socket, __context } = loadApp();
+
+    S.activeSessionId = "web:cold";
+    initCeoWs();
+
+    assert.equal(__context.__toastCalls.length, 1);
+    assert.equal(__context.__toastCalls[0].title, "会话加载");
+    assert.equal(__context.__toastCalls[0].text, "正在加载会话内容中...");
+    assert.equal(__context.__toastCalls[0].persistent, true);
+    assert.equal(__context.__toastCalls[0].spin, true);
+    assert.equal(__context.__toastCalls[0].closable, false);
+
+    const socket = __socket();
+    socket.onmessage({
+        data: JSON.stringify({
+            type: "snapshot.ceo",
+            session_id: "web:cold",
+            data: { messages: [{ role: "assistant", content: "hi" }], inflight_turn: null },
+        }),
+    });
+
+    assert.equal(__context.__toastClosed, 1);
+    assert.equal(S.ceoSessionLoadingToastSessionId, "");
+});
+
+test("partial snapshot merges the authoritative tail into cached history", () => {
+    const { S, U, initCeoWs, getCeoSessionSnapshotCache, __socket, __context } = loadApp();
+
+    S.activeSessionId = "web:current";
+    S.ceoSnapshotCache["web:current"] = {
+        session_id: "web:current",
+        messages: [
+            { role: "user", content: "old question", turn_id: "t1", timestamp: "1" },
+            { role: "assistant", content: "old reply", turn_id: "t1", timestamp: "2" },
+        ],
+        inflight_turn: null,
+        preserved_turn: null,
+    };
+    S.ceoSessionLoadingToastSessionId = "web:current";
+    U.toastTitle.textContent = "会话加载";
+    initCeoWs();
+
+    const socket = __socket();
+    socket.onmessage({
+        data: JSON.stringify({
+            type: "snapshot.ceo",
+            session_id: "web:current",
+            data: {
+                partial: true,
+                messages: [
+                    { role: "assistant", content: "old reply", turn_id: "t1", timestamp: "2" },
+                    { role: "user", content: "new question", turn_id: "t2", timestamp: "3" },
+                ],
+                inflight_turn: null,
+            },
+        }),
+    });
+
+    const entry = getCeoSessionSnapshotCache("web:current");
+    assert.equal(entry?.messages?.length, 3);
+    assert.equal(entry?.messages?.[0]?.content, "old question");
+    assert.equal(entry?.messages?.[2]?.content, "new question");
+    assert.equal(__context.__toastClosed, 1);
+});
+
+test("full snapshot preserves newer cached messages that the authoritative history has not caught up to", () => {
+    const { S, initCeoWs, getCeoSessionSnapshotCache, __socket } = loadApp();
+
+    S.activeSessionId = "web:current";
+    S.ceoSnapshotCache["web:current"] = {
+        session_id: "web:current",
+        messages: [
+            { role: "user", content: "old question", turn_id: "t1", timestamp: "1" },
+            { role: "assistant", content: "live final", turn_id: "t2", timestamp: "2" },
+        ],
+        inflight_turn: null,
+        preserved_turn: null,
+    };
+    initCeoWs();
+
+    const socket = __socket();
+    socket.onmessage({
+        data: JSON.stringify({
+            type: "snapshot.ceo",
+            session_id: "web:current",
+            data: {
+                messages: [{ role: "user", content: "old question", turn_id: "t1", timestamp: "1" }],
+                inflight_turn: null,
+            },
+        }),
+    });
+
+    const entry = getCeoSessionSnapshotCache("web:current");
+    assert.equal(entry?.messages?.length, 2);
+    assert.equal(entry?.messages?.[1]?.content, "live final");
 });

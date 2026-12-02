@@ -46,6 +46,9 @@ _catalog_cache_lock = threading.Lock()
 _catalog_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 # 代际号：写侧刷新缓存时递增，废弃所有在途异步构建的存储意图。
 _catalog_generation = 0
+# 同一 active_session_id 的并发冷构建只跑一次：切换会话时 WS 握手与 REST activate
+# 会同时 miss 缓存，不去重就把整份目录构建在单线程执行器上排两遍。
+_catalog_inflight: dict[str, asyncio.Future] = {}
 
 
 async def run_off_event_loop(func: Callable[[], _T]) -> _T:
@@ -100,20 +103,33 @@ async def build_ceo_session_catalog_async(
     if cached is not None:
         return cached
     key = str(active_session_id or '').strip()
-    with _catalog_cache_lock:
-        generation = _catalog_generation
-    catalog = await run_off_event_loop(
-        lambda: build_ceo_session_catalog(
-            session_manager,
-            active_session_id=active_session_id,
-            is_running_resolver=is_running_resolver,
-            status_resolver=status_resolver,
+    inflight = _catalog_inflight.get(key)
+    if inflight is not None:
+        return await asyncio.shield(inflight)
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future = loop.create_future()
+    _catalog_inflight[key] = future
+    try:
+        with _catalog_cache_lock:
+            generation = _catalog_generation
+        catalog = await run_off_event_loop(
+            lambda: build_ceo_session_catalog(
+                session_manager,
+                active_session_id=active_session_id,
+                is_running_resolver=is_running_resolver,
+                status_resolver=status_resolver,
+            )
         )
-    )
-    with _catalog_cache_lock:
-        if generation == _catalog_generation:
-            _catalog_cache[key] = (time.monotonic(), catalog)
-    return catalog
+        with _catalog_cache_lock:
+            if generation == _catalog_generation:
+                _catalog_cache[key] = (time.monotonic(), catalog)
+        future.set_result(catalog)
+        return catalog
+    except Exception as exc:
+        future.set_exception(exc)
+        raise
+    finally:
+        _catalog_inflight.pop(key, None)
 
 
 def build_ceo_session_catalog_cached(

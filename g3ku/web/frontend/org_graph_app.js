@@ -137,6 +137,7 @@ const S = {
     ceoFeedRenderSignature: "",
     ceoFeedRenderedMessageKeys: [],
     ceoSnapshotCache: {},
+    ceoSessionLoadingToastSessionId: "",
     ceoReplyDeltaBuffers: {},
     ceoReplyDeltaFrameId: 0,
     ceoSnapshotPersistId: null,
@@ -9309,6 +9310,7 @@ function applyOptimisticCeoSessionSwitch(sessionId, session = null) {
     if (!targetId || targetId === previousActiveId) {
         return { previousActiveId, switched: false, renderedFromCache: false };
     }
+    hideCeoSessionLoadingToast(previousActiveId);
     closeCeoWs();
     // closeCeoWs 会丢掉原会话在途的 sessions.patch;武装一次性豁免,防止切换后迟到的计数补算生成假 unread
     armCeoSessionUnreadExemption(previousActiveId);
@@ -9947,6 +9949,9 @@ function initCeoWs() {
     const socket = new WebSocket(ApiClient.getCeoWsUrl(requestedSessionId));
     socket.sessionId = requestedSessionId;
     S.ceoWs = socket;
+    if (requestedSessionId && !getCeoSessionSnapshotCache(requestedSessionId)) {
+        showCeoSessionLoadingToast(requestedSessionId);
+    }
     socket.onopen = () => {
         if (token !== S.ceoWsToken || S.ceoWs !== socket) return;
         // 编辑重发的"截断→重连→发送"时序依赖 open 信号(whenCeoWsOpen)。
@@ -9982,6 +9987,7 @@ function initCeoWs() {
         S.ceoWs = null;
         S.ceoPauseBusy = false;
         S.ceoSessionBusy = false;
+        hideCeoSessionLoadingToast(requestedSessionId);
         renderCeoSessions();
         syncCeoSessionActions();
         syncCeoPrimaryButton();

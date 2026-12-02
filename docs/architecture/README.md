@@ -96,7 +96,7 @@ Start here when you are new to the repository or when a change crosses subsystem
 - worker 恢复后内存涨到 GB 级、RSS 风暴后不回落、要判"泄漏还是瞬态峰"、要查某一刻同时驻留的是谁 → `operations-and-maintenance.md`「内存峰值 / 恢复风暴后 RSS 不回落」
 - 任务大厅卡顿/滚动卡死、Edge 窗口「未响应」或崩溃 → `operations-and-maintenance.md`「任务大厅卡顿 / 冻结（浏览器端）」+ `web-and-admin.md`「Web Event Loop Contract」
 - 任务卡片 token 数字在涨却看不到任何反馈 → `web-and-admin.md`「Web Event Loop Contract」（卡片增量补丁的增长提示与 reduced-motion 例外）
-- 打开/切换 CEO 或渠道会话等待数十秒到几分钟、首帧快照体积异常 → `web-and-admin.md`「Web Event Loop Contract」+「CEO Turn Timeline Rendering Contract」（快照只发 delta 与滚动投影合同）
+- 打开/切换 CEO 或渠道会话等待、冷启动加载提示或首帧快照体积异常 → `web-and-admin.md`「Web Event Loop Contract」+「CEO Session List Interaction Contract」+「CEO Feed View State And Scroll Preservation Contract」
 - 刷新仍全量重下整份前端、响应没有 gzip、或 304 车道疑似失效 → `web-and-admin.md`「Frontend Delivery Cache And Compression Contract」（DevTools attach 会禁缓存，复测须用干净浏览器或条件 curl）
 - 回合进行中看不到新工具调用/新工具组，最终答复落地才一口气出现 → `web-and-admin.md`「CEO Websocket Lane Failure Contract」（单写者与丢帧计数）+「Streamed Reply Delta Contract」（轨道补丁的合并窗口）
 - Multimodal image not reaching model or fabricated image content → `runtime-overview.md` + `web-and-admin.md` (web upload/reopen) or `external-agent-api.md` (bridge inbound attachments)

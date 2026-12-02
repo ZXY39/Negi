@@ -396,6 +396,82 @@ function renderCeoSessionLoadingState(sessionId, session = null) {
     syncCeoCompressionDivider();
 }
 
+const CEO_SESSION_LOADING_TOAST_TITLE = "会话加载";
+
+function ceoSnapshotMessageIdentity(message) {
+    const attachments = Array.isArray(message?.attachments)
+        ? message.attachments.map((item) => String(item?.path || item?.url || "")).join("|")
+        : "";
+    return JSON.stringify([
+        String(message?.role || ""),
+        String(message?.turn_id || ""),
+        String(message?.content || ""),
+        String(message?.timestamp || ""),
+        attachments,
+    ]);
+}
+
+function mergeCeoSnapshotTailMessages(cachedMessages, tailMessages) {
+    const cached = Array.isArray(cachedMessages) ? cachedMessages : [];
+    const tail = Array.isArray(tailMessages) ? tailMessages : [];
+    if (!tail.length) return cached;
+    if (!cached.length) return tail;
+    const cachedIds = cached.map(ceoSnapshotMessageIdentity);
+    const tailIds = tail.map(ceoSnapshotMessageIdentity);
+    const maxOverlap = Math.min(cached.length, tail.length);
+    for (let overlap = maxOverlap; overlap > 0; overlap -= 1) {
+        let matched = true;
+        for (let i = 0; i < overlap; i += 1) {
+            if (cachedIds[cached.length - overlap + i] !== tailIds[i]) {
+                matched = false;
+                break;
+            }
+        }
+        if (matched) return [...cached.slice(0, cached.length - overlap), ...tail];
+    }
+    return tail;
+}
+
+function mergeAuthoritativeCeoSnapshotMessages(cachedMessages, authoritativeMessages) {
+    const cached = Array.isArray(cachedMessages) ? cachedMessages : [];
+    const authoritative = Array.isArray(authoritativeMessages) ? authoritativeMessages : [];
+    if (!cached.length || !authoritative.length) return authoritative;
+    const authoritativeIds = new Set(authoritative.map(ceoSnapshotMessageIdentity));
+    if (authoritativeIds.has(ceoSnapshotMessageIdentity(cached[cached.length - 1]))) return authoritative;
+    let lastCommon = -1;
+    for (let i = cached.length - 1; i >= 0; i -= 1) {
+        if (authoritativeIds.has(ceoSnapshotMessageIdentity(cached[i]))) {
+            lastCommon = i;
+            break;
+        }
+    }
+    if (lastCommon < 0) return authoritative;
+    return [...authoritative, ...cached.slice(lastCommon + 1)];
+}
+
+function showCeoSessionLoadingToast(sessionId) {
+    const key = String(sessionId || "").trim();
+    if (!key || typeof showToast !== "function") return;
+    S.ceoSessionLoadingToastSessionId = key;
+    showToast({
+        title: CEO_SESSION_LOADING_TOAST_TITLE,
+        text: "正在加载会话内容中...",
+        kind: "info",
+        persistent: true,
+        spin: true,
+        closable: false,
+    });
+}
+
+function hideCeoSessionLoadingToast(sessionId) {
+    const key = String(sessionId || "").trim();
+    if (!key || S.ceoSessionLoadingToastSessionId !== key) return;
+    S.ceoSessionLoadingToastSessionId = "";
+    if (U.toastTitle?.textContent === CEO_SESSION_LOADING_TOAST_TITLE && typeof closeToast === "function") {
+        closeToast();
+    }
+}
+
 function renderCeoSessionSnapshotFromCache(sessionId, { scrollToLatest = true } = {}) {
     const entry = getCeoSessionSnapshotCache(sessionId);
     if (!entry) return false;

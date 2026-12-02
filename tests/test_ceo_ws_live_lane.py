@@ -38,6 +38,7 @@ class _Harness:
         self.global_q: asyncio.Queue | None = None
         self.relay = None
         self.inflight: dict | None = None
+        self.catalog_calls = 0
 
     def frame_types(self) -> list[str]:
         return [str((frame or {}).get("type") or "") for frame in self.frames]
@@ -134,6 +135,7 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
 
     async def fake_catalog(_store, **_kwargs):
+        env.catalog_calls += 1
         return {"items": [{"session_id": SESSION_KEY}], "channel_groups": [], "active_session_id": SESSION_KEY}
 
     monkeypatch.setattr(wcz, "get_bootstrap_security_service", lambda: SimpleNamespace(is_unlocked=lambda: True))
@@ -348,3 +350,14 @@ def test_tool_event_serializes_exec_purpose():
     )
     assert without_purpose is not None
     assert "tool_purpose" not in without_purpose
+
+
+def test_handshake_sends_partial_tail_before_full_and_reuses_catalog(harness):
+    """首帧尾窗先于完整历史；同一有效会话的握手不重复构建目录。"""
+    with _connect(harness):
+        assert harness.wait_until(lambda: harness.frame_types().count("snapshot.ceo") >= 2)
+
+    snapshots = [frame for frame in harness.frames if frame.get("type") == "snapshot.ceo"]
+    assert snapshots[0]["data"].get("partial") is True
+    assert "partial" not in snapshots[1]["data"]
+    assert harness.catalog_calls == 1
