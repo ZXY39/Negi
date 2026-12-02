@@ -7956,6 +7956,12 @@ textarea {
     width: min(460px, 92vw);
 }
 
+/* 弹窗正文是滚动容器，输入框的外发光焦点环会被它的盒子边缘裁掉一截；
+   焦点环改为向内绘制，四周始终完整。 */
+#model-iterations-dialog .resource-search:focus {
+    box-shadow: inset 0 0 0 3px var(--ui-brand-soft);
+}
+
 .model-group-dialog-members {
     display: flex;
     flex-direction: column;
@@ -19666,12 +19672,6 @@ a.artifact-item-link:focus-visible {
     border-color: var(--ui-brand);
     background: color-mix(in srgb, var(--ui-brand) 88%, var(--ui-on-brand));
     color: var(--ui-on-brand);
-}
-/* 模型页头部五颗动作钮同宽：保存键不能因为两字标签就和邻键不是一套控件；
-   120px 容得下最长的「安全审查词替换」。 */
-#view-models .model-page-actions > .toolbar-btn {
-    min-width: 120px;
-    justify-content: center;
 }
 /* 配置窗口的确认键：窗口内的内容一变就填重点色——「点了它就落盘」这件事要在按之前就说出来。
    判据由 JS 挂 `.is-dirty`（组弹窗与模型配置编辑面板两处同源）。

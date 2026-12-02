@@ -33,7 +33,9 @@ def test_model_page_header_and_column_controls_share_widths() -> None:
     assert "--model-column-action-width: 88px" in css
     assert "#view-models .llm-groups-panel .model-shared-actions {" in css
     assert "#view-models .llm-groups-panel .model-shared-actions > .toolbar-btn {" in css
-    # 保存键和邻键同宽。
-    assert "#view-models .model-page-actions > .toolbar-btn {" in css
+    # 页头动作钮保留按文字自适应的宽度：不得再给整行套统一宽度。
+    assert "#view-models .model-page-actions > .toolbar-btn {" not in css
+    # 弹窗输入框的焦点环画在内侧，避免被滚动容器裁切。
+    assert "#model-iterations-dialog .resource-search:focus" in css
     # 新弹窗的确认键与其他弹窗共用同一套改动重点色。
     assert "#model-iterations-dialog .toolbar-btn.is-dirty:not(:disabled)" in css
