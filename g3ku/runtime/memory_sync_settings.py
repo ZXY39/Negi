@@ -1,0 +1,207 @@
+"""Per-session local long-term memory sync overrides.
+
+The memory scope router owns which manager is read and written. This module
+owns only the read-side local-memory sharing decision: ``inherit`` follows the
+current session identity, while ``enabled`` / ``disabled`` are explicit operator
+overrides that survive identity changes.
+
+Overrides are authorization state local to this machine. They are stored under
+the data root and are deliberately not part of config-bundle export/import.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+from pathlib import Path
+from typing import Any
+
+from loguru import logger
+
+MODE_INHERIT = "inherit"
+MODE_ENABLED = "enabled"
+MODE_DISABLED = "disabled"
+MODES: frozenset[str] = frozenset({MODE_INHERIT, MODE_ENABLED, MODE_DISABLED})
+
+KIND_LOCAL = "local"
+KIND_GROUP = "group"
+KIND_DM = "dm"
+
+_LOCK = threading.RLock()
+_OVERRIDES: dict[str, str] | None = None
+_OVERRIDES_PATH: Path | None = None
+
+
+def _store_path() -> Path:
+    from g3ku.deployment.data_root import data_work_path
+
+    return data_work_path("memory") / "local-sync.json"
+
+
+def normalize_mode(value: Any) -> str:
+    raw = str(value or "").strip().lower()
+    return raw if raw in MODES else ""
+
+
+def _load_locked() -> dict[str, str]:
+    global _OVERRIDES, _OVERRIDES_PATH
+    if _OVERRIDES is not None:
+        return _OVERRIDES
+    path = _store_path()
+    _OVERRIDES_PATH = path
+    overrides: dict[str, str] = {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except Exception as exc:  # noqa: BLE001 - fail closed to identity defaults
+        logger.warning("memory local-sync settings unreadable, using defaults: {}", exc)
+        payload = {}
+    sessions = payload.get("sessions") if isinstance(payload, dict) else None
+    if isinstance(sessions, dict):
+        for key, value in sessions.items():
+            normalized_key = str(key or "").strip()
+            mode = normalize_mode(value)
+            if normalized_key and mode and mode != MODE_INHERIT:
+                overrides[normalized_key] = mode
+    _OVERRIDES = overrides
+    return overrides
+
+
+def _write_locked(overrides: dict[str, str]) -> None:
+    global _OVERRIDES_PATH
+    path = _OVERRIDES_PATH or _store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "version": 1,
+        "sessions": dict(sorted(overrides.items())),
+    }
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8", newline="\n") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+
+
+def session_kind(session_key: Any, *, entry: Any = None) -> str:
+    """Classify a session for local-sync defaults without touching managers."""
+    key = str(session_key or "").strip()
+    if not key:
+        return KIND_LOCAL
+    from g3ku.runtime.session_keys import is_channel_session_key
+    from g3ku.runtime.session_trust import is_multi_party_chat
+
+    resolved_entry = entry
+    if resolved_entry is None and is_channel_session_key(key):
+        try:
+            from g3ku.runtime.external_sessions import get_external_session_registry
+
+            resolved_entry = get_external_session_registry().get_by_session_key(key)
+        except Exception:
+            resolved_entry = None
+    if resolved_entry is not None and is_multi_party_chat(
+        chat_type=getattr(resolved_entry, "chat_type", ""),
+        external_key=getattr(resolved_entry, "external_key", ""),
+    ):
+        return KIND_GROUP
+    if not is_channel_session_key(key):
+        return KIND_LOCAL
+    return KIND_DM
+
+
+def default_local_sync(session_key: Any, *, entry: Any = None) -> bool:
+    """Identity-derived default: local and owner DMs share; group/third-party DM do not."""
+    key = str(session_key or "").strip()
+    if not key:
+        return True
+    kind = session_kind(key, entry=entry)
+    if kind == KIND_LOCAL:
+        return True
+    if kind == KIND_GROUP:
+        return False
+    if entry is not None:
+        from g3ku.runtime.session_trust import TRUST_OWNER, normalize_trust
+
+        recorded = normalize_trust(getattr(entry, "trust", ""))
+        return bool(recorded) and recorded == TRUST_OWNER
+    from g3ku.runtime.session_trust import TRUST_OWNER, session_trust
+
+    return session_trust(key) == TRUST_OWNER
+
+
+def get_session_mode(session_key: Any) -> str:
+    key = str(session_key or "").strip()
+    if not key:
+        return MODE_INHERIT
+    with _LOCK:
+        return _load_locked().get(key, MODE_INHERIT)
+
+
+def set_session_mode(session_key: Any, mode: Any) -> str:
+    key = str(session_key or "").strip()
+    normalized = normalize_mode(mode)
+    if not key:
+        raise ValueError("session_key_required")
+    if not normalized:
+        raise ValueError("local_sync_mode_invalid")
+    with _LOCK:
+        overrides = dict(_load_locked())
+        if normalized == MODE_INHERIT:
+            if overrides.pop(key, None) is None:
+                return MODE_INHERIT
+        else:
+            if overrides.get(key) == normalized:
+                return normalized
+            overrides[key] = normalized
+        _write_locked(overrides)
+        _OVERRIDES.clear()
+        _OVERRIDES.update(overrides)
+    return normalized
+
+
+def clear_session_mode(session_key: Any) -> None:
+    set_session_mode(session_key, MODE_INHERIT)
+
+
+def effective_local_sync(session_key: Any, *, entry: Any = None) -> bool:
+    key = str(session_key or "").strip()
+    mode = get_session_mode(key)
+    if mode == MODE_ENABLED:
+        return True
+    if mode == MODE_DISABLED:
+        return False
+    return default_local_sync(key, entry=entry)
+
+
+def list_overrides() -> dict[str, str]:
+    with _LOCK:
+        return dict(_load_locked())
+
+
+def reset_memory_sync_settings() -> None:
+    """Test hook: drop process state so the next read reloads from disk."""
+    global _OVERRIDES, _OVERRIDES_PATH
+    with _LOCK:
+        _OVERRIDES = None
+        _OVERRIDES_PATH = None
+
+
+__all__ = [
+    "KIND_DM",
+    "KIND_GROUP",
+    "KIND_LOCAL",
+    "MODE_DISABLED",
+    "MODE_ENABLED",
+    "MODE_INHERIT",
+    "MODES",
+    "clear_session_mode",
+    "default_local_sync",
+    "effective_local_sync",
+    "get_session_mode",
+    "list_overrides",
+    "normalize_mode",
+    "reset_memory_sync_settings",
+    "session_kind",
+    "set_session_mode",
+]
