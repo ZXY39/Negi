@@ -5261,3 +5261,77 @@ def test_tree_node_pause_chip_sits_inside_top_left_and_title_yields() -> None:
     ]
     assert len(yield_rules) == 1, yield_rules
     assert re.search(r"\btext-indent\s*:", yield_rules[0]), yield_rules[0]
+
+
+def test_stale_subtree_refetch_cannot_regress_terminal_node() -> None:
+    # 回归：子树重拉读到滞后投影（updated_at 更旧）时，不得把 WS 已确认的终态
+    # 覆盖回非终态（否则树上 SUCCESS 变 检验中/等待中 且 contains_live 恒真折不动）。
+    # 但携带更新 updated_at 的真实重开必须放行。
+    result = _run_node_script(
+        """
+        const fs = require("fs");
+        const vm = require("vm");
+        global.window = global;
+        global.S = {
+          currentTaskId: "task:test",
+          currentTask: { status: "in_progress", is_paused: false, pause_requested: false },
+          treeRootNodeId: "", treeNodesById: {}, treeSnapshotVersion: "", treeView: null,
+          treeLargeMode: false, treeDirtyParentsById: {}, treeBranchSyncInFlightById: {},
+          treeBranchSyncQueuedById: {}, treeBranchSyncTokenById: {}, treeSelectedRoundByNodeId: {},
+          taskNodeDetails: {}, liveFrameMap: {}, treeExpandedNodeIds: new Set(),
+        };
+        global.U = {};
+        global.ApiClient = {};
+        global.showToast = () => {};
+        global.isAbortLike = () => false;
+        global.renderTree = () => {};
+        global.loadTaskTreeSnapshot = async () => {};
+        global.refreshTaskTreeSearchResultsIfVisible = () => {};
+        const code = ["g3ku/web/frontend/tasks/tree-store.js", "g3ku/web/frontend/tasks/tree-view.js", "g3ku/web/frontend/tasks/node-detail-store.js", "g3ku/web/frontend/tasks/node-detail.js", "g3ku/web/frontend/org_graph_task_view.js"].map((name) => fs.readFileSync(name, "utf8")).join("\\n");
+        vm.runInThisContext(code);
+        global.renderTree = () => {};
+        global.refreshTaskTreeSearchResultsIfVisible = () => {};
+
+        const T0 = "2026-12-03T10:00:00+00:00";
+        const T_OLD = "2026-12-03T09:59:00+00:00";
+        const T_NEW = "2026-12-03T10:05:00+00:00";
+        const nodes = (a1Status, a1Updated) => ({
+          root: { node_id: "root", title: "root", status: "in_progress", node_kind: "execution", updated_at: T0, auxiliary_child_ids: ["q1", "q5"] },
+          q1: { node_id: "q1", parent_node_id: "root", title: "Q1", status: "success", node_kind: "execution", updated_at: T0, auxiliary_child_ids: ["a1"] },
+          a1: { node_id: "a1", parent_node_id: "q1", title: "A1", status: a1Status, node_kind: "acceptance", updated_at: a1Updated, auxiliary_child_ids: [] },
+          q5: { node_id: "q5", parent_node_id: "root", title: "Q5", status: "in_progress", node_kind: "execution", updated_at: T0, auxiliary_child_ids: ["a5"] },
+          a5: { node_id: "a5", parent_node_id: "q5", title: "A5", status: "in_progress", node_kind: "acceptance", updated_at: T0, auxiliary_child_ids: [] },
+        });
+        applyTaskTreeSnapshotPayload({ task_id: "task:test", root_node_id: "root", snapshot_version: "1", nodes_by_id: nodes("success", T0) });
+        S.liveFrameMap = { q5: { node_id: "q5", phase: "tool_running", stale: false } };
+        const build = (expanded) => buildExecutionTreeFromSnapshot("root", new Set(), false, false, true, new Set(expanded));
+        const snap = () => {
+          const exp = build(["root"]); const col = build([]);
+          const q1 = findTreeNode(exp, "q1"); const a1 = findTreeNode(exp, "a1");
+          return {
+            q1: q1.display_state, a1: a1.display_state, q1_contains_live: q1.contains_live,
+            q1_collapsible: !col.children.some((n) => n.node_id === "q1"),
+          };
+        };
+        const out = { baseline: snap() };
+        applyTaskTreeSubtreePayload({ root_node_id: "root", snapshot_version: "2", nodes_by_id: nodes("in_progress", T_OLD) });
+        S.liveFrameMap.a1 = { node_id: "a1", phase: "before_model", stale: false };
+        out.stale = snap();
+        applyTaskTreeSubtreePayload({ root_node_id: "root", snapshot_version: "3", nodes_by_id: nodes("in_progress", T_NEW) });
+        out.reopen = snap();
+        console.log(JSON.stringify(out));
+        """
+    )
+
+    assert result["baseline"]["q1"] == "SUCCESS"
+    assert result["baseline"]["q1_collapsible"] is True
+    # 滞后重拉被终态粘性挡住：状态与可折叠性都不回退。
+    assert result["stale"]["q1"] == "SUCCESS"
+    assert result["stale"]["a1"] == "SUCCESS"
+    assert result["stale"]["q1_contains_live"] is False
+    assert result["stale"]["q1_collapsible"] is True
+    # 真实重开（更新 updated_at）放行：回到非终态、强制可见。
+    assert result["reopen"]["a1"] == "检验中"
+    assert result["reopen"]["q1"] == "等待中"
+    assert result["reopen"]["q1_contains_live"] is True
+    assert result["reopen"]["q1_collapsible"] is False

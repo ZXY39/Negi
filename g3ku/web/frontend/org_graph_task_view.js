@@ -100,13 +100,21 @@ function applyTaskTreeSubtreePayload(payload = {}) {
         return;
     }
     const nextNodesById = { ...(S.treeNodesById || {}) };
+    // 先删旧子树再整体重建时，必须把被删节点的旧归一化结果留作 prior：否则
+    // normalizeTaskTreeSnapshotNode 看不到「WS 已确认的终态」，滞后投影会把
+    // success 覆盖回 in_progress（终态粘性守卫失效）。
+    const priorSubtreeNodes = {};
     collectSnapshotSubtreeIds(subtreeRootId, nextNodesById).forEach((nodeId) => {
+        priorSubtreeNodes[nodeId] = nextNodesById[nodeId];
         delete nextNodesById[nodeId];
     });
     Object.entries(sourceNodes).forEach(([nodeId, node]) => {
         const normalizedNodeId = String(nodeId || node?.node_id || "").trim();
         if (!normalizedNodeId) return;
-        nextNodesById[normalizedNodeId] = normalizeTaskTreeSnapshotNode(node, nextNodesById[normalizedNodeId] || null);
+        nextNodesById[normalizedNodeId] = normalizeTaskTreeSnapshotNode(
+            node,
+            priorSubtreeNodes[normalizedNodeId] || nextNodesById[normalizedNodeId] || null,
+        );
     });
     S.treeNodesById = nextNodesById;
     if (!String(S.treeRootNodeId || "").trim()) {

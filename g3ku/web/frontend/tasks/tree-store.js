@@ -39,17 +39,33 @@ function normalizeTaskTreeSnapshotNode(value = {}, existing = null) {
             }
         });
     });
+    // 终态粘性：滞后快照/重复补丁不得把已终态节点倒退成非终态（或改判另一终态），
+    // 除非携带更新的时间戳——那代表后端真实重开（如验收 pass 被未读挂起再跑一轮）。
+    const priorStatus = String(prior?.status || "").trim().toLowerCase();
+    const incomingStatus = String(value?.status || "").trim().toLowerCase();
+    const priorUpdatedAt = String(prior?.updated_at || "").trim();
+    const incomingUpdatedAt = String(value?.updated_at || "").trim();
+    let status = String(value?.status || prior?.status || "in_progress").trim() || "in_progress";
+    let updatedAt = String(value?.updated_at || prior?.updated_at || "").trim();
+    const staleTerminalRegression = (priorStatus === "success" || priorStatus === "failed")
+        && !!incomingStatus
+        && incomingStatus !== priorStatus
+        && (!incomingUpdatedAt || !priorUpdatedAt || incomingUpdatedAt <= priorUpdatedAt);
+    if (staleTerminalRegression) {
+        status = String(prior.status);
+        updatedAt = priorUpdatedAt;
+    }
     return {
         node_id: String(value?.node_id || prior?.node_id || "").trim(),
         parent_node_id: String(value?.parent_node_id || prior?.parent_node_id || "").trim() || null,
         node_kind: String(value?.node_kind || prior?.node_kind || "execution").trim() || "execution",
-        status: String(value?.status || prior?.status || "in_progress").trim() || "in_progress",
+        status,
         is_paused: value?.is_paused ?? prior?.is_paused ?? false,
         pause_requested: value?.pause_requested ?? prior?.pause_requested ?? false,
         pause_reason: String(value?.pause_reason || prior?.pause_reason || "").trim(),
         pause_remark: String(value?.pause_remark || prior?.pause_remark || "").trim(),
         title: String(value?.title || prior?.title || value?.goal || "").trim(),
-        updated_at: String(value?.updated_at || prior?.updated_at || "").trim(),
+        updated_at: updatedAt,
         children_fingerprint: String(value?.children_fingerprint || prior?.children_fingerprint || "").trim(),
         all_child_ids: allChildIds,
         // 连续（待命）节点标记：快照整表/子树都带全；task.node.patch 只带状态字段时
