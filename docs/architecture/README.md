@@ -144,6 +144,7 @@ Start here when you are new to the repository or when a change crosses subsystem
 - 网页刷新打不开（服务端一条 `GET /` 都没记下来，而 `/api/*` 仍照常 200）、日志刷 `WinError 10055`、模型调用频率同时塌下去 → `runtime-overview.md`「worker→web 事件回流车道」（回环连接攒满内核缓冲的取证与判读口径都在那里）
 - web 进程运行一段时间自己消失、`console.log` 尾部 `WinError 995 → InvalidStateError`、或想确认崩溃重生有没有发生 → `operations-and-maintenance.md`「web 进程消失 / console.log 尾部 WinError 995 → InvalidStateError」（三个日志锚点与审计栈判读）+「首选一键启动脚本」（`--supervise` 监督车道）
 - 升级后服务没回来、`update-apply-result.json` 卡在 `started`、事务停在 `prepared` / `rebuilding` / `rollback_pending`、或升级日志报 `No module named 'encodings'` / os error 448 → `operations-and-maintenance.md`「升级可靠性与受管设备兼容」与「双击图标无反应 / No module named encodings / uv sync exit 2」（事务恢复、解释器预检、监督重拉与探活验证）
+- 双击 `Negi-Setup.exe` 升级必失败、`setup.log` 报 uv「`os error 448` / 不受信任的装入点」而终端里同一 venv 正常、或对话框说"回滚也失败"但旧代码其实已恢复 → `operations-and-maintenance.md`「向导升级报 uv os error 448 与不受信任的装入点」与「升级可靠性与受管设备兼容」（向导进程树的 RedirectionGuard、离线通道的 venv 基座判据、回滚与重启分开报）
 - 通知区域没有 Negi 图标、托盘「退出」没反应、或服务停了图标还在 → `operations-and-maintenance.md`「首选一键启动脚本」的状态栏托盘条（fail-closed、探活自退、二次确认、为何不用 PowerShell NotifyIcon）
 - 节点失败但无系统报错、模型回复疑似被输出上限截断(无工具调用、顶格 output_tokens) → `web-and-admin.md`「Node Detail Error History」+ `config-and-models.md`「Model Request Parameter Defaults」
 - 任务树过大打不开（`Failed to open task: Request timeout`）、打开时长时间无树或「加载中(x/xx)」进度异常、从任务树返回任务大厅后长时间卡顿 → `web-and-admin.md`「Task Tree Chunked Load Contract」
