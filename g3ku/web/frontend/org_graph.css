@@ -798,21 +798,25 @@ textarea {
     display: none;
 }
 
-.task-prompt-summary::after {
-    content: "";
-    width: 8px;
-    height: 8px;
+/* 提示词展开钮：对称 SVG 折线的墨迹中心就是盒子中心，旋转只原地翻转，
+   不像边框折角那样转 45°/-135° 时把墨迹带离行中线。 */
+.task-prompt-chevron {
+    width: 12px;
+    height: 12px;
     margin-left: auto;
     flex-shrink: 0;
-    border-right: 2px solid currentColor;
-    border-bottom: 2px solid currentColor;
-    transform: rotate(45deg);
     opacity: 0.72;
     transition: transform var(--transition-fast);
 }
 
-.task-prompt-disclosure[open] .task-prompt-summary::after {
-    transform: rotate(-135deg);
+.task-prompt-disclosure[open] .task-prompt-chevron {
+    transform: rotate(180deg);
+}
+
+/* 展开态摘要行顶对齐（箭头钉在首行，不随 120px 正文块居中）：首行行框 20.8px，
+   12px 箭头下移 (20.8 - 12) / 2 = 4.4px 才和首行文字同中线。 */
+.task-prompt-disclosure[open] .task-prompt-summary .task-prompt-chevron {
+    margin-top: 4.4px;
 }
 
 .task-prompt-text {

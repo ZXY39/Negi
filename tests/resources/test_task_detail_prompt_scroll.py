@@ -38,3 +38,23 @@ def test_prompt_disclosure_markup_stays_a_single_details_summary() -> None:
     assert 'id="td-prompt-disclosure"' in html
     assert 'id="td-prompt-text"' in html
     assert html.index('id="td-prompt-disclosure"') < html.index('id="td-prompt-text"')
+
+
+def test_prompt_disclosure_chevron_is_a_symmetric_svg() -> None:
+    """展开钮必须是墨迹居中的对称 SVG 折线。
+
+    边框折角画的箭头墨迹在盒子右下角，旋转 45° / -135° 后墨迹整体离开行中线
+    （折叠偏下、展开偏上），所以只能用盒心即墨心的对称折线，并靠 180° 翻转。
+    """
+    css = (REPO_ROOT / "g3ku/web/frontend/org_graph.css").read_text(encoding="utf-8")
+    html = (REPO_ROOT / "g3ku/web/frontend/org_graph.html").read_text(encoding="utf-8")
+
+    assert 'class="task-prompt-chevron"' in html
+    assert "task-prompt-summary::after" not in css
+    chevron = _rule(css, ".task-prompt-chevron")
+    assert "margin-left: auto;" in chevron
+    assert "rotate(180deg);" in _rule(css, ".task-prompt-disclosure[open] .task-prompt-chevron")
+    # 展开态摘要行顶对齐：箭头钉在首行，需要补首行行框（20.8px）与 12px 盒子的半差。
+    assert "margin-top: 4.4px;" in _rule(
+        css, ".task-prompt-disclosure[open] .task-prompt-summary .task-prompt-chevron"
+    )
