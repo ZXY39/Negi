@@ -779,6 +779,11 @@ def test_task_status_helpers_ignore_legacy_continuation_metadata() -> None:
           retry_count: 2,
           recovery_notice: "legacy recovery notice",
         };
+        const standby = {
+          task_id: "task:standby",
+          status: "in_progress",
+          standby: true,
+        };
 
         console.log(JSON.stringify({
           recreatedRetry: canRetry(recreated),
@@ -793,6 +798,9 @@ def test_task_status_helpers_ignore_legacy_continuation_metadata() -> None:
           retriedSummary: taskContinuationSummary(retried),
           retriedDetailLabel: taskDetailStatusLabel(retried),
           retriedPrimary: primaryTaskAction(retried),
+          standbyStatus: taskStatusKey(standby),
+          standbyLabel: taskStatusLabel(standby),
+          standbyDetailLabel: taskDetailStatusLabel(standby),
         }));
         """
     )
@@ -810,6 +818,10 @@ def test_task_status_helpers_ignore_legacy_continuation_metadata() -> None:
     assert result["retriedSummary"] == ""
     assert result["retriedDetailLabel"] == "运行中"
     assert result["retriedPrimary"]["action"] == "pause"
+    # 待命是 in_progress 的派生档：大厅卡与详情页头部胶囊必须同文案。
+    assert result["standbyStatus"] == "standby"
+    assert result["standbyLabel"] == "待命"
+    assert result["standbyDetailLabel"] == "待命"
 
 
 def test_render_task_token_stats_paginates_model_calls_and_uses_chinese_labels() -> None:

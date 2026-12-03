@@ -520,7 +520,7 @@ function hasManualTreeRoundSelections() {
 }
 
 function taskDetailStatusLabel(task) {
-    return ({ in_progress: "\u8fd0\u884c\u4e2d", success: "\u5df2\u5b8c\u6210", failed: "\u5931\u8d25", blocked: "\u5df2\u6682\u505c", unpassed: "\u672a\u901a\u8fc7", unknown: "\u672a\u77e5" })[taskStatusKey(task)] || "\u672a\u77e5";
+    return ({ in_progress: "\u8fd0\u884c\u4e2d", success: "\u5df2\u5b8c\u6210", failed: "\u5931\u8d25", blocked: "\u5df2\u6682\u505c", unpassed: "\u672a\u901a\u8fc7", standby: "\u5f85\u547d", unknown: "\u672a\u77e5" })[taskStatusKey(task)] || "\u672a\u77e5";
 }
 
 function taskInitialPromptText(task = null) {
