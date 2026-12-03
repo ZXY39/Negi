@@ -432,23 +432,6 @@ function mergeCeoSnapshotTailMessages(cachedMessages, tailMessages) {
     return tail;
 }
 
-function mergeAuthoritativeCeoSnapshotMessages(cachedMessages, authoritativeMessages) {
-    const cached = Array.isArray(cachedMessages) ? cachedMessages : [];
-    const authoritative = Array.isArray(authoritativeMessages) ? authoritativeMessages : [];
-    if (!cached.length || !authoritative.length) return authoritative;
-    const authoritativeIds = new Set(authoritative.map(ceoSnapshotMessageIdentity));
-    if (authoritativeIds.has(ceoSnapshotMessageIdentity(cached[cached.length - 1]))) return authoritative;
-    let lastCommon = -1;
-    for (let i = cached.length - 1; i >= 0; i -= 1) {
-        if (authoritativeIds.has(ceoSnapshotMessageIdentity(cached[i]))) {
-            lastCommon = i;
-            break;
-        }
-    }
-    if (lastCommon < 0) return authoritative;
-    return [...authoritative, ...cached.slice(lastCommon + 1)];
-}
-
 function showCeoSessionLoadingToast(sessionId) {
     const key = String(sessionId || "").trim();
     if (!key || typeof showToast !== "function") return;

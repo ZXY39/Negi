@@ -360,4 +360,6 @@ def test_handshake_sends_partial_tail_before_full_and_reuses_catalog(harness):
     snapshots = [frame for frame in harness.frames if frame.get("type") == "snapshot.ceo"]
     assert snapshots[0]["data"].get("partial") is True
     assert "partial" not in snapshots[1]["data"]
+    # 尾窗必须是完整快照的同源后缀，不能是另一份独立投影。
+    assert snapshots[0]["data"]["messages"] == snapshots[1]["data"]["messages"][-80:]
     assert harness.catalog_calls == 1

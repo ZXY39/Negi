@@ -919,7 +919,7 @@ test("partial snapshot merges the authoritative tail into cached history", () =>
     assert.equal(__context.__toastClosed, 1);
 });
 
-test("full snapshot preserves newer cached messages that the authoritative history has not caught up to", () => {
+test("full snapshot replaces stale optimistic cache instead of appending a duplicate", () => {
     const { S, initCeoWs, getCeoSessionSnapshotCache, __socket } = loadApp();
 
     S.activeSessionId = "web:current";
@@ -927,9 +927,9 @@ test("full snapshot preserves newer cached messages that the authoritative histo
         session_id: "web:current",
         messages: [
             { role: "user", content: "old question", turn_id: "t1", timestamp: "1" },
-            { role: "assistant", content: "live final", turn_id: "t2", timestamp: "2" },
+            { role: "user", content: "只回复 OK", timestamp: "browser-clock" },
         ],
-        inflight_turn: null,
+        inflight_turn: { source: "user", turn_id: "t2", status: "running", user_message: { content: "只回复 OK" } },
         preserved_turn: null,
     };
     initCeoWs();
@@ -940,13 +940,19 @@ test("full snapshot preserves newer cached messages that the authoritative histo
             type: "snapshot.ceo",
             session_id: "web:current",
             data: {
-                messages: [{ role: "user", content: "old question", turn_id: "t1", timestamp: "1" }],
+                messages: [
+                    { role: "user", content: "old question", turn_id: "t1", timestamp: "1" },
+                    { role: "user", content: "只回复 OK", turn_id: "t2", timestamp: "2" },
+                    { role: "assistant", content: "OK", turn_id: "t2", timestamp: "3" },
+                ],
                 inflight_turn: null,
             },
         }),
     });
 
     const entry = getCeoSessionSnapshotCache("web:current");
-    assert.equal(entry?.messages?.length, 2);
-    assert.equal(entry?.messages?.[1]?.content, "live final");
+    assert.equal(entry?.messages?.length, 3);
+    assert.equal(entry?.messages?.filter((m) => m.content === "只回复 OK").length, 1);
+    assert.equal(entry?.messages?.[2]?.content, "OK");
+    assert.equal(entry?.inflight_turn ?? null, null);
 });

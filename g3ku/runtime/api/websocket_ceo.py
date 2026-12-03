@@ -99,8 +99,8 @@ _SENDER_CONSECUTIVE_FAILURE_LIMIT = 3
 # 补丁里的 delta 始终相对最后落库的 assistant 行，丢掉中间帧不丢阶段；回合结束帧
 # （final / 静默回执 / 错误）前强制冲一帧，快回合也不会丢轨道。
 _CEO_TURN_PATCH_MIN_INTERVAL_S = 0.25
-# 握手首帧只投影转录尾部原始行；完整历史与编辑/Fork 门槛随后补齐。
-_CEO_SNAPSHOT_TAIL_RAW_LIMIT = 160
+# 握手首帧只下发完整快照的尾部可见行；完整历史紧随其后，二者同源同序。
+_CEO_SNAPSHOT_TAIL_VISIBLE_LIMIT = 80
 
 
 def _resolve_sticker_markers(text: str) -> tuple[str, tuple[Path, ...]]:
@@ -1151,8 +1151,6 @@ def _build_ceo_snapshot(
     reply_fork_turn_ids: set[str] | None = None,
     frontdoor_turns: list[dict[str, Any]] | None = None,
     queued_follow_up_turn_ids: set[str] | None = None,
-    include_artifact_usage: bool = True,
-    sender_numbers: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     turns_by_turn_id: dict[str, list[dict[str, Any]]] = {}
     for turn in list(frontdoor_turns or []):
@@ -1172,15 +1170,17 @@ def _build_ceo_snapshot(
     # 气泡标签只在渠道会话下发；编号与投影层同源（整份转录、首次出现顺序）。
     channel_session = bool(str(session_id or "").strip()) and is_channel_session_key(session_id)
     master_ids = qq_owner_openids() if channel_session else frozenset()
-    if channel_session and sender_numbers is None:
-        sender_numbers = sender_number_map(list(messages or []), master_ids=master_ids)
-    sender_numbers = sender_numbers or {}
+    sender_numbers = (
+        sender_number_map(list(messages or []), master_ids=master_ids)
+        if channel_session
+        else {}
+    )
     items: list[dict[str, Any]] = []
     # 按 turn_id 聚合的请求工件扫描要 glob 整个 artifact 目录并逐文件解析
     # （大会话实测 300+ 文件 / 70MB ≈ 1s+）。transcript 级 usage 自收尾起随每轮
     # 持久化：只有当存在"带 turn_id 却无 usage"的 assistant 行（旧转录）时才付
     # 这笔扫描。复合 follow-up id 与 runtime_error 行永远匹配不到工件，不触发。
-    needs_artifact_usage = include_artifact_usage and any(
+    needs_artifact_usage = any(
         _artifact_usage_can_cover_row(raw) for raw in list(messages or [])
     )
     usage_by_turn = (
@@ -1578,27 +1578,9 @@ async def ceo_websocket(websocket: WebSocket):
     )
     turn_payload = _build_live_turn_payload(session, session_id, persisted_session)
     queued_follow_up_turn_ids = _queued_follow_up_turn_ids(session)
-    # 首帧只投影尾部原始行，避免完整历史与编辑/Fork 门槛计算挡住最新内容。
-    def _compose_ceo_snapshot_tail() -> list[dict[str, Any]]:
-        raw_messages = list(getattr(persisted_session, 'messages', []) or [])
-        tail_raw = raw_messages[-_CEO_SNAPSHOT_TAIL_RAW_LIMIT:]
-        channel_sender_numbers = (
-            sender_number_map(raw_messages, master_ids=qq_owner_openids())
-            if is_channel_session
-            else None
-        )
-        return _build_ceo_snapshot(
-            tail_raw,
-            inflight_turn=turn_payload.get("inflight_turn") if isinstance(turn_payload, dict) else None,
-            session_id=session_id,
-            frontdoor_turns=list(getattr(session, "_frontdoor_turns", []) or []),
-            queued_follow_up_turn_ids=queued_follow_up_turn_ids,
-            include_artifact_usage=False,
-            sender_numbers=channel_sender_numbers,
-        )
-
-    # 完整快照构建遍历整份转录消息做投影/重写，同样卸载出事件循环。
+    # 快照构建遍历整份转录消息做投影/重写，同样卸载出事件循环。
     # 编辑/Fork 门槛在同一次卸载内计算（转录行走 + 边界快照目录列举 + 可选任务表兜底）。
+    # 尾窗直接从这份完整快照切出，保证 partial 与 full 同源同序，避免两份投影漂移。
     def _compose_ceo_snapshot() -> list[dict[str, Any]]:
         raw_messages = getattr(persisted_session, 'messages', [])
         edit_gates, fork_gates = _session_edit_fork_gates(
@@ -1619,7 +1601,8 @@ async def ceo_websocket(websocket: WebSocket):
             queued_follow_up_turn_ids=queued_follow_up_turn_ids,
         )
 
-    tail_messages = await run_off_event_loop(_compose_ceo_snapshot_tail)
+    persisted_messages = await run_off_event_loop(_compose_ceo_snapshot)
+    tail_messages = persisted_messages[-_CEO_SNAPSHOT_TAIL_VISIBLE_LIMIT:]
     current_turn_task: asyncio.Task[Any] | None = None
     closed = asyncio.Event()
     _send_lock = asyncio.Lock()
@@ -2183,7 +2166,6 @@ async def ceo_websocket(websocket: WebSocket):
                 data={'messages': tail_messages, 'partial': True, **turn_payload},
             )
         )
-        persisted_messages = await run_off_event_loop(_compose_ceo_snapshot)
         await _safe_send(
             build_envelope(
                 channel='ceo',

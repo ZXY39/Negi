@@ -16,8 +16,6 @@ function handleCeoSnapshotFrame(payload, effectiveSessionId) {
         const cachedMessages = previousEntry?.messages || [];
         const cachedInflightRunning = String(previousEntry?.inflight_turn?.status || "").trim().toLowerCase() === "running";
         messages = cachedInflightRunning ? cachedMessages : mergeCeoSnapshotTailMessages(cachedMessages, messages);
-    } else {
-        messages = mergeAuthoritativeCeoSnapshotMessages(previousEntry?.messages || [], messages);
     }
     const snapshotEntry = {
         session_id: effectiveSessionId,
