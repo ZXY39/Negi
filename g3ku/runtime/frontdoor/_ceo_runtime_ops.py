@@ -2190,11 +2190,17 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             if isinstance(item, dict) and str(item.get("kind") or "").strip().lower() == "image"
         ]
         open_occurrences = []
+        sticker_payloads: list[dict[str, Any]] = []
         for raw in list(payloads or []):
             payload = self._content_open_image_overlay_payload(raw)
             if not payload:
                 continue
             target = dict(payload.get("runtime_image_target") or {})
+            # 表情包拼图是选号用的瞬态素材：不进口袋台账，维持"只附下一次请求"的
+            # 单跳语义，走原来的尾部载体。
+            if str(target.get("source_ref") or "").startswith("sticker-sheet:"):
+                sticker_payloads.append(raw)
+                continue
             open_occurrences.append(
                 {
                     "path": str(target.get("path") or "").strip(),
@@ -2250,6 +2256,12 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         ]
         blocks = image_retention.build_appendix_blocks(visible) if visible and image_enabled else []
         live_messages, anchor = image_retention.inject_appendix(request_messages, blocks, anchor=anchor)
+        if sticker_payloads and image_enabled:
+            live_messages, _sticker_durable = self._append_content_open_image_overlay_to_live_request_messages(
+                request_messages=live_messages,
+                payloads=sticker_payloads,
+                model_refs=model_refs,
+            )
         durable = strip_multimodal_blocks_from_message_records(
             [item for item in live_messages if not image_retention.is_appendix_message(item)]
         )

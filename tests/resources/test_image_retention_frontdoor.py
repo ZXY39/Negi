@@ -130,6 +130,52 @@ def test_current_turn_upload_is_not_duplicated_into_appendix(
     assert session._frontdoor_image_ledger[0]["added_turn"] == "t1"
 
 
+def test_sticker_sheet_stays_single_hop_and_out_of_ledger(
+    runner: CreateAgentCeoFrontDoorRunner, tmp_path: Path
+) -> None:
+    path = _png(tmp_path, "sheet.png")
+    session = SimpleNamespace(
+        _frontdoor_image_ledger=[],
+        _frontdoor_image_anchor=None,
+        _frontdoor_image_last_shrink_reason="",
+        _frontdoor_token_compression_applied_turn=False,
+    )
+    state = {
+        "user_input": {"metadata": {"_transcript_turn_id": "t1"}},
+        "frontdoor_history_shrink_reason": "",
+    }
+    live, durable, debug = runner._apply_image_retention_to_live_request(
+        request_messages=[{"role": "system", "content": "S"}, {"role": "user", "content": "选表情"}],
+        payloads=[
+            {
+                "ok": True,
+                "content_kind": "image",
+                "multimodal_open_pending": True,
+                "runtime_image_target": {
+                    "path": str(path),
+                    "mime_type": "image/png",
+                    "source_ref": "sticker-sheet:abc",
+                    "display_name": "sheet.png",
+                },
+            }
+        ],
+        state=state,
+        session=session,
+        model_refs=["vision"],
+    )
+    assert debug.get("added_opens", 0) == 0
+    assert session._frontdoor_image_ledger == []
+    # 单跳语义：拼图折进本次请求末条，不生成跨轮附录。
+    tail = live[-1]["content"]
+    assert isinstance(tail, list)
+    assert any(isinstance(block, dict) and block.get("type") == "image_url" for block in tail)
+    assert not any(
+        isinstance(item.get("metadata"), dict) and item["metadata"].get("_negi_retained_images")
+        for item in live
+    )
+    assert "image_url" not in str(durable)
+
+
 def test_estimate_lane_does_not_mutate_ledger_or_anchor(
     runner: CreateAgentCeoFrontDoorRunner, tmp_path: Path
 ) -> None:

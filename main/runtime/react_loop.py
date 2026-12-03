@@ -10597,6 +10597,10 @@ class ReActToolLoop:
             path = str(target.get('path') or '').strip()
             if not path:
                 continue
+            # 表情包拼图是选号瞬态素材：不进口袋台账、不占保留预算（节点道本无该工具，
+            # 这里只防同形载荷被误登记）。
+            if str(target.get('source_ref') or '').startswith('sticker-sheet:'):
+                continue
             occurrences.append(
                 {
                     'path': path,
