@@ -75,6 +75,28 @@ def task_is_designed_idle(
     return bool(execution_count) and external
 
 
+def task_has_active_node_tool_jobs(*, store: Any, task_id: str) -> bool:
+    """任务下是否还有活跃的节点后台工具作业。
+
+    作业在跑时节点虽然停靠等通知，但任务仍有未完成的工作；展示层据此保持
+    「运行中」而不是「待命」。读法走 `(owner_kind, task_id, status)` 索引；
+    `stopping` 仍算活跃，终态投递完成前不把卡片翻回待命。
+    """
+    list_jobs = getattr(store, 'list_tool_jobs', None)
+    if not callable(list_jobs):
+        return False
+    # 惰性导入：`tool_jobs` 反向依赖 `main.protocol`，模块加载期导入会成环。
+    from g3ku.runtime.tool_jobs import TOOL_JOB_ACTIVE_STATUSES, TOOL_JOB_OWNER_KIND_NODE
+
+    rows = list_jobs(
+        owner_kind=TOOL_JOB_OWNER_KIND_NODE,
+        task_id=str(task_id or '').strip(),
+        statuses=TOOL_JOB_ACTIVE_STATUSES,
+        limit=1,
+    )
+    return bool(rows)
+
+
 def node_has_unread_notifications(*, store: Any, task_id: str, node_id: str) -> bool:
     try:
         rows = list(store.list_task_node_notifications(task_id, node_id) or [])

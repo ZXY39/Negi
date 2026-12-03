@@ -89,6 +89,43 @@ def _seed_continuous_root(service: MainRuntimeService) -> tuple[TaskRecord, Node
     return task, parent
 
 
+def _standby_item(service: MainRuntimeService) -> bool:
+    items = {item.task_id: item for item in service.query_service.get_tasks(None, 'all')}
+    return bool(items['task:standby'].standby)
+
+
+def _put_node_tool_job(
+    service: MainRuntimeService,
+    *,
+    job_id: str = 'tooljob:standby',
+    # 字面量是有意的：g3ku.runtime.tool_jobs 反向依赖 main.protocol，模块级导入会成环。
+    status: str = 'running',
+    owner_kind: str = 'node',
+    task_id: str = 'task:standby',
+    node_id: str = 'node:root',
+) -> str:
+    service.store.put_tool_job(
+        job_id=job_id,
+        session_id=task_id,
+        turn_id='turn:1',
+        tool_call_id='call:1',
+        tool_name='exec',
+        args_hash='',
+        hint='',
+        status=status,
+        started_at=STAMP,
+        updated_at=STAMP,
+        timeout_seconds=600.0,
+        owner_pid=0,
+        recovery_policy='model_decide',
+        owner_kind=owner_kind,
+        task_id=task_id,
+        node_id=node_id,
+        purpose='test',
+    )
+    return job_id
+
+
 def _summary_fingerprint(service: MainRuntimeService, task_id: str) -> dict[str, object]:
     meta = service.store.get_task_runtime_meta(task_id) or {}
     raw = str(meta.get('summary_fingerprint') or '')
@@ -151,6 +188,44 @@ def test_task_list_items_carry_standby(tmp_path: Path) -> None:
     items = {item.task_id: item for item in service.query_service.get_tasks(None, 'all')}
     assert items['task:standby'].standby is False
     assert items['task:standby'].is_paused is True
+
+
+def test_active_node_tool_job_keeps_task_running_instead_of_standby(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    _seed_continuous_root(service)
+    assert _standby_item(service) is True
+
+    job_id = _put_node_tool_job(service)
+    # REST 列表与 WS 摘要同源：两条路径都必须把卡片留在「运行中」。
+    assert _standby_item(service) is False
+    task = service.store.get_task('task:standby')
+    assert service.log_service._task_standby_for_summary(task) is False
+
+    # 作业结案后没有可注入未读时，节点仍停在外部唤醒声明上，待命恢复。
+    service.store.update_tool_job(
+        job_id,
+        status='success',
+        updated_at=RUN_STAMP,
+        finished_at=RUN_STAMP,
+    )
+    assert _standby_item(service) is True
+    assert service.log_service._task_standby_for_summary(service.store.get_task('task:standby')) is True
+
+
+def test_stopping_node_tool_job_still_keeps_task_running(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    _seed_continuous_root(service)
+    _put_node_tool_job(service, status='stopping')
+
+    assert _standby_item(service) is False
+
+
+def test_session_tool_job_does_not_hide_task_standby(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    _seed_continuous_root(service)
+    _put_node_tool_job(service, owner_kind='session')
+
+    assert _standby_item(service) is True
 
 
 def test_task_list_items_mark_plain_task_not_standby(tmp_path: Path) -> None:

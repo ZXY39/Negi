@@ -73,7 +73,7 @@ from main.runtime.append_notice_context import (
 )
 from main.runtime.chat_backend import build_actual_request_diagnostics
 from main.runtime.continuous_node import CONTINUOUS_METADATA_KEY
-from main.runtime.designed_idle import task_is_designed_idle
+from main.runtime.designed_idle import task_has_active_node_tool_jobs, task_is_designed_idle
 from main.runtime.send_token_preflight import (
     build_runtime_estimated_input_truth,
     build_runtime_observed_input_truth,
@@ -5415,19 +5415,26 @@ class TaskLogService:
         """任务大厅 REST 列表用的待命判定：与 `_task_standby_for_summary` 同一
         口径（WS 摘要载荷与列表 item 的 standby 必须同源，否则刷新后会闪）。
         查询道只有摘要行没有 TaskRecord，用同一组判据入参构造最小判定；
-        读失败按 False 处理（宁可显示运行，不把未知读成待命）。"""
+        读失败按 False 处理（宁可显示运行，不把未知读成待命）。
+
+        展示道比失速判定的 designed_idle 多一条排除：任务下还有活跃的节点后台
+        工具作业时不显示待命。作业在跑意味着工作尚未做完；`tool_jobs` 的
+        running/stopping 行是跨进程真值，不能只看节点相位与外部唤醒声明。
+        """
         if str(status or '').strip().lower() != 'in_progress':
             return False
         if bool(is_paused) or bool(pause_requested):
             return False
         try:
-            return task_is_designed_idle(
+            if not task_is_designed_idle(
                 store=self._store,
                 log_service=self,
                 task_id=task_id,
                 # 展示用口径：未读由派发车道负责，卡片不因一条未读在待命/等待之间闪。
                 check_unread=False,
-            )
+            ):
+                return False
+            return not task_has_active_node_tool_jobs(store=self._store, task_id=task_id)
         except Exception:
             return False
 
