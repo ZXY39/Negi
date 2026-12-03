@@ -7128,6 +7128,9 @@ class MemoryManager:
             group_results = dream_sweep.get("group_results")
             if isinstance(group_results, list):
                 payload["dream_group_results"] = list(group_results)
+            plan = dream_sweep.get("plan")
+            if isinstance(plan, dict) and isinstance(plan.get("drift"), dict):
+                payload["dream_plan_drift"] = dict(plan["drift"])
         writes = list(validated_writes or [])
         if validated is not None and not writes:
             writes = [validated]
@@ -8243,8 +8246,6 @@ class MemoryManager:
         self,
         session: _MemoryToolSession,
         *,
-        reviewed_memory_ids: list[str],
-        reviewed_note_refs: list[str],
         opened_note_refs: list[str],
         groups: list[dict[str, Any]],
         uncertain: list[dict[str, Any]] | None = None,
@@ -8273,23 +8274,14 @@ class MemoryManager:
                 if str(item or "").strip()
             }
 
-        reviewed_ids = _ids(reviewed_memory_ids, "reviewed_memory_ids")
-        reviewed_refs = _refs(reviewed_note_refs, "reviewed_note_refs")
+        # 覆盖清单由运行时按当前快照回填：模型只交 opened/groups/uncertain，不再手工枚举全部
+        # 常驻 id（抄写摩擦曾让一次真实 noop 付出 18 次拒绝）。全量行卡投递是运行时保证，
+        # 覆盖证据落在投递与 opened/groups/uncertain，而不是模型的复制能力。
+        reviewed_ids = set(current_ids)
+        reviewed_refs = set(current_notes)
         opened_refs = _refs(opened_note_refs, "opened_note_refs")
-        if reviewed_ids != current_ids:
-            errors["reviewed_memory_ids"] = (
-                f"reviewed rows must equal the current resident set; "
-                f"missing={sorted(current_ids - reviewed_ids)[:12]} "
-                f"extra={sorted(reviewed_ids - current_ids)[:12]}"
-            )
-        if reviewed_refs != current_notes:
-            errors["reviewed_note_refs"] = (
-                f"reviewed notes must equal the current note set; "
-                f"missing={sorted(current_notes - reviewed_refs)[:12]} "
-                f"extra={sorted(reviewed_refs - current_notes)[:12]}"
-            )
-        if not opened_refs <= reviewed_refs:
-            errors["opened_note_refs"] = f"opened notes must be reviewed: {sorted(opened_refs - reviewed_refs)[:12]}"
+        if not opened_refs <= current_notes:
+            errors["opened_note_refs"] = f"opened notes must be current notes: {sorted(opened_refs - current_notes)[:12]}"
 
         allowed_kinds = {
             "duplicate",
@@ -8394,14 +8386,20 @@ class MemoryManager:
 
         if errors:
             return {"ok": False, "errors": errors}
+        base_revision = int(getattr(session, "dream_base_revision", 0) or 0)
+        current_revision = int(self.latest_memory_revision())
         plan = {
             "version": 1,
+            "base_revision": base_revision,
             "reviewed_memory_ids": sorted(reviewed_ids),
             "reviewed_note_refs": sorted(reviewed_refs),
             "opened_note_refs": sorted(opened_refs),
             "groups": normalized_groups,
             "uncertain": normalized_uncertain,
         }
+        if current_revision != base_revision:
+            # 复审期间常驻集漂移：记标记供审计，不拒绝（拒绝会强制重审，代价远高于按稳定 id 落地）。
+            plan["drift"] = {"base_revision": base_revision, "current_revision": current_revision}
         session.dream_plan = plan
         return {
             "ok": True,
@@ -8593,18 +8591,14 @@ class MemoryManager:
             return session.confirm_batch()
 
         def memory_dream_plan(
-            reviewed_memory_ids: list[str],
-            reviewed_note_refs: list[str],
             opened_note_refs: list[str],
             groups: list[dict[str, Any]],
             uncertain: list[dict[str, Any]] | None = None,
         ) -> dict[str, Any]:
-            """Stage a full-coverage dream review plan without writing memory."""
+            """Stage a dream review plan; coverage is recorded automatically from the current snapshot."""
 
             return self._stage_dream_plan(
                 session,
-                reviewed_memory_ids=reviewed_memory_ids,
-                reviewed_note_refs=reviewed_note_refs,
                 opened_note_refs=opened_note_refs,
                 groups=groups,
                 uncertain=uncertain,
@@ -8865,9 +8859,9 @@ class MemoryManager:
             "- 先扫描全部行卡与紧凑 note 索引，找出重复、冲突、过时或可合并的族。\n"
             "- 对候选 note 调 memory_read_notes 读正文、section 卡与候选对；"
             "需要补读压缩行全文时调 memory_read_entry。\n"
-            "- 调 memory_dream_plan 提交完整覆盖清单、action groups 与 uncertain；"
-            "覆盖集合必须包含当前全部常驻 id 与 note ref。\n"
-            "- 没有可落地变更时也提交完整覆盖计划，groups 留空，由运行时记为 noop。\n"
+            "- 调 memory_dream_plan 提交 opened_note_refs、action groups 与 uncertain；"
+            "覆盖清单由运行时按当前快照自动记录，不需要枚举 memory_id 或 note ref。\n"
+            "- 没有可落地变更时 groups 留空提交，由运行时记为 noop。\n"
             f"{repair_block}"
         )
 
@@ -8975,6 +8969,8 @@ class MemoryManager:
             "需要 note 正文或 section 明细时调 memory_read_notes；行号以当前行卡为准。\n"
             "用一次 memory_apply_batch 提交本 group 的变更，读预览确认行号、删除对象与 note 变化后，"
             "调用一次 memory_apply_confirm。\n"
+            "当前行卡或 note 正文与本组前提矛盾、不应落地时，用一次 memory_apply_batch 只交 noop_reason"
+            "（写明否决原因，不带任何变更）；本组记为跳过，运行时继续下一组。\n"
             f"{repair_block}"
         )
 

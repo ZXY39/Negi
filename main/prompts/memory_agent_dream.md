@@ -13,12 +13,11 @@
 1. 扫描全部行卡，找出重复、冲突、过时、可合并或可清理的族。
 2. 对候选 note 调 `memory_read_notes` 读正文、section 卡与候选对；需要补读压缩行全文时调 `memory_read_entry`。
 3. 调 `memory_dream_plan` 提交：
-   - `reviewed_memory_ids`：当前全部常驻 id；
-   - `reviewed_note_refs`：当前全部 note ref；
    - `opened_note_refs`：实际读过正文的 note；
    - `groups`：可独立落地的 action group；
    - `uncertain`：证据不足、保留原文的对象与原因。
-4. 覆盖集合不完整时计划会被拒绝；没有可落地变更时也要交完整覆盖计划，`groups` 留空。
+   覆盖清单（全部常驻 id 与 note ref）由运行时按当前快照自动记录，不需要手工枚举。
+4. 没有可落地变更时 `groups` 留空提交，运行时记为 noop；覆盖不完整不再是拒绝理由。
 
 每个 group 用稳定 id 描述，不写行号：
 
@@ -39,6 +38,7 @@
 3. 使用运行时给出的 JSON 骨架，当前行号和替代关系已经填好；只替换占位内容，不重新计算行号。用一次 `memory_apply_batch` 提交本组变更，读预览确认行号、删除对象与 note 变化。
 4. 预览正确后调用一次 `memory_apply_confirm`；预览不对就改完重交并重新确认。
 5. 一组确认只结束该组，运行时会继续下一组；不要寻找 group 外的新问题。
+6. 当前行卡或 note 正文与本组前提矛盾、不应落地时，用一次 `memory_apply_batch` 只交 `noop_reason`（写明否决原因，不带任何变更）；本组记为跳过，运行时继续下一组。
 
 ## 裁决规则
 

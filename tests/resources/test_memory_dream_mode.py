@@ -508,7 +508,7 @@ def test_dream_read_tools_expose_full_entry_note_index_and_batch_reads(tmp_path:
         manager.close()
 
 
-def test_dream_plan_requires_full_coverage_and_stages_groups(tmp_path: Path) -> None:
+def test_dream_plan_backfills_coverage_and_stages_groups(tmp_path: Path) -> None:
     manager = _manager(tmp_path)
     try:
         first = _add(manager, "重复规则甲", note_ref="note_plan")
@@ -519,9 +519,8 @@ def test_dream_plan_requires_full_coverage_and_stages_groups(tmp_path: Path) -> 
         session = _dream_session(manager, phase="review")
         tools = {tool.name: tool for tool in manager._memory_agent_tools(session)}
 
+        # 模型只交 opened/groups/uncertain，不枚举 reviewed id；覆盖由运行时回填。
         staged = tools["memory_dream_plan"].invoke({
-            "reviewed_memory_ids": scope["memory_ids"],
-            "reviewed_note_refs": scope["note_refs"],
             "opened_note_refs": ["note_plan"],
             "groups": [{
                 "group_id": "g1",
@@ -539,6 +538,8 @@ def test_dream_plan_requires_full_coverage_and_stages_groups(tmp_path: Path) -> 
         assert staged["status"] == "plan_staged"
         assert staged["summary"]["reviewed_rows"] == 2
         assert staged["summary"]["groups"] == 1
+        assert session.dream_plan["reviewed_memory_ids"] == sorted(scope["memory_ids"])
+        assert session.dream_plan["reviewed_note_refs"] == sorted(scope["note_refs"])
         assert session.dream_plan["groups"][0]["group_id"] == "g1"
         path = manager._persist_dream_plan(session)
         assert Path(path).exists()
@@ -547,28 +548,41 @@ def test_dream_plan_requires_full_coverage_and_stages_groups(tmp_path: Path) -> 
         manager.close()
 
 
-def test_dream_plan_rejects_missing_coverage_and_overlapping_groups(tmp_path: Path) -> None:
+def test_dream_plan_records_drift_without_rejecting(tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    try:
+        first = _add(manager, "规则甲")
+        _paint(manager)
+        _revision(manager, 1, changed_ids=[first])
+        session = _dream_session(manager, phase="review")
+        session.dream_base_revision = int(manager.latest_memory_revision())
+        tools = {tool.name: tool for tool in manager._memory_agent_tools(session)}
+        aligned = tools["memory_dream_plan"].invoke({"opened_note_refs": [], "groups": []})
+        assert aligned["ok"] is True
+        assert "drift" not in session.dream_plan
+
+        # 复审期间又落一笔写入：base 落后于当前 revision，记标记但仍 staged。
+        second = _add(manager, "规则乙")
+        _paint(manager)
+        _revision(manager, 2, changed_ids=[second])
+        drifted = tools["memory_dream_plan"].invoke({"opened_note_refs": [], "groups": []})
+        assert drifted["ok"] is True
+        assert session.dream_plan["drift"]["base_revision"] == session.dream_base_revision
+        assert session.dream_plan["drift"]["current_revision"] == int(manager.latest_memory_revision())
+    finally:
+        manager.close()
+
+
+def test_dream_plan_rejects_overlapping_groups_and_invalid_refs(tmp_path: Path) -> None:
     manager = _manager(tmp_path)
     try:
         first = _add(manager, "规则甲")
         second = _add(manager, "规则乙")
         _paint(manager)
-        scope = manager._dream_full_scope_snapshot()
         session = _dream_session(manager, phase="review")
         tools = {tool.name: tool for tool in manager._memory_agent_tools(session)}
 
-        missing = tools["memory_dream_plan"].invoke({
-            "reviewed_memory_ids": [first],
-            "reviewed_note_refs": scope["note_refs"],
-            "opened_note_refs": [],
-            "groups": [],
-        })
-        assert missing["ok"] is False
-        assert "reviewed_memory_ids" in missing["errors"]
-
         overlap = tools["memory_dream_plan"].invoke({
-            "reviewed_memory_ids": scope["memory_ids"],
-            "reviewed_note_refs": scope["note_refs"],
             "opened_note_refs": [],
             "groups": [
                 {"group_id": "g1", "kind": "rewrite", "memory_ids": [first], "note_refs": [], "reason": "a"},
@@ -577,6 +591,20 @@ def test_dream_plan_rejects_missing_coverage_and_overlapping_groups(tmp_path: Pa
         })
         assert overlap["ok"] is False
         assert "groups[1].memory_ids" in overlap["errors"]
+
+        unknown = tools["memory_dream_plan"].invoke({
+            "opened_note_refs": [],
+            "groups": [{"group_id": "g1", "kind": "rewrite", "memory_ids": ["nosuchid"], "note_refs": [], "reason": "a"}],
+        })
+        assert unknown["ok"] is False
+        assert "groups[0].memory_ids" in unknown["errors"]
+
+        bad_opened = tools["memory_dream_plan"].invoke({
+            "opened_note_refs": ["note_missing"],
+            "groups": [],
+        })
+        assert bad_opened["ok"] is False
+        assert "opened_note_refs" in bad_opened["errors"]
     finally:
         manager.close()
 
