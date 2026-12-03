@@ -230,11 +230,46 @@ def test_rollback_report_separates_restore_from_restart() -> None:
     assert "service=" in text
 
 
-def test_build_reports_the_inno_compiler_it_compiled_with() -> None:
+def _inno_engine_version(lines: list[str], tmp_path: Path) -> str:
+    """Run the shipped parser over the banner ISCC prints. The compiler's own exe carries
+    no version resource - measured, FileVersion reads 0.0.0 - so this line is the only
+    place the engine version exists."""
     build = BUILD_SETUP.read_text(encoding="utf-8")
-    assert "function Get-IsccVersion" in build
-    assert "6.7.4" in build
+    start = build.index("function Get-InnoEngineVersion {")
+    body = build[start:build.index("\n}\n", start) + 3]
+    script = tmp_path / "engine.ps1"
+    script.write_text(
+        "$ErrorActionPreference = 'Stop'\nSet-StrictMode -Version Latest\n"
+        + body
+        + "\n$lines = @(\n" + "".join(f"    '{line}'\n" for line in lines) + ")\n"
+        + "$v = Get-InnoEngineVersion -Lines $lines\n"
+        + "if ($v) { Write-Output ($v -join '.') } else { Write-Output 'none' }\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [str(POWERSHELL), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout.strip()
+
+
+def test_build_reports_the_inno_compiler_it_compiled_with(tmp_path: Path) -> None:
+    build = BUILD_SETUP.read_text(encoding="utf-8")
+    assert "Compiler engine version: Inno Setup" in build
     assert "RedirectionGuard=no" in build
+    assert "6.7.4" in build
+    assert "[build] warning:" in build
+
+    banner = [
+        "Inno Setup 6 Command-Line Compiler",
+        "Compiler engine version: Inno Setup 6.7.1",
+        "   Reading file: C:\\Program Files (x86)\\Inno Setup 6\\ISPPBuiltins.iss",
+        "Successful compile (22.750 sec).",
+    ]
+    assert _inno_engine_version(banner, tmp_path) == "6.7.1"
+    # An unparsable banner must skip the advisory, never invent a version.
+    assert _inno_engine_version(["Inno Setup 6 Command-Line Compiler"], tmp_path) == "none"
 
 
 def test_inno_silent_failures_exit_nonzero() -> None:

@@ -83,19 +83,18 @@ function Find-Iscc {
     throw 'Inno Setup is not installed. Run: winget install JRSoftware.Inno.Setup'
 }
 
-function Get-IsccVersion {
-    param([string]$Path)
-    # ISCC carries the Inno Setup release in its file version and has no switch that
-    # prints one on its own. Returns $null when the resource is unreadable, which is a
-    # reason to skip the advisory below, not to fail a build.
-    try {
-        $fileVersion = [string](Get-Item -LiteralPath $Path).VersionInfo.FileVersion
-        $match = [regex]::Match($fileVersion, '^(\d+)\.(\d+)\.(\d+)')
-        if ($match.Success) {
-            return @([int]$match.Groups[1].Value, [int]$match.Groups[2].Value, [int]$match.Groups[3].Value)
+function Get-InnoEngineVersion {
+    param([string[]]$Lines)
+    # ISCC.exe carries no version resource (its FileVersion reads 0.0.0), and the folder
+    # it lives in is named for the major release only. The one authoritative statement of
+    # which engine compiled an artifact is the banner ISCC prints itself:
+    # "Compiler engine version: Inno Setup 6.7.1". Returns $null when the line is absent,
+    # which skips the advisory below - never fails a build.
+    foreach ($line in $Lines) {
+        if ($line -match 'Compiler engine version: Inno Setup (\d+)\.(\d+)\.(\d+)') {
+            return @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
         }
     }
-    catch { }
     return $null
 }
 
@@ -202,27 +201,31 @@ New-Item -ItemType Directory -Force -Path (Join-Path $root $OutDir) | Out-Null
 if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
 
 Write-Host "[build] iscc   : $iscc"
+Write-Host "[build] version: $Version"
+Write-Host "[build] target : $target"
+# ISCC returns 0 on success and nonzero with a message on stderr, which is why the exit
+# code is consulted here and the file check below is only a backstop. Its output is
+# captured so the engine version it prints can be read back: ISCC.exe has no version
+# resource of its own, and which Inno Setup compiled this exe decides whether the
+# mitigation for child processes exists in the compiler at all.
+$compiled = Invoke-Captured @($iscc, "/DVersion=$Version", "/DKitZip=$kitPayload", $script)
+foreach ($line in $compiled.Lines) { Write-Host $line }
+if ($compiled.Code -ne 0) {
+    throw "iscc failed with exit code $($compiled.Code)"
+}
 # 6.7.0 turned RedirectionGuard on for Setup's process, and 6.7.0-6.7.3 leaked it into
 # the children [Code] starts; 6.7.4 documents it as per-process only and fixes that.
 # negi.iss disables the mitigation either way, so an installer built with an affected
-# compiler is still correct - the operator reading this line is being told which
-# compiler produced the artifact, and that the [Setup] line is what makes it safe.
-$isccVersion = Get-IsccVersion -Path $iscc
-if ($isccVersion) {
-    Write-Host ("[build] iscc ver: {0}" -f ($isccVersion -join '.'))
-    if ($isccVersion[0] -eq 6 -and $isccVersion[1] -eq 7 -and $isccVersion[2] -lt 4) {
-        Write-Host ('[build] warning: Inno Setup {0} leaks RedirectionGuard into the child processes Setup starts,' -f ($isccVersion -join '.'))
+# compiler is still correct - this line tells the operator which compiler produced the
+# artifact, and that the [Setup] line is what makes it safe.
+$engine = Get-InnoEngineVersion -Lines $compiled.Lines
+if ($engine) {
+    Write-Host ("[build] inno   : {0}" -f ($engine -join '.'))
+    if ($engine[0] -eq 6 -and $engine[1] -eq 7 -and $engine[2] -lt 4) {
+        Write-Host ('[build] warning: Inno Setup {0} leaks RedirectionGuard into the child processes Setup starts,' -f ($engine -join '.'))
         Write-Host '[build] warning: which is what turns a healthy .venv into "uv ... os error 448" on an upgrade.'
         Write-Host '[build] warning: negi.iss sets RedirectionGuard=no for that reason - keep it, and prefer 6.7.4+ (jrsoftware.org).'
     }
-}
-Write-Host "[build] version: $Version"
-Write-Host "[build] target : $target"
-# ISCC returns 0 on success and nonzero with a message on stderr, which is why
-# the exit code is consulted here and the file check below is only a backstop.
-& $iscc "/DVersion=$Version" "/DKitZip=$kitPayload" $script
-if ($LASTEXITCODE -ne 0) {
-    throw "iscc failed with exit code $LASTEXITCODE"
 }
 if (-not (Test-Path -LiteralPath $target)) {
     throw "iscc reported success but $target is missing (check OutputBaseFilename)"
