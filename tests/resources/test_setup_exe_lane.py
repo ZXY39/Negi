@@ -15,6 +15,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SETUP_RUN = REPO_ROOT / "packaging" / "setup-run.ps1"
+ISS = REPO_ROOT / "packaging" / "negi.iss"
+BUILD_SETUP = REPO_ROOT / "packaging" / "build-setup.ps1"
 POWERSHELL = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
 
 STUB_INSTALLER = """
@@ -178,13 +180,61 @@ def test_release_gates_exe_upload_on_upgrade_and_rollback_smoke() -> None:
 
 
 def test_inno_install_uses_checked_exec_not_run_entry() -> None:
-    text = (REPO_ROOT / "packaging" / "negi.iss").read_text(encoding="utf-8")
+    text = ISS.read_text(encoding="utf-8")
     assert "[Run]" not in text
     assert "CurStepChanged" in text
     assert "ewWaitUntilTerminated" in text
     assert "RaiseException" in text
     assert "start --no-supervise" in text
     assert "previous service launch" in text
+
+
+def test_wizard_never_hands_redirection_guard_to_its_children() -> None:
+    """Inno 6.7.0-6.7.3 let every child process inherit Setup's RedirectionGuard.
+
+    `install.ps1` is such a child and runs uv, which refuses to inspect an interpreter
+    behind a junction created by a non-elevated process - including the minor-version
+    alias uv itself writes under %APPDATA%\\uv\\python, which is what an online bootstrap
+    records in `pyvenv.cfg home`. An upgrade then dies with "os error 448: the path
+    contains an untrusted mount point" on a venv that works in every terminal. The
+    directive is behind ISPP because compilers before 6.7.0 do not know it, and the
+    comment has to keep saying why the line exists - it reads like belt-and-braces.
+    """
+    text = ISS.read_text(encoding="utf-8")
+    setup = text[text.index("[Setup]"):text.index("[Files]")]
+    assert "#if VER >= EncodeVer(6,7,0)" in setup
+    assert "RedirectionGuard=no" in setup
+    assert "os error 448" in text
+    assert "6.7.4" in text
+
+
+def test_rollback_report_separates_restore_from_restart() -> None:
+    """Restoring the transaction and restarting the old version are two facts.
+
+    Merged into one Boolean, a healthy rollback whose restart failed was reported as
+    "回滚也失败" while the code, `.venv` and `.runtime` were all back in place - the
+    operator then reinstalls a device that only needed its service started. Both failure
+    branches share one summary function so the install step and the launch check cannot
+    describe the same pair of results differently.
+    """
+    text = ISS.read_text(encoding="utf-8")
+    assert "function RollbackLatestTransaction: Boolean" not in text
+    assert "RollbackRestored" in text
+    assert "RollbackServiceStarted" in text
+    assert "Result := Started and (Code = 0)" not in text
+    for phrase in ("已回滚旧版，旧服务已恢复运行", "已回滚旧版，但旧服务未能启动", "回滚也失败"):
+        assert phrase in text, phrase
+    assert text.count("RollbackSummary") == 3  # one declaration, two failure branches
+    # 静默模式仍以 4 收场，日志把两个结果分开记下来
+    assert "restored=" in text
+    assert "service=" in text
+
+
+def test_build_reports_the_inno_compiler_it_compiled_with() -> None:
+    build = BUILD_SETUP.read_text(encoding="utf-8")
+    assert "function Get-IsccVersion" in build
+    assert "6.7.4" in build
+    assert "RedirectionGuard=no" in build
 
 
 def test_inno_silent_failures_exit_nonzero() -> None:

@@ -83,6 +83,22 @@ function Find-Iscc {
     throw 'Inno Setup is not installed. Run: winget install JRSoftware.Inno.Setup'
 }
 
+function Get-IsccVersion {
+    param([string]$Path)
+    # ISCC carries the Inno Setup release in its file version and has no switch that
+    # prints one on its own. Returns $null when the resource is unreadable, which is a
+    # reason to skip the advisory below, not to fail a build.
+    try {
+        $fileVersion = [string](Get-Item -LiteralPath $Path).VersionInfo.FileVersion
+        $match = [regex]::Match($fileVersion, '^(\d+)\.(\d+)\.(\d+)')
+        if ($match.Success) {
+            return @([int]$match.Groups[1].Value, [int]$match.Groups[2].Value, [int]$match.Groups[3].Value)
+        }
+    }
+    catch { }
+    return $null
+}
+
 if (-not $Version) {
     $init = Get-Content -LiteralPath (Join-Path $root 'g3ku\__init__.py') -Raw
     if ($init -match '__version__\s*=\s*"([^"]+)"') { $Version = $Matches[1] } else { throw 'cannot read g3ku.__version__' }
@@ -186,6 +202,20 @@ New-Item -ItemType Directory -Force -Path (Join-Path $root $OutDir) | Out-Null
 if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
 
 Write-Host "[build] iscc   : $iscc"
+# 6.7.0 turned RedirectionGuard on for Setup's process, and 6.7.0-6.7.3 leaked it into
+# the children [Code] starts; 6.7.4 documents it as per-process only and fixes that.
+# negi.iss disables the mitigation either way, so an installer built with an affected
+# compiler is still correct - the operator reading this line is being told which
+# compiler produced the artifact, and that the [Setup] line is what makes it safe.
+$isccVersion = Get-IsccVersion -Path $iscc
+if ($isccVersion) {
+    Write-Host ("[build] iscc ver: {0}" -f ($isccVersion -join '.'))
+    if ($isccVersion[0] -eq 6 -and $isccVersion[1] -eq 7 -and $isccVersion[2] -lt 4) {
+        Write-Host ('[build] warning: Inno Setup {0} leaks RedirectionGuard into the child processes Setup starts,' -f ($isccVersion -join '.'))
+        Write-Host '[build] warning: which is what turns a healthy .venv into "uv ... os error 448" on an upgrade.'
+        Write-Host '[build] warning: negi.iss sets RedirectionGuard=no for that reason - keep it, and prefer 6.7.4+ (jrsoftware.org).'
+    }
+}
 Write-Host "[build] version: $Version"
 Write-Host "[build] target : $target"
 # ISCC returns 0 on success and nonzero with a message on stderr, which is why

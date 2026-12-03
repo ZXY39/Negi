@@ -1043,9 +1043,36 @@ function Install-OfflineEnvironment {
     if (-not $uv) {
         Write-Error '[install] neither the kit nor the device provides uv, so the environment cannot be built offline'
     }
-    if (-not (Test-Path (Join-Path $Root '.venv'))) {
+    # Only a venv this lane could have built is reused: its base interpreter has to be the
+    # runtime copied above, and its interpreter has to still be there. uv traverses
+    # whatever `pyvenv.cfg` records as `home`, and an online bootstrap points it at the
+    # minor-version alias uv keeps under %APPDATA%\uv\python - a junction created by a
+    # non-elevated process. A child process that inherited Setup's RedirectionGuard cannot
+    # traverse such a junction at all ("os error 448: the path contains an untrusted mount
+    # point"), so the upgrade would fail on a venv that is perfectly healthy in a terminal.
+    # Rebuilding from the kit's plain directory costs seconds, is covered by the transaction
+    # snapshot, and also clears the shell left behind when a venv is layered on the device's
+    # own Python instead of this runtime.
+    $venvDir = Join-Path $Root '.venv'
+    $existingHome = ''
+    $venvCfg = Join-Path $venvDir 'pyvenv.cfg'
+    if (Test-Path -LiteralPath $venvCfg) {
+        $cfgText = Get-Content -LiteralPath $venvCfg -Raw
+        if ($cfgText -match '(?m)^\s*home\s*=\s*(.+?)\s*$') { $existingHome = $Matches[1] }
+    }
+    $venvPythonPath = Join-Path $venvDir 'Scripts\python.exe'
+    if ($env:OS -ne 'Windows_NT') { $venvPythonPath = Join-Path $venvDir 'bin/python3' }
+    $reuseVenv = (Test-Path -LiteralPath $venvPythonPath) -and ($existingHome -ne '') -and
+        ($existingHome.TrimEnd('\') -ieq $runtimeTarget.TrimEnd('\'))
+    if ((Test-Path -LiteralPath $venvDir) -and (-not $reuseVenv)) {
+        $baseNote = $existingHome
+        if (-not $baseNote) { $baseNote = 'no readable pyvenv.cfg' }
+        Write-Step "rebuilding .venv from the kit runtime (existing base interpreter: $baseNote)"
+        Clear-LongPathTree -Path $venvDir
+    }
+    if (-not (Test-Path -LiteralPath $venvDir)) {
         Write-Step 'creating the virtual environment from the kit runtime'
-        Invoke-Checked @($uv, 'venv', '--relocatable', '--python', $python, (Join-Path $Root '.venv')) -Where $Root
+        Invoke-Checked @($uv, 'venv', '--relocatable', '--python', $python, $venvDir) -Where $Root
     }
     $venvPython = Get-VenvPython -Root $Root
     # `uv pip install` and not `uv sync`: sync goes looking for the URLs recorded in

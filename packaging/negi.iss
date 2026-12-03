@@ -51,6 +51,20 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=no
+; Inno 6.7.0 enables Windows' RedirectionGuard on Setup's own process, and 6.7.0-6.7.3
+; also let every child process inherit the mitigation (documented as per-process only;
+; corrected in 6.7.4). A child that inherits it cannot traverse a junction created by a
+; non-elevated process, and `install.ps1` is exactly such a child: it runs uv against a
+; venv whose `pyvenv.cfg home` is the minor-version alias uv keeps under
+; %APPDATA%\uv\python - itself an unprivileged junction - and uv fails with
+; "os error 448: the path contains an untrusted mount point", on a venv that works in
+; every terminal. Setup never needs the mitigation to do its own work here: what it
+; extracts comes from this script's own file list and the folder the operator chose.
+; Older compilers do not know the directive and never enable the mitigation.
+; See docs/architecture/operations-and-maintenance.md "升级可靠性与受管设备兼容".
+#if VER >= EncodeVer(6,7,0)
+RedirectionGuard=no
+#endif
 ; Every Log() call below lands in %TEMP%\Negi Uninstallation Log*.txt without the
 ; operator having to pass /LOG, which is the only way an uninstall that ends in a
 ; closed dialog can still be read back afterwards.
@@ -98,6 +112,8 @@ end;
 
 var
   InstallExitCode: Integer;
+  RollbackRestored: Boolean;
+  RollbackServiceStarted: Boolean;
 
 { A silent install that fails must still be observably failed. In silent mode the
   exception dialog is suppressed and answered OK, Setup carries on and exits 0, so
@@ -106,11 +122,18 @@ var
 procedure ExitProcess(uExitCode: Cardinal);
   external 'ExitProcess@kernel32.dll stdcall';
 
-function RollbackLatestTransaction: Boolean;
+{ Two outcomes, kept apart: restoring the transaction, and getting the old version
+  running again. They used to be one Boolean, and a device whose restore succeeded
+  but whose restart failed was told "the rollback failed too" - while its code,
+  .venv and .runtime were all back in place. The two failures need different
+  reactions from the operator, so they never share a message. }
+procedure RollbackLatestTransaction;
 var
   Started: Boolean;
   Code: Integer;
 begin
+  RollbackRestored := False;
+  RollbackServiceStarted := False;
   Started := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\install.ps1') +
     '" -Dir "' + ExpandConstant('{app}') +
@@ -119,21 +142,30 @@ begin
   Log('[install] rollback started=' + IntToStr(Ord(Started)) +
     ' exit code=' + IntToStr(Code));
   if (not Started) or (Code <> 0) then
-  begin
-    Result := False;
     Exit;
-  end;
+  RollbackRestored := True;
   Started := Exec(ExpandConstant('{app}\negi.cmd'), 'start --no-browser --no-supervise',
     ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code);
   Log('[install] previous service launch started=' + IntToStr(Ord(Started)) +
     ' exit code=' + IntToStr(Code));
-  Result := Started and (Code = 0);
+  RollbackServiceStarted := Started and (Code = 0);
+end;
+
+{ One sentence for both failure branches below, so the install step and the launch
+  verification cannot describe the same pair of results in two different ways. }
+function RollbackSummary: String;
+begin
+  if RollbackRestored and RollbackServiceStarted then
+    Result := '已回滚旧版，旧服务已恢复运行'
+  else if RollbackRestored then
+    Result := '已回滚旧版，但旧服务未能启动'
+  else
+    Result := '回滚也失败';
 end;
 
 procedure RunCheckedInstall;
 var
   Started: Boolean;
-  RolledBack: Boolean;
 begin
   Started := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\setup-run.ps1') +
@@ -144,24 +176,22 @@ begin
     ' exit code=' + IntToStr(InstallExitCode));
   if (not Started) or (InstallExitCode <> 0) then
   begin
-    RolledBack := RollbackLatestTransaction;
+    RollbackLatestTransaction;
     if WizardSilent then
     begin
-      Log('[install] install failed in silent mode; exiting 4 (rolled_back=' +
-        IntToStr(Ord(RolledBack)) + ')');
+      Log('[install] install failed in silent mode; exiting 4 (restored=' +
+        IntToStr(Ord(RollbackRestored)) + ' service=' +
+        IntToStr(Ord(RollbackServiceStarted)) + ')');
       ExitProcess(4);
     end;
-    if RolledBack then
-      RaiseException('Negi 安装失败，已回滚旧版。完整输出位于 %LOCALAPPDATA%\Negi\logs\setup.log。')
-    else
-      RaiseException('Negi 安装失败，回滚也失败。完整输出位于 %LOCALAPPDATA%\Negi\logs\setup.log。');
+    RaiseException('Negi 安装失败，' + RollbackSummary +
+      '。完整输出位于 %LOCALAPPDATA%\Negi\logs\setup.log。');
   end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Started: Boolean;
-  RolledBack: Boolean;
 begin
   if CurStep <> ssPostInstall then
     Exit;
@@ -174,11 +204,9 @@ begin
     ' exit code=' + IntToStr(InstallExitCode));
   if (not Started) or (InstallExitCode <> 0) then
   begin
-    RolledBack := RollbackLatestTransaction;
-    if RolledBack then
-      RaiseException('Negi 启动验证失败，已回滚旧版。请查看 setup.log 与 console.log。')
-    else
-      RaiseException('Negi 启动验证失败，回滚也失败。请查看 setup.log 与 console.log。');
+    RollbackLatestTransaction;
+    RaiseException('Negi 启动验证失败，' + RollbackSummary +
+      '。请查看 setup.log 与 console.log。');
   end;
 end;
 
