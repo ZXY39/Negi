@@ -49,6 +49,7 @@ const LEDGER = [
     { token: "llm-binding-image-multimodal-enabled", tier: "specialist" },
     { token: "ceo-voice-autosend", tier: "ui" },
     { token: "data-memory-row-select", tier: "ui" },
+    { token: "data-memory-local-sync-session", tier: "ui" },
     { token: "class=\"skill-role\"", tier: "hidden" },
     { token: "tool-role tool-role-input", tier: "hidden" },
     { token: "name=\"enabled\"", tier: "hidden" },
@@ -65,12 +66,15 @@ function collectSites() {
         const lines = fs.readFileSync(path, "utf8").split(/\r?\n/);
         lines.forEach((line, index) => {
             if (!line.includes("type=\"checkbox\"") && !line.includes("type='checkbox'")) return;
-            // 盒子的邻接看 DOM 不看源码行：input 标签自身可以折行，往后让两行。
+            // 盒子的邻接看 DOM 不看源码行：input 标签自身可以折行（属性一行一个），
+            // 所以先找到这个标签收尾的那一行，再往后让两行给盒子。
+            let tagEnd = index;
+            while (tagEnd < lines.length && !/>\s*$/.test(lines[tagEnd])) tagEnd += 1;
             sites.push({
                 path,
                 number: index + 1,
                 line,
-                after: lines.slice(index + 1, index + 3).join("\n"),
+                after: lines.slice(tagEnd + 1, tagEnd + 3).join("\n"),
             });
         });
     });
