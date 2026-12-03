@@ -53,7 +53,6 @@ from main.runtime.append_notice_context import (
     normalize_pending_append_notice_records,
 )
 from main.runtime.execution_trace_compaction import build_execution_trace_summary
-from main.runtime.node_message_kind import KIND_WAKE_TIMER
 from main.token_usage import aggregate_node_token_usage
 
 _CONTROL_TOOL_NAMES = {'wait_tool_execution', 'stop_tool_execution'}
@@ -497,12 +496,13 @@ class TaskQueryService:
         for item in list(self._store.list_task_notifications(task_id) or []):
             if str(item.source_node_id or '').strip() != normalized_node_id:
                 continue
-            if str(item.kind or '').strip() == KIND_WAKE_TIMER:
+            target_node_id = str(item.node_id or '').strip()
+            # 自投行是运行时告知本节点的系统来信（唤醒、进程退出、后台作业终态）。
+            if target_node_id == normalized_node_id:
                 continue
             message = str(item.message or '').strip()
             if not message or is_system_relay_notice(item):
                 continue
-            target_node_id = str(item.node_id or '').strip()
             ledger_status = str(item.status or '').strip()
             consumed_at = str(item.consumed_at or '').strip()
             merged_at = str(item.merged_at or '').strip()

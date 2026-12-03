@@ -8,11 +8,17 @@
 
 from main.models import FrontdoorNodeMessage, NodeRecord, TaskNodeNotification, TaskRecord
 from main.monitoring.query_service import TaskQueryService
-from main.runtime.node_message_kind import KIND_WAKE_TIMER
+from main.runtime.node_message_kind import (
+    KIND_CHILD_FINAL,
+    KIND_PROCESS_EXIT,
+    KIND_TOOL_JOB_FINISHED,
+    KIND_WAKE_TIMER,
+)
 from main.storage.sqlite_store import SQLiteTaskStore
 
 TASK_ID = 'task:fd-lane'
 ROOT_NODE = 'node:root-1'
+CHILD_NODE = 'node:child-1'
 SESSION_ID = 'ext:qq-official-1903529517:f8a8001865631301'
 
 
@@ -159,44 +165,86 @@ def test_sent_list_keeps_node_lane_and_sorts_both_lanes_together() -> None:
     assert entries[1]['target_title'] == '子节点'
 
 
-def test_wake_timer_only_lands_in_inbox(tmp_path) -> None:
+def test_runtime_self_messages_only_land_in_inbox(tmp_path) -> None:
     timestamp = '2026-11-05T23:00:00+08:00'
     store = SQLiteTaskStore(tmp_path / 'runtime.sqlite3')
     store.upsert_task(
         TaskRecord(
             task_id=TASK_ID,
-            title='定时唤醒消息归属',
+            title='运行时自投消息归属',
             user_request='验证消息列表',
             root_node_id=ROOT_NODE,
             created_at=timestamp,
             updated_at=timestamp,
         )
     )
-    store.upsert_node(
-        NodeRecord(
-            node_id=ROOT_NODE,
-            task_id=TASK_ID,
-            root_node_id=ROOT_NODE,
-            goal='验证消息列表',
-            prompt='',
-            created_at=timestamp,
-            updated_at=timestamp,
+    for node_id, title in ((ROOT_NODE, '根节点'), (CHILD_NODE, '子节点')):
+        store.upsert_node(
+            NodeRecord(
+                node_id=node_id,
+                task_id=TASK_ID,
+                root_node_id=ROOT_NODE,
+                goal='验证消息列表',
+                prompt='',
+                created_at=timestamp,
+                updated_at=timestamp,
+                metadata={'title': title},
+            )
         )
+
+    self_messages = [
+        ('notif:self-wake', KIND_WAKE_TIMER, 'Scheduled wake-up'),
+        (
+            'notif:self-process-exit',
+            KIND_PROCESS_EXIT,
+            'Background process is no longer running: pid 4242.',
+        ),
+        ('notif:self-tool-job', KIND_TOOL_JOB_FINISHED, 'Background tool job finished.'),
+    ]
+    for notification_id, kind, message in self_messages:
+        store.upsert_task_node_notification(
+            _notification(
+                notification_id,
+                source_node_id=ROOT_NODE,
+                node_id=ROOT_NODE,
+                message=message,
+                kind=kind,
+            )
+        )
+    store.upsert_task_node_notification(
+        _notification('notif:to-child', source_node_id=ROOT_NODE, node_id=CHILD_NODE)
     )
     store.upsert_task_node_notification(
         _notification(
-            'notif:self-wake',
-            source_node_id=ROOT_NODE,
+            'notif:child-final',
+            source_node_id=CHILD_NODE,
             node_id=ROOT_NODE,
-            message='Scheduled wake-up',
-            kind=KIND_WAKE_TIMER,
+            message='子节点交付',
+            kind=KIND_CHILD_FINAL,
         )
     )
     service = TaskQueryService(store=store, file_store=None, log_service=None)
 
-    payload = service.get_node_messages(TASK_ID, ROOT_NODE)
+    root_payload = service.get_node_messages(TASK_ID, ROOT_NODE)
+    child_payload = service.get_node_messages(TASK_ID, CHILD_NODE)
 
-    assert payload is not None
-    assert [item['notification_id'] for item in payload['message_list']] == ['notif:self-wake']
-    assert payload['message_list'][0]['kind'] == KIND_WAKE_TIMER
-    assert payload['sent_message_list'] == []
+    assert root_payload is not None
+    assert set(item['notification_id'] for item in root_payload['message_list']) == {
+        *(notification_id for notification_id, _kind, _message in self_messages),
+        'notif:child-final',
+    }
+    assert {item['notification_id']: item['kind'] for item in root_payload['message_list']} == {
+        **{notification_id: kind for notification_id, kind, _message in self_messages},
+        'notif:child-final': KIND_CHILD_FINAL,
+    }
+    assert [item['notification_id'] for item in root_payload['sent_message_list']] == [
+        'notif:to-child'
+    ]
+
+    assert child_payload is not None
+    assert [item['notification_id'] for item in child_payload['message_list']] == [
+        'notif:to-child'
+    ]
+    assert [item['notification_id'] for item in child_payload['sent_message_list']] == [
+        'notif:child-final'
+    ]
