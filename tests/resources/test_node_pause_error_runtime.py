@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from loguru import logger
 
 from g3ku.heartbeat.node_error_scanner import NodeErrorScanner
 from main.errors import NodePausedError
@@ -1914,5 +1915,49 @@ async def test_resume_refuses_child_whose_spawn_entry_was_already_delivered(tmp_
         latest_allowed = service.get_node(child.node_id)
         assert latest_allowed is not None and latest_allowed.is_paused is False
     finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_mark_finished_refuses_partial_result_terminal(tmp_path: Path) -> None:
+    """`_mark_finished` 是不变量收口：停靠/等子/等验收这类 partial 结果一律不落终态。
+
+    事故 task:93f215c1db72 的写入点就是这里——暂停分支把 enter_wait 的停靠结果交给了它，
+    节点落 success ⇒ 任务 success。P0 修掉那条调用路径后，这道守卫是给未来新调用方的
+    兜底：拒绝写入 + ERROR 诊断，而不是静默成功。
+    """
+    service = _make_service(tmp_path)
+    records: list[str] = []
+    sink_id = logger.add(lambda message: records.append(str(message)), level="ERROR")
+    try:
+        record = await service.create_task("partial terminal refusal", session_id="web:shared")
+        root = service.get_node(record.root_node_id)
+        assert root is not None
+
+        partial = NodeFinalResult(
+            status="success",
+            delivery_status="partial",
+            summary="本回合已按 enter_wait 停靠，等待消息唤醒。",
+            answer="",
+            evidence=[],
+            remaining_work=[],
+            blocking_reason="",
+        )
+        returned = service.node_runner._mark_finished(record.task_id, record.root_node_id, partial)
+        assert returned.status == "success"
+
+        latest_root = service.get_node(record.root_node_id)
+        assert latest_root is not None
+        assert latest_root.status == "in_progress"
+        assert "本回合已按 enter_wait 停靠" not in str(latest_root.final_output or "")
+
+        latest_task = service.get_task(record.task_id)
+        assert latest_task is not None
+        assert latest_task.status == "in_progress"
+        assert [event for event in service.store.list_task_events(task_id=record.task_id, limit=200) if event.get("event_type") == "task.terminal"] == []
+
+        assert any("partial_result_terminal_refused" in line for line in records), records
+    finally:
+        logger.remove(sink_id)
         await service.close()
 

@@ -11115,6 +11115,78 @@ async def test_pause_requested_after_valid_result_flushes_node_output_before_tas
 
 
 @pytest.mark.asyncio
+async def test_pause_requested_during_enter_wait_park_keeps_task_in_progress_paused(tmp_path: Path):
+    """停机/人工暂停抢在 `enter_wait` 停靠回合收口上时，节点与任务都不得被落成终态。
+
+    实盘 task:93f215c1db72：优雅停机给常驻节点写暂停旗标，而该回合正以
+    `enter_wait` 停靠收口（`delivery_status='partial'`）。暂停分支把这条停靠结果交给了
+    `_mark_finished`，根节点落 success ⇒ 任务 success ⇒ 终态不变量清掉暂停旗标 ⇒
+    重启后 shutdown 台账无处可恢复，常驻产线死亡。
+    """
+    service = MainRuntimeService(
+        chat_backend=_DummyChatBackend(),
+        workspace_root=tmp_path,
+        store_path=tmp_path / "runtime.sqlite3",
+        files_base_dir=tmp_path / "tasks",
+        artifact_dir=tmp_path / "artifacts",
+        governance_store_path=tmp_path / "governance.sqlite3",
+        execution_mode="embedded",
+    )
+
+    park_summary = "本回合已按 enter_wait 停靠，等待消息唤醒。"
+
+    async def _pause_then_park(**kwargs):
+        task = kwargs["task"]
+        service.log_service.set_pause_state(task.task_id, pause_requested=True, is_paused=True)
+        return NodeFinalResult(
+            status="success",
+            delivery_status="partial",
+            summary=park_summary,
+            answer="",
+            evidence=[],
+            remaining_work=[],
+            blocking_reason="",
+        )
+
+    service.node_runner._react_loop.run = _pause_then_park
+
+    try:
+        record = await service.create_task("pause during enter_wait park", session_id="web:shared")
+
+        for _ in range(200):
+            current = service.get_task(record.task_id)
+            if (
+                current is not None
+                and current.is_paused
+                and not service.global_scheduler.is_active(record.task_id)
+                and not service.global_scheduler.is_queued(record.task_id)
+            ):
+                break
+            await asyncio.sleep(0.01)
+
+        paused = service.get_task(record.task_id)
+        assert paused is not None
+        # 停靠不是交付：暂停旗标必须留着，等启动时按 shutdown 台账静默恢复。
+        assert paused.status == "in_progress"
+        assert paused.is_paused is True
+        assert paused.pause_requested is True
+
+        root = service.get_node(record.root_node_id)
+        assert root is not None
+        assert root.status == "in_progress"
+        assert park_summary not in str(root.final_output or "")
+
+        terminal_events = [
+            event
+            for event in service.store.list_task_events(task_id=record.task_id, limit=200)
+            if str(event.get("event_type") or "") == "task.terminal"
+        ]
+        assert terminal_events == []
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
 async def test_startup_recovery_preserves_success_nodes_and_reuses_them_for_spawn(tmp_path: Path):
     store_path = tmp_path / "runtime.sqlite3"
     tasks_dir = tmp_path / "tasks"

@@ -64,6 +64,7 @@ Start here when you are new to the repository or when a change crosses subsystem
 - 同一工具反复返回同一条 `Error executing <tool>`、节点长期 `in_progress` 且从不进错误暂停 → `main-task-runtime.md`「Node-Level Pause and Recovery」（`runtime_fault:` 断路器）
 - 节点错误正文把模型名写成成员 key 而不是 wire model、错误行落在没发生失败的那颗节点上、或 `task_list` / `task_progress` 的错误计数把旧诊断也算进去 → `main-task-runtime.md`「节点信箱与唤醒（现行）」+ `context-and-cache-troubleshooting.md`「节点 400 不一定是 payload 畸形」（事实卡只给 provider 原文与请求事实，不判成因；只有 `kind='failure'` 行进升级与计数）
 - 操作员点了暂停、节点 `pause_requested=True` 而 `is_paused` 长期不变 → `main-task-runtime.md`「Node-Level Pause and Recovery」（脱离派发面后的暂停直落）
+- 重启/更新代码之后，常驻或本已暂停的任务突然显示「成功」、重启后该任务没有自动继续、`task_commands` 里它的 `pause_task` 结果落成 `{"skipped":"pause_intent_cleared"}`、或 `managed-worker.log` 出现 `partial_result_terminal_refused` → `main-task-runtime.md`「Node-Level Pause and Recovery」（只有交付才落终态：`enter_wait` 停靠这类 partial 回合在任务暂停分支同样只停靠）+「Graceful Shutdown Pause and Startup Auto-Resume」（台账、启动静默恢复与这条死账的判据）
 - 渠道会话（`ext:`）任务长期静默却收不到失速提醒 → `heartbeat-system.md`「Task Stall Detection」（受众谓词与它要过的两道闸门）
 - 群聊里让它记住某事、跑命令、发文件、读宿主配置 → `sandbox-execution-plane.md` 的「Debugging Entry Points」：先分是信任级判错（注册表 `trust`）、档位名单漏登记，还是读根没下发
 - 会话间消息发不出（`session_not_linked` / `session_not_linkable`）、对方没醒、名册里没有新关联的会话、重启后短标识对不上、记忆条目里还写着 `s1` 这类序号 → `session-messaging.md`「常见排障入口」：先分发送方信任档（owner 懒建边、第三方要操作员先勾），再按信箱 pending → 暂停闸 → hop 闸 → 扫描器 → 注入 dedupe 读链

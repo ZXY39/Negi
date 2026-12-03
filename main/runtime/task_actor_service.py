@@ -1208,6 +1208,9 @@ class TaskActorService:
                 and not latest.is_paused
                 and not control_only_return
                 and result.status in {'success', 'failed'}
+                # 与 `_mark_finished` 同一判据：partial（enter_wait 停靠/等子/等验收/
+                # 冻结）不是交付，绝不能由这条裸写把根节点推成终态。
+                and (result.status == 'failed' or str(result.delivery_status or '').strip() == 'final')
             ):
                 if root is not None and root.status == 'in_progress':
                     self._log_service.update_node_status(

@@ -882,6 +882,13 @@ class NodeRunner:
                 self._mark_node_paused(task_id, node.node_id, reason='error', remark=error_text)
                 raise NodePausedError(task_id, node.node_id)
             if self._pause_requested(task_id):
+                if str(result.delivery_status or '').strip() == 'partial':
+                    # 停靠/等子/等验收/冻结这类控制回合不是交付：与取消路径一致，只停靠
+                    # 不终局。把它们交给 `_mark_finished` 会让根节点落 success ⇒ 任务
+                    # success ⇒ 终态不变量清掉暂停旗标，停机台账变成死账（实盘
+                    # task:93f215c1db72：常驻产线被误显示成功、后台进程被 reap）。
+                    self._log_service.set_pause_state(task_id, pause_requested=True, is_paused=True)
+                    raise TaskPausedError(task_id)
                 self._mark_finished(task_id, node.node_id, result)
                 self._log_service.set_pause_state(task_id, pause_requested=True, is_paused=True)
                 raise TaskPausedError(task_id)
@@ -8154,6 +8161,20 @@ class NodeRunner:
             # 回合在 15:53:15 才走到检查点，一句 "task already completed" 把根写成
             # failed，refresh_task_view 随即把成功任务翻成失败。终态只由裁决/终局写一次。
             return self._result_from_record(node)
+        if str(result.delivery_status or '').strip() == 'partial':
+            # 不变量收口：回合结果只有 `final`（真实交付）或真实失败才可落节点终态。
+            # partial 是停靠/等子恢复/等验收/验收冻结/验收暂缓/打回回流这类控制回合，
+            # 它们本来就不该终局（`execute_node` 的正常返回路径读到 partial 只刷任务
+            # 视图就返回）。放这里而不是抛异常：`execute_node` 的通用 except 会把它
+            # 升级成 error-pause，把一个记账失误变成节点故障；拒绝写入 + ERROR 已足够
+            # 可检索。放在终态吸收之后：重复投递 partial 给已终态节点仍走吸收，不产生噪声。
+            logger.error(
+                'title=partial_result_terminal_refused task={} node={} summary={}',
+                task_id,
+                node_id,
+                str(result.summary or '')[:200],
+            )
+            return result
         self._forget_node_route_binding(node_id)
         if (
             task is not None

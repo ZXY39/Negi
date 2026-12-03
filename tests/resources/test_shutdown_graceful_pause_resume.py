@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,7 +10,7 @@ import pytest
 import main.api.bootstrap_rest as bootstrap_rest
 from g3ku.heartbeat.session_service import WebSessionHeartbeatService
 from g3ku.shells import web as web_shell
-from main.models import NodeRecord, TaskRecord, TokenUsageSummary
+from main.models import NodeFinalResult, NodeRecord, TaskRecord, TokenUsageSummary
 from main.protocol import now_iso
 from main.service.runtime_service import MainRuntimeService
 from main.storage.sqlite_store import SQLiteTaskStore
@@ -166,6 +167,77 @@ async def test_worker_startup_auto_resumes_shutdown_paused_task(tmp_path: Path) 
     assert (task.metadata or {}).get("recovery_notice", "") == ""
     assert service.store.list_shutdown_pause_entries(kind="task") == []
     await service.close()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_pause_on_enter_wait_park_resumes_silently_on_startup(tmp_path: Path) -> None:
+    """停机暂停压在 `enter_wait` 停靠回合上时，重启必须能按台账静默恢复。
+
+    实盘 task:93f215c1db72 的形状：优雅停机写暂停旗标 → 在飞回合以 enter_wait 停靠收口 →
+    根节点被落成 success ⇒ 任务 success ⇒ 终态不变量清掉暂停旗标 ⇒ 16:15:56 新 worker
+    取到那条 pause_task 只剩 `{"skipped":"pause_intent_cleared"}`，常驻产线死亡。
+    """
+    service = MainRuntimeService(
+        chat_backend=_DummyChatBackend(),
+        workspace_root=tmp_path,
+        store_path=tmp_path / "runtime.sqlite3",
+        files_base_dir=tmp_path / "tasks",
+        artifact_dir=tmp_path / "artifacts",
+        governance_store_path=tmp_path / "governance.sqlite3",
+        execution_mode="embedded",
+    )
+    park_summary = "本回合已按 enter_wait 停靠，等待消息唤醒。"
+
+    async def _pause_then_park(**kwargs):
+        task = kwargs["task"]
+        service.log_service.set_pause_state(task.task_id, pause_requested=True, is_paused=True)
+        return NodeFinalResult(
+            status="success",
+            delivery_status="partial",
+            summary=park_summary,
+            answer="",
+            evidence=[],
+            remaining_work=[],
+            blocking_reason="",
+        )
+
+    service.node_runner._react_loop.run = _pause_then_park
+
+    record = await service.create_task("shutdown pause during park", session_id="web:shared")
+    for _ in range(200):
+        current = service.get_task(record.task_id)
+        if (
+            current is not None
+            and current.is_paused
+            and not service.global_scheduler.is_active(record.task_id)
+        ):
+            break
+        await asyncio.sleep(0.01)
+    paused = service.get_task(record.task_id)
+    assert paused is not None
+    assert paused.status == "in_progress"
+    assert paused.is_paused is True
+    service.store.record_shutdown_pause_entry(kind="task", ref_id=record.task_id)
+    await service.close()
+
+    worker = _make_worker_service(tmp_path)
+    try:
+        await worker.startup()
+
+        resumed = worker.store.get_task(record.task_id)
+        assert resumed is not None
+        assert resumed.status == "in_progress"
+        assert bool(resumed.is_paused) is False and bool(resumed.pause_requested) is False
+        # 静默恢复：不产生异常停机通知
+        assert str((resumed.metadata or {}).get("recovery_notice") or "").strip() == ""
+        root = worker.store.get_node(record.root_node_id)
+        assert root is not None
+        assert root.status == "in_progress"
+        assert park_summary not in str(root.final_output or "")
+        assert record.task_id in worker.global_scheduler.enqueued
+        assert worker.store.list_shutdown_pause_entries(kind="task") == []
+    finally:
+        await worker.close()
 
 
 @pytest.mark.asyncio
