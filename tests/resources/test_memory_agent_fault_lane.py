@@ -428,6 +428,49 @@ def test_a_request_artifact_records_the_usage_of_its_own_round(tmp_path: Path) -
         manager.close()
 
 
+def test_a_request_artifact_records_the_final_response_and_tool_calls(tmp_path: Path) -> None:
+    """终态提交那一发的 response 必须落盘：plan_staged / batch_confirmed 结束循环后
+    没有下一请求把它带进历史，不记 response 就永远看不到最终提交的参数与回执。"""
+    from types import SimpleNamespace
+
+    manager = _manager(tmp_path)
+    try:
+        response = SimpleNamespace(
+            content="本轮无可落地变更，提交空组完整覆盖计划。",
+            tool_calls=[
+                SimpleNamespace(
+                    id="call_plan_1",
+                    name="memory_dream_plan",
+                    arguments={"opened_note_refs": [], "groups": [], "uncertain": []},
+                )
+            ],
+            provider_request_id="",
+            provider_request_meta={"provider": "openai_chat"},
+            provider_request_body={"model": "memory-primary"},
+            response_metadata={},
+        )
+        artifact = manager._persist_memory_request_artifact(
+            phase="agent",
+            batch_op="dream",
+            queue_request_ids=["dream_1"],
+            model_chain=["memory-primary"],
+            request_messages=[{"role": "user", "content": "全量整理"}],
+            response=response,
+            usage_delta={"input_tokens": 5, "output_tokens": 7, "cache_read_tokens": 0},
+        )
+        payload = json.loads(Path(artifact["path"]).read_text(encoding="utf-8"))
+        assert payload["response"]["text"] == "本轮无可落地变更，提交空组完整覆盖计划。"
+        assert payload["response"]["tool_calls"] == [
+            {
+                "id": "call_plan_1",
+                "name": "memory_dream_plan",
+                "arguments": {"opened_note_refs": [], "groups": [], "uncertain": []},
+            }
+        ]
+    finally:
+        manager.close()
+
+
 def test_a_park_accumulates_the_counted_rounds_of_every_attempt(tmp_path: Path) -> None:
     """停车记录上的请求数是这批至今交进账的发数：按 park 累加，与累计 usage 同一条道。"""
     manager = _manager(tmp_path)

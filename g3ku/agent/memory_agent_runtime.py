@@ -6966,6 +6966,19 @@ class MemoryManager:
             "queue_request_ids": [str(item or "").strip() for item in list(queue_request_ids or []) if str(item or "").strip()],
             "model_chain": [str(item or "").strip() for item in list(model_chain or []) if str(item or "").strip()],
             "request_messages": list(request_messages or []),
+            # 终态工具调用（plan_staged / batch_confirmed）结束循环后没有下一请求把它带进
+            # 历史，response 不落盘就永远看不到最终提交的参数与回执。response 已在手，逐发记下。
+            "response": {
+                "text": self._response_text(response),
+                "tool_calls": [
+                    {
+                        "id": call.get("id"),
+                        "name": str(call.get("name") or ""),
+                        "arguments": call.get("args") or {},
+                    }
+                    for call in self._normalize_tool_calls(response)
+                ],
+            },
             "actual_request_diagnostics": build_actual_request_diagnostics(
                 request_messages=request_messages,
                 tool_schemas=None,
