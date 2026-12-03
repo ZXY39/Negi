@@ -221,6 +221,35 @@ test("memory tools carry their own loader title instead of 加载内容", () => 
     assert.doesNotMatch(chip, /nb16a5/);
 });
 
+test("memory update expands into the submitted memory text instead of the queue receipt", () => {
+    const { renderExecutionRoundToolPanel } = load({
+        contextLoaderKind: (name) => (name === "memory_update" ? "memory" : ""),
+    });
+
+    const remembered = "用户偏好：回答一律使用中文，代码保持简洁。";
+    const panel = renderExecutionRoundToolPanel({ round_id: "r1" }, {
+        tool_call_id: "call-memory",
+        tool_name: "memory_update",
+        status: "success",
+        arguments_text: JSON.stringify({ content: remembered }),
+        output_text: '{"ok": true, "request_id": "write_6aa5d00f6b29", "status": "queued"}',
+    }, 0);
+    assert.match(panel, /<span class="task-trace-label">内容<\/span>/);
+    assert.match(panel, /用户偏好：回答一律使用中文，代码保持简洁。/);
+    // 回执（request_id / status）不再当作「内容」正文展示。
+    assert.doesNotMatch(panel, /request_id/);
+    assert.doesNotMatch(panel, /queued/);
+
+    // 入参已不在账本里（只剩回执）时才退回输出车道。
+    const fallback = renderExecutionRoundToolPanel({ round_id: "r2" }, {
+        tool_call_id: "call-memory-2",
+        tool_name: "memory_update",
+        status: "success",
+        output_text: '{"ok": true, "request_id": "write_6aa5d00f6b29", "status": "queued"}',
+    }, 0);
+    assert.match(fallback, /request_id/);
+});
+
 test("a note read expands into a note-name plus first-line list", () => {
     const { renderExecutionRoundToolPanel } = load({
         contextLoaderKind: (name) => (name === "memory_note" ? "note" : ""),

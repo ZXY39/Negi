@@ -138,6 +138,22 @@ function contextLoadBodyFromStep(step) {
     return String(parsed.content || "").trim();
 }
 
+// memory_update 的成功回执只有 request_id / status，模型提交的记忆原文在入参 content 里。
+// 「更新记忆」展开读的是那份原文；回执对操作员没有信息量，解析不出才退回输出车道。
+function memoryRequestBodyFromStep(step) {
+    const raw = String(step?.arguments_full || step?.arguments_text || step?.arguments_preview || "").trim();
+    if (!raw) return "";
+    let parsed = null;
+    try {
+        parsed = JSON.parse(raw);
+    } catch {
+        // 实时提示串/截断摘要不是合法 JSON：读不出就退回输出车道。
+        return "";
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "";
+    return String(parsed.content || "").trim();
+}
+
 // 上下文加载器按「加载 skill / 加载 tool + 风险度配色」呈现；失败轮保留原始工具名与参数车道，
 // 否则错误正文会被当成空正文。哪个名字算加载器、风险度怎么取，都复用会话提醒那一份判定。
 // 冲动投递（未水合工具被直接调用）那一行的 tool_name 是目标工具本身，契约由它交回，
@@ -363,7 +379,9 @@ function contextLoadDisplayFor(step) {
         iconName: contextLoadIconName(kind),
         // 句柄/note id 不进标题：读 note 统一叫「读取记忆」，其它加载器也只写动作名。
         title: baseTitle,
-        body: contextLoadBodyFromStep(step),
+        body: kind === "memory"
+            ? (memoryRequestBodyFromStep(step) || contextLoadBodyFromStep(step))
+            : contextLoadBodyFromStep(step),
     };
 }
 
