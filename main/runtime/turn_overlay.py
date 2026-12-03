@@ -4,13 +4,15 @@ from typing import Any
 
 TURN_ONLY_SYSTEM_NOTE_PREFIX = "System note for this turn only:"
 MEMORY_NOTE_READ_TURN_ONLY_OVERLAY = (
-    "必须参考与上方问题相关的一个或多个记忆，如果记忆带有notes则必须调用 `memory_note` "
-    "读取相关note 正文，不得只看外部简要记忆说明，如果note内容已经出现在上下文则无需重复读取。"
+    "参考与上方问题相关的一个或多个记忆后继续，如果记忆带有notes则**必须**读取相关note 正文，"
+    "不得只看外部简要记忆说明，"
+    "**注意如果note已经在之前读取过，正文已经出现在上下文中可直接读，则不允许重复读取**。"
 )
 MEMORY_NOTE_READ_TURN_ONLY_OVERLAY_WITH_UPDATE_NOTICE = (
-    "必须参考与上方问题相关的一个或多个记忆，"
-    "如果记忆带有notes（不限于本轮更新通知中的有关note）则必须调用 `memory_note` "
-    "读取相关note 正文，不得只看外部简要记忆说明，如果note内容已经出现在上下文则无需重复读取。"
+    "参考与上方问题相关的一个或多个记忆后继续，"
+    "如果记忆带有notes（不限于本轮更新通知中的有关note）则**必须**读取相关note 正文，"
+    "不得只看外部简要记忆说明，"
+    "**注意如果note已经在之前读取过，正文已经出现在上下文中可直接读，则不允许重复读取**。"
 )
 _MEMORY_UPDATE_NOTICE_MARKERS = (
     "### Long-term memory updates",

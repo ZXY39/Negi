@@ -272,8 +272,9 @@ def test_frontdoor_send_preflight_snapshot_adds_memory_note_prompt_only_on_first
     assert initial_note["role"] == "user"
     assert initial_note["content"] == (
         "System note for this turn only:\n"
-        "必须参考与上方问题相关的一个或多个记忆，如果记忆带有notes则必须调用 `memory_note` "
-        "读取相关note 正文，不得只看外部简要记忆说明，如果note内容已经出现在上下文则无需重复读取。"
+        "参考与上方问题相关的一个或多个记忆后继续，如果记忆带有notes则**必须**读取相关note 正文，"
+        "不得只看外部简要记忆说明，"
+        "**注意如果note已经在之前读取过，正文已经出现在上下文中可直接读，则不允许重复读取**。"
     )
     assert "（不限于本轮更新通知中的有关note）" not in initial_note["content"]
     assert "（不限于本轮更新通知中的有关note）" in notified["request_messages"][-1]["content"]
@@ -282,7 +283,7 @@ def test_frontdoor_send_preflight_snapshot_adds_memory_note_prompt_only_on_first
     assert followup["request_messages"] == [user_message]
     assert undeclared["request_messages"] == [user_message]
     repaired_note = repaired["request_messages"][-1]["content"]
-    assert "必须调用 `memory_note`" in repaired_note
+    assert "**必须**读取相关note" in repaired_note
     assert repaired_note.endswith("Repair the previous response")
 
 
