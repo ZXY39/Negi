@@ -11420,15 +11420,17 @@ textarea {
 }
 
 /* 读数只以文字呈现：不吃胶囊边框/底色/内边距，四项像一行读数往右收拢。 */
+/* 标签与读数各自字号不同，必须按基线对齐而不是按盒子居中：基线到盒心的距离
+   随字号等比变化（(ascent-descent)/2 个 em），居中后读数会低半个到一个像素，
+   且这个偏差随 body zoom 取整翻转正负（实测 0.8~1.5 档间 ±2 设备像素）。
+   基线对齐让两组文字在任何缩放下共用同一条基线。 */
 .task-performance-item {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     gap: 6px;
     white-space: nowrap;
 }
 
-/* 标签与读数各自的字号不同，行高必须同取 1em：盒子按内容居中后，基线落在
-   各自字号同一比例的位置上，读数才不会比标签低约 1px。 */
 .task-performance-label {
     font-size: 0.73rem;
     font-weight: 700;
