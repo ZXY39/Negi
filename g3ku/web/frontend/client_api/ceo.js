@@ -70,7 +70,9 @@
     },
 
     async getCeoPendingInterrupts(sessionId) {
-        const data = await this.get(`/api/ceo/sessions/${encodeURIComponent(sessionId)}/pending-interrupts`);
+        const data = await this._request("GET", `/api/ceo/sessions/${encodeURIComponent(sessionId)}/pending-interrupts`, {
+            requestKey: "ceo-pending-interrupts",
+        });
         return Array.isArray(data.items) ? data.items : [];
     },
 
@@ -78,12 +80,15 @@
         const data = await this._request("POST", `/api/ceo/sessions/${encodeURIComponent(sessionId)}/composer-preflight`, {
             body: payload || {},
             timeoutMs: 20000,
+            requestKey: "ceo-composer-preflight",
         });
         return data.item || null;
     },
 
     async getCeoSessionModelSelection(sessionId) {
-        return this.get(`/api/ceo/sessions/${encodeURIComponent(sessionId)}/model-selection`);
+        return this._request("GET", `/api/ceo/sessions/${encodeURIComponent(sessionId)}/model-selection`, {
+            requestKey: "ceo-model-selection",
+        });
     },
 
     async startCeoContextCompression(sessionId) {
@@ -187,7 +192,9 @@
     },
 
     async fetchCeoToolJobs(sessionId) {
-        const data = await this.get(`/api/ceo/sessions/${encodeURIComponent(sessionId)}/tool-jobs`);
+        const data = await this._request("GET", `/api/ceo/sessions/${encodeURIComponent(sessionId)}/tool-jobs`, {
+            requestKey: "ceo-tool-jobs",
+        });
         return {
             ...data,
             items: Array.isArray(data?.items) ? data.items : [],

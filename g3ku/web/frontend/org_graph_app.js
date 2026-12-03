@@ -9229,7 +9229,7 @@ function applyCeoSessionsPayload(payload = {}, { preferLocalActive = false } = {
         const approvalSnapshotEntry = getCeoSessionSnapshotCache(nextActiveId);
         syncCeoApprovalFromSnapshotEntry(nextActiveId, approvalSnapshotEntry, {
             authoritative: true,
-            refreshServer: true,
+            refreshServer: false,
         });
         syncCeoComposerReadonlyState();
         syncCeoPrimaryButton();
@@ -9297,7 +9297,7 @@ function applyCeoSessionPatch(payload = {}) {
         const approvalSnapshotEntry = getCeoSessionSnapshotCache(activeId);
         syncCeoApprovalFromSnapshotEntry(activeId, approvalSnapshotEntry, {
             authoritative: true,
-            refreshServer: true,
+            refreshServer: false,
         });
         syncCeoComposerReadonlyState();
         syncCeoPrimaryButton();

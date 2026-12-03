@@ -409,7 +409,7 @@ function scheduleCeoComposerUsageRefresh({ immediate = false } = {}) {
     S.ceoComposerUsageRefreshId = window.setTimeout(() => {
         S.ceoComposerUsageRefreshId = null;
         void runCeoComposerUsageRefresh();
-    }, immediate ? 0 : 260);
+    }, immediate ? 0 : 600);
 }
 
 function hasActiveCeoComposerUsageEstimate(sessionId = activeSessionId()) {

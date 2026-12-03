@@ -44,7 +44,7 @@ function handleCeoSnapshotFrame(payload, effectiveSessionId) {
     if (effectiveSessionId === activeSessionId()) {
         syncCeoApprovalFromSnapshotEntry(effectiveSessionId, snapshotEntry, {
             authoritative: true,
-            refreshServer: true,
+            refreshServer: false,
         });
     }
 }

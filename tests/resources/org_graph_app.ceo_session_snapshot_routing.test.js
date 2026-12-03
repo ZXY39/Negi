@@ -367,9 +367,7 @@ test("snapshot.ceo syncs approval flow from preserved_turn interrupts when infli
     assert.equal(__context.__approvalSyncCalls[0].sessionId, "web:current");
     assert.equal(__context.__approvalSyncCalls[0].authoritative, true);
     assert.equal(__context.__approvalSyncCalls[0].interrupts[0].value.kind, "frontdoor_tool_approval_batch");
-    assert.equal(__context.__approvalRefreshCalls.length, 1);
-    assert.equal(__context.__approvalRefreshCalls[0].sessionId, "web:current");
-    assert.equal(__context.__approvalRefreshCalls[0].quiet, true);
+    assert.equal(__context.__approvalRefreshCalls.length, 0);
     const entry = getCeoSessionSnapshotCache("web:current");
     assert.equal(entry?.preserved_turn?.interrupts?.[0]?.value?.kind, "frontdoor_tool_approval_batch");
 });
@@ -624,11 +622,10 @@ test("applyCeoSessionsPayload syncs approval flow from cached preserved_turn int
     assert.equal(__context.__approvalSyncCalls[0].sessionId, "web:restored");
     assert.equal(__context.__approvalSyncCalls[0].authoritative, true);
     assert.equal(__context.__approvalSyncCalls[0].interrupts[0].value.kind, "frontdoor_tool_approval_batch");
-    assert.equal(__context.__approvalRefreshCalls.length, 1);
-    assert.equal(__context.__approvalRefreshCalls[0].sessionId, "web:restored");
+    assert.equal(__context.__approvalRefreshCalls.length, 0);
 });
 
-test("applyCeoSessionsPayload still refreshes approval state when the active session stays the same but cached snapshot is stale", () => {
+test("applyCeoSessionsPayload syncs approval state without a REST refresh when the active session stays the same but cached snapshot is stale", () => {
     const { S, applyCeoSessionsPayload, __context } = loadApp();
 
     S.activeSessionId = "web:restored";
@@ -659,8 +656,7 @@ test("applyCeoSessionsPayload still refreshes approval state when the active ses
     assert.equal(__context.__approvalSyncCalls[0].sessionId, "web:restored");
     assert.equal(__context.__approvalSyncCalls[0].authoritative, true);
     assert.equal(__context.__approvalSyncCalls[0].interrupts.length, 0);
-    assert.equal(__context.__approvalRefreshCalls.length, 1);
-    assert.equal(__context.__approvalRefreshCalls[0].sessionId, "web:restored");
+    assert.equal(__context.__approvalRefreshCalls.length, 0);
 });
 
 test("applyCeoSessionPatch syncs approval flow from cached preserved_turn interrupts for the active session", () => {
@@ -721,11 +717,10 @@ test("applyCeoSessionPatch syncs approval flow from cached preserved_turn interr
     assert.equal(__context.__approvalSyncCalls[0].sessionId, "web:restored");
     assert.equal(__context.__approvalSyncCalls[0].authoritative, true);
     assert.equal(__context.__approvalSyncCalls[0].interrupts[0].value.kind, "frontdoor_tool_approval_batch");
-    assert.equal(__context.__approvalRefreshCalls.length, 1);
-    assert.equal(__context.__approvalRefreshCalls[0].sessionId, "web:restored");
+    assert.equal(__context.__approvalRefreshCalls.length, 0);
 });
 
-test("applyCeoSessionPatch still refreshes approval state when the active session stays the same but cached snapshot is stale", () => {
+test("applyCeoSessionPatch syncs approval state without a REST refresh when the active session stays the same but cached snapshot is stale", () => {
     const { S, applyCeoSessionPatch, __context } = loadApp();
 
     S.activeSessionId = "web:restored";
@@ -762,8 +757,7 @@ test("applyCeoSessionPatch still refreshes approval state when the active sessio
     assert.equal(__context.__approvalSyncCalls[0].sessionId, "web:restored");
     assert.equal(__context.__approvalSyncCalls[0].authoritative, true);
     assert.equal(__context.__approvalSyncCalls[0].interrupts.length, 0);
-    assert.equal(__context.__approvalRefreshCalls.length, 1);
-    assert.equal(__context.__approvalRefreshCalls[0].sessionId, "web:restored");
+    assert.equal(__context.__approvalRefreshCalls.length, 0);
 });
 
 test("ceo.agent.tool forwards live tool events into the active session feed", () => {

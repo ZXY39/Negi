@@ -330,27 +330,55 @@ function syncCeoApprovalFromInterrupts(interrupts = [], sessionId = activeSessio
 
 window.syncCeoApprovalFromInterrupts = syncCeoApprovalFromInterrupts;
 
-async function refreshCeoApprovalFromServer(sessionId = activeSessionId(), { quiet = true } = {}) {
+const CEO_APPROVAL_REFRESH_MIN_INTERVAL_MS = 350;
+const ceoApprovalRefreshState = new Map();
+
+function refreshCeoApprovalFromServer(sessionId = activeSessionId(), { quiet = true } = {}) {
     const normalizedSessionId = String(sessionId || "").trim();
     if (!normalizedSessionId) {
         clearCeoApprovalFlow({ preserveDraft: true });
-        return [];
+        return Promise.resolve([]);
     }
-    try {
-        const items = await ApiClient.getCeoPendingInterrupts(normalizedSessionId);
-        syncCeoApprovalFromInterrupts(items, normalizedSessionId, { authoritative: true });
-        return items;
-    } catch (error) {
-        if (!quiet) {
-            showToast({
-                title: "审批状态获取失败",
-                text: error?.message || "无法读取当前审批状态。",
-                kind: "error",
-                durationMs: 2600,
-            });
-        }
-        return [];
+    let state = ceoApprovalRefreshState.get(normalizedSessionId);
+    if (!state) {
+        state = { inflight: null, lastAt: 0, timer: null, waiters: [] };
+        ceoApprovalRefreshState.set(normalizedSessionId, state);
     }
+    if (state.inflight) return state.inflight;
+    const run = () => {
+        state.lastAt = Date.now();
+        const promise = (async () => {
+            try {
+                const items = await ApiClient.getCeoPendingInterrupts(normalizedSessionId);
+                syncCeoApprovalFromInterrupts(items, normalizedSessionId, { authoritative: true });
+                return items;
+            } catch (error) {
+                if (!quiet) {
+                    showToast({
+                        title: "审批状态获取失败",
+                        text: error?.message || "无法读取当前审批状态。",
+                        kind: "error",
+                        durationMs: 2600,
+                    });
+                }
+                return [];
+            } finally {
+                state.inflight = null;
+            }
+        })();
+        state.inflight = promise;
+        return promise;
+    };
+    const elapsed = Date.now() - state.lastAt;
+    if (elapsed >= CEO_APPROVAL_REFRESH_MIN_INTERVAL_MS) return run();
+    if (!state.timer) {
+        state.timer = setTimeout(() => {
+            state.timer = null;
+            const promise = run();
+            state.waiters.splice(0).forEach((resolve) => resolve(promise));
+        }, CEO_APPROVAL_REFRESH_MIN_INTERVAL_MS - elapsed);
+    }
+    return new Promise((resolve) => { state.waiters.push(resolve); });
 }
 
 window.refreshCeoApprovalFromServer = refreshCeoApprovalFromServer;
