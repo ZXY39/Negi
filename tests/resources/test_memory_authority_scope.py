@@ -177,6 +177,42 @@ def test_ordinary_prompt_falls_back_to_related_full_cards_without_summaries(tmp_
         manager.close()
 
 
+def test_multi_request_prompt_states_arrival_order_oldest_first(tmp_path: Path) -> None:
+    """合批时逐条请求各自带 created_at，提示词必须把先后语义说出来。
+
+    请求在 JSON 里按入队先后排列，但若不说破，模型可能把先到的请求当成更新的
+    结论；单条批次不该被这句噪声占位。
+    """
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        multi = module.MemoryBatch(
+            op="write",
+            items=[
+                module.MemoryQueueRequest(
+                    op="write", decision_source="user",
+                    payload_text="旧请求：IF 线按三段式写。",
+                    created_at="2026-11-26T09:00:00+08:00", request_id="order_old",
+                ),
+                module.MemoryQueueRequest(
+                    op="write", decision_source="user",
+                    payload_text="新请求：IF 线改为先给结论。",
+                    created_at="2026-11-26T09:05:00+08:00", request_id="order_new",
+                ),
+            ],
+        )
+        prompt = manager._memory_agent_user_prompt(batch=multi, snapshot_text=manager.snapshot_text(), repair_reason="")
+        assert "本批共 2 条待处理请求，按 created_at 由早到晚排列（最后一条最新）" in prompt
+        assert "不要把先到的请求当成更新的结论" in prompt
+        assert prompt.index('"order_old"') < prompt.index('"order_new"')
+
+        single_prompt = manager._memory_agent_user_prompt(batch=_batch(), snapshot_text=manager.snapshot_text(), repair_reason="")
+        assert "本批共" not in single_prompt
+        assert "不要把先到的请求当成更新的结论" not in single_prompt
+    finally:
+        manager.close()
+
+
 def test_delete_without_reason_is_refused(tmp_path: Path) -> None:
     manager = _manager(tmp_path)
     try:

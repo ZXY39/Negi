@@ -9007,6 +9007,13 @@ class MemoryManager:
             }
             for item in batch.items
         ]
+        request_order_block = (
+            f"本批共 {len(requests)} 条待处理请求，按 created_at 由早到晚排列（最后一条最新）；"
+            "多条请求要在本批内一并裁决，判断请求新旧时以各自 created_at 为准，"
+            "不要把先到的请求当成更新的结论。\n"
+            if len(requests) > 1
+            else ""
+        )
         summary_limit = blocks["char_budget"]["summary_max_chars"]
         shape_budget = blocks["char_budget"]["shape_budget"]
         over_limit_lines = blocks["over_limit_lines"]
@@ -9058,6 +9065,7 @@ class MemoryManager:
             f"改成「触发条件 + 这套做法解决什么 + note 里有什么」并给 note_ref，"
             f"不要指望靠删字压进上限。\n"
             f"当前批次类型：{batch.op}\n"
+            f"{request_order_block}"
             f"待处理请求：\n{json.dumps(requests, ensure_ascii=False, indent=2)}\n"
             "提交要求：\n"
             "- 所有修改用一次 memory_apply_batch 交清；预览不对可以改完重交，后一版覆盖前一版并作废它的确认。\n"
