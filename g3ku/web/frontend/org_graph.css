@@ -3275,17 +3275,22 @@ textarea {
     margin-bottom: 6px;
 }
 
-/* 两侧的细线是这行唯一的装饰：不描边框、不画折叠盒。 */
+/* 两侧的细线是这行唯一的装饰：不描边框、不画折叠盒。两条等权伸缩（flex-basis 归零，
+   不按内容宽度分配），读数与计数才是正中间那一块——合并行读「起点-最新」，比单点长
+   一截，靠这条约束仍然居中。 */
 .ceo-silent-line::before,
 .ceo-silent-rule {
     content: "";
-    flex: 1 1 auto;
+    flex: 1 1 0;
     height: 1px;
     background: var(--border-color, rgba(255, 255, 255, 0.12));
 }
 
 .ceo-silent-label {
-    flex: 0 0 auto;
+    /* 区间读数长起来时缩行，而不是把整块推出行外：min-width 归零才允许收缩。 */
+    flex: 0 1 auto;
+    min-width: 0;
+    text-align: center;
 }
 
 /* 相邻静默回合合并：组内只留第一行，行尾读「共N条」；组头展开后其余回合逐条显形，

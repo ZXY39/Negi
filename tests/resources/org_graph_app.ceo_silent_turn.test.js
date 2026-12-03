@@ -734,38 +734,45 @@ test("内部轮被打断且没有轨道可展示时不留空回合", () => {
     assert.equal(feed.children.length, 0);
 });
 
-// 相邻静默合并：心跳/cron 连着一串静默时只留第一行，行尾读「共N条」；
-// 展开后其余回合逐条显形，每条仍可各自点开正文。
+// 相邻静默合并：心跳/cron 连着一串静默时只留第一行，行尾读「共N条」，读数读
+// 「第一条起点-组内最新一条」；展开后其余回合逐条显形，每条仍可各自点开正文。
 function countOf(turn) {
     const line = lineOf(turn);
     if (!line) return null;
     return (line.children || []).find((item) => String(item?.className || "").split(/\s+/).includes("ceo-silent-count")) || null;
 }
 
-function renderSilentHistoryRow(api, turnId) {
+function renderSilentHistoryRow(api, turnId, timestamp = SILENT_AT) {
     api.renderPersistedCeoAssistantTurn({
         role: "assistant",
         content: `${turnId} 的静默正文`,
         silent_reply: true,
         turn_id: turnId,
-        timestamp: SILENT_AT,
+        timestamp,
     });
 }
 
-test("相邻静默回合合并成一行：组头读「共N条」，其余整条收进组内", () => {
+test("相邻静默回合合并成一行：组头读区间与「共N条」，其余整条收进组内", () => {
     const api = setup();
     const feed = new FeedStub({ children: [], scrollHeight: 400, clientHeight: 300 });
     api.U.ceoFeed = feed;
     const pushed = trackPushedTurns(api);
 
-    ["t1", "t2", "t3"].forEach((turnId) => renderSilentHistoryRow(api, turnId));
+    renderSilentHistoryRow(api, "t1", "2026-09-23T01:01:33");
+    renderSilentHistoryRow(api, "t2", "2026-09-23T12:34:00");
+    renderSilentHistoryRow(api, "t3", "2026-09-23T16:56:59");
 
     assert.equal(feed.children.length, 3, "每轮仍是独立元素，锚点与分页 key 不动");
     const [head, second, third] = pushed.filter((item) => item && item.textEl);
     assert.equal(String(head.el.className).includes("ceo-silent-group-head"), true);
     assert.equal(String(second.el.className).includes("ceo-silent-group-member"), true);
     assert.equal(String(third.el.className).includes("ceo-silent-group-member"), true);
-    assert.match(labelOf(head), /^静默消息 (\d\d[-/]\d\d )?\d{2}:\d{2}:\d{2}$/, "组头仍读第一条开始时间");
+    // 区间同一天只印一次日期（历史行不在今天才有日期），两端是第一条与最新一条。
+    assert.match(
+        labelOf(head),
+        /^静默消息 (\d\d[-/]\d\d )?01:01:33-(\d\d[-/]\d\d )?16:56:59$/,
+        `组头要读第一条到最新一条：${labelOf(head)}`,
+    );
     const headCount = countOf(head);
     assert.ok(headCount, "组头必须有计数位");
     assert.equal(headCount.hidden, false);
@@ -773,6 +780,42 @@ test("相邻静默回合合并成一行：组头读「共N条」，其余整条�
     assert.equal(countOf(second).hidden, true, "成员不挂计数");
     assert.equal(String(second.el.className).includes("ceo-silent-group-open"), false, "默认收起");
     assert.equal(String(third.el.className).includes("ceo-silent-group-open"), false);
+});
+
+test("合并区间跨日时两端都补日期，不读成一段倒退的时间", () => {
+    const api = setup();
+    const feed = new FeedStub({ children: [], scrollHeight: 400, clientHeight: 300 });
+    api.U.ceoFeed = feed;
+    const pushed = trackPushedTurns(api);
+
+    renderSilentHistoryRow(api, "t1", "2026-09-23T23:10:00");
+    renderSilentHistoryRow(api, "t2", "2026-09-24T01:20:00");
+
+    const [head] = pushed.filter((item) => item && item.textEl);
+    assert.equal(labelOf(head), "静默消息 09/23 23:10:00-09/24 01:20:00");
+    assert.equal(String(countOf(head).textContent), "· 共2条");
+});
+
+test("合并解散后组头读数退回单条形状，不留一段过期的区间", () => {
+    const api = setup();
+    const feed = new FeedStub({ children: [], scrollHeight: 400, clientHeight: 300 });
+    api.U.ceoFeed = feed;
+    const pushed = trackPushedTurns(api);
+
+    renderSilentHistoryRow(api, "t1", "2026-09-23T01:01:33");
+    renderSilentHistoryRow(api, "t2", "2026-09-23T16:56:59");
+    const [head, second] = pushed.filter((item) => item && item.textEl);
+
+    // 中间插进一条可见回合：分组不再成立，下一次重算（点开组头会触发）要收敛。
+    const visible = new StubHTMLElement();
+    visible.className = "message system ceo-turn-message";
+    feed.children = [head.el, visible, second.el];
+    lineOf(head).click();
+
+    assert.equal(String(head.el.className).includes("ceo-silent-group-head"), false);
+    assert.equal(String(second.el.className).includes("ceo-silent-group-member"), false);
+    assert.match(labelOf(head), /^静默消息 (\d\d[-/]\d\d )?01:01:33$/, "退回自己的起点");
+    assert.equal(countOf(head).hidden, true, "解散后不挂计数");
 });
 
 test("点开合并行放出组内各条，再点收回；成员仍各自可开合", () => {

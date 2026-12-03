@@ -1135,18 +1135,30 @@ function formatClock(value, { withDate = false, withYear = false } = {}) {
     return `${parsed.getFullYear()}-${month}-${day} ${clock}`;
 }
 
+// 同一日历日（浏览器本地时区）：`formatCompactTime` 判「今天」与静默折叠行判
+// 「区间跨日」都是这一个谓词，写成两份早晚会分叉。
+function isSameClockDay(first, second) {
+    return !!first && !!second
+        && first.getFullYear() === second.getFullYear()
+        && first.getMonth() === second.getMonth()
+        && first.getDate() === second.getDate();
+}
+
+function parseClockDate(value) {
+    const raw = String(value || "").trim();
+    if (!raw) return null;
+    const parsed = new Date(raw);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
 function formatCompactTime(value) {
     const raw = String(value || "").trim();
     if (!raw) return "";
-    const parsed = new Date(raw);
-    if (Number.isNaN(parsed.getTime())) return raw;
-    const now = new Date();
-    const sameDay = parsed.getFullYear() === now.getFullYear()
-        && parsed.getMonth() === now.getMonth()
-        && parsed.getDate() === now.getDate();
+    const parsed = parseClockDate(raw);
+    if (!parsed) return raw;
     // 同日只留时分秒，跨日补 `MM/DD`：这条形状的判据在
     // `org_graph_app.ceo_silent_turn.test.js` 里，形状本身归 formatClock。
-    return formatClock(raw, { withDate: !sameDay });
+    return formatClock(raw, { withDate: !isSameClockDay(parsed, new Date()) });
 }
 
 function ceoSessionDisplayTime(session) {
@@ -4719,6 +4731,25 @@ function renderCeoAssistantTextIntoTurn(turn, text = "", { status = "" } = {}) {
     syncCeoTurnLoadingOnlyState(turn, false);
 }
 
+// 折叠行读数：单条只读起点（`静默消息 01:01:33`），合并行读区间
+// （`静默消息 01:01:33-16:56:59`）。区间跨日时两端都补 `MM/DD`，否则凌晨那一段会
+// 读成一段倒退的时间；同日但不在今天时日期只印一次（`MM/DD 01:01:33-16:56:59`），
+// 与单条折叠行「非今天补日期」的规则同源。时刻形状仍只由 `formatClock` 拼。
+function ceoSilentLineText(firstValue, lastValue = "") {
+    const first = String(firstValue || "").trim();
+    if (!first) return "静默消息";
+    const last = String(lastValue || "").trim();
+    const from = parseClockDate(first);
+    if (!last || last === first || !from) return `静默消息 ${formatCompactTime(first)}`;
+    const to = parseClockDate(last);
+    // 终点解析不出来时照实把原串摆上去：宁可读到一个坏时间，也不要假装只有一条。
+    if (!to) return `静默消息 ${formatCompactTime(first)}-${formatCompactTime(last)}`;
+    if (isSameClockDay(from, to)) {
+        return `静默消息 ${formatClock(first, { withDate: !isSameClockDay(from, new Date()) })}-${formatClock(last)}`;
+    }
+    return `静默消息 ${formatClock(first, { withDate: true })}-${formatClock(last, { withDate: true })}`;
+}
+
 // 静默回合（模型调用 silent 工具）不外发，但正文与回合轨道是留给模型和运维的痕迹。
 // 呈现方式：整条响应折成一行「静默消息 HH:MM:SS」+ 下箭头，这一行在气泡**外面**——
 // 折叠时气泡整体不出现（不给它套一层壳），点开才露出正文、回合轨道与工具步骤。
@@ -4763,8 +4794,12 @@ function renderCeoSilentTurn(turn, { text = "", timestamp = "" } = {}) {
         turn.el.insertBefore(line, turn.el.children[0] || null);
         turn.silentLineEl = line;
     }
-    const clock = formatCompactTime(timestamp || turn.completedAt || "");
-    line.children[0].textContent = clock ? `静默消息 ${clock}` : "静默消息";
+    const clockAt = String(timestamp || turn.completedAt || "").trim();
+    // 起点时刻留在 DOM 上：合并行的区间要读组头与末条各自的原始时刻，而折叠行
+    // 文案是派生的——分组一旦解散（中间插进可见回合）还得能退回单条读数。
+    if (line.dataset) line.dataset.silentAt = clockAt;
+    const labelText = ceoSilentLineText(clockAt);
+    if (line.children[0].textContent !== labelText) line.children[0].textContent = labelText;
     line.setAttribute("aria-expanded", turn.el.classList.contains("ceo-silent-expanded") ? "true" : "false");
 }
 
@@ -4788,21 +4823,44 @@ function renderCeoInterruptedTurn(turn, { text = "" } = {}) {
 }
 
 // 相邻静默回合合并成一行：心跳/cron 连着一串静默时，每轮各占一行会把会话刷成一片
-// 时间戳。只留第一轮的折叠行，行尾补「共N条」，其余回合整条收进组内、不占高度。
-// 分组是纯派生态——不动 DOM 顺序、不动 data-ceo-key、折叠仍由各轮自己的
-// ceo-silent-expanded 决定——所以任何一次重算都幂等；翻页补插、压缩线增删、
+// 时间戳。只留第一轮的折叠行，读数改成「起点-最新」，行尾补「共N条」，其余回合整条
+// 收进组内、不占高度。分组是纯派生态——不动 DOM 顺序、不动 data-ceo-key、折叠仍由各轮
+// 自己的 ceo-silent-expanded 决定——所以任何一次重算都幂等；翻页补插、压缩线增删、
 // 回合被丢弃引起的相邻关系变化，都靠重算收敛。
 const CEO_SILENT_GROUP_MIN_SIZE = 2;
 
-function ceoSilentGroupCountEl(turnEl = null) {
+function ceoSilentLineEl(turnEl = null) {
     if (!turnEl?.classList?.contains?.("ceo-silent-message")) return null;
     for (const child of Array.from(turnEl.children || [])) {
-        if (!child?.classList?.contains?.("ceo-silent-line")) continue;
-        for (const part of Array.from(child.children || [])) {
-            if (part?.classList?.contains?.("ceo-silent-count")) return part;
-        }
+        if (child?.classList?.contains?.("ceo-silent-line")) return child;
     }
     return null;
+}
+
+function ceoSilentLinePart(turnEl, partClass) {
+    const line = ceoSilentLineEl(turnEl);
+    if (!line) return null;
+    for (const part of Array.from(line.children || [])) {
+        if (part?.classList?.contains?.(partClass)) return part;
+    }
+    return null;
+}
+
+function ceoSilentGroupCountEl(turnEl = null) {
+    return ceoSilentLinePart(turnEl, "ceo-silent-count");
+}
+
+// 折叠行读数按轮自己的时刻重算。只在真变了才写：这个函数跑在每个批次尾巴上，无谓的
+// textContent 赋值会换掉文本节点，白触发一轮样式与布局。
+function writeCeoSilentLineText(turnEl, text) {
+    const labelEl = ceoSilentLinePart(turnEl, "ceo-silent-label");
+    if (!labelEl) return;
+    if (labelEl.textContent !== text) labelEl.textContent = text;
+}
+
+function ceoSilentTurnClock(turnEl = null) {
+    const line = ceoSilentLineEl(turnEl);
+    return String(line?.dataset?.silentAt || "").trim();
 }
 
 function syncCeoSilentTurnGroups() {
@@ -4820,16 +4878,26 @@ function syncCeoSilentTurnGroups() {
         run = [];
     });
     if (run.length) runs.push(run);
+    // 每轮这一遍要读成什么，先算完再动 DOM：复位那一遍就要把组头的区间写好，否则
+    // 一个批次里组头会被写两次（区间→单点→区间），白触发两轮布局。
+    const labels = new Map();
+    runs.forEach((members) => {
+        if (members.length < CEO_SILENT_GROUP_MIN_SIZE) return;
+        const head = members[0];
+        // 区间读「第一条的起点 - 组内最新的那一条」：末条就是 DOM 里的最后一个成员。
+        labels.set(head, ceoSilentLineText(ceoSilentTurnClock(head), ceoSilentTurnClock(members[members.length - 1])));
+    });
     // 先全量复位再按本次扫描重建：上一轮的分组可能已过期（中间插进了分隔线、
     // 成员被移除，或组头后来才补上）。组头自身的展开态不动，它是开合的唯一真相。
+    // 读数在这一遍就按本次扫描落定：组头读区间，其余读自己的起点——分组解散后
+    // 还留着「起点-最新」就是说过期的话。
     children.forEach((child) => {
         child?.classList?.remove?.("ceo-silent-group-head");
         child?.classList?.remove?.("ceo-silent-group-member");
         child?.classList?.remove?.("ceo-silent-group-open");
         const countEl = ceoSilentGroupCountEl(child);
         if (!countEl) return;
-        // 只在真变了才写：这个函数跑在每个批次尾巴上，无谓的 textContent 赋值
-        // 会换掉文本节点，白触发一轮样式与布局。
+        writeCeoSilentLineText(child, labels.get(child) || ceoSilentLineText(ceoSilentTurnClock(child)));
         if (countEl.textContent) countEl.textContent = "";
         if (!countEl.hidden) countEl.hidden = true;
     });
