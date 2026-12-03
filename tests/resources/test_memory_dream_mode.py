@@ -1385,8 +1385,9 @@ async def test_dream_sweep_partial_failure_keeps_committed_group(tmp_path: Path,
         assert "重复乙一" in snapshot
         ops = [json.loads(line) for line in manager.ops_file.read_text(encoding="utf-8").splitlines() if line.strip()]
         assert ops[-1]["status"] == "partially_applied"
-        assert [item["status"] for item in ops[-1]["dream_group_results"]] == ["applied", "partially_applied"]
+        assert [item["status"] for item in ops[-1]["dream_group_results"]] == ["applied", "failed"]
         assert ops[-1]["dream_plan_summary"]["groups_applied"] == 1
+        assert ops[-1]["dream_plan_summary"]["groups_failed"] == 1
         assert manager._read_queue_requests() == []
         state = manager._read_dream_state()
         assert a1 in state["pending_memory_ids"]
@@ -1842,5 +1843,250 @@ def test_terminal_history_records_processing_duration(tmp_path: Path) -> None:
         last = ops[-1]
         assert last["started_at"] == "2026-11-27T09:01:00+08:00"
         assert last["processing_duration_ms"] == 150000
+    finally:
+        manager.close()
+
+
+def _dream_apply_part(*, validated=None, discard_reason="", error=""):
+    return {
+        "validated": validated,
+        "discard_reason": discard_reason,
+        "error": error,
+        "usage": {"input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 0},
+        "attempt_count": 1,
+        "model_chain": ["memory-primary"],
+        "attempted_model_chain": ["memory-primary"],
+        "provider_request_ids": [],
+        "request_artifact_paths": [],
+        "usage_counted_requests": 0,
+    }
+
+
+def _noop_group_write(manager, reason):
+    module = _module()
+    snapshot = manager.snapshot_text()
+    return module._MemoryValidatedWrite(
+        document_text=snapshot,
+        note_writes={},
+        note_refs_written=[],
+        memory_chars_after=manager._resident_memory_chars(),
+        document_preview=manager._document_preview(snapshot),
+        noop_reason=reason,
+        commit_op="dream",
+    )
+
+
+@pytest.mark.asyncio
+async def test_dream_group_semantic_failure_continues_to_later_groups(tmp_path: Path, monkeypatch) -> None:
+    """组内语义失败（rejected）不中止整轮：后续组继续落地，失败组按实数计。"""
+    module = _module()
+    manager = _manager(tmp_path, trigger_changes=1)
+    try:
+        a1 = _add(manager, "甲一", now_iso="2026-04-24T00:00:00+08:00")
+        a2 = _add(manager, "甲二", now_iso="2026-04-25T00:00:00+08:00")
+        b1 = _add(manager, "乙一", now_iso="2026-04-24T00:00:00+08:00")
+        b2 = _add(manager, "乙二", now_iso="2026-04-25T00:00:00+08:00")
+        c1 = _add(manager, "丙一", now_iso="2026-04-24T00:00:00+08:00")
+        c2 = _add(manager, "丙二", now_iso="2026-04-25T00:00:00+08:00")
+        _paint(manager)
+        _revision(manager, 1, changed_ids=[a1])
+        groups = [
+            {"group_id": "g1", "kind": "duplicate", "memory_ids": [a1, a2], "note_refs": [], "replacement_memory_id": a2, "reason": "a", "evidence": "a2 keeps a1"},
+            {"group_id": "g2", "kind": "duplicate", "memory_ids": [b1, b2], "note_refs": [], "replacement_memory_id": b2, "reason": "b", "evidence": "b2 keeps b1"},
+            {"group_id": "g3", "kind": "duplicate", "memory_ids": [c1, c2], "note_refs": [], "replacement_memory_id": c2, "reason": "c", "evidence": "c2 keeps c1"},
+        ]
+        runtime = SimpleNamespace(get_role_model_keys=lambda role: ["memory-primary"] if role == "memory" else [])
+        monkeypatch.setattr(module, "get_runtime_config", lambda force=False: (runtime, 1, False), raising=False)
+
+        async def fake_run(**kwargs):
+            payload = json.loads(kwargs["batch"].items[0].payload_text)
+            if payload.get("phase") == "apply":
+                if payload.get("group_id") == "g2":
+                    return _dream_apply_part(discard_reason="rejected", error="memory agent did not stage a batch")
+                return _real_group_apply_result(manager, kwargs["batch"])
+            return _fake_review_result(manager, groups=groups)
+
+        monkeypatch.setattr(manager, "_run_memory_agent_batch", fake_run)
+        assert await manager._maybe_enqueue_dream_locked("2026-04-25T00:00:02+08:00") is not None
+        report = await manager.run_due_batch_once(now_iso="2026-04-25T00:00:10+08:00")
+
+        assert report["status"] == "partially_applied"
+        snapshot = manager.snapshot_text()
+        assert "甲一" not in snapshot and "丙一" not in snapshot
+        assert "乙一" in snapshot
+        ops = [json.loads(line) for line in manager.ops_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert ops[-1]["status"] == "partially_applied"
+        assert [item["status"] for item in ops[-1]["dream_group_results"]] == ["applied", "failed", "applied"]
+        summary = ops[-1]["dream_plan_summary"]
+        assert summary["groups_applied"] == 2
+        assert summary["groups_failed"] == 1
+        assert summary["groups_not_attempted"] == 0
+        assert manager._read_failed_records() == []
+    finally:
+        manager.close()
+
+
+@pytest.mark.asyncio
+async def test_dream_group_explicit_noop_is_skipped_and_continues(tmp_path: Path, monkeypatch) -> None:
+    """模型显式否决本组（noop_reason）记 skipped 并继续，整轮无失败则 applied。"""
+    module = _module()
+    manager = _manager(tmp_path, trigger_changes=1)
+    try:
+        a1 = _add(manager, "甲一", now_iso="2026-04-24T00:00:00+08:00")
+        a2 = _add(manager, "甲二", now_iso="2026-04-25T00:00:00+08:00")
+        b1 = _add(manager, "乙一", now_iso="2026-04-24T00:00:00+08:00")
+        b2 = _add(manager, "乙二", now_iso="2026-04-25T00:00:00+08:00")
+        _paint(manager)
+        _revision(manager, 1, changed_ids=[a1])
+        groups = [
+            {"group_id": "g1", "kind": "duplicate", "memory_ids": [a1, a2], "note_refs": [], "replacement_memory_id": a2, "reason": "a", "evidence": "a2 keeps a1"},
+            {"group_id": "g2", "kind": "duplicate", "memory_ids": [b1, b2], "note_refs": [], "replacement_memory_id": b2, "reason": "b", "evidence": "b2 keeps b1"},
+        ]
+        runtime = SimpleNamespace(get_role_model_keys=lambda role: ["memory-primary"] if role == "memory" else [])
+        monkeypatch.setattr(module, "get_runtime_config", lambda force=False: (runtime, 1, False), raising=False)
+
+        async def fake_run(**kwargs):
+            payload = json.loads(kwargs["batch"].items[0].payload_text)
+            if payload.get("phase") == "apply":
+                if payload.get("group_id") == "g2":
+                    return _dream_apply_part(validated=_noop_group_write(manager, "group premise contradicted by note"))
+                return _real_group_apply_result(manager, kwargs["batch"])
+            return _fake_review_result(manager, groups=groups)
+
+        monkeypatch.setattr(manager, "_run_memory_agent_batch", fake_run)
+        assert await manager._maybe_enqueue_dream_locked("2026-04-25T00:00:02+08:00") is not None
+        report = await manager.run_due_batch_once(now_iso="2026-04-25T00:00:10+08:00")
+
+        assert report["status"] == "applied"
+        snapshot = manager.snapshot_text()
+        assert "甲一" not in snapshot
+        assert "乙一" in snapshot and "乙二" in snapshot
+        ops = [json.loads(line) for line in manager.ops_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert ops[-1]["status"] == "applied"
+        results = ops[-1]["dream_group_results"]
+        assert [item["status"] for item in results] == ["applied", "skipped"]
+        assert results[1]["reason"] == "group premise contradicted by note"
+        summary = ops[-1]["dream_plan_summary"]
+        assert summary["groups_skipped"] == 1
+        assert summary["groups_failed"] == 0
+    finally:
+        manager.close()
+
+
+@pytest.mark.asyncio
+async def test_dream_hard_stop_records_not_attempted_groups(tmp_path: Path, monkeypatch) -> None:
+    """系统性硬停补记未尝试组，groups_failed 只数真实失败、不再用减法。"""
+    module = _module()
+    manager = _manager(tmp_path, trigger_changes=1)
+    try:
+        a1 = _add(manager, "甲一", now_iso="2026-04-24T00:00:00+08:00")
+        a2 = _add(manager, "甲二", now_iso="2026-04-25T00:00:00+08:00")
+        b1 = _add(manager, "乙一", now_iso="2026-04-24T00:00:00+08:00")
+        b2 = _add(manager, "乙二", now_iso="2026-04-25T00:00:00+08:00")
+        c1 = _add(manager, "丙一", now_iso="2026-04-24T00:00:00+08:00")
+        c2 = _add(manager, "丙二", now_iso="2026-04-25T00:00:00+08:00")
+        _paint(manager)
+        _revision(manager, 1, changed_ids=[a1])
+        groups = [
+            {"group_id": "g1", "kind": "duplicate", "memory_ids": [a1, a2], "note_refs": [], "replacement_memory_id": a2, "reason": "a", "evidence": "a2 keeps a1"},
+            {"group_id": "g2", "kind": "duplicate", "memory_ids": [b1, b2], "note_refs": [], "replacement_memory_id": b2, "reason": "b", "evidence": "b2 keeps b1"},
+            {"group_id": "g3", "kind": "duplicate", "memory_ids": [c1, c2], "note_refs": [], "replacement_memory_id": c2, "reason": "c", "evidence": "c2 keeps c1"},
+        ]
+        runtime = SimpleNamespace(get_role_model_keys=lambda role: ["memory-primary"] if role == "memory" else [])
+        monkeypatch.setattr(module, "get_runtime_config", lambda force=False: (runtime, 1, False), raising=False)
+
+        async def fake_run(**kwargs):
+            payload = json.loads(kwargs["batch"].items[0].payload_text)
+            if payload.get("phase") == "apply":
+                if payload.get("group_id") == "g2":
+                    return _dream_apply_part(discard_reason="provider_error", error="provider unavailable")
+                return _real_group_apply_result(manager, kwargs["batch"])
+            return _fake_review_result(manager, groups=groups)
+
+        monkeypatch.setattr(manager, "_run_memory_agent_batch", fake_run)
+        assert await manager._maybe_enqueue_dream_locked("2026-04-25T00:00:02+08:00") is not None
+        report = await manager.run_due_batch_once(now_iso="2026-04-25T00:00:10+08:00")
+
+        assert report["status"] == "partially_applied"
+        ops = [json.loads(line) for line in manager.ops_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert [item["status"] for item in ops[-1]["dream_group_results"]] == ["applied", "failed", "not_attempted"]
+        summary = ops[-1]["dream_plan_summary"]
+        assert summary["groups_applied"] == 1
+        assert summary["groups_failed"] == 1
+        assert summary["groups_not_attempted"] == 1
+    finally:
+        manager.close()
+
+
+@pytest.mark.asyncio
+async def test_dream_all_groups_semantic_failure_finalizes_without_parking(tmp_path: Path, monkeypatch) -> None:
+    """零提交的纯语义失败走 finalize 终态，不进停车道（确定性失败重放无益）。"""
+    module = _module()
+    manager = _manager(tmp_path, trigger_changes=1)
+    try:
+        a1 = _add(manager, "甲一", now_iso="2026-04-24T00:00:00+08:00")
+        a2 = _add(manager, "甲二", now_iso="2026-04-25T00:00:00+08:00")
+        _paint(manager)
+        _revision(manager, 1, changed_ids=[a1])
+        groups = [
+            {"group_id": "g1", "kind": "duplicate", "memory_ids": [a1, a2], "note_refs": [], "replacement_memory_id": a2, "reason": "a", "evidence": "a2 keeps a1"},
+        ]
+        runtime = SimpleNamespace(get_role_model_keys=lambda role: ["memory-primary"] if role == "memory" else [])
+        monkeypatch.setattr(module, "get_runtime_config", lambda force=False: (runtime, 1, False), raising=False)
+
+        async def fake_run(**kwargs):
+            payload = json.loads(kwargs["batch"].items[0].payload_text)
+            if payload.get("phase") == "apply":
+                return _dream_apply_part(discard_reason="rejected", error="memory agent did not stage a batch")
+            return _fake_review_result(manager, groups=groups)
+
+        monkeypatch.setattr(manager, "_run_memory_agent_batch", fake_run)
+        assert await manager._maybe_enqueue_dream_locked("2026-04-25T00:00:02+08:00") is not None
+        report = await manager.run_due_batch_once(now_iso="2026-04-25T00:00:10+08:00")
+
+        assert report["status"] == "partially_applied"
+        ops = [json.loads(line) for line in manager.ops_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert ops[-1]["status"] == "partially_applied"
+        assert ops[-1]["dream_plan_summary"]["groups_failed"] == 1
+        assert manager._read_failed_records() == []
+        assert manager._read_queue_requests() == []
+    finally:
+        manager.close()
+
+
+@pytest.mark.asyncio
+async def test_dream_only_skipped_groups_settle_applied(tmp_path: Path, monkeypatch) -> None:
+    """仅有跳过组的轮终态 applied（否决是合法复审结论，不是故障）。"""
+    module = _module()
+    manager = _manager(tmp_path, trigger_changes=1)
+    try:
+        a1 = _add(manager, "甲一", now_iso="2026-04-24T00:00:00+08:00")
+        a2 = _add(manager, "甲二", now_iso="2026-04-25T00:00:00+08:00")
+        _paint(manager)
+        _revision(manager, 1, changed_ids=[a1])
+        groups = [
+            {"group_id": "g1", "kind": "duplicate", "memory_ids": [a1, a2], "note_refs": [], "replacement_memory_id": a2, "reason": "a", "evidence": "a2 keeps a1"},
+        ]
+        runtime = SimpleNamespace(get_role_model_keys=lambda role: ["memory-primary"] if role == "memory" else [])
+        monkeypatch.setattr(module, "get_runtime_config", lambda force=False: (runtime, 1, False), raising=False)
+
+        async def fake_run(**kwargs):
+            payload = json.loads(kwargs["batch"].items[0].payload_text)
+            if payload.get("phase") == "apply":
+                return _dream_apply_part(validated=_noop_group_write(manager, "premise contradicted"))
+            return _fake_review_result(manager, groups=groups)
+
+        monkeypatch.setattr(manager, "_run_memory_agent_batch", fake_run)
+        assert await manager._maybe_enqueue_dream_locked("2026-04-25T00:00:02+08:00") is not None
+        report = await manager.run_due_batch_once(now_iso="2026-04-25T00:00:10+08:00")
+
+        assert report["status"] == "applied"
+        ops = [json.loads(line) for line in manager.ops_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert ops[-1]["status"] == "applied"
+        assert [item["status"] for item in ops[-1]["dream_group_results"]] == ["skipped"]
+        summary = ops[-1]["dream_plan_summary"]
+        assert summary["groups_skipped"] == 1
+        assert summary["groups_failed"] == 0
+        assert summary["groups_applied"] == 0
     finally:
         manager.close()

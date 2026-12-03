@@ -286,8 +286,14 @@ function renderMemoryDreamPlanChip(item) {
     const total = Number(summary.groups_total || 0) || 0;
     const applied = Number(summary.groups_applied || 0) || 0;
     const failed = Number(summary.groups_failed || 0) || 0;
+    const skipped = Number(summary.groups_skipped || 0) || 0;
+    const notAttempted = Number(summary.groups_not_attempted || 0) || 0;
     const label = total > 0 ? `整理组 ${applied}/${total}` : "全量审查完成";
-    const title = failed > 0 ? `${failed} 组未完成` : "本轮计划已处理";
+    const parts = [];
+    if (failed > 0) parts.push(`${failed} 组失败`);
+    if (notAttempted > 0) parts.push(`${notAttempted} 组未执行`);
+    if (skipped > 0) parts.push(`${skipped} 组跳过`);
+    const title = parts.length ? parts.join(" / ") : "本轮计划已处理";
     return `<span class="memory-merged-chip" title="${esc(title)}">${esc(label)}</span>`;
 }
 

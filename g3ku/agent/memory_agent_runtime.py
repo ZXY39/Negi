@@ -10444,6 +10444,26 @@ class MemoryManager:
         committed_writes: list[_MemoryValidatedWrite] = []
         group_results: list[dict[str, Any]] = []
 
+        def _dream_summary() -> dict[str, Any]:
+            counts = {"failed": 0, "skipped": 0, "not_attempted": 0}
+            for item in group_results:
+                key = str(item.get("status") or "").strip()
+                if key in counts:
+                    counts[key] += 1
+            return {
+                "resident_rows": len(plan.get("reviewed_memory_ids") or []),
+                "reviewed_rows": len(plan.get("reviewed_memory_ids") or []),
+                "notes": len(plan.get("reviewed_note_refs") or []),
+                "reviewed_notes": len(plan.get("reviewed_note_refs") or []),
+                "opened_notes": len(plan.get("opened_note_refs") or []),
+                "groups_total": len(groups),
+                "groups_applied": len(committed_writes),
+                "groups_failed": counts["failed"],
+                "groups_skipped": counts["skipped"],
+                "groups_not_attempted": counts["not_attempted"],
+                "uncertain": len(plan.get("uncertain") or []),
+            }
+
         def _incomplete_result(
             status: str,
             error: str,
@@ -10451,9 +10471,13 @@ class MemoryManager:
             group_id: str = "",
             discard_reason: str = "",
             capacity_replay: bool = False,
+            not_attempted: list[str] | None = None,
         ) -> dict[str, Any]:
             if group_id:
-                group_results.append({"group_id": group_id, "status": status, "error": error, "changes": 0})
+                group_status = "cancelled" if status == "cancelled" else "failed"
+                group_results.append({"group_id": group_id, "status": group_status, "error": error, "changes": 0})
+            for remaining_id in list(not_attempted or []):
+                group_results.append({"group_id": remaining_id, "status": "not_attempted", "changes": 0})
             result = {
                 "validated": None,
                 "validated_writes": committed_writes,
@@ -10470,17 +10494,7 @@ class MemoryManager:
                     "plan": plan,
                     "plan_path": plan_path,
                     "group_results": group_results,
-                    "summary": {
-                        "resident_rows": len(plan.get("reviewed_memory_ids") or []),
-                        "reviewed_rows": len(plan.get("reviewed_memory_ids") or []),
-                        "notes": len(plan.get("reviewed_note_refs") or []),
-                        "reviewed_notes": len(plan.get("reviewed_note_refs") or []),
-                        "opened_notes": len(plan.get("opened_note_refs") or []),
-                        "groups_total": len(groups),
-                        "groups_applied": len(committed_writes),
-                        "groups_failed": len(groups) - len(committed_writes),
-                        "uncertain": len(plan.get("uncertain") or []),
-                    },
+                    "summary": _dream_summary(),
                 },
             }
             if discard_reason:
@@ -10517,17 +10531,7 @@ class MemoryManager:
                     "plan": plan,
                     "plan_path": plan_path,
                     "group_results": [],
-                    "summary": {
-                        "resident_rows": len(plan.get("reviewed_memory_ids") or []),
-                        "reviewed_rows": len(plan.get("reviewed_memory_ids") or []),
-                        "notes": len(plan.get("reviewed_note_refs") or []),
-                        "reviewed_notes": len(plan.get("reviewed_note_refs") or []),
-                        "opened_notes": len(plan.get("opened_note_refs") or []),
-                        "groups_total": 0,
-                        "groups_applied": 0,
-                        "groups_failed": 0,
-                        "uncertain": len(plan.get("uncertain") or []),
-                    },
+                    "summary": _dream_summary(),
                 },
             }
 
@@ -10535,6 +10539,11 @@ class MemoryManager:
         base_revision = self._dream_payload_base_revision(self._dream_payload_from_item(source))
         for index, group in enumerate(groups, 1):
             group_id = str(group.get("group_id") or f"g{index}")
+            remaining_ids = [
+                str(g.get("group_id") or f"g{i + 1}")
+                for i, g in enumerate(groups)
+                if i >= index
+            ]
             self._set_live_dream_phase(
                 request_ids,
                 phase="apply",
@@ -10564,6 +10573,7 @@ class MemoryManager:
                     error,
                     group_id=group_id,
                     discard_reason="" if committed_writes else "provider_error",
+                    not_attempted=remaining_ids,
                 )
             self._merge_usage(total_usage, dict(part.get("usage") or {}))
             self._set_live_usage(request_ids, total_usage)
@@ -10580,7 +10590,8 @@ class MemoryManager:
                 current_model_chain = list(part.get("model_chain") or current_model_chain)
 
             discard_reason = str(part.get("discard_reason") or "").strip()
-            if discard_reason or part.get("capacity_replay"):
+            # 系统性故障（provider/窗口/容量/取消/确定性构建故障）继续无益：硬停并补记未尝试组。
+            if discard_reason in {"cancelled", "provider_error", "window_refusal", "agent_fault"} or part.get("capacity_replay"):
                 if discard_reason == "cancelled":
                     status = "cancelled"
                 else:
@@ -10592,24 +10603,45 @@ class MemoryManager:
                     group_id=group_id,
                     discard_reason=discard_reason or "rejected",
                     capacity_replay=bool(part.get("capacity_replay")),
+                    not_attempted=remaining_ids,
                 )
+            # 组内语义失败（修复耗尽 rejected）：本组未提交、不污染后续组，记 failed 后继续跑完计划。
+            if discard_reason:
+                group_results.append(
+                    {
+                        "group_id": group_id,
+                        "status": "failed",
+                        "error": str(part.get("error") or discard_reason).strip(),
+                        "changes": 0,
+                    }
+                )
+                continue
 
             validated = part.get("validated")
-            if not isinstance(validated, _MemoryValidatedWrite) or str(validated.noop_reason or "").strip():
-                error = "dream action group did not produce a mutation"
-                status = "partially_applied" if committed_writes else "failed"
-                return _incomplete_result(
-                    status,
-                    error,
-                    group_id=group_id,
-                    discard_reason="rejected" if not committed_writes else "",
+            if not isinstance(validated, _MemoryValidatedWrite):
+                group_results.append(
+                    {
+                        "group_id": group_id,
+                        "status": "failed",
+                        "error": "dream action group did not produce a mutation",
+                        "changes": 0,
+                    }
                 )
+                continue
+            noop_reason = str(validated.noop_reason or "").strip()
+            if noop_reason:
+                # 模型显式否决本组（前提与行卡/note 矛盾）：正规非破坏性出口，记 skipped 后继续。
+                group_results.append(
+                    {"group_id": group_id, "status": "skipped", "reason": noop_reason, "changes": 0}
+                )
+                continue
             if self._batch_cancel_requested(request_ids):
                 return _incomplete_result(
                     "cancelled",
                     "operator cancelled",
                     group_id=group_id,
                     discard_reason="cancelled" if not committed_writes else "",
+                    not_attempted=remaining_ids,
                 )
             try:
                 self._commit_validated_write(validated)
@@ -10621,6 +10653,7 @@ class MemoryManager:
                     error,
                     group_id=group_id,
                     discard_reason="agent_fault" if not committed_writes else "",
+                    not_attempted=remaining_ids,
                 )
             committed_writes.append(validated)
             group_results.append(
@@ -10631,6 +10664,17 @@ class MemoryManager:
                 }
             )
 
+        failed_ids = [
+            str(item.get("group_id") or "")
+            for item in group_results
+            if str(item.get("status") or "").strip() == "failed"
+        ]
+        if failed_ids:
+            status = "partially_applied"
+            error = "dream action groups failed: " + ", ".join(failed_ids)
+        else:
+            status = "applied"
+            error = ""
         return {
             "validated": None,
             "validated_writes": committed_writes,
@@ -10641,22 +10685,13 @@ class MemoryManager:
             "provider_request_ids": provider_ids,
             "request_artifact_paths": artifact_paths,
             "usage_counted_requests": usage_counted,
+            **({"error": error} if error else {}),
             "dream_sweep": {
-                "status": "applied",
+                "status": status,
                 "plan": plan,
                 "plan_path": plan_path,
                 "group_results": group_results,
-                "summary": {
-                    "resident_rows": len(plan.get("reviewed_memory_ids") or []),
-                    "reviewed_rows": len(plan.get("reviewed_memory_ids") or []),
-                    "notes": len(plan.get("reviewed_note_refs") or []),
-                    "reviewed_notes": len(plan.get("reviewed_note_refs") or []),
-                    "opened_notes": len(plan.get("opened_note_refs") or []),
-                    "groups_total": len(groups),
-                    "groups_applied": len(committed_writes),
-                    "groups_failed": 0,
-                    "uncertain": len(plan.get("uncertain") or []),
-                },
+                "summary": _dream_summary(),
             },
         }
 
