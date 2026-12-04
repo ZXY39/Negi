@@ -5164,8 +5164,19 @@ def test_detail_boxes_are_line_capped_and_outputs_have_copy_buttons() -> None:
     css = (REPO_ROOT / "g3ku/web/frontend/org_graph.css").read_text(encoding="utf-8")
     # 消息列表 / 派生记录：10.5 条封顶；max-height 让不足 11 条时不预占空白。
     assert "max-height: calc(10.5 * 48px + 10 * var(--space-3))" in css
-    # 中途输出列表（节点详情与 CEO 回合轨）：16.5 条封顶。
+    # 中途输出列表（CEO 回合轨）：16.5 条封顶。
     assert "max-height: calc(16.5 * 48px + 16 * var(--space-3))" in css
+    # 节点详情的执行流程列表不封顶：展开即全量铺开，详情抽屉是唯一滚动口。
+    # 嵌套滚动框会把工具行截在二十条上下，并把内层滚动条留在上一次的位置。
+    detail_flow_bodies = [
+        match.group("body")
+        for match in re.finditer(r"(?P<sel>[^{}]+)\{(?P<body>[^{}]*)\}", css)
+        if "#ad-input .task-trace-list" in match.group("sel")
+    ]
+    assert detail_flow_bodies, "#ad-input .task-trace-list"
+    for body in detail_flow_bodies:
+        assert "max-height" not in body
+        assert "overflow-y" not in body
     # 条目不足、没有滚动条时不能吞滚轮：封顶内层滚动框一律不写 overscroll-behavior: contain，
     # Chromium 把无溢出的框也按"到达边界"处理，滚轮被截在框内、外层滚不动。
     # 溢出归属留给浏览器按实际高度判，滚到边界再交回外层。
@@ -5176,7 +5187,6 @@ def test_detail_boxes_are_line_capped_and_outputs_have_copy_buttons() -> None:
     nested_scroll_boxes = (
         "#ad-messages .task-trace-list",
         "#ad-spawn-reviews .task-trace-list",
-        "#ad-input .task-trace-list",
         ".interaction-flow-list.task-trace-list",
         ".task-trace-step--turn-text[open] .interaction-step-title",
         ".interaction-step-detail",
