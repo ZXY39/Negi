@@ -20199,15 +20199,24 @@ a.artifact-item-link:focus-visible {
    视图自己的主滚动区（.chat-feed / .audit-event-list / .tree-container）保留 contain
    作为该视图的滚动边界。 */
 
-/* 中途输出列表只有 CEO 回合轨在 16.5 条处封顶，条目再多只在框内滚动。 */
+/* 中途输出列表的封顶档位：CEO 回合轨 16.5 条，节点详情的执行流程 20.5 条。
+   条目再多只在框内滚动，不把整页刷长。 */
 .interaction-flow-list.task-trace-list {
     max-height: calc(16.5 * 48px + 16 * var(--space-3));
     overflow-y: auto;
 }
 
-/* 节点详情的执行流程列表按内容全量铺开、自身不滚：详情抽屉是唯一滚动口。
-   这里再套一层滚动框会把工具行截在二十条上下（984px / 48px），
-   展开时还停在上一回的内层滚动位置，读不到流程开头。 */
+#ad-input .task-trace-list {
+    max-height: calc(20.5 * 48px);
+    overflow-y: auto;
+}
+
+/* 中途文本展开后自带的工具轮再封一层：16.5 条之外在框内滚动，
+   展开一条不会把整屏刷成工具行。正文视窗（16.5 行）与工具轮各滚各的，互不带动。 */
+#ad-input .task-trace-step--turn-text[open] > .task-trace-body {
+    max-height: calc(16.5 * 48px);
+    overflow-y: auto;
+}
 
 /* 节点详情三个内嵌列表的右侧落指沟：列表自身封顶滚动，卡片里的消息正文 /
    工具输出框又各自封顶滚动，两条滚动条只隔列表右留白 + 卡片右内边距。
