@@ -815,6 +815,8 @@ async def read_content(
 async def read_content_file(
     ref: str | None = Query(None),
     path: str | None = Query(None),
+    info: int = 0,
+    reveal: int = 0,
 ):
     """Raw bytes for a node artifact / trace target, served to the in-app media viewer.
 
@@ -822,10 +824,16 @@ async def read_content_file(
     (``open_target_descriptor``), identical to ``/content/open`` — this route only
     swaps the JSON excerpt for a ``FileResponse`` so images preview, markdown renders
     and pdf/text embed instead of the operator reading a bare filesystem path.
+    ``info`` / ``reveal`` are the viewer's header reading and open-containing-folder
+    actions; they ride this same resolution instead of a second path surface.
     """
     service = _service()
     await service.startup()
-    from g3ku.runtime.api.ceo_media import media_file_response
+    from g3ku.runtime.api.ceo_media import (
+        media_file_info_payload,
+        media_file_response,
+        reveal_media_file,
+    )
 
     try:
         descriptor = service.content_store.open_target_descriptor(ref=ref, path=path, view='raw')
@@ -838,6 +846,8 @@ async def read_content_file(
     file_path = Path(str(descriptor.get('path') or ''))
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail={'code': 'content_not_found', 'message': 'file not found'})
+    if info or reveal:
+        return media_file_info_payload(file_path) if info else reveal_media_file(file_path)
     return media_file_response(file_path)
 
 

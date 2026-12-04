@@ -739,13 +739,17 @@ async def start_ceo_voice_prepare():
 async def get_ceo_external_upload_file(
     session_id: str = Query(...),
     path: str = Query(...),
+    info: int = 0,
+    reveal: int = 0,
 ):
     """Serve a file the External Agent API stored for this session.
 
     Channel voice clips live under ``external-uploads`` (the bridge pushes them
     through ``/api/v1`` like every other channel attachment), so a browser that
     has to *play* one needs this read lane — ``/ceo/uploads/file`` is rooted at
-    the web upload directory and will not resolve it.
+    the web upload directory and will not resolve it. ``info`` / ``reveal`` are
+    the media viewer's header reading and open-containing-folder actions; they
+    reuse this route's containment check instead of resolving paths again.
     """
     candidate = Path(path).expanduser()
     if not candidate.is_absolute():
@@ -763,6 +767,10 @@ async def get_ceo_external_upload_file(
         raise HTTPException(status_code=400, detail='upload_path_outside_session_dir') from exc
     if not candidate.is_file():
         raise HTTPException(status_code=404, detail='upload_file_not_found')
+    if info or reveal:
+        from g3ku.runtime.api.ceo_media import media_file_info_payload, reveal_media_file
+
+        return media_file_info_payload(candidate) if info else reveal_media_file(candidate)
     name = safe_filename(candidate.name) or candidate.name or 'attachment'
     return FileResponse(
         str(candidate),
@@ -776,8 +784,14 @@ async def get_ceo_external_upload_file(
 async def get_ceo_uploaded_file(
     session_id: str = Query('web:shared'),
     path: str = Query(...),
+    info: int = 0,
+    reveal: int = 0,
 ):
     candidate = _resolve_uploaded_file(session_id, path)
+    if info or reveal:
+        from g3ku.runtime.api.ceo_media import media_file_info_payload, reveal_media_file
+
+        return media_file_info_payload(candidate) if info else reveal_media_file(candidate)
     name = safe_filename(candidate.name) or candidate.name or 'attachment'
     return FileResponse(
         str(candidate),

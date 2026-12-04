@@ -2,15 +2,19 @@
 
 // 程序内媒体查看器。界面里的图片/附件锚点过去写成 target="_blank"，那在 WebView2 里是一次
 // 新窗请求，而 pywebview 把新窗请求交给系统浏览器——桌面窗口里点图片跳出去就是这样发生的。
-// 现在可预览的在本层显示，不可预览的走下载（窗口里是「另存为」，浏览器里是普通下载）。
-// 真外链不带这些标记，仍然交系统浏览器。
+// 现在所有 app 供的文件都在本层开窗：图片、音频、视频、pdf/文本、markdown 各有显示档，
+// 其余类型开信息卡；窗口底部固定「打开所在文件夹 / 下载 / 关闭」三键，点文件本身不再
+// 直接触发下载。真外链不带这些标记，仍然交系统浏览器。
 
 const MEDIA_VIEWER_IMAGE_SUFFIXES = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"]);
+// 音频/视频进原生 <audio>/<video controls>：Chromium 认得的两族容器/编码。
+const MEDIA_VIEWER_AUDIO_SUFFIXES = new Set(["mp3", "wav", "ogg", "oga", "m4a", "aac", "flac", "opus", "weba"]);
+const MEDIA_VIEWER_VIDEO_SUFFIXES = new Set(["mp4", "webm", "m4v", "ogv", "mov"]);
 // Markdown 不走 iframe 的 text/plain 原文：同源取回正文后用聊天同款渲染器排版。
 const MEDIA_VIEWER_MARKDOWN_SUFFIXES = new Set(["md", "markdown"]);
 // 只收服务端确实按 inline 供的类型：/api/ceo/media/original 的 inline 判定是 image（svg 除外）/
-// application/pdf/text/*，另加 `_INLINE_TEXT_SUFFIXES`（json/yaml/代码等被显式按 text/plain 供）。
-// 收进 iframe 的 attachment 类型不会显示，只会变成一次下载。
+// audio/* / video/* / application/pdf/text/*，另加 `_INLINE_TEXT_SUFFIXES`（json/yaml/代码等被
+// 显式按 text/plain 供）。收进 iframe 的 attachment 类型不会显示，只会变成一次下载。
 // 刻意不收 html / css / js / svg：它们被同源 iframe 加载时会在应用 origin 里执行脚本。
 const MEDIA_VIEWER_EMBED_SUFFIXES = new Set([
     "pdf",
@@ -18,6 +22,15 @@ const MEDIA_VIEWER_EMBED_SUFFIXES = new Set([
     "json", "jsonl", "yaml", "yml", "toml", "ini", "cfg", "conf", "xml",
     "py", "sh", "bash", "bat", "ps1", "sql", "java", "c", "h", "cpp", "hpp",
     "rs", "go", "rb", "php", "lua", "r", "kt", "swift",
+]);
+// 文件信息（真实文件名/大小/创建时间）与「打开所在文件夹」只对这些同源供文件路由成立：
+// 查询参数带着 token 或会话路径，服务端能用与取字节完全相同的边界解析回本地路径。
+// 其它 URL（外链、静态资源）没有本地路径可查，窗口只留下载。
+const MEDIA_VIEWER_FILE_ACTION_PATHS = new Set([
+    "/api/ceo/media/original",
+    "/api/ceo/uploads/file",
+    "/api/ceo/external-upload-file",
+    "/api/content/file",
 ]);
 
 const mediaViewerState = {
@@ -27,6 +40,7 @@ const mediaViewerState = {
     subtitle: null,
     body: null,
     saveBtn: null,
+    revealBtn: null,
     url: "",
     name: "",
     open: false,
@@ -43,9 +57,11 @@ function resolveMediaViewerMode({ kind = "", name = "" } = {}) {
     if (String(kind || "").trim() === "image") return "image";
     const suffix = mediaViewerSuffix(name);
     if (MEDIA_VIEWER_IMAGE_SUFFIXES.has(suffix)) return "image";
+    if (MEDIA_VIEWER_AUDIO_SUFFIXES.has(suffix)) return "audio";
+    if (MEDIA_VIEWER_VIDEO_SUFFIXES.has(suffix)) return "video";
     if (MEDIA_VIEWER_MARKDOWN_SUFFIXES.has(suffix)) return "markdown";
     if (MEDIA_VIEWER_EMBED_SUFFIXES.has(suffix)) return "embed";
-    return "download";
+    return "file";
 }
 
 function resetMediaViewerSize() {
@@ -55,17 +71,23 @@ function resetMediaViewerSize() {
     drawer.style.removeProperty("height");
 }
 
-// 图片窗口跟着图片走：按自然尺寸和视口上限算出实际显示尺寸，再把抽屉收到
-// 「图片 + 头部 + 底部按钮条 + 内边距」。开窗前就要量好——打开后再改尺寸会先亮出默认大窗。
+// 图片/视频窗口跟着内容走：按自然尺寸和视口上限算出实际显示尺寸，再把抽屉收到
+// 「媒体 + 头部 + 底部按钮条 + 内边距」。开窗前就要量好——打开后再改尺寸会先亮出默认大窗。
+function mediaViewerNaturalSize(media) {
+    return {
+        width: Number(media?.naturalWidth || media?.videoWidth) || 0,
+        height: Number(media?.naturalHeight || media?.videoHeight) || 0,
+    };
+}
+
 function syncMediaViewerImageSize() {
     const drawer = mediaViewerState.drawer;
-    const img = mediaViewerState.body?.querySelector?.(".media-viewer-image");
+    const img = mediaViewerState.body?.querySelector?.(".media-viewer-image, .media-viewer-video");
     if (!drawer?.style || !img) {
         resetMediaViewerSize();
         return;
     }
-    const naturalWidth = Number(img.naturalWidth) || 0;
-    const naturalHeight = Number(img.naturalHeight) || 0;
+    const { width: naturalWidth, height: naturalHeight } = mediaViewerNaturalSize(img);
     if (!(naturalWidth > 0) || !(naturalHeight > 0)) return;
     const headerEl = drawer.querySelector(".detail-modal-header");
     const footerEl = drawer.querySelector(".media-viewer-footer");
@@ -129,7 +151,8 @@ function ensureMediaViewerSurface() {
             <div id="media-viewer-body" class="media-viewer-body"></div>
         </div>
         <div class="media-viewer-footer">
-            <button id="media-viewer-save-btn" class="toolbar-btn ghost" type="button" hidden>保存到本地</button>
+            <button id="media-viewer-reveal-btn" class="toolbar-btn ghost" type="button" hidden>打开所在文件夹</button>
+            <button id="media-viewer-save-btn" class="toolbar-btn ghost" type="button" hidden>下载</button>
             <button id="media-viewer-close-btn" class="toolbar-btn ghost" type="button" data-modal-close>关闭</button>
         </div>
     `;
@@ -142,11 +165,13 @@ function ensureMediaViewerSurface() {
     mediaViewerState.subtitle = drawer.querySelector("#media-viewer-subtitle");
     mediaViewerState.body = drawer.querySelector("#media-viewer-body");
     mediaViewerState.saveBtn = drawer.querySelector("#media-viewer-save-btn");
+    mediaViewerState.revealBtn = drawer.querySelector("#media-viewer-reveal-btn");
 
     drawer.querySelector("#media-viewer-close-btn")?.addEventListener("click", () => closeMediaViewer());
     mediaViewerState.saveBtn?.addEventListener("click", () => {
         triggerMediaDownload(mediaViewerState.url, mediaViewerState.name);
     });
+    mediaViewerState.revealBtn?.addEventListener("click", () => revealMediaViewerInFolder());
     backdrop.addEventListener("click", (event) => {
         if (event.target === backdrop) closeMediaViewer();
     });
@@ -185,6 +210,118 @@ function renderMediaViewerEmbed(url, title) {
     frame.src = url;
     frame.title = title;
     mediaViewerState.body.appendChild(frame);
+}
+
+function renderMediaViewerAudio(url, title) {
+    const audio = document.createElement("audio");
+    audio.className = "media-viewer-audio";
+    audio.controls = true;
+    audio.preload = "metadata";
+    audio.src = url;
+    if (title) audio.title = title;
+    mediaViewerState.body.appendChild(audio);
+}
+
+function renderMediaViewerVideo(url, title, { onReady = null } = {}) {
+    const video = document.createElement("video");
+    video.className = "media-viewer-video";
+    video.controls = true;
+    video.preload = "metadata";
+    video.src = url;
+    if (title) video.title = title;
+    if (typeof onReady === "function") {
+        // 等元数据到了再开窗：宽高已知才能和图片一样按内容收窗；
+        // 编码不受支持时 error 同样放行，至少播放器带着错误提示露出来。
+        video.addEventListener("loadedmetadata", () => onReady());
+        video.addEventListener("error", () => onReady());
+    }
+    mediaViewerState.body.appendChild(video);
+    return video;
+}
+
+// 不可预览的类型不再点开即下载：开一张文件信息卡，动作全部收到窗口底部
+// （打开所在文件夹 / 下载）。卡面只留类型字样，文件名与时间在标题行。
+function renderMediaViewerFileCard(name) {
+    const card = document.createElement("div");
+    card.className = "media-viewer-file-card";
+    const ext = mediaViewerSuffix(name).toUpperCase();
+    card.innerHTML =
+        `<svg class="media-viewer-file-icon" viewBox="0 0 24 24" aria-hidden="true">` +
+        `<path d="M6 2.5h8l4 4v15H6z" fill="none" stroke="currentColor" stroke-width="1.3"/>` +
+        `<path d="M14 2.5V7h4" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>` +
+        (ext ? `<span class="media-viewer-file-ext">${esc(ext)}</span>` : "");
+    mediaViewerState.body.appendChild(card);
+}
+
+// 文件信息与打开文件夹挂在同一批供文件路由上（query 加 info=1 / reveal=1），
+// 服务端用取字节同一套边界解析路径，前端不自己拼本地路径。
+function mediaViewerActionUrl(url, action) {
+    const raw = String(url || "").trim();
+    if (!raw) return "";
+    try {
+        const base = typeof location !== "undefined" && location?.href ? location.href : "";
+        const parsed = base ? new URL(raw, base) : new URL(raw);
+        if (!MEDIA_VIEWER_FILE_ACTION_PATHS.has(parsed.pathname)) return "";
+        if (base && parsed.origin !== location.origin) return "";
+        parsed.searchParams.set(action, "1");
+        return base ? parsed.toString() : `${parsed.pathname}${parsed.search}`;
+    } catch (error) {
+        void error;
+        return "";
+    }
+}
+
+function formatMediaViewerStamp(value) {
+    const stamp = new Date(String(value || ""));
+    if (Number.isNaN(stamp.getTime())) return "";
+    const pad = (part) => String(part).padStart(2, "0");
+    return `${stamp.getFullYear()}-${pad(stamp.getMonth() + 1)}-${pad(stamp.getDate())} ${pad(stamp.getHours())}:${pad(stamp.getMinutes())}`;
+}
+
+function applyMediaViewerFileInfo(info, openToken) {
+    if (!info || mediaViewerState.openToken !== openToken) return;
+    const name = String(info.name || "").trim();
+    const bits = [];
+    const created = formatMediaViewerStamp(info.created_at);
+    if (created) bits.push(`创建于 ${created}`);
+    const size = typeof formatFileSize === "function" ? formatFileSize(info.size) : "";
+    if (size) bits.push(size);
+    if (name) {
+        mediaViewerState.title.textContent = name;
+        // 下载键跟着真实文件名走（图片的 href 是缩略图，名字不能拿锚点标签）。
+        mediaViewerState.name = name;
+    }
+    if (bits.length) {
+        mediaViewerState.subtitle.textContent = bits.join(" · ");
+        mediaViewerState.subtitle.hidden = false;
+    }
+    if (mediaViewerState.revealBtn) mediaViewerState.revealBtn.hidden = !(info.reveal && name);
+    // 图片窗按头部/底部实测高度算过尺寸，标题行多出副标题后要复量一次，
+    // 否则图片或底部按钮会被挤出窗框。
+    if (mediaViewerState.open) syncMediaViewerImageSize();
+}
+
+function syncMediaViewerFileInfo(url, openToken) {
+    const endpoint = mediaViewerActionUrl(url, "info");
+    if (!endpoint || typeof fetch !== "function") return;
+    fetch(endpoint, { credentials: "same-origin" })
+        .then((response) => (response.ok ? response.json() : null))
+        .then((info) => applyMediaViewerFileInfo(info, openToken))
+        .catch(() => null);
+}
+
+function revealMediaViewerInFolder() {
+    const endpoint = mediaViewerActionUrl(mediaViewerState.url, "reveal");
+    if (!endpoint || typeof fetch !== "function") return;
+    const warn = () => {
+        if (typeof showToast === "function") showToast({ title: "打不开所在文件夹", kind: "warn" });
+    };
+    fetch(endpoint, { credentials: "same-origin" })
+        .then((response) => (response.ok ? response.json() : null))
+        .then((result) => {
+            if (!result || !result.ok) warn();
+        })
+        .catch(warn);
 }
 
 // .md 附件按 Markdown 排版：iframe 只会把 text/plain 原文贴出来。取数用同源 fetch，
@@ -255,9 +392,11 @@ function renderMediaViewerContent(outputRef, title) {
 
 function openMediaViewer({ mode = "image", url = "", title = "内容预览", subtitle = "", outputRef = "", downloadName = "" } = {}) {
     ensureMediaViewerSurface();
-    // Markdown 档按阅读栏宽收窗（CSS .is-markdown），不让固定大窗在正文两侧留白；
-    // 图片档仍由 syncMediaViewerImageSize 逐像素定宽，这里只负责摘掉旧档位的标记。
+    // Markdown 档按阅读栏宽收窗（CSS .is-markdown），音频/信息卡按内容收窗（.is-compact），
+    // 不让固定大窗在内容两侧留白；图片档仍由 syncMediaViewerImageSize 逐像素定宽，
+    // 这里只负责摘掉旧档位的标记。
     mediaViewerState.drawer.classList.toggle("is-markdown", mode === "markdown");
+    mediaViewerState.drawer.classList.toggle("is-compact", mode === "audio" || mode === "file");
     // 上一条关闭动画还没走完就重新打开：先撤掉延迟拆除，别把新内容一起清掉。
     if (mediaViewerState.closeTimer) {
         window.clearTimeout(mediaViewerState.closeTimer);
@@ -269,10 +408,13 @@ function openMediaViewer({ mode = "image", url = "", title = "内容预览", sub
     mediaViewerState.subtitle.textContent = subtitle;
     if (mediaViewerState.subtitle) mediaViewerState.subtitle.hidden = !subtitle;
     mediaViewerState.body.replaceChildren();
-    // content 模式（轨迹续读）没有文件 URL，此时不该出现「保存到本地」。
+    // content 模式（轨迹续读）没有文件 URL，此时不该出现「下载」。
     mediaViewerState.url = mode === "content" ? "" : String(url || "");
     mediaViewerState.name = String(downloadName || title || "").trim();
     if (mediaViewerState.saveBtn) mediaViewerState.saveBtn.hidden = !mediaViewerState.url;
+    if (mediaViewerState.revealBtn) mediaViewerState.revealBtn.hidden = true;
+    // 真实文件名/大小/创建时间由供文件路由顺带给出（info=1），到了再改写标题行。
+    if (mediaViewerState.url) syncMediaViewerFileInfo(mediaViewerState.url, openToken);
     let revealed = false;
     const reveal = () => {
         if (revealed) return;
@@ -291,7 +433,15 @@ function openMediaViewer({ mode = "image", url = "", title = "内容预览", sub
         if (img.complete && img.naturalWidth) reveal();
         return true;
     }
+    if (mode === "video") {
+        // 视频同理等元数据（宽高）到位再开，窗框直接按视频尺寸收。
+        const video = renderMediaViewerVideo(url, title, { onReady: reveal });
+        if (Number(video.videoWidth) > 0) reveal();
+        return true;
+    }
     if (mode === "embed") renderMediaViewerEmbed(url, title);
+    else if (mode === "audio") renderMediaViewerAudio(url, title);
+    else if (mode === "file") renderMediaViewerFileCard(mediaViewerState.name || title);
     else if (mode === "markdown") renderMediaViewerMarkdown(url, title, openToken);
     else if (mode === "content") renderMediaViewerContent(outputRef, title);
     resetMediaViewerSize();
@@ -334,8 +484,8 @@ function triggerMediaDownload(url, name = "") {
 function openMediaAnchor({ url = "", name = "", kind = "", title = "" } = {}) {
     if (!url || url === "#") return false;
     const mode = resolveMediaViewerMode({ kind, name });
-    if (mode === "download") return triggerMediaDownload(url, name || "attachment");
     // name 决定模式与下载文件名（要带扩展名），title 只是给人看的标题（可以是不带扩展名的描述）。
+    // 不可预览的类型也进这一层（信息卡），点文件不再直接触发下载。
     return openMediaViewer({ mode, url, title: title || name || "内容预览", downloadName: name });
 }
 

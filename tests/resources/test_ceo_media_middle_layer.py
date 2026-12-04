@@ -169,6 +169,65 @@ def test_original_endpoint_404_after_delete(monkeypatch, tmp_path, client):
     assert client.get("/api/ceo/media/original", params={"token": token}).status_code == 404
 
 
+def test_original_endpoint_info_reading(monkeypatch, tmp_path, client):
+    from datetime import datetime
+
+    monkeypatch.chdir(tmp_path)
+    image = tmp_path / "pic.png"
+    _write_noisy_png(image, size=(32, 32), seed=3)
+    token = _viewer_token(ceo_media.original_view_url(image))
+
+    info = client.get("/api/ceo/media/original", params={"token": token, "info": 1})
+    assert info.status_code == 200
+    payload = info.json()
+    assert payload["ok"] is True
+    assert payload["name"] == "pic.png"
+    assert payload["size"] == image.stat().st_size
+    assert isinstance(payload["reveal"], bool)
+    # 查看器标题行直接显示这个时间戳，必须是可解析的本地时间。
+    datetime.fromisoformat(payload["created_at"])
+
+
+def test_original_endpoint_reveal_uses_the_validated_path(monkeypatch, tmp_path, client):
+    monkeypatch.chdir(tmp_path)
+    image = tmp_path / "pic.png"
+    _write_noisy_png(image, size=(32, 32), seed=4)
+    token = _viewer_token(ceo_media.original_view_url(image))
+
+    spawned = []
+
+    class FakePopen:
+        def __init__(self, args, **kwargs):
+            spawned.append(args)
+
+    monkeypatch.setattr(ceo_media.subprocess, "Popen", FakePopen)
+    response = client.get("/api/ceo/media/original", params={"token": token, "reveal": 1})
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+    assert spawned, "reveal 未调用系统文件管理器"
+    assert str(image) in str(spawned[0])
+
+
+def test_audio_files_are_served_inline_for_playback(monkeypatch, tmp_path, client):
+    monkeypatch.chdir(tmp_path)
+    clip = tmp_path / "voice.m4a"
+    clip.write_bytes(b"\x00\x00\x00\x18ftypM4A ")
+    token = _viewer_token(ceo_media.original_view_url(clip))
+
+    response = client.get("/api/ceo/media/original", params={"token": token})
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("audio/")
+    assert "inline" in response.headers.get("content-disposition", "")
+
+    # 视频同理按 inline 供，播放器才拿得到流。
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+    video_token = _viewer_token(ceo_media.original_view_url(video))
+    video_response = client.get("/api/ceo/media/original", params={"token": video_token})
+    assert video_response.headers["content-type"].startswith("video/")
+    assert "inline" in video_response.headers.get("content-disposition", "")
+
+
 def test_extract_attachments_removes_local_references_from_the_body(monkeypatch, tmp_path):
     """被提取成附件的引用整段从正文消失：文件本体由附件送达，卡片上就带名字，
     正文再留一行标签等于在气泡底下印一串文件名。"""

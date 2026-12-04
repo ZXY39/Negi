@@ -19,7 +19,10 @@ import mimetypes
 import re
 import secrets
 import shutil
+import subprocess
+import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -68,6 +71,25 @@ _KNOWN_DOCUMENT_MIME = {
     ".csv": "text/csv",
     ".md": "text/markdown",
 }
+# 音视频的 MIME 决定网页端能不能直接播：mimetypes 在 Windows 上读注册表，
+# 同一后缀在不同机器上给出的值并不稳定（.m4a 可能落到 application/octet-stream，
+# 媒体元素随后拒绝播放）。这一族以本表为准；`.opus` 按 audio/ogg 供（Chromium 认）。
+_KNOWN_MEDIA_MIME = {
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".flac": "audio/flac",
+    ".opus": "audio/ogg",
+    ".weba": "audio/webm",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".m4v": "video/mp4",
+    ".ogv": "video/ogg",
+    ".mov": "video/quicktime",
+}
 
 # 目标里允许空格：Windows 路径几乎都带（实盘 `E:\Projects\Negi Data\...`），
 # 旧写法把空格当目标结束符，整条引用连附件都提取不到，QQ 端只剩文件名。
@@ -94,6 +116,8 @@ def guess_media_mime(name: str) -> str:
     suffix = Path(str(name or "")).suffix.lower()
     if suffix in _KNOWN_DOCUMENT_MIME:
         return _KNOWN_DOCUMENT_MIME[suffix]
+    if suffix in _KNOWN_MEDIA_MIME:
+        return _KNOWN_MEDIA_MIME[suffix]
     # 部分 Windows 的 mimetypes 没有 `.webp` 映射（实测 guess_type → (None, None)），
     # 落到 application/octet-stream 会让渠道桥把表情包当文件发出去。栅格后缀以本表为准。
     if suffix in _RASTER_SUFFIXES:
@@ -551,10 +575,11 @@ def extract_local_media_attachments(
 def media_file_response(path: Path) -> FileResponse:
     """Serve a validated local file with the viewer's inline/attachment contract.
 
-    One home for the MIME + disposition decision: images (svg excepted), pdf and
-    text/* render inline; the ``_INLINE_TEXT_SUFFIXES`` family is forced to
-    text/plain so code/json/yaml display in an iframe instead of downloading.
-    Callers must resolve and root-validate ``path`` before handing it here.
+    One home for the MIME + disposition decision: images (svg excepted), audio,
+    video, pdf and text/* render inline; the ``_INLINE_TEXT_SUFFIXES`` family is
+    forced to text/plain so code/json/yaml display in an iframe instead of
+    downloading. Callers must resolve and root-validate ``path`` before handing
+    it here.
     """
     mime = guess_media_mime(path.name)
     suffix = path.suffix.lower()
@@ -562,6 +587,8 @@ def media_file_response(path: Path) -> FileResponse:
         mime = "text/plain; charset=utf-8"
     inline = (
         (mime.startswith("image/") and mime != "image/svg+xml")
+        or mime.startswith("audio/")
+        or mime.startswith("video/")
         or mime == "application/pdf"
         or mime.startswith("text/")
     )
@@ -573,11 +600,69 @@ def media_file_response(path: Path) -> FileResponse:
     )
 
 
+def reveal_supported() -> bool:
+    """Whether this host has a desktop file manager to reveal files in."""
+    if sys.platform.startswith("win") or sys.platform == "darwin":
+        return True
+    return bool(shutil.which("xdg-open"))
+
+
+def media_file_info_payload(path: Path) -> dict[str, Any]:
+    """Viewer header reading for one already-validated file: real name, size, created at.
+
+    The browser anchors carry display labels (markdown alt text, thumb file
+    names), so the viewer asks the serving route for the file's own identity
+    instead of trusting the label. Callers keep their own path validation; this
+    helper only reads ``stat``.
+    """
+    try:
+        stat = path.stat()
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="media_file_not_found") from exc
+    created = getattr(stat, "st_birthtime", None)
+    if created is None:
+        # Windows 的 st_ctime 就是创建时间；POSIX 上它是 inode 变更时间，
+        # 没有出生时间可读时退回 mtime。
+        created = stat.st_ctime if sys.platform.startswith("win") else stat.st_mtime
+    return {
+        "ok": True,
+        "name": path.name,
+        "size": int(stat.st_size),
+        "created_at": datetime.fromtimestamp(created).astimezone().isoformat(timespec="seconds"),
+        "reveal": reveal_supported(),
+    }
+
+
+def reveal_media_file(path: Path) -> dict[str, Any]:
+    """Open the containing folder with ``path`` selected (local desktop app).
+
+    Only ever receives a path a serving route already validated, so the
+    operator can reveal exactly the file the viewer is showing, never an
+    arbitrary directory named by a caller.
+    """
+    try:
+        if sys.platform.startswith("win"):
+            subprocess.Popen(f'explorer /select,"{path}"')
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", str(path)])
+        else:
+            subprocess.Popen(["xdg-open", str(path.parent)])
+    except OSError as exc:
+        logger.debug("media reveal failed: {}", exc)
+        return {"ok": False}
+    return {"ok": True}
+
+
 @router.get("/ceo/media/original")
-async def get_ceo_media_original(token: str = Query(...)):
+async def get_ceo_media_original(token: str = Query(...), info: int = 0, reveal: int = 0):
     path = verify_original_token(token)
     if path is None:
         raise HTTPException(status_code=403, detail="invalid_media_token")
     if not path.is_file():
         raise HTTPException(status_code=404, detail="media_file_not_found")
+    # info / reveal 是查看器的两个旁路动作，与取字节共用同一条 token 闸门。
+    if info:
+        return media_file_info_payload(path)
+    if reveal:
+        return reveal_media_file(path)
     return media_file_response(path)

@@ -66,6 +66,7 @@ function loadApp({ onHydrate = null, fetchImpl = null } = {}) {
         innerHeight: 900,
         Element: StubElement,
         HTMLElement: TestElement,
+        URL,
         URLSearchParams,
         lucide: { createIcons() {} },
         requestAnimationFrame: (callback) => {
@@ -165,17 +166,20 @@ test("外部链接仍保留新窗口语义", () => {
     assert.match(renderInlineMarkdown("[仓库](https://example.com/a)"), /target="_blank"/);
 });
 
-test("按类型分派：图片预览、Markdown 渲染、pdf/文本内嵌、其余下载", () => {
+test("按类型分派：图片预览、音视频播放、Markdown 渲染、pdf/文本内嵌、其余进信息卡", () => {
     const { resolveMediaViewerMode } = loadApp();
 
     assert.equal(resolveMediaViewerMode({ kind: "image", name: "noext" }), "image");
     assert.equal(resolveMediaViewerMode({ name: "photo.PNG" }), "image");
     assert.equal(resolveMediaViewerMode({ name: "a\\b\\c.jpeg" }), "image");
+    assert.equal(resolveMediaViewerMode({ name: "voice.mp3" }), "audio");
+    assert.equal(resolveMediaViewerMode({ name: "clip.WEBM" }), "video");
     assert.equal(resolveMediaViewerMode({ name: "spec.md" }), "markdown");
     assert.equal(resolveMediaViewerMode({ name: "README.MARKDOWN" }), "markdown");
     assert.equal(resolveMediaViewerMode({ name: "deck.pdf" }), "embed");
-    assert.equal(resolveMediaViewerMode({ name: "book.docx" }), "download");
-    assert.equal(resolveMediaViewerMode({ name: "no-suffix" }), "download");
+    // 不可预览的类型不再走点开即下载，一律开信息卡窗口。
+    assert.equal(resolveMediaViewerMode({ name: "book.docx" }), "file");
+    assert.equal(resolveMediaViewerMode({ name: "no-suffix" }), "file");
 });
 
 test("Markdown 附件取回正文后按渲染结果打开，而不是 iframe 原文", async () => {
@@ -243,17 +247,105 @@ test("图片锚点在程序内开预览层显示", () => {
     assert.equal(mediaViewerState.open, true);
 });
 
-test("文档类锚点走下载车道而不是开预览层", () => {
+test("文档类锚点开信息窗口，不再点开即下载", () => {
     const { openMediaAnchor, mediaViewerState, document } = loadApp();
 
-    openMediaAnchor({ url: "http://localhost/a.docx", name: "book.docx", kind: "auto" });
+    const opened = openMediaAnchor({ url: "http://localhost/a.docx", name: "book.docx", kind: "auto" });
 
-    assert.equal(mediaViewerState.open, false);
-    assert.equal(findCreated(document, (el) => el.id === "media-viewer-drawer"), null);
-    const anchor = findCreated(document, (el) => el.tagName === "A");
-    assert.ok(anchor, "文档类锚点未触发下载");
-    assert.equal(anchor.download, "book.docx");
-    assert.deepEqual(anchor.clicks, ["http://localhost/a.docx"]);
+    assert.equal(opened, true);
+    assert.equal(mediaViewerState.open, true);
+    const card = mediaViewerState.body.children.find((child) => String(child.className).includes("media-viewer-file-card"));
+    assert.ok(card, "信息卡未挂上");
+    assert.equal(mediaViewerState.drawer.classList.contains("is-compact"), true);
+    assert.equal(mediaViewerState.saveBtn.hidden, false, "下载键该留在窗口里");
+    // 点文件本身不该再触发一次下载锚点。
+    assert.equal(findCreated(document, (el) => el.tagName === "A"), null);
+});
+
+test("音频与视频进原生播放器档", () => {
+    const audioApp = loadApp();
+    audioApp.openMediaAnchor({ url: "http://localhost/voice.mp3", name: "voice.mp3", kind: "auto" });
+    const audio = audioApp.mediaViewerState.body.children.find((child) => child.tagName === "AUDIO");
+    assert.ok(audio, "音频未进播放器");
+    assert.equal(audio.src, "http://localhost/voice.mp3");
+    assert.equal(audio.controls, true);
+    assert.equal(audioApp.mediaViewerState.open, true);
+    assert.equal(audioApp.mediaViewerState.drawer.classList.contains("is-compact"), true);
+
+    const videoApp = loadApp();
+    videoApp.openMediaAnchor({ url: "http://localhost/clip.mp4", name: "clip.mp4", kind: "auto" });
+    const video = videoApp.mediaViewerState.body.children.find((child) => child.tagName === "VIDEO");
+    assert.ok(video, "视频未进播放器");
+    assert.equal(video.src, "http://localhost/clip.mp4");
+    assert.equal(video.controls, true);
+    // 与图片档一致：等元数据（宽高）到位再开窗，窗框按视频尺寸收。
+    assert.equal(videoApp.mediaViewerState.open, false);
+    video.videoWidth = 640;
+    video.videoHeight = 360;
+    video.dispatchEvent({ type: "loadedmetadata" });
+    assert.equal(videoApp.mediaViewerState.open, true);
+});
+
+test("查看窗口从供文件路由读取真实文件名、创建时间与打开文件夹能力", async () => {
+    const requests = [];
+    const { openMediaAnchor, mediaViewerState } = loadApp({
+        fetchImpl: async (url) => {
+            requests.push(url);
+            return {
+                ok: true,
+                json: async () => ({
+                    ok: true,
+                    name: "季度报告.docx",
+                    size: 2048,
+                    created_at: "2026-12-04T15:22:31+08:00",
+                    reveal: true,
+                }),
+            };
+        },
+    });
+
+    openMediaAnchor({
+        url: "http://localhost/api/ceo/media/original?token=abc",
+        name: "report.docx",
+        kind: "auto",
+        title: "季度报告",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    assert.deepEqual(requests, ["/api/ceo/media/original?token=abc&info=1"]);
+    assert.equal(mediaViewerState.title.textContent, "季度报告.docx");
+    assert.equal(mediaViewerState.name, "季度报告.docx", "下载键要带真实文件名");
+    assert.match(mediaViewerState.subtitle.textContent, /创建于 2026-12-04 15:22/);
+    assert.match(mediaViewerState.subtitle.textContent, /2\.0 KB/);
+    assert.equal(mediaViewerState.revealBtn.hidden, false);
+});
+
+test("打开所在文件夹按钮走 reveal 旁路，服务端拒绝时只提示不重试", async () => {
+    const requests = [];
+    const { openMediaAnchor, mediaViewerState } = loadApp({
+        fetchImpl: async (url) => {
+            requests.push(url);
+            return {
+                ok: true,
+                json: async () => ({ ok: false, name: "a.docx", size: 10, created_at: "", reveal: true }),
+            };
+        },
+    });
+
+    openMediaAnchor({
+        url: "http://localhost/api/ceo/uploads/file?session_id=web:test&path=a.docx",
+        name: "a.docx",
+        kind: "auto",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(mediaViewerState.revealBtn.hidden, false);
+    requests.length = 0;
+
+    mediaViewerState.revealBtn.dispatchEvent({ type: "click" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(requests, [
+        "/api/ceo/uploads/file?session_id=web%3Atest&path=a.docx&reveal=1",
+    ]);
 });
 
 test("文本 ref 走服务端一屏那条车道，不整份搬进页面", () => {
