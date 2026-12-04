@@ -742,6 +742,70 @@ test("输入框为空时已有历史的会话仍常驻显示占用值", async ()
     assert.equal(api.S.ceoComposerUsageEstimate.estimated_total_tokens, 12000);
 });
 
+test("手动压缩完成后立刻按新基线重估空闲读数，不等刷新页面", async () => {
+    const api = loadApp();
+    api.S.ceoSessions = [{ session_id: "web:test", message_count: 6 }];
+    api.S.ceoTurnActive = false;
+    api.S.ceoComposerUsageEstimate = {
+        session_id: "web:test",
+        estimated_total_tokens: 180000,
+        context_window_tokens: 200000,
+        ratio: 0.9,
+        provider_model: "alpha",
+    };
+    let calls = 0;
+    api.ApiClient.estimateCeoComposerPreflight = async (sessionId) => {
+        calls += 1;
+        assert.equal(sessionId, "web:test");
+        return {
+            estimated_total_tokens: 42000,
+            context_window_tokens: 200000,
+            provider_model: "alpha",
+        };
+    };
+    setManual(api, "web:test");
+
+    api.applyCeoContextCompressionStatus("web:test", { status: "completed" });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    // 摘要已写回基线：空闲车道必须重估一次，否则水位一直停在压缩前，只有刷新页面才纠正。
+    assert.equal(calls, 1);
+    assert.equal(api.S.ceoComposerUsageEstimate?.estimated_total_tokens, 42000);
+    assert.match(
+        String(api.U.ceoComposerUsageBrain.attributes["aria-label"]),
+        /42000\/200000 TOKEN/
+    );
+});
+
+test("压缩暂停或失败不改基线，不重估空闲读数", async () => {
+    const api = loadApp();
+    api.S.ceoSessions = [{ session_id: "web:test", message_count: 6 }];
+    api.S.ceoTurnActive = false;
+    api.S.ceoComposerUsageEstimate = {
+        session_id: "web:test",
+        estimated_total_tokens: 180000,
+        context_window_tokens: 200000,
+        ratio: 0.9,
+        provider_model: "alpha",
+    };
+    let calls = 0;
+    api.ApiClient.estimateCeoComposerPreflight = async () => {
+        calls += 1;
+        return {
+            estimated_total_tokens: 42000,
+            context_window_tokens: 200000,
+            provider_model: "alpha",
+        };
+    };
+    setManual(api, "web:test");
+
+    api.applyCeoContextCompressionStatus("web:test", { status: "paused" });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    assert.equal(calls, 0);
+    assert.equal(api.S.ceoComposerUsageEstimate?.estimated_total_tokens, 180000);
+});
+
 test("新会话空输入没有占用值可读", () => {
     const api = loadApp();
 

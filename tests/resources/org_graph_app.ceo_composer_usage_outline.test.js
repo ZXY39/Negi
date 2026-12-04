@@ -337,6 +337,58 @@ test("running state transition does not show fallback outline before runtime est
     assert.equal(U.ceoComposerUsageBrain.attributes["aria-label"], "等待 Leader 上下文预估");
 });
 
+test("turn leaving the runtime lane re-reads the idle estimate even when a retained reading exists", async () => {
+    const { S, U, __context } = loadApp();
+    S.activeSessionId = "web:test";
+    S.ceoTurnActive = false;
+    S.ceoUploads = [];
+    S.ceoSessions = [{ session_id: "web:test", message_count: 8 }];
+    S.ceoComposerUsageEstimate = {
+        session_id: "web:test",
+        ratio: 0.75,
+        estimated_total_tokens: 150000,
+        context_window_tokens: 200000,
+        provider_model: "alpha",
+    };
+    U.ceoInput = new StubHTMLTextAreaElement();
+    U.ceoInput.value = "";
+    U.ceoComposerUsageBrain = new StubHTMLElement();
+    U.ceoComposerUsageBrainFill = new StubHTMLElement();
+    let calls = 0;
+    __context.ApiClient = {
+        estimateCeoComposerPreflight: async () => {
+            calls += 1;
+            return {
+                estimated_total_tokens: 42000,
+                context_window_tokens: 200000,
+                ratio: 0.21,
+                provider_model: "alpha",
+            };
+        },
+    };
+
+    __context.setCeoSessionSnapshotCache("web:test", {
+        messages: [{ role: "user", content: "hello" }],
+        inflight_turn: {
+            status: "running",
+            frontdoor_token_preflight_diagnostics: {
+                final_request_tokens: 42000,
+                max_context_tokens: 200000,
+                provider_model: "alpha",
+            },
+        },
+    });
+    __context.setCeoSessionSnapshotCache("web:test", { inflight_turn: null });
+
+    // 回合落回空闲：runtime 读数随 inflight 离场，空闲车道必须按新基线重估，
+    // 否则图标退回回合前的旧水位，只有刷新页面才纠正。
+    await new Promise((resolve) => setTimeout(resolve, 800));
+
+    assert.equal(calls, 1);
+    assert.equal(S.ceoComposerUsageEstimate?.estimated_total_tokens, 42000);
+    assert.equal(U.ceoComposerUsageBrainFill.style.height, "21%");
+});
+
 test("estimate mode renders a dedicated brain control instead of textarea outline css", () => {
     assert.equal(
         APP_CSS.includes(".ceo-composer-outline-shell"),

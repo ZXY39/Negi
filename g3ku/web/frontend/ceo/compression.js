@@ -612,6 +612,11 @@ function applyCeoContextCompressionStatus(sessionId, payload = {}) {
         // 区分线由转录里的持久标记行承载；终局后重开会话才能拿到它，这里强制刷新一次。
         S.ceoFeedRenderSignature = "";
         void reloadCeoSessionSnapshot(key);
+        if (status === "completed" && key === String(activeSessionId() || "").trim()) {
+            // 摘要已写回 durable 基线：空闲车道的读数（脑图标/模型面板）必须立刻按新基线
+            // 重估一次，否则会一直挂着压缩前的水位，只有刷新页面才纠正。
+            scheduleCeoComposerUsageRefresh({ immediate: true });
+        }
     }
     if (key === String(activeSessionId() || "").trim()) {
         syncCeoCompressionDivider();

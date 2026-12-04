@@ -294,12 +294,20 @@ function getCeoSessionSnapshotCache(sessionId) {
     return cloneCeoSessionSnapshotCacheEntry(S.ceoSnapshotCache?.[key] || null);
 }
 
+function ceoInflightTurnReportingRunning(inflightTurn = null) {
+    const inflight = normalizeCeoSnapshotInflight(inflightTurn);
+    if (!inflight) return false;
+    const status = String(inflight?.status || "").trim().toLowerCase();
+    return !status || ["running", "in_progress", "active"].includes(status);
+}
+
 function setCeoSessionSnapshotCache(sessionId, entry = {}) {
     const key = String(sessionId || entry?.session_id || "").trim();
     if (!key) return null;
     const previous = S.ceoSnapshotCache?.[key] && typeof S.ceoSnapshotCache[key] === "object"
         ? S.ceoSnapshotCache[key]
         : {};
+    const wasRunning = ceoInflightTurnReportingRunning(previous?.inflight_turn);
     const normalized = normalizeCeoSessionSnapshotCacheEntry(key, {
         ...previous,
         ...(entry && typeof entry === "object" ? entry : {}),
@@ -318,7 +326,12 @@ function setCeoSessionSnapshotCache(sessionId, entry = {}) {
     syncCeoCompressionDivider();
     syncCeoModelRetryToast();
     syncCeoComposerUsageOutline();
-    if (!ceoRunningInflightTurnForSession(key) && !hasActiveCeoComposerUsageEstimate(key)) {
+    const inflightRunning = ceoInflightTurnReportingRunning(normalized?.inflight_turn);
+    if (!inflightRunning && !hasActiveCeoComposerUsageEstimate(key)) {
+        scheduleCeoComposerUsageRefresh();
+    } else if (wasRunning && !inflightRunning && key === String(activeSessionId() || "").trim()) {
+        // 回合从运行中落到空闲：runtime 读数（其中含压缩后的新水位）随 inflight 一起离场，
+        // 空闲车道必须按新基线重估一次，否则脑图标会退回回合前的旧读数，只有刷新页面才纠正。
         scheduleCeoComposerUsageRefresh();
     }
     return cloneCeoSessionSnapshotCacheEntry(normalized);
@@ -343,6 +356,7 @@ function patchCeoSessionSnapshotCache(sessionId, updater) {
 function clearCeoSessionSnapshotCache(sessionId) {
     const key = String(sessionId || "").trim();
     if (!key || !S.ceoSnapshotCache?.[key]) return false;
+    const wasRunning = ceoInflightTurnReportingRunning(S.ceoSnapshotCache[key]?.inflight_turn);
     const next = { ...(S.ceoSnapshotCache || {}) };
     delete next[key];
     S.ceoSnapshotCache = pruneCeoSessionSnapshotCache(next);
@@ -350,7 +364,8 @@ function clearCeoSessionSnapshotCache(sessionId) {
     syncCeoCompressionDivider();
     syncCeoModelRetryToast();
     syncCeoComposerUsageOutline();
-    if (!hasActiveCeoComposerUsageEstimate(key)) scheduleCeoComposerUsageRefresh();
+    const idleTransition = wasRunning && key === String(activeSessionId() || "").trim();
+    if (idleTransition || !hasActiveCeoComposerUsageEstimate(key)) scheduleCeoComposerUsageRefresh();
     return true;
 }
 
