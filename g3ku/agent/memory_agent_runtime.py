@@ -272,9 +272,9 @@ _MEMORY_WINDOW_SPLIT_RATIO = 0.5
 COMPRESSIBLE_SACRIFICE_SHARE_NUM = 7
 COMPRESSIBLE_SACRIFICE_SHARE_DEN = 10
 
-# 全量 dream 一轮要扫全部常驻行并逐份读 note，固定给 48 轮工具预算（上限，不随
+# 全量 dream 一轮要扫全部常驻行并逐份读 note，固定给 60 轮工具预算（上限，不随
 # memory 角色 max_iterations 变化）；普通批次沿用后者。
-_DREAM_ROUND_LIMIT = 48
+_DREAM_ROUND_LIMIT = 60
 
 # 主动提交（操作员/CEO 点名要记的）与复核冲刷（运行时按轮次/龄/压缩/边界倒出来的）
 # 是两条车道：前者合批，后者恒单行。分类只有这一份判据。

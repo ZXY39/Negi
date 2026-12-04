@@ -210,15 +210,15 @@ def test_dream_config_defaults_are_disabled_and_change_thresholded() -> None:
     assert not hasattr(cfg.dream, "cluster_window_ratio")
 
 
-def test_dream_round_limit_is_fixed_at_48() -> None:
+def test_dream_round_limit_is_fixed_at_60() -> None:
     manager = _module().MemoryManager.__new__(_module().MemoryManager)
     runtime = SimpleNamespace(get_role_max_iterations=lambda role: 4)
     assert manager._memory_round_limit(runtime, batch_op="write") == 4
-    assert manager._memory_round_limit(runtime, batch_op="dream") == 48
+    assert manager._memory_round_limit(runtime, batch_op="dream") == 60
 
     fallback = SimpleNamespace(get_role_max_iterations=lambda role: 0)
     assert manager._memory_round_limit(fallback, batch_op="write") == 8
-    assert manager._memory_round_limit(fallback, batch_op="dream") == 48
+    assert manager._memory_round_limit(fallback, batch_op="dream") == 60
 
 
 @pytest.mark.asyncio
