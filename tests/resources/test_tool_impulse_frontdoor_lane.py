@@ -18,13 +18,13 @@ from g3ku.runtime.tool_impulse import IMPULSE_INVALID, IMPULSE_REJECT, IMPULSE_S
 from main.models import NodeRecord
 from main.service.runtime_service import MainRuntimeService
 
-TOOL_ID = "filesystem_edit"
+TOOL_ID = "list_sessions"
 SESSION_KEY = "web:shared"
 SCOPE = tool_arg_stash.session_scope_key(SESSION_KEY, TOOL_ID)
 
 CONTRACT_PAYLOAD = {
     "tool_id": TOOL_ID,
-    "content": "# filesystem_edit\n\nEdit a file in place.\n",
+    "content": "# list_sessions\n\nList sessions.\n",
     "parameter_contract_markdown": "## Parameter Contract\n",
     "parameters_schema": {
         "type": "object",
@@ -159,7 +159,7 @@ def test_contract_already_in_the_request_view_is_not_impulsive(tmp_path: Path) -
                     {
                         "ok": True,
                         "tool_id": TOOL_ID,
-                        "content": render_tool_contract_block(TOOL_ID, "tcf:live", "# filesystem_edit"),
+                        "content": render_tool_contract_block(TOOL_ID, "tcf:live", "# list_sessions"),
                     },
                     ensure_ascii=False,
                 ),

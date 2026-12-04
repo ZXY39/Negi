@@ -43,9 +43,9 @@ from main.runtime.react_loop import ReActToolLoop
 from main.runtime.tool_names import SILENT_TOOL_NAME
 from main.service.runtime_service import MainRuntimeService
 
-TOOL_ID = "filesystem_write"
+TOOL_ID = "list_sessions"
 FINGERPRINT = "tcf:" + "a" * 16
-OTHER_ID = "content_open"
+OTHER_ID = "event_subscription"
 
 
 class _FakeTool(Tool):
@@ -91,7 +91,7 @@ def _kept_entry(tool_id: str = TOOL_ID, fingerprint: str = FINGERPRINT) -> dict:
     return {
         "tool_id": tool_id,
         "tool_context_fingerprint": fingerprint,
-        "body": "# filesystem_write\n契约正文",
+        "body": "# list_sessions\n契约正文",
     }
 
 

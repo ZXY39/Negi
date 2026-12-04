@@ -1408,7 +1408,7 @@ async def test_create_agent_runner_graph_prepare_turn_keeps_contract_present_too
             "visible_skill_ids": [],
         },
         "selected_skills": [],
-        "callable_tool_names": ["load_tool_context", "filesystem_write", *SYNTHETIC_RESIDENT_TOOL_NAMES],
+        "callable_tool_names": ["filesystem_stat", "load_tool_context", "filesystem_write", *SYNTHETIC_RESIDENT_TOOL_NAMES],
         "candidate_tool_names": [],
         "contract_present_tool_names": ["filesystem_write"],
         # D15 的两档读数：在场那份带自己的修订与本跳暂存份数；清扫计数缺省空。

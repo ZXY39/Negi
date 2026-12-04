@@ -24,14 +24,14 @@ from main.models import NodeRecord
 from main.runtime.react_loop import ReActToolLoop
 from main.service.runtime_service import MainRuntimeService
 
-TOOL_ID = "filesystem_edit"
+TOOL_ID = "list_sessions"
 TASK_ID = "task-impulse"
 NODE_ID = "node-impulse"
 SCOPE = tool_arg_stash.node_scope_key(TASK_ID, NODE_ID, TOOL_ID)
 
 CONTRACT_PAYLOAD = {
     "tool_id": TOOL_ID,
-    "content": "# filesystem_edit\n\nEdit a file in place.\n",
+    "content": "# list_sessions\n\nList sessions.\n",
     "parameter_contract_markdown": "## Parameter Contract\n",
     "parameters_schema": {
         "type": "object",

@@ -25,7 +25,7 @@ from main.models import NodeRecord
 from main.runtime.react_loop import ReActToolLoop
 from main.service.runtime_service import MainRuntimeService
 
-TOOL_ID = "filesystem_edit"
+TOOL_ID = "list_sessions"
 TASK_ID = "task-batch-stash"
 NODE_ID = "node-batch-stash"
 SCOPE = tool_arg_stash.node_scope_key(TASK_ID, NODE_ID, TOOL_ID)
@@ -33,7 +33,7 @@ FINGERPRINT = "tcf:" + "b" * 16
 
 CONTRACT_PAYLOAD = {
     "tool_id": TOOL_ID,
-    "content": "# filesystem_edit\n\nEdit a file in place.\n",
+    "content": "# list_sessions\n\nList sessions.\n",
     "parameter_contract_markdown": "## Parameter Contract\n",
     "parameters_schema": {
         "type": "object",
@@ -189,7 +189,7 @@ async def test_three_impulse_calls_in_one_batch_all_survive(tmp_path: Path) -> N
 
     assert _ExplodingTool.calls == 0
     # 末条回执必须报整批的真实份数，而不是本调用自己那一份（事故时这里是 1）。
-    assert 'Staged sets for "filesystem_edit": 3.' in contents[-1]
+    assert 'Staged sets for "list_sessions": 3.' in contents[-1]
     assert _staged_paths(service.node_stash_carrier(NODE_ID)) == ["a", "b", "c"]
 
 

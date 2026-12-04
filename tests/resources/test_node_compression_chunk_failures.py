@@ -92,6 +92,10 @@ def _make_loop(fake_chat):
     # 几轮；读不到绑定就是 0 轮＝一发都不重烧）。测试里没有真配置：固定成"默认关键词表 +
     # 2 轮"，好让重烧这条通道真的被走到，同时不把用例拖长。绑定解析本身另有单独用例。
     loop._node_compression_retry_policy = lambda _refs: (['network', '429'], 2)
+    # 尾部预算按发送窗口比例算（`2f53c276a` 起的合同，形状由 `test_compaction_tail_budget.py`
+    # 单独钉住）：本文件测压缩请求的形状与失败分账，夹具历史相对窗口很小，按真实预算会整段
+    # 落进"最近尾部"而没有可压缩内容。把预算钉成 0，让非 system 行全部成为可压缩历史。
+    loop._node_compaction_tail_token_budget = lambda *a, **k: 0
     return loop
 
 

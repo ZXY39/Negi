@@ -74,6 +74,11 @@ def _build_runner(monkeypatch: pytest.MonkeyPatch, *, context_window_tokens: int
         lambda _refs: (["network", "429"], 2),
         raising=False,
     )
+    # 尾部预算按发送窗口比例算（`2f53c276a` 起的合同，形状由 `test_compaction_tail_budget.py`
+    # 单独钉住）。这里的夹具历史很小，按真实预算会整段落进"最近尾部"、没有可压缩内容；
+    # 本文件测的是压缩请求本身（append-only、重试、输出预算），把预算钉成 0 让非 system
+    # 行全部成为可压缩历史。
+    monkeypatch.setattr(ceo_runtime_ops, "compaction_tail_token_budget", lambda *a, **k: 0, raising=False)
 
     async def _fast_sleep(_seconds):
         return None
