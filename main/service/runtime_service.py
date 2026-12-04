@@ -3067,6 +3067,107 @@ class MainRuntimeService:
                 by_parent.setdefault(parent_id, []).append(node.node_id)
         return by_id, by_parent
 
+    # 暂停的默认作用域是整棵子树：不给 cascade 就等于"把这条分支停下来"，
+    # 与操作员在树上点暂停并勾选"同时暂停所有子节点"同效。显式 cascade=False
+    # 仍是合法逃生口（只停这一颗节点），但它会留下"父已暂停 + 子还在跑"的形态，
+    # 树会把父节点标成「已暂停·子树 N 在跑」，回执也会带 descendants_still_running。
+    _CASCADE_DEFAULT_ACTIONS = frozenset({'pause'})
+
+    @classmethod
+    def _resolve_control_cascade(cls, action: str, cascade: bool | None) -> bool:
+        """把三态 cascade（未声明 / true / false）收敛成布尔。
+
+        `None` 表示调用方没表态——暂停按级联处理，其余动作保持原来的单节点语义。
+        """
+        if cascade is not None:
+            return bool(cascade)
+        return str(action or '').strip().lower() in cls._CASCADE_DEFAULT_ACTIONS
+
+    def _pause_left_over_descendants(
+        self,
+        task_id: str,
+        node_id: str,
+    ) -> list[str]:
+        """非级联暂停后仍会继续执行的存活后代：回执必须把它们说出来。
+
+        判据与停靠/终态一致：非 success/failed 且没有暂停位。只读索引，不写任何状态。
+        """
+        by_id, by_parent = self._task_node_indexes(task_id)
+        if node_id not in by_id:
+            return []
+        alive: list[str] = []
+        for candidate_id in self._subtree_ids(by_parent, node_id):
+            if candidate_id == node_id:
+                continue
+            node = by_id.get(candidate_id)
+            if node is None:
+                continue
+            if str(node.status or '').strip().lower() in {'success', 'failed'}:
+                continue
+            if bool(getattr(node, 'is_paused', False)) or bool(getattr(node, 'pause_requested', False)):
+                continue
+            alive.append(candidate_id)
+        return alive
+
+    def _annotate_pause_receipt(
+        self,
+        task_id: str,
+        *,
+        payload: dict[str, Any],
+        node_ids: list[str],
+        cascade: bool,
+    ) -> dict[str, Any]:
+        """给 pause 回执补"这次到底停了多少 / 还有什么在跑"。
+
+        没有这段读数时，调用方（尤其是模型）会把"暂停了一颗父节点"读成
+        "这条分支停了"，而子树还在执行。级联时报告被覆盖的节点集合，
+        非级联时报告仍会继续执行的存活后代。
+        """
+        normalized_task_id = str(task_id or '').strip()
+        covered: list[str] = []
+        left_running: dict[str, list[str]] = {}
+        subtree_indexes: tuple[dict[str, NodeRecord], dict[str, list[str]]] | None = None
+        for node_id in node_ids:
+            if cascade:
+                if subtree_indexes is None:
+                    subtree_indexes = self._task_node_indexes(normalized_task_id)
+                by_id, by_parent = subtree_indexes
+                for member_id in self._subtree_ids(by_parent, node_id):
+                    member = by_id.get(member_id)
+                    if member is None:
+                        continue
+                    if str(member.status or '').strip().lower() in {'success', 'failed'}:
+                        # 终态成员停不了也停不着：把它们算进"这次停了多少"就是虚报。
+                        continue
+                    covered.append(member_id)
+            else:
+                alive = self._pause_left_over_descendants(normalized_task_id, node_id)
+                if alive:
+                    left_running[node_id] = alive
+        items = [item for item in list(payload.get('items') or []) if isinstance(item, dict)]
+        for item in items:
+            node_id = str(item.get('node_id') or '').strip()
+            if str(item.get('result') or '').strip() != 'paused':
+                continue
+            alive = left_running.get(node_id)
+            if alive:
+                item['descendants_still_running'] = len(alive)
+                item['descendants_still_running_node_ids'] = alive[:20]
+                item['hint'] = (
+                    '只暂停了这一颗节点：它的后代仍在执行，结果会落在这颗节点的信箱里等恢复。'
+                    '要连子树一起停，用 cascade=true（默认行为）。'
+                )
+        if cascade and covered:
+            unique_covered = list(dict.fromkeys(covered))
+            payload['paused_subtree_node_ids'] = unique_covered[:50]
+            payload['paused_subtree_count'] = len(unique_covered)
+            payload['paused_subtree_truncated'] = len(unique_covered) > 50
+        elif left_running:
+            payload['descendants_still_running'] = {
+                node_id: ids[:20] for node_id, ids in list(left_running.items())[:20]
+            }
+        return payload
+
     @staticmethod
     def _subtree_ids(by_parent: dict[str, list[str]], root_id: str) -> list[str]:
         """纯函数 BFS（父先序、含根）。输出顺序即级联施加顺序（fail 必须根先子后）。"""
@@ -3718,10 +3819,16 @@ class MainRuntimeService:
         task_id: str,
         node_id: str,
         *,
-        cascade: bool = False,
+        cascade: bool | None = None,
         reason: str = 'manual',
         remark: str = '',
     ) -> NodeRecord | None:
+        """暂停一颗节点。不给 cascade 就是暂停以它为根的整棵子树。
+
+        暂停是"停掉这条分支"，不是"给父节点挂个旗子让子节点继续跑"：默认级联，
+        与树上勾选"同时暂停所有子节点"同效。显式 cascade=False 只停该节点本身，
+        回执里会列出仍在执行的存活后代（`descendants_still_running`）。
+        """
         normalized_task_id = self.normalize_task_id(task_id)
         normalized_node_id = self.normalize_node_id(node_id)
         task, node = self._require_node_control_target(normalized_task_id, normalized_node_id)
@@ -3730,12 +3837,13 @@ class MainRuntimeService:
         normalized_reason = str(reason or 'manual').strip().lower()
         if normalized_reason not in {'manual', 'agent', 'error'}:
             raise ValueError('invalid_pause_reason')
+        resolved_cascade = self._resolve_control_cascade('pause', cascade)
         if self.execution_mode == 'web':
             self._assert_worker_available()
         await self._apply_pause_node_command(
             normalized_task_id,
             node_ids=[normalized_node_id],
-            cascade=bool(cascade),
+            cascade=resolved_cascade,
             reason=normalized_reason,
             remark=remark,
         )
@@ -3744,7 +3852,7 @@ class MainRuntimeService:
                 command_type='pause_node',
                 task_id=normalized_task_id,
                 session_id=task.session_id,
-                payload={'node_ids': [normalized_node_id], 'cascade': bool(cascade), 'reason': normalized_reason, 'remark': str(remark or '')},
+                payload={'node_ids': [normalized_node_id], 'cascade': resolved_cascade, 'reason': normalized_reason, 'remark': str(remark or '')},
             )
         return self.get_node(normalized_node_id)
 
@@ -3786,9 +3894,14 @@ class MainRuntimeService:
         action: str,
         *,
         remark: str = '',
-        cascade: bool = False,
+        cascade: bool | None = None,
         targets: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
+        """节点控制入口。`cascade=None` 表示调用方没表态：`pause` 按级联处理。
+
+        暂停的默认作用域是整棵子树（"停掉这条分支"）；显式 `cascade=False`
+        只停该节点本身，回执会列出仍在执行的存活后代。
+        """
         normalized_task_id = self.normalize_task_id(task_id)
         # 任务级形态：只给 task_id + action（不给任何节点）。pause/resume 是任务动作的
         # 唯一入口——只写任务旗标，不伪造根节点暂停；fail/success/keep_paused 不是暂停/恢复
@@ -3830,8 +3943,11 @@ class MainRuntimeService:
             )
             return {**scoped_result, 'scope': 'task', 'node_id': root_node_id}
         # targets/级联 → 两阶段原子路径；否则保持既有逐节点语义一字不改。
-        normalized_targets = self._normalize_control_targets(targets)
-        if normalized_targets or bool(cascade):
+        # pause 的级联是默认值，所以"只给 node_ids + pause"也会走级联（原子）路径：
+        # 只停单颗节点必须显式 cascade=False。
+        normalized_targets = self._normalize_control_targets(targets, default_cascade=cascade)
+        resolved_cascade = self._resolve_control_cascade(action, cascade)
+        if normalized_targets or bool(resolved_cascade):
             legacy_ids: list[str] = []
             seen_legacy: set[str] = set()
             for raw in list(node_ids or []):
@@ -3845,7 +3961,8 @@ class MainRuntimeService:
                     'index': position,
                     'node_id': node_id,
                     'action': str(action or '').strip().lower(),
-                    'cascade': True,
+                    'cascade': resolved_cascade,
+                    'cascade_defaulted': cascade is None and resolved_cascade,
                 }
                 for position, node_id in enumerate(legacy_ids)
             ]
@@ -3903,6 +4020,14 @@ class MainRuntimeService:
             valid_ids.append(node_id)
         if action == 'pause':
             applied = await self._apply_pause_node_command(normalized_task_id, node_ids=valid_ids, reason='agent', remark=remark)
+            # 走到这里意味着调用方显式 cascade=False：只停单颗节点。回执把仍在
+            # 执行的存活后代点出来，否则"暂停了一颗父节点"会被读成"这条分支停了"。
+            applied = self._annotate_pause_receipt(
+                normalized_task_id,
+                payload=dict(applied),
+                node_ids=valid_ids,
+                cascade=False,
+            )
         elif action == 'resume':
             applied = await self._apply_resume_node_command(normalized_task_id, node_ids=valid_ids, schedule_if_inactive=self.execution_mode != 'web')
         elif action == 'fail':
@@ -3938,10 +4063,23 @@ class MainRuntimeService:
                     'remark': str(remark or ''),
                 },
             )
-        return {'ok': True, 'task_id': normalized_task_id, 'action': action, 'items': results}
+        receipt = {'ok': True, 'task_id': normalized_task_id, 'action': action, 'items': results}
+        for key, value in applied.items():
+            if key not in {'ok', 'task_id', 'items'}:
+                receipt[key] = value
+        return receipt
 
-    def _normalize_control_targets(self, targets: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-        """归一化 targets 条目并去重；「同节点不同动作/不同级联范围」的冲突留给重叠检测。"""
+    def _normalize_control_targets(
+        self,
+        targets: list[dict[str, Any]] | None,
+        *,
+        default_cascade: bool | None = False,
+    ) -> list[dict[str, Any]]:
+        """归一化 targets 条目并去重；「同节点不同动作/不同级联范围」的冲突留给重叠检测。
+
+        `default_cascade=None` 是调用方没表态：条目没写 cascade 时由动作决定
+        （`pause` 级联，其余单节点）。条目显式写了就以条目为准。
+        """
         entries: list[dict[str, Any]] = []
         seen: set[tuple[str, str, bool]] = set()
         for item in list(targets or []):
@@ -3949,14 +4087,28 @@ class MainRuntimeService:
                 continue
             node_id = self.normalize_node_id(str(item.get('node_id') or '').strip())
             action = str(item.get('action') or '').strip().lower()
-            entry_cascade = bool(item.get('cascade', False))
+            raw_cascade = item.get('cascade')
+            entry_cascade = self._resolve_control_cascade(
+                action,
+                raw_cascade if isinstance(raw_cascade, bool) else default_cascade,
+            )
             if not node_id or not action:
                 continue
             key = (node_id, action, entry_cascade)
             if key in seen:
                 continue
             seen.add(key)
-            entries.append({'index': len(entries), 'node_id': node_id, 'action': action, 'cascade': entry_cascade})
+            entries.append({
+                'index': len(entries),
+                'node_id': node_id,
+                'action': action,
+                'cascade': entry_cascade,
+                # 只有"条目没写、顶层也没写、由动作默认值（pause）撑起来"才算默认级联：
+                # 回执里这一位让调用方分得清"我要求的"和"我没想到但它发生了"。
+                'cascade_defaulted': bool(
+                    not isinstance(raw_cascade, bool) and default_cascade is None and entry_cascade
+                ),
+            })
         return entries
 
     async def _control_nodes_scoped(
@@ -4301,9 +4453,30 @@ class MainRuntimeService:
                 'node_id': entry['node_id'],
                 'action': action,
                 'cascade': entry['cascade'],
+                'cascade_defaulted': bool(entry.get('cascade_defaulted')),
                 'applied': len(applied_ids),
                 'skipped': skipped,
             })
+            if action == 'pause':
+                # 回执必须说清这次到底停了多大一摊：级联时给被覆盖的节点集合，
+                # 非级联时给仍会继续执行的存活后代（"父暂停 + 子还在跑"的形态）。
+                pause_payload: dict[str, Any] = {
+                    'items': [item for item in items if item.get('target_index') == entry['index']],
+                }
+                self._annotate_pause_receipt(
+                    normalized_task_id,
+                    payload=pause_payload,
+                    node_ids=[entry['node_id']] if entry['cascade'] else list(applied_ids),
+                    cascade=bool(entry['cascade']),
+                )
+                for key in (
+                    'paused_subtree_node_ids',
+                    'paused_subtree_count',
+                    'paused_subtree_truncated',
+                    'descendants_still_running',
+                ):
+                    if key in pause_payload:
+                        target_summaries[-1][key] = pause_payload[key]
             resume_handled_by_worker_contract = self.execution_mode == 'web' and action == 'resume'
             if action != 'keep_paused' and applied_ids and not resume_handled_by_worker_contract:
                 enqueue_requests.append({'entry': entry, 'node_ids': list(applied_ids)})
@@ -8239,13 +8412,25 @@ class MainRuntimeService:
                 if paused:
                     items.append({'node_id': node_id, 'action': action, 'result': 'paused', 'reason': 'already_paused'})
                     continue
+                # 暂停子节点 = 停掉这条分支：连它的后代一起挂暂停位。只停直接子节点
+                # 会让孙辈继续跑，而它们的结论只会落在已暂停的子节点信箱里没人读。
                 await self._apply_pause_node_command(
                     normalized_task_id,
                     node_ids=[node_id],
+                    cascade=True,
                     reason='agent',
                     remark=note,
                 )
-                items.append({'node_id': node_id, 'action': action, 'result': 'paused'})
+                pause_item = {'node_id': node_id, 'action': action, 'result': 'paused', 'cascade': True}
+                receipt = self._annotate_pause_receipt(
+                    normalized_task_id,
+                    payload={'items': [pause_item]},
+                    node_ids=[node_id],
+                    cascade=True,
+                )
+                if 'paused_subtree_count' in receipt:
+                    pause_item['paused_subtree_count'] = receipt['paused_subtree_count']
+                items.append(pause_item)
                 continue
 
             if action == 'resume':

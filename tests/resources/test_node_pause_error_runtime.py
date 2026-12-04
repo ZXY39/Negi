@@ -1961,3 +1961,202 @@ async def test_mark_finished_refuses_partial_result_terminal(tmp_path: Path) -> 
         logger.remove(sink_id)
         await service.close()
 
+
+
+@pytest.mark.asyncio
+async def test_pause_defaults_to_cascade_and_reports_covered_subtree(tmp_path: Path) -> None:
+    """暂停默认停整棵子树：不给 cascade 也要把后代一起挂上暂停位。"""
+    service = _make_service(tmp_path)
+    try:
+        record = await service.create_task("pause default cascade", session_id="web:shared")
+        task = service.get_task(record.task_id)
+        root = service.get_node(record.root_node_id)
+        assert task is not None and root is not None
+        child = _execution_child(service, task=task, parent=root, name="child")
+        grandchild = _execution_child(service, task=task, parent=child, name="grandchild")
+
+        result = await service.control_nodes(record.task_id, [child.node_id], "pause")
+
+        assert result["ok"] is True
+        for node_id in (child.node_id, grandchild.node_id):
+            node = service.get_node(node_id)
+            assert node is not None, node_id
+            assert node.pause_requested is True and node.pause_reason == "agent", node_id
+        # 祖先不动：暂停只作用于以目标为根的那棵子树。
+        latest_root = service.get_node(root.node_id)
+        assert latest_root is not None and latest_root.pause_requested is False
+        summary = result["targets"][0]
+        assert summary["action"] == "pause"
+        assert summary["cascade"] is True
+        assert summary["cascade_defaulted"] is True
+        assert summary["paused_subtree_count"] == 2
+        assert set(summary["paused_subtree_node_ids"]) == {child.node_id, grandchild.node_id}
+        assert {
+            item["node_id"] for item in result["items"] if item["result"] == "paused"
+        } == {child.node_id, grandchild.node_id}
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_explicit_single_node_pause_reports_still_running_descendants(tmp_path: Path) -> None:
+    """显式 cascade=False 只停一颗节点，回执必须点出还在跑的存活后代。"""
+    service = _make_service(tmp_path)
+    try:
+        record = await service.create_task("pause single node", session_id="web:shared")
+        task = service.get_task(record.task_id)
+        root = service.get_node(record.root_node_id)
+        assert task is not None and root is not None
+        child = _execution_child(service, task=task, parent=root, name="child")
+        grandchild = _execution_child(service, task=task, parent=child, name="grandchild")
+
+        result = await service.control_nodes(record.task_id, [child.node_id], "pause", cascade=False)
+
+        assert result["ok"] is True
+        paused_child = service.get_node(child.node_id)
+        assert paused_child is not None and paused_child.pause_requested is True
+        still_running = service.get_node(grandchild.node_id)
+        assert still_running is not None
+        assert still_running.pause_requested is False and still_running.is_paused is False
+        item = next(item for item in result["items"] if item["node_id"] == child.node_id)
+        assert item["result"] == "paused"
+        assert item["descendants_still_running"] == 1
+        assert item["descendants_still_running_node_ids"] == [grandchild.node_id]
+        assert "cascade=true" in item["hint"]
+        assert result["descendants_still_running"] == {child.node_id: [grandchild.node_id]}
+        # 非级联走的是逐节点路径，不产出级联摘要。
+        assert "targets" not in result
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_manage_task_nodes_pause_omitting_cascade_asks_for_the_subtree(tmp_path: Path) -> None:
+    """工具层不能把"没表态"提前 bool 成 false：pause 没写 cascade 就是级联。"""
+    service = _make_service(tmp_path)
+    try:
+        record = await service.create_task("tool pause cascade", session_id="web:shared")
+        task = service.get_task(record.task_id)
+        root = service.get_node(record.root_node_id)
+        assert task is not None and root is not None
+        child_a = _execution_child(service, task=task, parent=root, name="a")
+        grandchild_a = _execution_child(service, task=task, parent=child_a, name="a1")
+        child_b = _execution_child(service, task=task, parent=root, name="b")
+        grandchild_b = _execution_child(service, task=task, parent=child_b, name="b1")
+        child_c = _execution_child(service, task=task, parent=root, name="c")
+        grandchild_c = _execution_child(service, task=task, parent=child_c, name="c1")
+        module = _load_manage_task_nodes_tool_module()
+        tool = module._ManageTaskNodesHandler(service)
+
+        # 单动作批量形态：省略 cascade。
+        plain = json.loads(await tool.execute(
+            task_id=record.task_id,
+            node_ids=[child_a.node_id],
+            action="pause",
+        ))
+        assert plain["ok"] is True
+        assert plain["targets"][0]["cascade"] is True
+        assert plain["targets"][0]["cascade_defaulted"] is True
+        for node_id in (child_a.node_id, grandchild_a.node_id):
+            node = service.get_node(node_id)
+            assert node is not None and node.pause_requested is True, node_id
+
+        # targets 形态：条目与顶层都没写，同样按 pause 的默认值级联。
+        via_targets = json.loads(await tool.execute(
+            task_id=record.task_id,
+            targets=[{"node_id": child_b.node_id, "action": "pause"}],
+        ))
+        assert via_targets["ok"] is True
+        assert via_targets["targets"][0]["cascade"] is True
+        for node_id in (child_b.node_id, grandchild_b.node_id):
+            node = service.get_node(node_id)
+            assert node is not None and node.pause_requested is True, node_id
+
+        # 显式 false 才是"只停这一颗"，并且回执点出还在跑的孙辈。
+        single = json.loads(await tool.execute(
+            task_id=record.task_id,
+            node_ids=[child_c.node_id],
+            action="pause",
+            cascade=False,
+        ))
+        assert single["ok"] is True
+        assert "targets" not in single
+        item = next(item for item in single["items"] if item["node_id"] == child_c.node_id)
+        assert item["descendants_still_running"] == 1
+        assert item["descendants_still_running_node_ids"] == [grandchild_c.node_id]
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_tree_snapshot_serves_cascaded_pause_to_the_browser(tmp_path: Path) -> None:
+    """树快照是浏览器徽章的唯一数据源：级联暂停要能在快照里逐节点读到。"""
+    service = _make_service(tmp_path)
+    try:
+        record = await service.create_task("snapshot pause", session_id="web:shared")
+        task = service.get_task(record.task_id)
+        root = service.get_node(record.root_node_id)
+        assert task is not None and root is not None
+        child = _execution_child(service, task=task, parent=root, name="child")
+        grandchild = _execution_child(service, task=task, parent=child, name="grandchild")
+
+        # 不给 cascade：默认停整棵子树。web leader 只落 pause_requested，落地等 worker
+        # 的安全边界——这正是树要渲染「暂停中（待生效）」而不是「运行中」的那段窗口。
+        await service.pause_node(record.task_id, child.node_id, reason="manual")
+        snapshot = service.get_task_tree_snapshot_payload(record.task_id)
+        assert snapshot is not None
+        nodes = snapshot["nodes_by_id"]
+        for node_id in (child.node_id, grandchild.node_id):
+            assert nodes[node_id]["pause_requested"] is True, node_id
+            assert nodes[node_id]["pause_reason"] == "manual", node_id
+        assert nodes[root.node_id]["pause_requested"] is False
+        assert nodes[root.node_id]["is_paused"] is False
+
+        # 恢复后快照两个旗标都回 false：前端据此把徽章放回帧相位。
+        await _apply_resume_as_worker(service, record.task_id, [child.node_id, grandchild.node_id])
+        resumed = service.get_task_tree_snapshot_payload(record.task_id)
+        assert resumed is not None
+        for node_id in (child.node_id, grandchild.node_id):
+            assert resumed["nodes_by_id"][node_id]["pause_requested"] is False, node_id
+            assert resumed["nodes_by_id"][node_id]["is_paused"] is False, node_id
+            assert resumed["nodes_by_id"][node_id]["pause_reason"] == "", node_id
+    finally:
+        await service.close()
+
+
+def test_pause_rest_route_forwards_three_state_cascade(tmp_path: Path) -> None:
+    """REST 三态：不带 cascade 交 None（由服务层按 pause 默认级联），显式 false 才是单节点。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import main.api.rest as rest_api
+
+    calls: list[dict[str, object]] = []
+
+    class _StubService:
+        async def startup(self) -> None:
+            return None
+
+        def normalize_task_id(self, value: str) -> str:
+            return value
+
+        async def pause_node(self, task_id, node_id, *, cascade=None, reason='manual', remark=''):
+            calls.append({'node_id': node_id, 'cascade': cascade})
+            return NodeRecord(**_node_record(task_id, node_id).model_dump())
+
+    app = FastAPI()
+    # 生产挂在 /api 前缀下（g3ku/web/main.py），这里照同一形状挂，路径才与浏览器一致。
+    app.include_router(rest_api.router, prefix='/api')
+    original = rest_api._service
+    rest_api._service = lambda: _StubService()
+    try:
+        client = TestClient(app)
+        target = '/api/tasks/task:test/nodes/node:child/pause'
+        assert client.post(target).status_code == 200
+        assert client.post(target, json={}).status_code == 200
+        assert client.post(target, json={'cascade': False}).status_code == 200
+        assert client.post(target, json={'cascade': True}).status_code == 200
+    finally:
+        rest_api._service = original
+
+    assert [call['cascade'] for call in calls] == [None, None, False, True]

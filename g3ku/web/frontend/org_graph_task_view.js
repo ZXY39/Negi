@@ -35,11 +35,18 @@ function resetTaskTreeSnapshotState({ clearDirty = true } = {}) {
 function applyTaskTreeSnapshotChunkPayload(payload = {}, { isFirstChunk = false } = {}) {
     const rootNodeId = String(payload?.root_node_id || "").trim();
     const sourceNodes = payload?.nodes_by_id && typeof payload.nodes_by_id === "object" ? payload.nodes_by_id : {};
-    const nextNodesById = isFirstChunk ? {} : { ...(S.treeNodesById || {}) };
+    const priorNodesById = S.treeNodesById && typeof S.treeNodesById === "object" ? S.treeNodesById : {};
+    const nextNodesById = isFirstChunk ? {} : { ...priorNodesById };
     Object.entries(sourceNodes).forEach(([nodeId, node]) => {
         const normalizedNodeId = String(nodeId || node?.node_id || "").trim();
         if (!normalizedNodeId) return;
-        nextNodesById[normalizedNodeId] = normalizeTaskTreeSnapshotNode(node, nextNodesById[normalizedNodeId] || null);
+        // 首块同样要吃 prior：终态/暂停粘性守卫的判据是"上一次归一化结果"，首块把
+        // prior 丢掉等于让守卫在整表刷新时全部失效（滞后的整表快照照旧覆盖已确认的
+        // success / 暂停位）。输出映射仍从空开始，快照里没有的节点照样被裁掉。
+        nextNodesById[normalizedNodeId] = normalizeTaskTreeSnapshotNode(
+            node,
+            priorNodesById[normalizedNodeId] || nextNodesById[normalizedNodeId] || null,
+        );
     });
     if (isFirstChunk) {
         S.treeRootNodeId = rootNodeId;
@@ -1238,7 +1245,9 @@ async function submitTreeNodePause(taskId, nodeId, { cascade = false } = {}) {
         await ApiClient.pauseTaskNode(taskId, nodeId, { cascade: !!cascade });
         showToast({
             title: "节点暂停请求已提交",
-            text: cascade ? "已包含所有子节点" : nodeId,
+            text: cascade
+                ? "整棵子树一起暂停，节点会在安全边界停下"
+                : "只停这一个节点；子节点仍在运行",
             kind: "success",
         });
         await loadTaskTreeSnapshot(taskId);
@@ -1263,6 +1272,16 @@ async function handleTreeNodePauseAction(node, event) {
     const taskId = String(S.currentTaskId || "").trim();
     const nodeId = String(node?.node_id || "").trim();
     if (!taskId || !nodeId) return;
+    if (node?.pause_requested && !node?.is_paused) {
+        // 暂停是两阶段的：请求已落盘，等节点在下一个安全边界落地。再点一次只会
+        // 重发同一条请求，所以这里只回一句"在路上了"。
+        showToast({
+            title: "暂停请求已提交",
+            text: "等待该节点结束当前工具调用后落地",
+            kind: "warn",
+        });
+        return;
+    }
     try {
         if (node?.is_paused) {
             await ApiClient.resumeTaskNode(taskId, nodeId);
@@ -1272,12 +1291,13 @@ async function handleTreeNodePauseAction(node, event) {
             return;
         }
         // 暂停一律二次确认：单节点暂停同样会打断在跑的执行，不能点一下就走。
-        // 只有存在活跃子节点时才提供级联勾选（没有子节点就没有可级联的对象）。
+        // 有活跃子节点时默认勾选级联——暂停的语义就是"停掉这条分支"，只停一颗
+        // 节点是例外，必须由人显式取消勾选。
         const hasActiveChildren = treeNodeHasActiveChildren(node);
         openConfirm({
             title: "暂停节点",
             text: hasActiveChildren
-                ? "暂停父节点本身不会自动停止子节点。"
+                ? "暂停会连同整棵子树一起停下。取消勾选只停这一个节点，子节点会继续运行。"
                 : "暂停后该节点将停止执行，需要手动恢复。",
             confirmLabel: "暂停节点",
             confirmKind: "danger",
@@ -1285,10 +1305,10 @@ async function handleTreeNodePauseAction(node, event) {
             checkbox: hasActiveChildren
                 ? {
                     label: "同时暂停所有子节点（包括检验节点）",
-                    checked: false,
+                    checked: true,
                 }
                 : null,
-            onConfirm: async ({ checked } = {}) => submitTreeNodePause(taskId, nodeId, { cascade: !!checked }),
+            onConfirm: async ({ checked } = {}) => submitTreeNodePause(taskId, nodeId, { cascade: hasActiveChildren ? !!checked : false }),
         });
     } catch (error) {
         showToast({ title: "节点操作失败", text: error?.message || "操作未完成", kind: "error" });
@@ -1946,7 +1966,15 @@ function refreshRenderedTreeNodeStatuses() {
                 pauseEl.hidden = taskPaused;
                 pauseEl.setAttribute("aria-hidden", taskPaused ? "true" : "false");
                 pauseEl.textContent = node.is_paused ? "\u25b6" : "\u2161";
-                pauseEl.setAttribute("title", node.is_paused ? "\u6062\u590d\u8282\u70b9" : "\u6682\u505c\u8282\u70b9");
+                pauseEl.classList.toggle("is-pending", !!node.pause_pending);
+                pauseEl.setAttribute(
+                    "title",
+                    node.is_paused
+                        ? "\u6062\u590d\u8282\u70b9"
+                        : node.pause_pending
+                            ? "\u6682\u505c\u8bf7\u6c42\u5df2\u63d0\u4ea4\uff0c\u7b49\u5f85\u8282\u70b9\u5728\u5b89\u5168\u8fb9\u754c\u843d\u5730"
+                            : "\u6682\u505c\u8282\u70b9\uff08\u542b\u6574\u68f5\u5b50\u6811\uff09",
+                );
             }
             const titleEl = button.querySelector(".execution-tree-node-title");
             if (titleEl instanceof HTMLElement) titleEl.textContent = title;

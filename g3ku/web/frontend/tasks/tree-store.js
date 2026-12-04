@@ -55,15 +55,32 @@ function normalizeTaskTreeSnapshotNode(value = {}, existing = null) {
         status = String(prior.status);
         updatedAt = priorUpdatedAt;
     }
+    // 暂停粘性（与终态守卫同一形状，但只守"清位"方向）：暂停位是运行时已确认的
+    // 事实，滞后载荷不得把它清掉。典型形态是在暂停落地之前发起、落地之后才回来的
+    // 子树/整表快照——`is_paused` 带回来一个 false，徽章随即退回帧相位，被渲染成
+    // 「运行中（工具在途）」，帧过期后还会变成「等待中」。只要载荷的 updated_at
+    // 严格早于 prior，就认定它是旧读数并保留 prior 的三件套；真恢复会写更晚的
+    // 时间戳，所以照旧生效。同秒内（updated_at 秒级）的真清位按"新读数"接受，
+    // 避免把已恢复的节点钉在暂停位上。
+    const priorPauseFlags = !!prior?.is_paused || !!prior?.pause_requested;
+    const incomingClearsPause = value?.is_paused === false || value?.pause_requested === false;
+    const stalePauseClear = priorPauseFlags
+        && incomingClearsPause
+        && (!incomingUpdatedAt || (!!priorUpdatedAt && incomingUpdatedAt < priorUpdatedAt));
+    // 真清位（时间戳不旧）时连 reason 一起清：否则恢复后的节点会挂着上一次暂停的
+    // 理由，按钮 tooltip 与 data-paused-reason 都在说谎。
+    const pauseCleared = !stalePauseClear
+        && value?.is_paused === false
+        && value?.pause_requested === false;
     return {
         node_id: String(value?.node_id || prior?.node_id || "").trim(),
         parent_node_id: String(value?.parent_node_id || prior?.parent_node_id || "").trim() || null,
         node_kind: String(value?.node_kind || prior?.node_kind || "execution").trim() || "execution",
         status,
-        is_paused: value?.is_paused ?? prior?.is_paused ?? false,
-        pause_requested: value?.pause_requested ?? prior?.pause_requested ?? false,
-        pause_reason: String(value?.pause_reason || prior?.pause_reason || "").trim(),
-        pause_remark: String(value?.pause_remark || prior?.pause_remark || "").trim(),
+        is_paused: stalePauseClear ? !!prior?.is_paused : (value?.is_paused ?? prior?.is_paused ?? false),
+        pause_requested: stalePauseClear ? !!prior?.pause_requested : (value?.pause_requested ?? prior?.pause_requested ?? false),
+        pause_reason: pauseCleared ? "" : String(stalePauseClear ? prior?.pause_reason : (value?.pause_reason || prior?.pause_reason) || "").trim(),
+        pause_remark: pauseCleared ? "" : String(stalePauseClear ? prior?.pause_remark : (value?.pause_remark || prior?.pause_remark) || "").trim(),
         title: String(value?.title || prior?.title || value?.goal || "").trim(),
         updated_at: updatedAt,
         children_fingerprint: String(value?.children_fingerprint || prior?.children_fingerprint || "").trim(),
@@ -202,14 +219,21 @@ function buildExecutionTreeFromSnapshot(
         || builtChildren.some((child) => !!child?.contains_live);
     const inspectionPending = inspectionNodes.some((child) => !isTerminalTreeNodeStatus(child?.state));
     const effectiveIsPaused = effectiveTreeNodePaused(snapshotNode, taskPaused);
+    const pausePending = !snapshotNode.is_paused && !!snapshotNode.pause_requested;
     const liveFrame = S.liveFrameMap?.[normalizedNodeId] || null;
     const inTurn = isLiveTurnFrame(liveFrame);
+    // 已暂停的父节点底下还有在跑的节点：这是"暂停不停止子树"留下的形态（历史数据
+    // 或显式 cascade=false）。徽章必须自己说出来，否则整棵树看着像"这条分支停了"。
+    const subtreeRunningCount = effectiveIsPaused
+        ? builtChildren.reduce((sum, child) => sum + countRunningTreeNodes(child), 0)
+        : 0;
     const stateMeta = resolveTreeNodeStatusLabel(status, {
         kind,
         inTurn,
         modelInFlight: isModelRequestInFlightFrame(liveFrame),
         inspectionPending,
         isPaused: !!snapshotNode.is_paused,
+        pauseRequested: !!snapshotNode.pause_requested,
         taskPaused,
         pauseReason: String(snapshotNode.pause_reason || "").trim(),
         phase: String(liveFrame?.phase || "").trim().toLowerCase(),
@@ -244,9 +268,20 @@ function buildExecutionTreeFromSnapshot(
         effective_is_paused: effectiveIsPaused,
         is_paused: !!snapshotNode.is_paused,
         pause_requested: !!snapshotNode.pause_requested,
+        pause_pending: pausePending,
+        subtree_running_count: subtreeRunningCount,
         pause_reason: String(snapshotNode.pause_reason || "").trim(),
         pause_remark: String(snapshotNode.pause_remark || "").trim(),
     };
+}
+
+// 一棵（已构建的）子树里还在执行的节点数：终态与已挂暂停位（含待生效）的不算。
+// 只用于"父暂停 + 树还在动"的读数；非终态节点在树上必定可见，所以计数是完整的。
+function countRunningTreeNodes(node) {
+    if (!node) return 0;
+    if (isTerminalTreeNodeStatus(node.state || node.status)) return 0;
+    const self = (node.effective_is_paused || node.is_paused || node.pause_requested) ? 0 : 1;
+    return self + treeViewChildren(node).reduce((sum, child) => sum + countRunningTreeNodes(child), 0);
 }
 
 function countVisibleTreeNodes(root, predicate = null) {
@@ -383,10 +418,12 @@ function taskPauseDisplayActive(task = S.currentTask) {
 
 function effectiveTreeNodePaused(node, taskPaused = taskPauseDisplayActive()) {
     const status = String(node?.state || node?.status || "").trim().toLowerCase();
-    return !isTerminalTreeNodeStatus(status) && (taskPaused || !!node?.is_paused);
+    // pause_requested 也算"已停/正在停"：落盘标志先行、安全边界后生效，这段窗口
+    // 里节点已经不再被视为活跃（否则树会把一个正在停的节点算成在跑）。
+    return !isTerminalTreeNodeStatus(status) && (taskPaused || !!node?.is_paused || !!node?.pause_requested);
 }
 
-function resolveTreeNodeStatusLabel(status, { kind = "", inTurn = false, modelInFlight = false, inspectionPending = false, isPaused = false, taskPaused = false, pauseReason = "", phase = "", standby = false } = {}) {
+function resolveTreeNodeStatusLabel(status, { kind = "", inTurn = false, modelInFlight = false, inspectionPending = false, isPaused = false, pauseRequested = false, taskPaused = false, pauseReason = "", phase = "", standby = false } = {}) {
     const normalizedStatus = String(status || "").trim().toLowerCase() || "unknown";
     if (taskPaused && !isTerminalTreeNodeStatus(normalizedStatus)) {
         return {
@@ -400,6 +437,11 @@ function resolveTreeNodeStatusLabel(status, { kind = "", inTurn = false, modelIn
             visualState: abnormal ? "paused_abnormal" : "paused",
             displayState: abnormal ? "\u6682\u505c\u00b7\u5f02\u5e38" : "\u6682\u505c\u00b7\u666e\u901a",
         };
+    }
+    // 暂停请求已提交、还没在安全边界落地：不能显示成运行中/等待中，否则操作员会
+    // 以为点击没生效并再点一次（pause 是异步两阶段的，这段窗口必然存在）。
+    if (pauseRequested && !isTerminalTreeNodeStatus(normalizedStatus)) {
+        return { visualState: "paused", displayState: "\u6682\u505c\u4e2d\uff08\u5f85\u751f\u6548\uff09" };
     }
     if (isTerminalTreeNodeStatus(normalizedStatus)) {
         // 已提交但验收子节点还没结论：交付物还没被接受，不算完成。

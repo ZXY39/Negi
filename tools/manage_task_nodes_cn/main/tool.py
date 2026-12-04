@@ -37,7 +37,7 @@ class _ManageTaskNodesHandler(Tool):
         node_ids: list[str] | None = None,
         action: str = '',
         remark: str = '',
-        cascade: bool = False,
+        cascade: bool | None = None,
         targets: list[dict[str, Any]] | None = None,
         **_: Any,
     ) -> str:
@@ -66,8 +66,15 @@ class _ManageTaskNodesHandler(Tool):
                     return _error(f'targets[{position}].node_id is required')
                 if not item_action:
                     return _error(f'targets[{position}].action is required')
-                # 条目未显式声明 cascade 时继承顶层 cascade，避免显式参数被静默忽略。
-                entry_cascade = bool(item['cascade']) if 'cascade' in item else bool(cascade)
+                # 条目未显式声明 cascade 时继承顶层 cascade；两层都没表态就交给服务层
+                # 按动作决定（pause 级联）。这里不能先 bool() 掉，否则"没表态"会被
+                # 悄悄变成"不要级联"。
+                raw_entry_cascade = item.get('cascade')
+                entry_cascade: bool | None = (
+                    raw_entry_cascade
+                    if isinstance(raw_entry_cascade, bool)
+                    else (cascade if isinstance(cascade, bool) else None)
+                )
                 normalized_targets.append({'node_id': node_id, 'action': item_action, 'cascade': entry_cascade})
             result = await self._service.control_nodes(
                 str(task_id or '').strip(),
@@ -86,7 +93,7 @@ class _ManageTaskNodesHandler(Tool):
             legacy_node_ids,
             legacy_action,
             remark=str(remark or ''),
-            cascade=bool(cascade),
+            cascade=cascade if isinstance(cascade, bool) else None,
         )
         return json.dumps(result, ensure_ascii=False)
 

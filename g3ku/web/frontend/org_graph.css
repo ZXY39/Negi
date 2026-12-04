@@ -14827,6 +14827,19 @@ a.artifact-item-link:focus-visible {
     outline: none;
 }
 
+/* 暂停请求已提交、还没在安全边界落地：钮留在原位但不再是可点的动作，
+   否则操作员会以为点击没生效而重复提交（同一条请求只会被重发一次）。 */
+.execution-tree-node-pause-action.is-pending {
+    opacity: 0.45;
+    cursor: default;
+}
+
+.execution-tree-node-pause-action.is-pending:hover,
+.execution-tree-node-pause-action.is-pending:focus-visible {
+    color: var(--text-secondary);
+    border-color: color-mix(in srgb, var(--border-color) 75%, transparent);
+}
+
 .task-error-log-drawer {
     width: min(780px, calc(calc(100vw / var(--ui-zoom, 1)) - 32px));
     max-height: min(82vh, calc(calc(100dvh / var(--ui-zoom, 1)) - 32px));

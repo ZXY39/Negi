@@ -191,9 +191,9 @@ def test_tree_node_pause_always_confirms_and_only_sends_confirmed_cascade() -> N
     assert result["noRequestBeforeConfirmation"] is True
     assert result["modal"] == {
         "title": "暂停节点",
-        "text": "暂停父节点本身不会自动停止子节点。",
+        "text": "暂停会连同整棵子树一起停下。取消勾选只停这一个节点，子节点会继续运行。",
         "confirmLabel": "暂停节点",
-        "checkbox": {"label": "同时暂停所有子节点（包括检验节点）", "checked": False},
+        "checkbox": {"label": "同时暂停所有子节点（包括检验节点）", "checked": True},
         "hasOnConfirm": True,
     }
     assert result["afterConfirmedCascade"] == [
@@ -5335,3 +5335,224 @@ def test_stale_subtree_refetch_cannot_regress_terminal_node() -> None:
     assert result["reopen"]["q1"] == "等待中"
     assert result["reopen"]["q1_contains_live"] is True
     assert result["reopen"]["q1_collapsible"] is False
+
+
+def test_stale_snapshot_cannot_clear_ws_confirmed_node_pause() -> None:
+    # 回归：节点被暂停后，落后的子树重拉 / 整表首块会带回 is_paused=false，
+    # 徽章随即退回帧相位（运行中·工具在途 → 帧过期后变成等待中）。暂停位与终态
+    # 同属"运行时已确认的事实"，只能被更新的 updated_at 清掉。
+    result = _run_node_script(
+        """
+        const fs = require("fs");
+        const vm = require("vm");
+        global.window = global;
+        global.S = {
+          currentTaskId: "task:test",
+          currentTask: { status: "in_progress", is_paused: false, pause_requested: false },
+          treeRootNodeId: "", treeNodesById: {}, treeSnapshotVersion: "", treeView: null,
+          treeLargeMode: false, treeDirtyParentsById: {}, treeBranchSyncInFlightById: {},
+          treeBranchSyncQueuedById: {}, treeBranchSyncTokenById: {}, treeSelectedRoundByNodeId: {},
+          taskNodeDetails: {}, liveFrameMap: {}, treeExpandedNodeIds: new Set(),
+        };
+        global.U = {};
+        global.ApiClient = {};
+        global.showToast = () => {};
+        global.isAbortLike = () => false;
+        global.renderTree = () => {};
+        global.loadTaskTreeSnapshot = async () => {};
+        global.refreshTaskTreeSearchResultsIfVisible = () => {};
+        const code = ["g3ku/web/frontend/tasks/tree-store.js", "g3ku/web/frontend/tasks/tree-view.js", "g3ku/web/frontend/tasks/node-detail-store.js", "g3ku/web/frontend/tasks/node-detail.js", "g3ku/web/frontend/org_graph_task_view.js"].map((name) => fs.readFileSync(name, "utf8")).join("\\n");
+        vm.runInThisContext(code);
+        global.renderTree = () => {};
+        global.refreshTaskTreeSearchResultsIfVisible = () => {};
+
+        const T_PAUSE = "2026-12-04T01:00:00+00:00";
+        const T_OLD = "2026-12-04T00:59:00+00:00";
+        const T_OLD_2 = "2026-12-04T00:58:00+00:00";
+        const T_RESUME = "2026-12-04T01:10:00+00:00";
+        const nodes = (paused, updated) => ({
+          root: {
+            node_id: "root", title: "root", status: "in_progress", node_kind: "execution",
+            updated_at: updated, auxiliary_child_ids: ["kid"],
+          },
+          kid: {
+            node_id: "kid", parent_node_id: "root", title: "kid", status: "in_progress",
+            node_kind: "execution", updated_at: updated, auxiliary_child_ids: [],
+            is_paused: paused, pause_requested: paused, pause_reason: paused ? "agent" : "",
+          },
+        });
+        const snap = () => {
+          const built = buildExecutionTreeFromSnapshot("root", new Set(), false, false, true, new Set(["root"]));
+          const kid = findTreeNode(built, "kid");
+          const stored = treeSnapshotNode("kid");
+          return {
+            display: taskNodeDisplayState(kid),
+            label: kid.display_state,
+            is_paused: kid.is_paused,
+            effective_paused: kid.effective_is_paused,
+            pause_reason: stored.pause_reason,
+          };
+        };
+        applyTaskTreeSnapshotPayload({ task_id: "task:test", root_node_id: "root", snapshot_version: "1", nodes_by_id: nodes(true, T_PAUSE) });
+        // 帧停在暂停前那次工具调用：is_paused 一旦被冲掉，徽章就会读成"运行中（工具在途）"。
+        S.liveFrameMap = { kid: { node_id: "kid", phase: "waiting_tool_results", stale: false, tool_calls: [{ status: "running" }] } };
+        const out = { baseline: snap() };
+        applyTaskTreeSubtreePayload({ root_node_id: "root", snapshot_version: "2", nodes_by_id: nodes(false, T_OLD) });
+        out.staleSubtree = snap();
+        applyTaskTreeSnapshotPayload({ task_id: "task:test", root_node_id: "root", snapshot_version: "3", nodes_by_id: nodes(false, T_OLD_2) });
+        out.staleFullSnapshot = snap();
+        applyTaskTreeSubtreePayload({ root_node_id: "root", snapshot_version: "4", nodes_by_id: nodes(false, T_RESUME) });
+        out.resumed = snap();
+        console.log(JSON.stringify(out));
+        """
+    )
+
+    assert result["baseline"]["display"] == "已暂停（agent）"
+    assert result["baseline"]["is_paused"] is True
+    # 滞后载荷不得清位：子树重拉与整表首块都要被挡住，徽章不能退回帧相位。
+    for key in ("staleSubtree", "staleFullSnapshot"):
+        assert result[key]["display"] == "已暂停（agent）", result[key]
+        assert result[key]["label"] == "暂停·普通", result[key]
+        assert result[key]["is_paused"] is True, result[key]
+        assert result[key]["effective_paused"] is True, result[key]
+    # 真恢复带更新的 updated_at：清位并清掉上一次的暂停理由。
+    assert result["resumed"]["display"] == "运行中（工具在途）"
+    assert result["resumed"]["is_paused"] is False
+    assert result["resumed"]["pause_reason"] == ""
+
+
+def test_pause_requested_renders_pending_instead_of_running() -> None:
+    # pause 是两阶段的：请求已落盘、is_paused 还没落地。这段窗口必须显示
+    # "暂停中（待生效）"，否则操作员会以为点击没生效，或者把节点读成还在跑。
+    result = _run_node_script(
+        """
+        const fs = require("fs");
+        const vm = require("vm");
+        global.window = global;
+        global.S = {
+          currentTaskId: "task:test",
+          currentTask: { status: "in_progress", is_paused: false, pause_requested: false },
+          treeRootNodeId: "", treeNodesById: {}, treeSnapshotVersion: "", treeView: null,
+          treeLargeMode: false, treeDirtyParentsById: {}, treeBranchSyncInFlightById: {},
+          treeBranchSyncQueuedById: {}, treeBranchSyncTokenById: {}, treeSelectedRoundByNodeId: {},
+          taskNodeDetails: {}, liveFrameMap: {}, treeExpandedNodeIds: new Set(),
+        };
+        global.U = {};
+        global.ApiClient = {};
+        const toasts = [];
+        global.showToast = (payload) => { toasts.push(payload); };
+        global.isAbortLike = () => false;
+        global.renderTree = () => {};
+        global.loadTaskTreeSnapshot = async () => {};
+        global.refreshTaskTreeSearchResultsIfVisible = () => {};
+        const code = ["g3ku/web/frontend/tasks/tree-store.js", "g3ku/web/frontend/tasks/tree-view.js", "g3ku/web/frontend/tasks/node-detail-store.js", "g3ku/web/frontend/tasks/node-detail.js", "g3ku/web/frontend/org_graph_task_view.js"].map((name) => fs.readFileSync(name, "utf8")).join("\\n");
+        vm.runInThisContext(code);
+        global.renderTree = () => {};
+        global.refreshTaskTreeSearchResultsIfVisible = () => {};
+
+        applyTaskTreeSnapshotPayload({
+          task_id: "task:test",
+          root_node_id: "root",
+          snapshot_version: "1",
+          nodes_by_id: {
+            root: {
+              node_id: "root", title: "root", status: "in_progress", node_kind: "execution",
+              updated_at: "2026-12-04T01:00:00+00:00", auxiliary_child_ids: [],
+              is_paused: false, pause_requested: true, pause_reason: "agent",
+            },
+          },
+        });
+        S.liveFrameMap = { root: { node_id: "root", phase: "waiting_tool_results", stale: false } };
+        const built = buildExecutionTreeFromSnapshot();
+        let pendingToast = null;
+        handleTreeNodePauseAction(built, { preventDefault() {}, stopPropagation() {}, currentTarget: null });
+        pendingToast = toasts[toasts.length - 1] || null;
+        console.log(JSON.stringify({
+          label: built.display_state,
+          display: taskNodeDisplayState(built),
+          effectivePaused: built.effective_is_paused,
+          pausePending: built.pause_pending,
+          pendingToast,
+        }));
+        """
+    )
+
+    assert result["label"] == "暂停中（待生效）"
+    assert result["display"] == "暂停中（待生效）"
+    assert result["pausePending"] is True
+    assert result["pendingToast"]["title"] == "暂停请求已提交"
+
+
+def test_paused_parent_reports_still_running_descendants() -> None:
+    # "父已暂停 + 子还在跑"只能来自显式 cascade=false（或历史数据）。徽章必须
+    # 自己说出这件事，否则整棵树看着像这条分支已经停了。
+    result = _run_node_script(
+        """
+        const fs = require("fs");
+        const vm = require("vm");
+        global.window = global;
+        global.S = {
+          currentTaskId: "task:test",
+          currentTask: { status: "in_progress", is_paused: false, pause_requested: false },
+          treeRootNodeId: "", treeNodesById: {}, treeSnapshotVersion: "", treeView: null,
+          treeLargeMode: false, treeDirtyParentsById: {}, treeBranchSyncInFlightById: {},
+          treeBranchSyncQueuedById: {}, treeBranchSyncTokenById: {}, treeSelectedRoundByNodeId: {},
+          taskNodeDetails: {}, liveFrameMap: {}, treeExpandedNodeIds: new Set(),
+        };
+        global.U = {};
+        global.ApiClient = {};
+        global.showToast = () => {};
+        global.isAbortLike = () => false;
+        global.renderTree = () => {};
+        global.loadTaskTreeSnapshot = async () => {};
+        global.refreshTaskTreeSearchResultsIfVisible = () => {};
+        const code = ["g3ku/web/frontend/tasks/tree-store.js", "g3ku/web/frontend/tasks/tree-view.js", "g3ku/web/frontend/tasks/node-detail-store.js", "g3ku/web/frontend/tasks/node-detail.js", "g3ku/web/frontend/org_graph_task_view.js"].map((name) => fs.readFileSync(name, "utf8")).join("\\n");
+        vm.runInThisContext(code);
+        global.renderTree = () => {};
+        global.refreshTaskTreeSearchResultsIfVisible = () => {};
+
+        const T = "2026-12-04T01:00:00+00:00";
+        applyTaskTreeSnapshotPayload({
+          task_id: "task:test",
+          root_node_id: "root",
+          snapshot_version: "1",
+          nodes_by_id: {
+            root: {
+              node_id: "root", title: "root", status: "in_progress", node_kind: "execution",
+              updated_at: T, auxiliary_child_ids: ["kid", "pausedkid"],
+              is_paused: true, pause_requested: true, pause_reason: "agent",
+            },
+            kid: {
+              node_id: "kid", parent_node_id: "root", title: "kid", status: "in_progress",
+              node_kind: "execution", updated_at: T, auxiliary_child_ids: [],
+              is_paused: false, pause_requested: false,
+            },
+            pausedkid: {
+              node_id: "pausedkid", parent_node_id: "root", title: "pausedkid", status: "in_progress",
+              node_kind: "execution", updated_at: T, auxiliary_child_ids: [],
+              is_paused: true, pause_requested: true, pause_reason: "agent",
+            },
+          },
+        });
+        S.liveFrameMap = { kid: { node_id: "kid", phase: "waiting_tool_results", stale: false, tool_calls: [{ status: "running" }] } };
+        const built = buildExecutionTreeFromSnapshot("root", new Set(), false, false, true, new Set(["root"]));
+        const kid = findTreeNode(built, "kid");
+        const pausedKid = findTreeNode(built, "pausedkid");
+        const allPaused = buildExecutionTreeFromSnapshot("root", new Set(), false, false, true, new Set(["root"]));
+        console.log(JSON.stringify({
+          display: taskNodeDisplayState(built),
+          runningCount: built.subtree_running_count,
+          kidDisplay: taskNodeDisplayState(kid),
+          kidVisible: !!kid,
+          pausedKidDisplay: taskNodeDisplayState(pausedKid),
+          parentStillPaused: built.is_paused,
+        }));
+        """
+    )
+
+    assert result["runningCount"] == 1
+    assert result["display"] == "已暂停（agent）·子树 1 在跑"
+    assert result["kidVisible"] is True
+    assert result["kidDisplay"] == "运行中（工具在途）"
+    assert result["pausedKidDisplay"] == "已暂停（agent）"
+    assert result["parentStillPaused"] is True

@@ -89,7 +89,7 @@ function renderTree() {
         button.title = node.pause_remark ? `${fullTitle} \u2014 ${node.pause_remark}` : fullTitle;
         button.setAttribute("aria-pressed", S.selectedNodeId === node.node_id ? "true" : "false");
         const pauseAction = !isTerminalTreeNodeStatus(node.state) && !taskPaused
-            ? `<span class="execution-tree-node-pause-action" data-node-pause-action="true" role="button" tabindex="0" title="${node.is_paused ? "\u6062\u590d\u8282\u70b9" : "\u6682\u505c\u8282\u70b9"}">${node.is_paused ? "\u25b6" : "\u2161"}</span>`
+            ? `<span class="execution-tree-node-pause-action${node.pause_pending ? " is-pending" : ""}" data-node-pause-action="true" role="button" tabindex="0" title="${node.is_paused ? "\u6062\u590d\u8282\u70b9" : node.pause_pending ? "\u6682\u505c\u8bf7\u6c42\u5df2\u63d0\u4ea4\uff0c\u7b49\u5f85\u8282\u70b9\u5728\u5b89\u5168\u8fb9\u754c\u843d\u5730" : "\u6682\u505c\u8282\u70b9\uff08\u542b\u6574\u68f5\u5b50\u6811\uff09"}">${node.is_paused ? "\u25b6" : "\u2161"}</span>`
             : "";
         const acceptanceBadge = String(node.kind || "").trim().toLowerCase() === "acceptance"
             ? '<span class="status-badge acceptance-badge" data-status="acceptance">\u9a8c\u6536</span>'

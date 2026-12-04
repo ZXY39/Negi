@@ -29,7 +29,17 @@ Actions:
   node's `metadata.manual_success` (remark included). Successing a verifier whose
   inspected execution node already failed is rejected with
   `inspected_node_failed`.
-- `pause`: request an agent pause for a running or queued node; it takes effect at the next safe boundary.
+- `pause`: **stop that branch**. This is the important one: `pause` stops the
+  whole subtree rooted at the node — the target and every descendant get the
+  pause request in the same call, which is exactly what the operator's UI does
+  when "also pause all child nodes" is ticked. Do not reason about a pause as
+  "one node got a flag": its children stop too, at their next safe boundary,
+  and their queued tool jobs are cancelled. Pausing a parent and letting its
+  children run is the exception — it requires `cascade=false` and is reported
+  back as `descendants_still_running`; in that shape the children's results pile
+  up unread in the paused parent's mailbox until someone resumes it. The receipt
+  of the default (cascading) pause carries `paused_subtree_count` and
+  `paused_subtree_node_ids`, so state the covered size instead of guessing.
 
 ## Resume result contract
 
@@ -62,10 +72,13 @@ supported — split into separate calls if different reasons matter.
 1. Single-action batch: `node_ids` + one `action` for all of them, optional
    `cascade`. Without cascade, nodes are checked independently — a conflict on
    one node does not block valid actions for the rest. With `cascade=true` the
-   call becomes an atomic validated batch (see below).
+   call becomes an atomic validated batch (see below). **`pause` defaults to
+   cascade**, so a plain `pause` batch is atomic too; say `cascade=false` only
+   when you really want single-node pauses.
 2. `targets`: a list of `{node_id, action, cascade?}` entries — one atomic call
    that can mix actions (e.g. pause subtree a while failing subtree b). Entries
-   omitting `cascade` inherit the top-level `cascade` flag.
+   omitting `cascade` inherit the top-level `cascade` flag; if that is omitted
+   too, the action decides (`pause` cascades, the rest do not).
 3. Task-level: `task_id` + `action`, with no `node_ids` and no `targets`.
 
 ## Node actions vs the task
@@ -103,7 +116,9 @@ mail; only the explicit `resume` actions above clear the pause flag.
 ## Cascade (propagate down)
 
 With `cascade=true` the action applies to the whole subtree rooted at the node.
-Passing the task root node with `cascade=true` targets the entire node tree (it
+`pause` is the one action whose default is cascade — omitting `cascade` on a
+`pause` means the subtree stops, not just the node. Passing the task root node
+with `cascade=true` targets the entire node tree (it
 does not move the task; see above). The
 subtree membership is a snapshot taken at call time: nodes spawned afterwards are
 not covered (a paused ancestor defers their dispatch anyway).

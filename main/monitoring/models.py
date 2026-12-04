@@ -34,6 +34,10 @@ class TaskTreeSnapshotNode(Model):
     node_kind: str = 'execution'
     status: NodeStatus = 'in_progress'
     is_paused: bool = False
+    # 暂停是两阶段的：标志先落、节点在下一个安全边界才停。`pause_requested`
+    # 与 `is_paused` 一起发给浏览器，树才能把这段窗口渲染成「暂停中（待生效）」
+    # 而不是退回落后的帧相位（运行中/等待中）。值来自投影 payload。
+    pause_requested: bool = False
     pause_reason: str = ''
     pause_remark: str = ''
     title: str = ''

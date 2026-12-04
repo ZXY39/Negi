@@ -5,8 +5,13 @@ function taskNodeDisplayState(node, taskPaused = taskPauseDisplayActive()) {
     const status = String(node?.state || node?.status || "").trim().toLowerCase();
     if (taskPaused && !isTerminalTreeNodeStatus(status)) return "任务暂停";
     if (node?.is_paused) {
-        return `\u5df2\u6682\u505c\uff08${String(node.pause_reason || "").trim() || "manual"}\uff09`;
+        const reason = String(node.pause_reason || "").trim() || "manual";
+        // 暂停不再等于"子树也停了"的默认形态：显式单节点暂停会留下在跑的后代，
+        // 徽章自己把这件事说出来，操作员不用点进详情才发现孩子在跑。
+        const running = treeNormalizeInt(node?.subtree_running_count, 0);
+        return running > 0 ? `\u5df2\u6682\u505c\uff08${reason}\uff09\u00b7\u5b50\u6811 ${running} \u5728\u8dd1` : `\u5df2\u6682\u505c\uff08${reason}\uff09`;
     }
+    if (node?.pause_requested && !isTerminalTreeNodeStatus(status)) return "\u6682\u505c\u4e2d\uff08\u5f85\u751f\u6548\uff09";
     return String(node?.display_state || "").trim() || treeNodeStatusFallbackLabel(status);
 }
 

@@ -195,8 +195,10 @@ class ManageChildNodesTool(Tool):
     @property
     def description(self) -> str:
         return (
-            'Pause, resume, or terminate your direct execution child nodes in one batch. `pause` is '
-            'cooperative: the child finishes the tool call it is in and starts no new turn. '
+            'Pause, resume, or terminate your direct execution child nodes in one batch. `pause` stops '
+            'that child AND its whole subtree: the child finishes the tool call it is in, starts no new '
+            'turn, and every descendant gets the same pause request in the same call — pausing a child is '
+            'how you stop that branch, not just one node. '
             '`resume` writes a message to the child and wakes it — put the fix or instruction in '
             '`note`; it is rejected for a child that is merely waiting (a waiting node continues '
             'when its own wake source delivers). `terminate` ends the child and its whole subtree, '
@@ -206,7 +208,7 @@ class ManageChildNodesTool(Tool):
 
     @property
     def model_description(self) -> str:
-        return 'Pause, resume, or terminate direct children; terminate needs a reason.'
+        return 'Pause (the child and its whole subtree), resume, or terminate direct children; terminate needs a reason.'
 
     @property
     def parameters(self) -> dict[str, Any]:

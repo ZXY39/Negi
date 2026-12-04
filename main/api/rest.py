@@ -418,11 +418,14 @@ async def pause_task_node(task_id: str, node_id: str, payload: dict | None = Bod
     task_id = _ensure_task_route_id(task_id)
     service = _service()
     await service.startup()
+    # cascade 三态：没给 = 暂停整棵子树（与 manage_task_nodes 的 pause 同默认），
+    # 显式 false 才是"只停这一颗节点"，UI 的未勾选复选框属后者。
+    raw_cascade = (payload or {}).get('cascade')
     try:
         node = await service.pause_node(
             service.normalize_task_id(task_id),
             node_id,
-            cascade=bool((payload or {}).get('cascade', False)),
+            cascade=raw_cascade if isinstance(raw_cascade, bool) else None,
             reason='manual',
             remark=str((payload or {}).get('remark') or ''),
         )

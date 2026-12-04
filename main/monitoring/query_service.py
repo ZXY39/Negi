@@ -1721,6 +1721,9 @@ class TaskQueryService:
         # tree-snapshot 超时的根因之一）。只保留一处兜底：旧投影行缺
         # acceptance_handshake_state 时从运行时元数据补握手状态。
         is_paused = bool(getattr(record, 'is_paused', False) or payload.get('is_paused'))
+        # 暂停请求与落地分开读：只发 is_paused 会让"已提交、待生效"的窗口在整树
+        # 加载时读成在跑，浏览器只能等下一次 patch 才纠正。
+        pause_requested = bool(payload.get('pause_requested')) or is_paused
         pause_reason = str(getattr(record, 'pause_reason', '') or payload.get('pause_reason') or '').strip()
         pause_row = self._store.get_task_node_pause(node_id)
         pause_remark = str(getattr(pause_row, 'remark', '') or payload.get('pause_remark') or '').strip()
@@ -1744,6 +1747,7 @@ class TaskQueryService:
             node_kind=node_kind,
             status=status,
             is_paused=is_paused,
+            pause_requested=pause_requested,
             pause_reason=pause_reason,
             pause_remark=pause_remark,
             title=str(getattr(record, 'title', '') or node_id).strip() or node_id,
