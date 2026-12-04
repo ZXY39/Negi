@@ -3,10 +3,8 @@ kind: tool
 display_name: "处理暂停节点"
 name: manage_task_nodes
 description: >-
-  Resume, keep_paused, fail, succeed or pause task nodes (single, subtree, whole task) in one atomic call.
-  IMPORTANT: `pause` stops the WHOLE subtree by default - the node and every descendant get the pause request
-  in the same call, which is exactly what pausing in the UI with "also pause all child nodes" ticked does.
-  Pass cascade=false only when you deliberately want a single node stopped while its children keep running.
+  Resume, keep_paused, fail, succeed or pause task nodes. `pause` stops the whole subtree by default;
+  pass cascade=false to stop one node only.
 tool_result_delivery_contract: runtime_managed
 source:
   type: ''
