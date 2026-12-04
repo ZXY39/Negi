@@ -4992,8 +4992,9 @@ async def test_load_tool_context_v2_returns_full_tool_body_by_default(tmp_path: 
         assert dict(payload['example_arguments']).get('query')
         assert '## Parameter Contract' in str(payload['parameter_contract_markdown'])
         assert payload['callable_now'] is True
-        assert payload['will_be_hydrated_next_hop'] is True
-        assert payload['hydration_targets'] == ['content_search']
+        # content_search 自 `1ac6227a1` 起是常驻内置：当跳即可调用，不需要下一跳水合。
+        assert payload['will_be_hydrated_next_hop'] is False
+        assert payload['hydration_targets'] == []
     finally:
         await service.close()
         manager.close()
