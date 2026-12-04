@@ -530,14 +530,14 @@ async def test_graph_execute_tools_marks_direct_contract_delivery(
     result = await runner._graph_execute_tools(
         {
             "messages": [],
-            "tool_names": ["filesystem_edit"],
-            "candidate_tool_names": ["filesystem_edit"],
+            "tool_names": ["list_sessions"],
+            "candidate_tool_names": ["list_sessions"],
             "visible_skill_ids": [],
             "candidate_skill_ids": [],
-            "rbac_visible_tool_names": ["filesystem_edit"],
+            "rbac_visible_tool_names": ["list_sessions"],
             "rbac_visible_skill_ids": [],
             "tool_call_payloads": [
-                {"id": "call-delivery-1", "name": "filesystem_edit", "arguments": {"path": "/a"}}
+                {"id": "call-delivery-1", "name": "list_sessions", "arguments": {"path": "/a"}}
             ],
             "used_tools": [],
             "route_kind": "direct_reply",
@@ -556,10 +556,10 @@ async def test_graph_execute_tools_marks_direct_contract_delivery(
         for message in list(result["messages"])
         if str(message.get("role") or "").strip().lower() == "tool"
     )
-    assert "TOOL_CONTRACT:filesystem_edit:tcf:delivery" in str(tool_message.get("content") or "")
+    assert "TOOL_CONTRACT:list_sessions:tcf:delivery" in str(tool_message.get("content") or "")
     # 契约投递也要进回合账本，刷新后会话轨才知道这里发生过一次加载。
     ledger_tool = result["frontdoor_turns"][-1]["tools"][0]
-    assert ledger_tool["tool_name"] == "filesystem_edit"
+    assert ledger_tool["tool_name"] == "list_sessions"
     assert ledger_tool["contract_delivery"] == "staged"
     # 这一跳没有执行可计时，但账本行必须带可解析锚点（下发时刻零宽）：前端头部
     # 秒数会回退到"本轮最早工具开始时间"，空串会让整轮退成 `--`。
