@@ -611,10 +611,39 @@ test("a machine downgrade is its own change chip, not a rewrite", () => {
     };
     const html = api.renderMemoryChangeBlock({ type: "compress_for_capacity", memory_id: "Ab12Z9", freed_chars: 61 });
     assert.match(html, /容量降级/);
+    // 旧台账行没有两个渲染列：报"历史批次未保留"，不把降级印成一条没有正文的新增。
+    assert.match(html, /历史批次未保留原文/);
+    assert.match(html, /历史批次未保留摘要/);
     const kinds = api.memoryProcessedOpKinds(item);
     // vm 里产出的数组带着那个 realm 的 Array 原型，deepStrictEqual 会因原型不同而判不等。
     assert.equal(kinds.join("|"), "compress_for_capacity", "机器动作不能被并进「修改」那颗");
     assert.match(APP_CODE, /data-op="compress_for_capacity"|compress_for_capacity: \{/);
+});
+
+test("a capacity downgrade reads as a before/after of the same row", () => {
+    const api = loadApp();
+    const html = api.renderMemoryChangeBlock({
+        type: "compress_for_capacity",
+        memory_id: "Ab12Z9",
+        freed_chars: 61,
+        original_content: "原始正文全文",
+        content: "摘要行",
+    });
+    assert.match(html, /memory-change-compare/);
+    assert.match(html, /原文/);
+    assert.match(html, /摘要（降级后常驻块印这行）/);
+    assert.match(html, /原始正文全文/);
+    assert.match(html, /摘要行/);
+    assert.match(html, /省 61 字/);
+    // 省 0 字是台账的合法读数（本来就 minimal == body），必须画出来而不是省略。
+    const zero = api.renderMemoryChangeBlock({
+        type: "compress_for_capacity",
+        memory_id: "Ab12Z9",
+        freed_chars: 0,
+        original_content: "同一行",
+        content: "同一行",
+    });
+    assert.match(zero, /省 0 字/);
 });
 
 test("a capacity park reads as a park, not as a batch that wrote nothing", () => {

@@ -642,6 +642,27 @@ function renderMemoryChangeBlock(change) {
                    </div>`
                 : editsHtml}
         `;
+    } else if (type === "compress_for_capacity") {
+        // 降级只换渲染列：正文仍全量留在库里，常驻块印的是摘要那一列。
+        // 两列并排就是"同一行字在上下文里外各是什么样"，省 0 字时两边一致也说得清。
+        const originalHtml = original.trim()
+            ? `<div class="memory-change-text">${renderMemoryTextWithNoteRefs(original)}</div>`
+            : `<div class="memory-change-text memory-change-missing">历史批次未保留原文</div>`;
+        const summaryHtml = content.trim()
+            ? `<div class="memory-change-text">${renderMemoryTextWithNoteRefs(content)}</div>`
+            : `<div class="memory-change-text memory-change-missing">历史批次未保留摘要</div>`;
+        bodyHtml = `
+            <div class="memory-change-compare">
+                <div class="memory-change-col">
+                    <div class="memory-change-col-label">原文</div>
+                    ${originalHtml}
+                </div>
+                <div class="memory-change-col">
+                    <div class="memory-change-col-label">摘要（降级后常驻块印这行）</div>
+                    ${summaryHtml}
+                </div>
+            </div>
+        `;
     } else if (type === "consolidate") {
         bodyHtml = `
             <div class="memory-change-col">
@@ -681,12 +702,19 @@ function renderMemoryChangeBlock(change) {
     const idChip = noteRef
         ? `<span class="policy-chip neutral">ref:${esc(noteRef)}</span>`
         : (memoryId ? `<span class="policy-chip neutral">${esc(memoryId)}</span>` : "");
+    // 省 0 字是台账的合法读数（正文本来就等于摘要，标记只为给它开归并的门），
+    // 不给读数，操作员就会把两列一致当成渲染坏了。
+    const freed = Number(change?.freed_chars);
+    const freedChip = type === "compress_for_capacity" && Number.isFinite(freed)
+        ? `<span class="policy-chip neutral" title="这行改印摘要后腾出的常驻字数；省 0 字表示正文本来就等于摘要，标记只为让它将来可被归并退场">省 ${Math.max(freed, 0)} 字</span>`
+        : "";
 
     return `
         <div class="memory-change-block" data-change-type="${esc(type)}">
             <div class="memory-change-head">
                 <span class="memory-change-type">${esc(typeLabel)}</span>
                 ${idChip}
+                ${freedChip}
             </div>
             ${bodyHtml}
         </div>

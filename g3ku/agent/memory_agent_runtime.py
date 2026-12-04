@@ -5477,12 +5477,15 @@ class MemoryManager:
                 continue
             # The machine's own capacity move, recorded per memory with what it gave back:
             # 0 means the row was already at its summary length and was downgraded only so
-            # consolidation may retire it later.
+            # consolidation may retire it later. The body and its summary ride along so the
+            # ledger can show the same before/after a rewrite does.
             changes.append(
                 {
                     "type": "compress_for_capacity",
                     "memory_id": memory_id,
                     "freed_chars": int(item.get("freed_chars") or 0),
+                    "content": str(item.get("content") or ""),
+                    "original_content": str(item.get("original_content") or ""),
                 }
             )
         for item in list(validated.consolidation_writes or []):
@@ -6288,7 +6291,17 @@ class MemoryManager:
             memory_id = str(row.get("memory_id") or "").strip()
             if not memory_id or not self._memory_repo.mark_compressed(memory_id):
                 continue
-            compressed.append({"memory_id": memory_id, "freed_chars": max(int(gain), 0)})
+            # Both renderings travel with the ledger entry: the operator reads a downgrade
+            # as a before/after of the same row, and the summary column is the only place
+            # the block still prints.
+            compressed.append(
+                {
+                    "memory_id": memory_id,
+                    "freed_chars": max(int(gain), 0),
+                    "content": str(row.get("minimal_memory") or "").strip(),
+                    "original_content": str(row.get("memory_body") or "").strip(),
+                }
+            )
             self._rebuild_memory_snapshot_from_sqlite(now_iso=now_iso)
         return compressed
 

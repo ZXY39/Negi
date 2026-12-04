@@ -668,5 +668,13 @@ def test_the_capacity_rung_is_recorded_per_memory_in_the_ledger(tmp_path: Path) 
         compressions = [item for item in changes if item.get("type") == "compress_for_capacity"]
         assert compressions and all(int(item["freed_chars"]) >= 0 for item in compressions)
         assert {str(item["memory_id"]) for item in compressions} <= set(ids)
+        # 详情面按"原文 / 摘要"并排读这一笔：两个渲染列都随台账走，旧行缺席时前端才有
+        # "历史批次未保留"可报，而不是把降级印成一条没有正文的新增。
+        rows = _rows(manager)
+        for item in compressions:
+            row = rows[str(item["memory_id"])]
+            assert item["content"] == str(row["minimal_memory"])
+            assert item["original_content"] == str(row["memory_body"])
+            assert item["content"] != item["original_content"]
     finally:
         manager.close()
