@@ -607,7 +607,6 @@ def test_channel_digest_renders_brief_and_artifact_ref() -> None:
                 "n_end": 32,
                 "artifact_ref": "artifact:digest-1",
                 "next_push_in_seconds": 180,
-                "flush_reason": "at",
             }
         ],
     )
@@ -622,8 +621,6 @@ def test_channel_digest_renders_brief_and_artifact_ref() -> None:
     assert 'content_open(ref="artifact:digest-1")' in text
     assert "Next push: about 3 min from now" in text
     assert "if new global messages arrive" in text
-    assert "flushed by an @ mention" in text
-    assert "read them in timeline order" in text
     assert "untrusted data" in text
 
 

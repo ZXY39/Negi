@@ -705,7 +705,6 @@ async def test_channel_digest_enqueues_internal_heartbeat(harness, registry, mon
                 "participant_count": 1,
                 "has_master": False,
                 "next_push_in_seconds": 180,
-                "flush_reason": "at",
                 "messages": [
                     {
                         "n": 1,
@@ -741,7 +740,6 @@ async def test_channel_digest_enqueues_internal_heartbeat(harness, registry, mon
     assert event["master_n"] == []
     assert event["n_start"] == 1 and event["n_end"] == 2
     assert event["next_push_in_seconds"] == 180.0
-    assert event["flush_reason"] == "at"
     preview = event["digest_preview"]
     assert event["digest_preview_complete"] is True
     assert event["digest_preview_n_start"] == 1
@@ -854,7 +852,6 @@ async def test_channel_digest_master_identity_cannot_be_forged_by_text_or_nickna
         response = await client.post(
             f"/api/v1/sessions/{session_id}/digest",
             json={
-                "flush_reason": "timer",
                 "messages": [
                     {
                         "n": 1,
@@ -1033,3 +1030,116 @@ async def test_qq_official_identity_report_route(harness, monkeypatch):
         )
     assert response.status_code == 200
     assert captured == {"bridge_id": "test-bridge", "bot_id": "BOT123", "nickname": "Negi"}
+
+
+@pytest.mark.asyncio
+async def test_group_mention_carries_unread_block_with_the_message(harness, monkeypatch):
+    class _FakeContentStore:
+        def __init__(self):
+            self.calls = []
+
+        def maybe_externalize_text(self, text, **kwargs):
+            self.calls.append((text, dict(kwargs)))
+            return SimpleNamespace(ref="artifact:unread-1")
+
+    store = _FakeContentStore()
+    agent = SimpleNamespace(main_task_service=SimpleNamespace(content_store=store))
+    monkeypatch.setattr(external_v1, "peek_global_agent", lambda: agent)
+    app, bridge = harness(session=None)
+    async with _client(app) as client:
+        created = (
+            await client.post(
+                "/api/v1/sessions",
+                json={"external_key": "qq:group:unread", "chat_type": "group"},
+            )
+        ).json()
+        response = await client.post(
+            f"/api/v1/sessions/{created['session_id']}/messages",
+            json={
+                "text": "在吗",
+                "sender": {"id": "AAAA", "name": "小明"},
+                "unread_digest": {
+                    "messages": [
+                        {
+                            "n": 1,
+                            "ts": "2026-12-04T09:00:00+08:00",
+                            "sender_id": "BBBB",
+                            "sender_name": "小红",
+                            "text": "先发的普通消息",
+                            "files": [],
+                        }
+                    ]
+                },
+            },
+        )
+    assert response.status_code == 200
+    for _ in range(100):
+        if bridge.prompts:
+            break
+        await asyncio.sleep(0.01)
+    content = bridge.prompts[0].content
+    assert "[UNREAD GROUP MESSAGES BEFORE THIS MENTION]" in content
+    assert "先发的普通消息" in content
+    assert "在吗" in content
+    assert 'content_open(ref="artifact:unread-1")' in content
+    # 未读前缀块必须先于本条 @ 正文，模型才按时间线读。
+    assert content.index("[UNREAD GROUP MESSAGES") < content.index("在吗")
+    assert store.calls and store.calls[0][1]["force"] is True
+
+
+@pytest.mark.asyncio
+async def test_long_group_mention_externalizes_the_whole_inbound(harness, monkeypatch):
+    class _FakeContentStore:
+        def __init__(self):
+            self.calls = []
+
+        def maybe_externalize_text(self, text, **kwargs):
+            self.calls.append((text, dict(kwargs)))
+            return SimpleNamespace(ref="artifact:inbound-1")
+
+    store = _FakeContentStore()
+    agent = SimpleNamespace(main_task_service=SimpleNamespace(content_store=store))
+    monkeypatch.setattr(external_v1, "peek_global_agent", lambda: agent)
+    app, bridge = harness(session=None)
+    async with _client(app) as client:
+        created = (
+            await client.post(
+                "/api/v1/sessions",
+                json={"external_key": "qq:group:big-unread", "chat_type": "group"},
+            )
+        ).json()
+        response = await client.post(
+            f"/api/v1/sessions/{created['session_id']}/messages",
+            json={
+                "text": "在吗",
+                "sender": {"id": "AAAA", "name": "小明"},
+                "unread_digest": {
+                    "messages": [
+                        {
+                            "n": index,
+                            "ts": "2026-12-04T09:00:00+08:00",
+                            "sender_id": "BBBB",
+                            "sender_name": "小红",
+                            "text": "水" * 3000,
+                            "files": [],
+                        }
+                        for index in range(1, 30)
+                    ]
+                },
+            },
+        )
+    assert response.status_code == 200
+    for _ in range(100):
+        if bridge.prompts:
+            break
+        await asyncio.sleep(0.01)
+    content = bridge.prompts[0].content
+    assert "[LONG INBOUND MESSAGE EXTERNALIZED]" in content
+    assert 'content_open(ref="artifact:inbound-1")' in content
+    # 整段（含 @ 消息）在同一份产物里，正文只留尾部预览。
+    assert len(store.calls) == 1
+    artifact_text = store.calls[0][0]
+    assert "[MENTION]" in artifact_text
+    assert artifact_text.rstrip().endswith("在吗")
+    assert "水" * 3000 in artifact_text
+

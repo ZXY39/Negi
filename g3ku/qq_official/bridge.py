@@ -43,6 +43,7 @@ import asyncio
 import base64
 import hashlib
 import io
+import json
 import mimetypes
 import random
 import re
@@ -117,6 +118,10 @@ _MAX_INBOUND_ATTACHMENTS = 4
 _INBOUND_COALESCE_SECONDS = 5.0
 _INBOUND_COALESCE_QUIET_SECONDS = 1.0
 _INBOUND_COALESCE_MAX_SECONDS = 8.0
+# 随 @ 一起提交的未读区间上限（JSON 字符）。服务端 digest 正文上限是 512k，
+# 这里留出块头与附件的余量：超了就从尾部保留、把丢弃区间报给模型，而不是让
+# 整个 @ 提交被 413 拒掉。
+_UNREAD_DIGEST_MAX_CHARS = 400_000
 _MEDIA_DOWNLOAD_CHUNK_BYTES = 64 * 1024
 # QQ 媒体 URL 在事件落地的那一瞬间不一定可读（实测同一条语音链接先失败、几分钟后
 # 返回 200 audio/mp3），所以取一次不算数：允许一次短延时重试。
@@ -1125,7 +1130,6 @@ class _InboundBatch:
     event_ids: list[str] = field(default_factory=list)
     sender: dict[str, str] = field(default_factory=dict)
     chat_type: str = ""
-    after_submit: list[Callable[[], Any]] = field(default_factory=list)
 
 
 def _batch_idempotency_key(event_ids: list[str]) -> str:
@@ -1141,6 +1145,38 @@ def _batch_idempotency_key(event_ids: list[str]) -> str:
         return idempotency_key_for(ids[0])
     digest = hashlib.sha1("\x1f".join(ids).encode("utf-8")).hexdigest()[:24]
     return f"qq-batch-{digest}"
+
+
+def _limited_unread_rows(
+    rows: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, int] | None]:
+    """未读区间超预算时只保留尾部，并说清丢了哪一段。
+
+    未读是随 @ 消息一起提交的，服务端有 512k 字符上限；整段超限会让这一发直接
+    413，等于 @ 消息也发不出去。所以丢前段、留最近的（模型最可能需要回应的），
+    丢弃区间写进 ``omitted``，服务端把它渲染进块头——不静默丢内容。
+    """
+    if not rows:
+        return [], None
+    kept: list[dict[str, Any]] = []
+    used = 0
+    index = len(rows) - 1
+    while index >= 0:
+        cost = len(json.dumps(rows[index], ensure_ascii=False)) + 1
+        if kept and used + cost > _UNREAD_DIGEST_MAX_CHARS:
+            break
+        kept.append(rows[index])
+        used += cost
+        index -= 1
+    kept.reverse()
+    dropped = rows[: index + 1]
+    if not dropped:
+        return kept, None
+    return kept, {
+        "from": int(dropped[0].get("n") or 0),
+        "to": int(dropped[-1].get("n") or 0),
+        "count": len(dropped),
+    }
 
 
 async def run_qq_official_bridge(
@@ -1233,18 +1269,14 @@ async def run_qq_official_bridge(
         attachment_names: list[str] | None = None,
         sender: dict[str, str] | None = None,
         chat_type: str = "",
-        after_submit: Callable[[], Any] | None = None,
     ) -> bool:
-        """并入该会话的合并窗；窗满后一次提交（返回是否已接手 ``after_submit``）。
+        """并入该会话的合并窗；窗满后一次提交。
 
         QQ 把用户"一起发的几条"拆成独立事件（实盘文本→文件 2.96~4.69s、文本→
         图片 4.69s、附件→附件 0.45~0.79s）。首条若立即提交，回合在后续内容到达
         前就已起跑，后面的文件只能由排队车道当下一轮输入——这正是"第一个触发、
         后面的内容等下一跳"的来源。窗内消息合成一次提交：正文按到达顺序拼接、
         附件合并、幂等键覆盖窗内全部事件 id。
-
-        ``after_submit`` 在提交之后（含提交失败）执行；群 @ 的未读 digest 冲刷
-        必须排在 @ 回合提交之后，否则心跳可能先起一轮、把 @ 消息挤成下一轮。
         """
         parts = [str(text or "").strip()]
         # 语音转出的文字并入正文：QQ 语音往往是口语化的独立内容，并入而不是
@@ -1261,16 +1293,12 @@ async def run_qq_official_bridge(
                 named = "、".join([name for name in attachment_names if name][:3]) or f"{len(attachment_names)} 项"
                 merged_text = f"{_ATTACHMENT_FAILURE_PREFIX}{named}：均未能取到"
             else:
-                # 空消息不建批；但 @ 事件的 digest 冲刷仍要跑（旧行为在 finally 里做）。
-                if after_submit is not None:
-                    await after_submit()
+                # 空消息不建批，也不带未读（那一份留给定时 digest 兜底）。
                 return True
         batch = inbound_batches.get(external_key)
         if event_id and batch is not None and str(event_id) in batch.event_ids:
             # 全量档下同一条消息可能被两个事件送到（@ 与普通群消息共用消息 id）：
             # 窗内按事件 id 去重，避免同一句话进两次提交。
-            if after_submit is not None:
-                batch.after_submit.append(after_submit)
             return True
         now = time.monotonic()
         if batch is None:
@@ -1287,8 +1315,6 @@ async def run_qq_official_bridge(
             batch.sender = dict(sender)
         if chat_type:
             batch.chat_type = str(chat_type)
-        if after_submit is not None:
-            batch.after_submit.append(after_submit)
         if coalesce_seconds <= 0.0:
             inbound_batches.pop(external_key, None)
             await _submit_inbound_batch(external_key, batch)
@@ -1340,6 +1366,8 @@ async def run_qq_official_bridge(
                 _ensure_inbound_flusher(external_key)
 
     async def _submit_inbound_batch(external_key: str, batch: _InboundBatch) -> None:
+        unread_store: GroupHistoryStore | None = None
+        unread_state: dict[str, Any] | None = None
         try:
             session_id = sessions.get(external_key)
             if session_id is None:
@@ -1352,6 +1380,31 @@ async def run_qq_official_bridge(
             # 每次提交都幂等校验 pump 存活：pump 意外终结（如 shutdown 竞态取消）时
             # 靠下一条用户消息自愈，而不是让该会话的出站永久无人消费。
             _spawn_pump(session_id, external_key)
+            # 群里的「未读」随这一发一起走：@ 是唯一需要模型立刻看见历史的时刻，而
+            # 心跳要等会话空闲才注入，长回合下 @ 回合自己看不到前面说过什么。取的是
+            # 同一个 history store 的未消费区间，所以这一发送过之后不再生成 digest
+            # 事件（下面标消费），同一区间不会既随 @ 又走心跳。
+            #
+            # 这里不看 `groupScanMin/MaxMinutes`：那是「不 @ 时多久汇总一次」的随机
+            # 间隔，@ 是显式的即时请求，等它没有意义。代价是要和定时器抢：取区间时
+            # 在 digest 锁内把区间占住（`pending_n`），定时器那一拍就会按既有的
+            # 「上一份没消费不叠发」判据让路；提交成功即销账并重抽间隔，失败释放占用。
+            unread_payload: dict[str, Any] | None = None
+            if batch.chat_type == "group":
+                resolved_unread = await _store_for_group(external_key)
+                if resolved_unread is not None:
+                    unread_store, unread_session_id = resolved_unread
+                    unread_state = _digest_state(unread_session_id)
+                    async with unread_state["lock"]:
+                        unread_rows, unread_stats = await asyncio.to_thread(
+                            unread_store.build_digest
+                        )
+                        kept_rows, dropped = _limited_unread_rows(unread_rows)
+                        if kept_rows:
+                            unread_payload = {"messages": kept_rows}
+                            if dropped is not None:
+                                unread_payload["omitted"] = dropped
+                            unread_state["pending_n"] = int(unread_stats.n_end or 0)
             # 会话正忙、消息已排队（`status:"queued"`）时桥保持静默：排队条目在转录里是
             # durable 的 `pending` 行，会话回到空闲后由派发通道照常接住，追发的用户已经
             # 看得见自己那条消息，再回一句机器话只是噪音。`receipt` 仍留在 /api/v1 的
@@ -1366,7 +1419,20 @@ async def run_qq_official_bridge(
                 attachments=batch.attachments or None,
                 sender=batch.sender or None,
                 metadata={"chat_type": batch.chat_type} if batch.chat_type else None,
+                unread_digest=unread_payload,
             )
+            if unread_payload is not None and unread_store is not None:
+                # 提交成功（含 `queued`：那一份在转录里已是 durable 的 pending 行）才销账。
+                # 失败不销账，未读自然留给下一份定时 digest 兜底。
+                consumed_n = max(int(item.get("n") or 0) for item in unread_payload["messages"])
+                if consumed_n > 0:
+                    await asyncio.to_thread(unread_store.mark_consumed, consumed_n)
+                if unread_state is not None:
+                    # 这一发已经把区间交给运行时的，占用解除；随机间隔从此刻重抽，
+                    # 下一次定时汇总不与刚发出去的这批重叠。
+                    unread_state["pending_n"] = 0
+                    unread_state["next_interval_seconds"] = 0.0
+                    unread_state["wake"].set()
             payload = response if isinstance(response, dict) else {}
             if payload.get("binding"):
                 # 绑定码的确认与排队回执共用 `receipt` 这一个字段，但只有前者要投给用户：
@@ -1381,19 +1447,14 @@ async def run_qq_official_bridge(
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - 单批提交失败不能带走泵/桥
+            if unread_state is not None:
+                # 释放占用：否则区间被这份失败的提交钉住，定时 digest 再也发不出来。
+                unread_state["pending_n"] = 0
             logger.exception(
                 "qq-official inbound submit failed for {} ({} message(s))",
                 external_key,
                 len(batch.event_ids) or 1,
             )
-        finally:
-            for callback in batch.after_submit:
-                try:
-                    await callback()
-                except asyncio.CancelledError:
-                    raise
-                except Exception:  # noqa: BLE001 - 冲刷失败不阻断提交通道
-                    logger.exception("qq-official after-submit hook failed for {}", external_key)
 
     async def _store_for_group(external_key: str) -> tuple[GroupHistoryStore, str] | None:
         session_id = sessions.get(external_key)
@@ -1507,7 +1568,7 @@ async def run_qq_official_bridge(
             consumed = await asyncio.to_thread(store.last_consumed_n)
             if state["pending_n"] > 0:
                 if consumed < state["pending_n"]:
-                    # 已有一份 digest 在等注入；@ 冲刷和定时器共用同一判据，不叠发。
+                    # 已有一份 digest 在等注入；定时器与重试共用同一判据，不叠发。
                     return False
                 state["pending_n"] = 0
             rows, stats = await asyncio.to_thread(store.build_digest)
@@ -1527,8 +1588,6 @@ async def run_qq_official_bridge(
                 "messages": rows,
                 # 心跳回合用这个值告诉模型：再有新的全局消息时，下一次汇总大约在多久后。
                 "next_push_in_seconds": round(interval_seconds, 1),
-                # `at` 表示这次是 @ 触发的立即补发；prompt 会额外提示读下方摘要文件。
-                "flush_reason": str(source or "").strip() or "timer",
             }
             try:
                 response = await client.send_digest(session_id, payload)
@@ -1553,34 +1612,6 @@ async def run_qq_official_bridge(
                 stats.file_count, stats.has_master, source, interval_seconds,
             )
             return True
-
-    async def _flush_group_digest_for_at(external_key: str) -> None:
-        """@ 入站后立即把未读群消息送进心跳，并让随机计时从这一刻重新开始。
-
-        「立即」和「一起发送」落在同一条 digest 事件里：HTTP 只提交一次，失败
-        仍由 digest 循环按 30s 重试；@ 回合本身不等待心跳注入。
-        """
-        resolved = await _store_for_group(external_key)
-        if resolved is None:
-            return
-        store, session_id = resolved
-        state = _digest_state(session_id)
-        try:
-            rows, _stats = await asyncio.to_thread(store.build_digest)
-            if rows:
-                _ensure_digest_task(session_id)
-                sent = await _send_digest_now(session_id, store, source="at")
-                if not sent:
-                    # 上一份 digest 还在等注入（或这次发送失败）：@ 之后重新抽一次
-                    # 随机间隔，等区间消费完再开始计时，避免沿用旧计时。
-                    state["next_interval_seconds"] = 0.0
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - @ 回合不能因补发失败而中断
-            logger.exception("qq-official @-triggered digest flush failed for {}", external_key)
-        finally:
-            # 即使没有未读，也要打断当前 sleep，让下一次随机间隔从 @ 这一刻重算。
-            state["wake"].set()
 
     async def _digest_loop(session_id: str) -> None:
         store = history_stores.get(session_id)
@@ -2621,7 +2652,6 @@ async def run_qq_official_bridge(
             message,
             *,
             chat_type: str,
-            after_submit: Callable[[], Any] | None = None,
         ) -> bool:
             attachments, voice_lines = await _collect_attachments(media_client, message)
             return await on_incoming(
@@ -2641,27 +2671,13 @@ async def run_qq_official_bridge(
                 ],
                 _sender_of(message, chat_type),
                 chat_type,
-                after_submit,
             )
 
         async def _dispatch_group(self, message):
             external_key = external_key_for_group(getattr(message, "group_openid", ""))
-            handed_off = False
-            try:
-                handed_off = await self._dispatch(
-                    external_key,
-                    message,
-                    chat_type="group",
-                    # @ 回合先提交，随后立刻把未读群消息送进心跳；失败不阻断 @ 回合。
-                    # 合并窗把提交推迟到窗满之后，冲刷必须挂在提交之后；否则心跳可能
-                    # 先起一轮，把 @ 消息挤成下一轮。
-                    after_submit=lambda: _flush_group_digest_for_at(external_key),
-                )
-            finally:
-                if not handed_off:
-                    # 入站消息在接手回调之前就失败了（空消息/去重以外的异常路径）：
-                    # 冲刷仍要跑，保持旧车道的兜底语义。
-                    await _flush_group_digest_for_at(external_key)
+            # 未读区间不再单独推心跳：提交这一批时由 `_submit_inbound_batch` 取同一份
+            # 未消费区间随消息带上（服务端渲染成前置块），提交成功后再标记消费。
+            await self._dispatch(external_key, message, chat_type="group")
 
         async def _background_group_message(self, message):
             # 非 @ 消息只做历史记录，不调用 /messages、不创建回合。

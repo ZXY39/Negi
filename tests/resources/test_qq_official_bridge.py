@@ -150,6 +150,7 @@ class FakeExternalApiClient:
         self.sent: list[tuple[str, str, str, list]] = []
         self.sent_sender: list[dict] = []
         self.sent_metadata: list[dict] = []
+        self.sent_unread: list[dict] = []
         self.events: asyncio.Queue = asyncio.Queue()
         self.acked: list[tuple[str, str]] = []
         self.ack_status_by_id: dict[str, str] = {}
@@ -180,10 +181,12 @@ class FakeExternalApiClient:
         attachments: list | None = None,
         sender: dict | None = None,
         metadata: dict | None = None,
+        unread_digest: dict | None = None,
     ) -> dict:
         self.sent.append((session_id, text, idempotency_key or "", list(attachments or [])))
         self.sent_sender.append(dict(sender or {}))
         self.sent_metadata.append(dict(metadata or {}))
+        self.sent_unread.append(dict(unread_digest or {}))
         return {"ok": True, "turn_id": "t1"}
 
     async def send_digest(self, session_id: str, payload: dict) -> dict:
@@ -363,10 +366,10 @@ async def test_bridge_routes_full_mode_group_message(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.asyncio
-async def test_at_mention_flushes_unread_digest_immediately(
+async def test_at_mention_carries_unread_digest_with_the_submission(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
-    """@ 入站后立刻补发未读群消息，并让随机计时从这一刻重新开始。"""
+    """@ 之前的未读群消息随这次提交一起走，提交成功后销账、不再单独推 digest。"""
     _install_fake_botpy(monkeypatch)
     monkeypatch.setattr(bridge_module, "ExternalApiClient", FakeExternalApiClient)
     monkeypatch.setattr(
@@ -386,7 +389,7 @@ async def test_at_mention_flushes_unread_digest_immediately(
             scan_min_minutes=60.0,
             scan_max_minutes=60.0,
         ),
-        name="test-qq-bridge-at-flush",
+        name="test-qq-bridge-at-unread",
     )
     try:
         await _wait_until(lambda: FakeClient.instances and FakeClient.instances[-1].started)
@@ -394,27 +397,30 @@ async def test_at_mention_flushes_unread_digest_immediately(
         ext = FakeExternalApiClient.instances[-1]
 
         await client.on_group_message_create(
-            SimpleNamespace(group_openid="g-at-flush", content="先发的普通消息", id="m1")
+            SimpleNamespace(group_openid="g-at-unread", content="先发的普通消息", id="m1")
         )
         await _wait_until(lambda: ext.ensured)
 
         await client.on_group_message_create(
-            SimpleNamespace(group_openid="g-at-flush", content="<@BOT12345678> 在吗", id="m2")
+            SimpleNamespace(group_openid="g-at-unread", content="<@BOT12345678> 在吗", id="m2")
         )
-        await _wait_until(lambda: ext.digests)
+        await _wait_until(lambda: ext.sent, timeout=9.0)
 
-        assert ext.sent and ext.sent[0][1] == "@机器人 在吗"
-        _session_id, digest = ext.digests[0]
-        assert digest["flush_reason"] == "at"
-        assert digest["n_start"] == 1 and digest["n_end"] == 1
-        assert digest["messages"][0]["text"] == "先发的普通消息"
-        assert digest["next_push_in_seconds"] >= 60
+        assert ext.sent[0][1] == "@机器人 在吗"
+        # 未读区间跟着这一发走，而不是另外推一份心跳 digest。
+        assert ext.digests == []
+        unread = ext.sent_unread[0]
+        assert unread["messages"][0]["text"] == "先发的普通消息"
+        assert unread["messages"][0]["n"] == 1
+        assert "omitted" not in unread
 
-        # 上一份 digest 还在等注入时，再一次 @ 不叠发第二份。
+        # 提交成功后区间已销账：下一次 @ 不再重复带同一段历史。
         await client.on_group_message_create(
-            SimpleNamespace(group_openid="g-at-flush", content="<@BOT12345678> 再来", id="m3")
+            SimpleNamespace(group_openid="g-at-unread", content="<@BOT12345678> 再来", id="m3")
         )
-        assert len(ext.digests) == 1
+        await _wait_until(lambda: len(ext.sent) >= 2, timeout=9.0)
+        assert ext.sent_unread[1] == {}
+        assert ext.digests == []
     finally:
         task.cancel()
         with suppress(asyncio.CancelledError):
@@ -999,7 +1005,7 @@ async def test_bridge_dedupes_duplicate_event_in_the_coalescing_window(
 
 
 class _OrderedFakeExternalApiClient(FakeExternalApiClient):
-    """记录入站提交与 digest 排队的先后：合并窗把提交推后，冲刷必须仍排在提交之后。"""
+    """记录入站提交与 digest 排队的先后：@ 回合与未读现在同属一次提交。"""
 
     def __init__(self, base_url: str, token: str, transport=None) -> None:
         super().__init__(base_url, token, transport=transport)
@@ -1015,11 +1021,10 @@ class _OrderedFakeExternalApiClient(FakeExternalApiClient):
 
 
 @pytest.mark.asyncio
-async def test_coalesced_group_at_submits_before_digest_flush(
+async def test_coalesced_group_at_submits_unread_in_the_same_request(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
-    """@ 消息进合并窗后，未读 digest 的冲刷不能先跑：否则心跳先起一轮，
-    @ 消息会被挤成下一轮。"""
+    """@ 走合并窗提交，未读随这一发走，不再多一轮 digest 心跳。"""
     _install_fake_botpy(monkeypatch)
     monkeypatch.setattr(bridge_module, "ExternalApiClient", _OrderedFakeExternalApiClient)
     monkeypatch.setattr(
@@ -1054,9 +1059,10 @@ async def test_coalesced_group_at_submits_before_digest_flush(
         await client.on_group_message_create(
             SimpleNamespace(group_openid="g-order", content="<@BOT12345678> 在吗", id="m2")
         )
-        await _wait_until(lambda: ext.digests)
-        assert ext.order == ["send", "digest"]
+        await _wait_until(lambda: ext.sent)
+        assert ext.order == ["send"]
         assert ext.sent[0][1] == "@机器人 在吗"
+        assert ext.sent_unread[0]["messages"][0]["text"] == "先发的普通消息"
     finally:
         task.cancel()
         with suppress(asyncio.CancelledError):
@@ -1097,8 +1103,9 @@ class _QueuedFakeExternalApiClient(FakeExternalApiClient):
         attachments: list | None = None,
         sender: dict | None = None,
         metadata: dict | None = None,
+        unread_digest: dict | None = None,
     ) -> dict:
-        _ = (sender, metadata)
+        _ = (sender, metadata, unread_digest)
         self.sent.append((session_id, text, idempotency_key or "", list(attachments or [])))
         if text == "绑定码":
             return {
@@ -3369,3 +3376,25 @@ async def test_outbound_sticker_only_reply_sends_the_media_alone(
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+
+
+def test_limited_unread_rows_keeps_the_tail_and_reports_the_drop() -> None:
+    rows = [
+        {"n": index, "text": "水" * 200_000, "ts": "2026-12-04T09:00:00"}
+        for index in range(1, 5)
+    ]
+
+    kept, dropped = bridge_module._limited_unread_rows(rows)
+
+    assert [item["n"] for item in kept] == [4]
+    assert dropped == {"from": 1, "to": 3, "count": 3}
+
+
+def test_limited_unread_rows_keeps_everything_when_it_fits() -> None:
+    rows = [{"n": index, "text": "short"} for index in range(1, 4)]
+
+    kept, dropped = bridge_module._limited_unread_rows(rows)
+
+    assert [item["n"] for item in kept] == [1, 2, 3]
+    assert dropped is None
+

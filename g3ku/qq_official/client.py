@@ -63,6 +63,7 @@ class ExternalApiClient:
         attachments: list[dict[str, Any]] | None = None,
         sender: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
+        unread_digest: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"text": text}
         if attachments:
@@ -71,6 +72,8 @@ class ExternalApiClient:
             payload["sender"] = dict(sender)
         if metadata:
             payload["metadata"] = dict(metadata)
+        if unread_digest:
+            payload["unread_digest"] = dict(unread_digest)
         resolved_key = str(idempotency_key or "").strip()
         extra_headers = {"Idempotency-Key": resolved_key} if resolved_key else None
         response = await self._client.post(

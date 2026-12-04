@@ -1181,7 +1181,6 @@ def _channel_digest_lines(
     n_start = _non_empty_text(event.get("n_start")) or "?"
     n_end = _non_empty_text(event.get("n_end")) or "?"
     ref = _non_empty_text(event.get("artifact_ref"))
-    flush_reason = _non_empty_text(event.get("flush_reason"))
     next_push_seconds = _float_value(event.get("next_push_in_seconds"), 0.0)
     master_line, has_master = _channel_digest_master_line(event)
     preview = _non_empty_text(event.get("digest_preview"))
@@ -1231,12 +1230,6 @@ def _channel_digest_lines(
             "  Decide whether any message needs a reply or a mention; otherwise call `silent`.",
         ]
     )
-    if flush_reason == "at":
-        lines.append(
-            "  This digest was flushed by an @ mention: the digest rows also carry unread "
-            "group messages; read them in timeline order together with the @ message before "
-            "deciding whether to reply."
-        )
     if preview:
         if preview_complete:
             lines.append("  Coverage: the rows below are the complete digest.")
