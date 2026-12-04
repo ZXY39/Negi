@@ -20199,7 +20199,7 @@ a.artifact-item-link:focus-visible {
    视图自己的主滚动区（.chat-feed / .audit-event-list / .tree-container）保留 contain
    作为该视图的滚动边界。 */
 
-/* 中途输出列表的封顶档位：CEO 回合轨 16.5 条，节点详情的执行流程 20.5 条。
+/* 中途输出列表的封顶档位：CEO 回合轨 16.5 条（含行距），节点详情的执行流程 16.5 条（纯行高）。
    条目再多只在框内滚动，不把整页刷长。 */
 .interaction-flow-list.task-trace-list {
     max-height: calc(16.5 * 48px + 16 * var(--space-3));
@@ -20207,14 +20207,15 @@ a.artifact-item-link:focus-visible {
 }
 
 #ad-input .task-trace-list {
-    max-height: calc(20.5 * 48px);
+    max-height: calc(16.5 * 48px);
     overflow-y: auto;
 }
 
-/* 中途文本展开后自带的工具轮再封一层：16.5 条之外在框内滚动，
-   展开一条不会把整屏刷成工具行。正文视窗（16.5 行）与工具轮各滚各的，互不带动。 */
+/* 中途文本展开后自带的工具轮再封一层：10.5 条之外在框内滚动，且展开即定位到
+   最新一轮（框底，bindTurnToolWheelAutoScroll）。正文视窗（16.5 行）与工具轮
+   各滚各的，互不带动。 */
 #ad-input .task-trace-step--turn-text[open] > .task-trace-body {
-    max-height: calc(16.5 * 48px);
+    max-height: calc(10.5 * 48px);
     overflow-y: auto;
 }
 

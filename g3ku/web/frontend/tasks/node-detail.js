@@ -737,6 +737,25 @@ function bindTraceOutputAutoLoad(traceList) {
     }, true);
 }
 
+// 中途文本展开后，自带的工具轮直接定位到最新一轮（框底）：轮次按老→新排列，
+// 展开一条读的是「它接着做了什么」，不该每次都从头翻。只在节点详情的执行流程
+// 列表里生效——那里的工具轮有 10.5 条封顶、框内滚动，定位才有意义；会话轨的
+// 工具轮不封顶，滚到底反而会把开头藏掉。toggle 不冒泡，照 output 自动加载的
+// 同款用捕获相位监听。
+function bindTurnToolWheelAutoScroll(traceList) {
+    if (!(traceList instanceof HTMLElement) || traceList.dataset.turnWheelAutoScroll === "true") return;
+    traceList.dataset.turnWheelAutoScroll = "true";
+    traceList.addEventListener("toggle", (event) => {
+        const step = event.target instanceof Element ? event.target.closest(".task-trace-step--turn-text") : null;
+        if (!(step instanceof HTMLElement) || !traceList.contains(step) || !step.open) return;
+        const body = step.querySelector(":scope > .task-trace-body");
+        if (!(body instanceof HTMLElement)) return;
+        window.requestAnimationFrame(() => {
+            body.scrollTop = body.scrollHeight;
+        });
+    }, true);
+}
+
 function bindTaskTraceListInteractions(traceList) {
     if (!(traceList instanceof HTMLElement) || traceList.dataset.traceUiBindings === "true") return;
     traceList.dataset.traceUiBindings = "true";
@@ -2032,6 +2051,7 @@ function renderExecutionTrace(node, { viewState = null } = {}) {
     });
     bindTraceRoundToolStrips(traceList);
     bindTraceOutputAutoLoad(traceList);
+    bindTurnToolWheelAutoScroll(traceList);
     bindTraceFieldCopyActions(traceList);
     bindTaskTraceListInteractions(traceList);
     traceItems.filter((item) => item instanceof HTMLElement && item.open).forEach((item) => hydrateTraceOutputBlocks(item));

@@ -5166,8 +5166,8 @@ def test_detail_boxes_are_line_capped_and_outputs_have_copy_buttons() -> None:
     assert "max-height: calc(10.5 * 48px + 10 * var(--space-3))" in css
     # 中途输出列表（CEO 回合轨）：16.5 条封顶。
     assert "max-height: calc(16.5 * 48px + 16 * var(--space-3))" in css
-    # 节点详情的执行流程列表：20.5 条封顶，条目再多只在框内滚动。
-    # 中途文本展开后自带的工具轮再封一层 16.5 条，展开一条不把整屏刷成工具行。
+    # 节点详情的执行流程列表：16.5 条（纯行高，不带行距项）封顶，条目再多只在框内滚动。
+    # 中途文本展开后自带的工具轮再封一层 10.5 条，展开一条不把整屏刷成工具行。
     detail_flow_bodies = [
         match.group("body")
         for match in re.finditer(r"(?P<sel>[^{}]+)\{(?P<body>[^{}]*)\}", css)
@@ -5175,9 +5175,9 @@ def test_detail_boxes_are_line_capped_and_outputs_have_copy_buttons() -> None:
     ]
     assert detail_flow_bodies, "#ad-input .task-trace-list"
     assert any(
-        "max-height: calc(20.5 * 48px)" in body and "overflow-y: auto" in body
+        "max-height: calc(16.5 * 48px)" in body and "overflow-y: auto" in body
         for body in detail_flow_bodies
-    ), "#ad-input .task-trace-list 需在 20.5 条处封顶并在框内滚动"
+    ), "#ad-input .task-trace-list 需在 16.5 条处封顶并在框内滚动"
     turn_body_bodies = [
         match.group("body")
         for match in re.finditer(r"(?P<sel>[^{}]+)\{(?P<body>[^{}]*)\}", css)
@@ -5185,9 +5185,14 @@ def test_detail_boxes_are_line_capped_and_outputs_have_copy_buttons() -> None:
     ]
     assert turn_body_bodies, "#ad-input .task-trace-step--turn-text[open] > .task-trace-body"
     assert any(
-        "max-height: calc(16.5 * 48px)" in body and "overflow-y: auto" in body
+        "max-height: calc(10.5 * 48px)" in body and "overflow-y: auto" in body
         for body in turn_body_bodies
-    ), "中途文本自带的工具轮需在 16.5 条处封顶并在框内滚动"
+    ), "中途文本自带的工具轮需在 10.5 条处封顶并在框内滚动"
+    # 工具轮展开即定位到最新一轮（框底）：绑定只挂在节点详情的执行流程列表上。
+    node_detail_js = (REPO_ROOT / "g3ku/web/frontend/tasks/node-detail.js").read_text(encoding="utf-8")
+    assert "function bindTurnToolWheelAutoScroll(traceList)" in node_detail_js
+    assert "bindTurnToolWheelAutoScroll(traceList);" in node_detail_js
+    assert "body.scrollTop = body.scrollHeight;" in node_detail_js
     # 条目不足、没有滚动条时不能吞滚轮：封顶内层滚动框一律不写 overscroll-behavior: contain，
     # Chromium 把无溢出的框也按"到达边界"处理，滚轮被截在框内、外层滚不动。
     # 溢出归属留给浏览器按实际高度判，滚到边界再交回外层。
