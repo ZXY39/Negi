@@ -93,6 +93,18 @@ ACCEPTANCE_MIRROR_TAIL = (
     'submission and tell the node to continue per this message; if it does not, keep verifying.'
 )
 
+# 未检验汇报的临时提示：发送方是执行节点、且它自己还挂着一颗检验（验收）节点时，这条
+# 主动发来的消息是中途汇报，其中的结论/读数可能尚未被那颗检验节点判定。收件人（父节点）
+# 若不加说明会把它当成"已完成的结果"直接汇总。与上面三条尾句同机制：标记由运行时在
+# 投递时写进 `payload.source_awaits_inspection`（模型传不了），渲染时每跳重算，
+# 台账正文与 fingerprint 一字不动。
+SOURCE_AWAITS_INSPECTION_TAIL = (
+    'The sender is an execution node that has an inspection (acceptance) node of its own. '
+    'This is an interim report: its conclusions and numbers may not have been verified by '
+    'that inspection node yet. Do not treat it as a verified final result, and do not fold '
+    'it into a delivery before its own verdict arrives.'
+)
+
 
 def notification_mirrored_from(record: Any) -> str:
     """镜像行的来源标记：返回被验节点信箱里的原行 id，非镜像行返回空串。"""
@@ -117,6 +129,16 @@ def notification_reply_via(record: Any) -> str:
     return value if value == 'chatbox' else ''
 
 
+def notification_source_awaits_inspection(record: Any) -> bool:
+    """发送方是否「自己还挂着检验节点」：只读 payload，正文一个字都不参与判定。
+
+    标记由运行时在投递时写入（`deliver_node_message`），模型无法声明；存量行没有这个
+    键，读作假，于是渲染层对旧数据保持原样。
+    """
+    payload = record.get('payload') if isinstance(record, dict) else getattr(record, 'payload', None)
+    return bool(payload.get('source_awaits_inspection')) if isinstance(payload, dict) else False
+
+
 def render_node_message_text(
     *,
     kind: str,
@@ -126,6 +148,7 @@ def render_node_message_text(
     expects_reply: bool = False,
     reply_via: str = '',
     mirrored_from: str = '',
+    source_awaits_inspection: bool = False,
 ) -> str:
     body = str(message or '').strip()
     label = message_label(kind, system_relay=system_relay)
@@ -135,11 +158,15 @@ def render_node_message_text(
         return header
     text = f'{header}\n{body}'
     if reply_via == 'chatbox':
-        return f'{text}\n{CHATBOX_REPLY_TAIL}'
-    if expects_reply:
-        return f'{text}\n{FRONTDOOR_REPLY_TAIL}'
-    if str(mirrored_from or '').strip():
-        return f'{text}\n{ACCEPTANCE_MIRROR_TAIL}'
+        text = f'{text}\n{CHATBOX_REPLY_TAIL}'
+    elif expects_reply:
+        text = f'{text}\n{FRONTDOOR_REPLY_TAIL}'
+    elif str(mirrored_from or '').strip():
+        text = f'{text}\n{ACCEPTANCE_MIRROR_TAIL}'
+    # 未检验提示与前三条并存而不是互斥：前三条讲「怎么回信」，这条讲「这条能不能当
+    # 结论用」，同一行可以两者都成立（例如前门问进度、而发信节点还在等验收）。
+    if source_awaits_inspection:
+        text = f'{text}\n{SOURCE_AWAITS_INSPECTION_TAIL}'
     return text
 
 
@@ -160,6 +187,7 @@ def strip_node_message_prefix(text: Any) -> str:
 
 __all__ = [
     'message_label',
+    'notification_source_awaits_inspection',
     'render_node_message_text',
     'strip_node_message_prefix',
 ]

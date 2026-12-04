@@ -97,6 +97,7 @@ from main.runtime.node_message_text import (
     notification_expects_reply,
     notification_mirrored_from,
     notification_reply_via,
+    notification_source_awaits_inspection,
     render_node_message_text,
 )
 from main.runtime.node_prompt_contract import extract_node_dynamic_contract_payload
@@ -302,6 +303,7 @@ def _notification_rendered_text(notice: Any) -> str:
         expects_reply=notification_expects_reply(notice),
         reply_via=notification_reply_via(notice),
         mirrored_from=notification_mirrored_from(notice),
+        source_awaits_inspection=notification_source_awaits_inspection(notice),
     )
 
 
@@ -3629,7 +3631,36 @@ class NodeRunner:
                 )
             prompt = prompt.replace(protocol, duty)
             prompt = f'{prompt}\n\n{self._continuous_upstream_line(node)}'
+        elif self._node_has_inspection(node):
+            # 有检验节点的执行节点：把"结果必须走提交、不得用中途消息提前宣告"写成
+            # 常驻强调。它挂在系统提示词里而不是临时提示上——这条约束对本节点每一轮都
+            # 成立，与上面连续节点整块替换同一档（判定见 `execution_has_acceptance`）。
+            prompt = f'{prompt}\n\n{load_prompt("shared_inspection_discipline.md").strip()}'
         return prompt
+
+    def _node_has_inspection(self, node: NodeRecord) -> bool:
+        """本节点是否挂着一颗检验（验收）节点。
+
+        只对执行节点成立：验收节点自己不再被验收，连续节点由机制层禁掉验收。判定走
+        `execution_has_acceptance` 单一实现（含任务级 final_acceptance 与逐子节点
+        `acceptance_prompt` 两条来源）；查不到任务树时按"没有"处理——提示可缺，
+        绝不因为一次读库失败让节点起不来。
+        """
+        if str(getattr(node, 'node_kind', '') or '').strip().lower() != 'execution':
+            return False
+        if is_continuous_metadata(getattr(node, 'metadata', None)):
+            return False
+        task_id = str(getattr(node, 'task_id', '') or '').strip()
+        if not task_id:
+            return False
+        try:
+            records = self._task_node_records(task_id)
+            if not records:
+                return False
+            node_map = {str(item.node_id or '').strip(): item for item in records}
+            return bool(execution_has_acceptance(node, node_map))
+        except Exception:  # noqa: BLE001 - 提示可缺，提示词装配不可失败
+            return False
 
     @staticmethod
     def _continuous_upstream_line(node: NodeRecord) -> str:

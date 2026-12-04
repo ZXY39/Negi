@@ -729,6 +729,16 @@ def _frontdoor_node_message_lines(
         f"  Node: {node_goal} ({node_id})",
         f"  Message: {body}",
     ]
+    if bool(event.get("source_awaits_inspection")):
+        # 临时提示：随本次唤醒的事件正文一起注入，不进稳定前缀（system/记忆/人设），
+        # 也不写进 `frontdoor_node_messages` 的正文——标记由投递侧写在行 payload 上，
+        # 正文与 fingerprint 一字不动。这条节点主动汇报未经它自己的检验节点判定，
+        # 会话照它出口就等于把中途结果当成任务终态（2026-12-04 task:9c0662788b7f）。
+        lines.append(
+            "  Not verified yet: this node has its own inspection (acceptance) node, so the "
+            "report above is interim and may still be rejected. Do not present it to the user "
+            "as the task's final result; only the task terminal event means the task is done."
+        )
     if ref:
         lines.append(f"  Ref: {ref}")
     lines.append(

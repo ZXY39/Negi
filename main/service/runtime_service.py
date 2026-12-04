@@ -205,6 +205,9 @@ from main.runtime.node_prompt_contract import (
     inject_node_dynamic_contract_message,
 )
 from main.runtime.node_relationships import (
+    execution_has_acceptance,
+)
+from main.runtime.node_relationships import (
     is_descendant as node_is_descendant,
 )
 from main.runtime.node_relationships import (
@@ -6794,6 +6797,17 @@ class MainRuntimeService:
                     **under_acceptance_fields,
                 }
 
+        # 未检验汇报标记：只给"执行节点主动发出"的消息打（`origin=node` 且不是运行时
+        # 代产的系统消息）。收件人渲染时据此补一句临时提示；它不改 kind/priority/
+        # 唤醒，也不参与去重（fingerprint 只算 kind+source+正文+ref）。
+        source_awaits_inspection = (
+            str(origin or '').strip().lower() == ORIGIN_NODE
+            and not str(system_kind or '').strip()
+            and self._sender_awaits_inspection(
+                task_id=normalized_task_id,
+                sender_node_id=str(source_node_id or '').strip(),
+            )
+        )
         notification = self.store.upsert_task_node_notification(
             TaskNodeNotification(
                 notification_id=new_command_id().replace('command:', 'notif:', 1),
@@ -6819,6 +6833,11 @@ class MainRuntimeService:
                     **({'expects_reply': True} if expects_reply else {}),
                     **({'reply_via': 'chatbox'} if normalized_reply_via else {}),
                     **({'mirrored_from': normalized_mirror_of} if normalized_mirror_of else {}),
+                    **(
+                        {'source_awaits_inspection': True}
+                        if source_awaits_inspection
+                        else {}
+                    ),
                     **(
                         {'external_event_id': normalized_external_event_id}
                         if normalized_external_event_id
@@ -7230,6 +7249,33 @@ class MainRuntimeService:
     ) -> tuple[str, str]:
         return node_message_relation(sender=sender, target=target, node_map=node_map)
 
+    def _sender_awaits_inspection(self, *, task_id: str, sender_node_id: str) -> bool:
+        """发送方是否「执行节点、且自己还挂着一颗检验（验收）节点」。
+
+        唯一用途是给收件人（会话 / 父节点）补一句「这条是未检验的中途汇报」的临时提示，
+        运行时不因此拦下任何消息——节点主动汇报本身是合法车道。判定直接走
+        `execution_has_acceptance` 这一份实现，不在这里另写一套验收关系；连续节点的
+        验收被机制层禁掉，所以这里再加一条连续判定只是把"长期任务根节点"显式排除。
+
+        读不到发送方或任务树时返回 False：提示是可选的读数，绝不因为查不到而拦消息。
+        """
+        normalized_sender = str(sender_node_id or '').strip()
+        if not normalized_sender:
+            return False
+        try:
+            sender = self.store.get_node(normalized_sender)
+            if sender is None:
+                return False
+            if str(getattr(sender, 'node_kind', '') or '').strip().lower() != 'execution':
+                return False
+            if is_continuous_metadata(getattr(sender, 'metadata', None)):
+                return False
+            records = list(self.store.list_nodes(str(task_id or '').strip()) or [])
+            node_map = {str(item.node_id or '').strip(): item for item in records}
+            return bool(execution_has_acceptance(sender, node_map))
+        except Exception:  # noqa: BLE001 - 提示可缺，投递不可失败
+            return False
+
     def _messageable_targets(
         self,
         *,
@@ -7276,6 +7322,17 @@ class MainRuntimeService:
             ref=str(ref or '').strip(),
             status='pending',
             created_at=now_iso(),
+            # 发送方自带检验节点时打个标记：会话侧注入时据此补一句"这是未检验的中途
+            # 汇报"。与 `expects_reply` 同族——只由运行时写，模型传不了，正文与
+            # fingerprint 都不动。
+            payload=(
+                {'source_awaits_inspection': True}
+                if self._sender_awaits_inspection(
+                    task_id=normalized_task_id,
+                    sender_node_id=str(node.node_id or '').strip(),
+                )
+                else {}
+            ),
         )
         self.store.upsert_frontdoor_node_message(record)
         return {

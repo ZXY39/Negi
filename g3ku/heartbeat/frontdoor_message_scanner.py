@@ -67,6 +67,13 @@ class FrontdoorMessageScanner:
                 'source_goal': str(getattr(node, 'goal', '') or '') if node is not None else '',
                 'content': str(getattr(row, 'content', '') or ''),
                 'ref': str(getattr(row, 'ref', '') or ''),
+                # 投递侧写下的运行时标记（模型传不了）：发送方自带检验节点时，这条是
+                # 未经检验的中途汇报。注入渲染据此补一句临时提示，不进稳定上下文。
+                'source_awaits_inspection': bool(
+                    (row.payload or {}).get('source_awaits_inspection')
+                    if isinstance(getattr(row, 'payload', None), dict)
+                    else False
+                ),
             }
             try:
                 accepted = bool(enqueue(session_id, payload))
