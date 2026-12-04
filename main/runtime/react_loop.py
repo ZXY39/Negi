@@ -10562,7 +10562,12 @@ class ReActToolLoop:
         from g3ku.config.live_runtime import get_runtime_config
         from g3ku.runtime import image_retention
 
-        cfg = getattr(get_runtime_config(), 'image_retention', None)
+        try:
+            config, _revision, _changed = get_runtime_config()
+        except FileNotFoundError:
+            # 尚未初始化的安装树（干净检出、首次配置前）没有 live 配置：按默认档走。
+            config = None
+        cfg = getattr(config, 'image_retention', None)
         return {
             'enabled': bool(getattr(cfg, 'enabled', True)),
             'max_count': int(getattr(cfg, 'max_count', image_retention.DEFAULT_MAX_COUNT)),
