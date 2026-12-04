@@ -220,7 +220,8 @@ def test_disabled_flag_falls_back_to_single_hop_overlay(
     path = _png(tmp_path)
     monkeypatch.setattr(
         "g3ku.config.live_runtime.get_runtime_config",
-        lambda: SimpleNamespace(image_retention=SimpleNamespace(enabled=False)),
+        # 真实签名是 (Config, revision, changed) 三元组。
+        lambda: (SimpleNamespace(image_retention=SimpleNamespace(enabled=False)), 0, False),
     )
     runner._frontdoor_prompt_contract = lambda **kwargs: SimpleNamespace(
         request_messages=list(kwargs["state"].get("messages") or []),
