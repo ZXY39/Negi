@@ -1,9 +1,10 @@
-"""口令加密的配置包：把一台部署的配置面、记忆面、人设面与表情包面导出成单文件，在另一台上还原。
+"""口令加密的配置包：把一台部署的配置面、记忆面、人设面、表情包面、资源面与产出面导出成单文件，在另一台上还原。
 
 配置面（结构配置、provider 记录、密钥覆盖层、资源开关、治理库）、记忆面（记忆库、
-笔记正文、常驻镜像）、人设面（人设 note 与 `my_image/` 照片）和表情包面（`stickers/`
-下的包目录、manifest 与注册表）是四颗独立勾选：没勾的一面既不进包也不落盘，勾上的面
-整体替换、不做合并。记忆面不夹带人设 note，人设只随人设面走。不含任务、会话与取证数据。
+笔记正文、常驻镜像）、人设面（人设 note 与 `my_image/` 照片）、表情包面（`stickers/`
+下的包目录、manifest 与注册表）、资源面（勾选的技能/工具目录，含内置）与产出面
+（数据根下 `output/` 整棵树）是六颗独立勾选：没勾的一面既不进包也不落盘，勾上的面
+整体替换、不做合并（资源面按勾选的资源目录逐个替换）。记忆面不夹带人设 note，人设只随人设面走。不含任务、会话与取证数据。
 导出要求进程已解锁，因为带配置面时包里必须有主密钥本身。
 """
 
@@ -16,7 +17,7 @@ import shutil
 import sqlite3
 import tempfile
 import zlib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -31,6 +32,7 @@ from g3ku.agent.persona import (
     PERSONA_PHOTO_DIR_NAME,
     PERSONA_PHOTO_SUFFIXES,
 )
+from g3ku.deployment.data_root import resolve_data_root_for
 from g3ku.resources.tool_settings import MemoryRuntimeSettings, load_tool_settings_from_manifest
 from g3ku.runtime.memory_scope_router import group_scope_name_ok
 from g3ku.security import (
@@ -50,22 +52,25 @@ from g3ku.stickers.catalog import (
 from g3ku.stickers.registry import REGISTRY_NAME
 
 BUNDLE_KIND = "g3ku-config-bundle"
-BUNDLE_VERSION = 6
+BUNDLE_VERSION = 7
 # v2 只有配置面，v3 增加记忆面，v4 增加人设面，v5 增加表情包面；旧文件都继续认，
 # 不能因为我们多加了面就失效。v6 起载荷在 Fernet 前经 zlib 压缩：条目的 base64 文本
 # 自带 1/3 冗余，压缩把信封从 2.4 倍素材体积拉回约 1.4 倍。压缩与否只由外层版本决定，
-# 旧版本包按原样解，不做猜测。
+# 旧版本包按原样解，不做猜测。v7 增加资源面与产出面：只有勾了新面才抬到 v7，
+# 旧面组合仍写 v6，旧读方对新面的拒绝因此发生在版本闸而不是条目闸。
 CONFIG_ONLY_BUNDLE_VERSION = 2
 MEMORY_BUNDLE_VERSION = 3
 PERSONA_BUNDLE_VERSION = 4
 STICKERS_BUNDLE_VERSION = 5
 COMPRESSED_BUNDLE_VERSION = 6
+SCOPES_BUNDLE_VERSION = 7
 SUPPORTED_BUNDLE_VERSIONS = (
     CONFIG_ONLY_BUNDLE_VERSION,
     MEMORY_BUNDLE_VERSION,
     PERSONA_BUNDLE_VERSION,
     STICKERS_BUNDLE_VERSION,
     COMPRESSED_BUNDLE_VERSION,
+    SCOPES_BUNDLE_VERSION,
 )
 BUNDLE_EXTENSION = ".g3kucb"
 # v6 是「明文头 + 原始令牌」的二进制信封：头里只有元数据，令牌是 Fernet 的
@@ -82,7 +87,17 @@ SCOPE_CONFIG = "config"
 SCOPE_MEMORY = "memory"
 SCOPE_PERSONA = "persona"
 SCOPE_STICKERS = "stickers"
-BUNDLE_SCOPES = (SCOPE_CONFIG, SCOPE_MEMORY, SCOPE_PERSONA, SCOPE_STICKERS)
+SCOPE_RESOURCES = "resources"
+SCOPE_OUTPUT = "output"
+BUNDLE_SCOPES = (
+    SCOPE_CONFIG,
+    SCOPE_MEMORY,
+    SCOPE_PERSONA,
+    SCOPE_STICKERS,
+    SCOPE_RESOURCES,
+    SCOPE_OUTPUT,
+)
+V6_BUNDLE_SCOPES = (SCOPE_CONFIG, SCOPE_MEMORY, SCOPE_PERSONA, SCOPE_STICKERS)
 V4_BUNDLE_SCOPES = (SCOPE_CONFIG, SCOPE_MEMORY, SCOPE_PERSONA)
 V3_BUNDLE_SCOPES = (SCOPE_CONFIG, SCOPE_MEMORY)
 
@@ -127,7 +142,42 @@ STICKERS_DIR_ROOT = STICKERS_DIRNAME
 STICKER_PACK_FILES = frozenset({MANIFEST_NAME, REGISTRY_NAME})
 
 CONFIG_BUNDLE_ROOT = ".g3ku"
-BUNDLE_ROOTS = (CONFIG_BUNDLE_ROOT, MEMORY_DIR_ROOT, PERSONA_DIR_ROOT, STICKERS_DIR_ROOT)
+# 资源面：勾选的技能/工具目录整棵带走，内置与自建一视同仁（与表情包面相反）；
+# 落点锚在数据根（活资源承载目录），目录名跟随配置 resources.skills_dir/tools_dir。
+RESOURCES_DIR_ROOT = "resources"
+RESOURCES_SKILLS_ROOT = f"{RESOURCES_DIR_ROOT}/skills"
+RESOURCES_TOOLS_ROOT = f"{RESOURCES_DIR_ROOT}/tools"
+RESOURCE_KINDS = ("skills", "tools")
+# 产出面：数据根下 `output/` 整棵树，导入整面替换。
+OUTPUT_DIR_ROOT = "output"
+BUNDLE_ROOTS = (
+    CONFIG_BUNDLE_ROOT,
+    MEMORY_DIR_ROOT,
+    PERSONA_DIR_ROOT,
+    STICKERS_DIR_ROOT,
+    RESOURCES_DIR_ROOT,
+    OUTPUT_DIR_ROOT,
+)
+
+# 进度上报：phase ∈ collect/compress/decrypt/decompress/backup/apply/done，
+# total=0 表示该阶段总量未知（只报已完成数）。
+ProgressReport = Callable[[str, int, int], None]
+
+
+class BundleCancelledError(Exception):
+    """操作员取消了包任务。
+
+    只在不会留下半成品的安全点抛出：导出在收集/压缩/落盘之前，导入在备份之后、
+    开始改动目标文件之前；一旦进入写入阶段就不再看取消信号，任务要么完成要么失败回滚。
+    """
+
+
+def _noop_progress(phase: str, done: int, total: int) -> None:
+    pass
+
+
+def _noop_cancel() -> None:
+    pass
 
 
 def _now_iso() -> str:
@@ -241,6 +291,40 @@ def _stickers_landing_paths(root: Path) -> dict[str, Path]:
     return {STICKERS_DIR_ROOT: _workspace_anchor(root) / STICKERS_DIR_ROOT}
 
 
+def _resources_landing_paths(root: Path) -> dict[str, Path]:
+    """资源面落点：活资源目录锚在数据根，目录名跟随本机配置（与资源管理器同源）。"""
+    anchor = resolve_data_root_for(root)
+    section = _section(_raw_config(root), "resources")
+    skills_dir = _path_field(section, "skills_dir", "skillsDir", default="skills")
+    tools_dir = _path_field(section, "tools_dir", "toolsDir", default="tools")
+    return {
+        RESOURCES_SKILLS_ROOT: anchor / skills_dir,
+        RESOURCES_TOOLS_ROOT: anchor / tools_dir,
+    }
+
+
+def _output_landing_paths(root: Path) -> dict[str, Path]:
+    """产出面落点：数据根下 `output/`，与 data_work_path('output') 同一锚点。"""
+    return {OUTPUT_DIR_ROOT: resolve_data_root_for(root) / OUTPUT_DIR_ROOT}
+
+
+def _clean_resource_selection(selection: Any) -> dict[str, list[str]]:
+    raw = selection if isinstance(selection, dict) else {}
+    cleaned: dict[str, list[str]] = {}
+    for kind in RESOURCE_KINDS:
+        ids: list[str] = []
+        for value in raw.get(kind) or []:
+            text = str(value or "").strip()
+            if not text:
+                continue
+            if not admin_segment_ok(text):
+                raise ValueError(f"unsafe resource id rejected: {text}")
+            if text not in ids:
+                ids.append(text)
+        cleaned[kind] = ids
+    return cleaned
+
+
 def _entry_scope(rel: str) -> str:
     text = str(rel or "").strip().replace("\\", "/")
     if text.startswith(f"{CONFIG_BUNDLE_ROOT}/"):
@@ -251,6 +335,10 @@ def _entry_scope(rel: str) -> str:
         return SCOPE_PERSONA
     if text.startswith(f"{STICKERS_DIR_ROOT}/"):
         return SCOPE_STICKERS
+    if text.startswith(f"{RESOURCES_DIR_ROOT}/"):
+        return SCOPE_RESOURCES
+    if text.startswith(f"{OUTPUT_DIR_ROOT}/"):
+        return SCOPE_OUTPUT
     return ""
 
 
@@ -275,6 +363,8 @@ def _envelope_scopes(envelope: dict[str, Any]) -> tuple[str, ...]:
         allowed = V3_BUNDLE_SCOPES
     elif version < STICKERS_BUNDLE_VERSION:
         allowed = V4_BUNDLE_SCOPES
+    elif version < SCOPES_BUNDLE_VERSION:
+        allowed = V6_BUNDLE_SCOPES
     else:
         allowed = BUNDLE_SCOPES
     return _validate_scopes(envelope.get("scopes"), allowed=allowed)
@@ -284,10 +374,10 @@ def _count_by_scope(rels: Sequence[str], scope: str) -> int:
     return sum(1 for rel in rels if _entry_scope(rel) == scope)
 
 
-def _collect_config_entries(workspace: Path) -> dict[str, str]:
+def _collect_config_entries(workspace: Path, skipped: list[str]) -> dict[str, str]:
     entries: dict[str, str] = {}
     for path in _iter_source_files(workspace):
-        entries[_relative_to(workspace, path)] = _encode_file(path)
+        _encode_or_skip(path, _relative_to(workspace, path), entries, skipped)
     return entries
 
 
@@ -295,7 +385,9 @@ def _isolated_memory_base(root: Path, logical_root: str) -> Path:
     return _workspace_anchor(root) / logical_root
 
 
-def _collect_isolated_memory_entries(root: Path, logical_root: str) -> dict[str, str]:
+def _collect_isolated_memory_entries(
+    root: Path, logical_root: str, skipped: list[str]
+) -> dict[str, str]:
     """隔离记忆面：每个群/DM 根下的 mirror、sqlite、notes、index。
 
     队列/ops/review_state、worker lock 与 `.bak` 漂移取证都不进包——它们是运行时状态，
@@ -312,28 +404,28 @@ def _collect_isolated_memory_entries(root: Path, logical_root: str) -> dict[str,
         prefix = f"{logical_root}/{scope_dir.name}"
         mirror = memory_dir / ISOLATED_MEMORY_MIRROR_NAME
         if mirror.is_file():
-            entries[f"{prefix}/{ISOLATED_MEMORY_MIRROR_NAME}"] = _encode_file(mirror)
+            _encode_or_skip(mirror, f"{prefix}/{ISOLATED_MEMORY_MIRROR_NAME}", entries, skipped)
         store = memory_dir / ISOLATED_MEMORY_STATE_DB_NAME
         if store.is_file():
-            entries[f"{prefix}/{ISOLATED_MEMORY_STATE_DB_NAME}"] = _encode_file(store)
+            _encode_or_skip(store, f"{prefix}/{ISOLATED_MEMORY_STATE_DB_NAME}", entries, skipped)
         for dirname in ISOLATED_MEMORY_NOTE_DIRS:
             directory = memory_dir / dirname
             if not directory.is_dir():
                 continue
             for child in sorted(directory.iterdir()):
                 if child.is_file() and child.suffix in MEMORY_NOTE_SUFFIXES:
-                    entries[f"{prefix}/{dirname}/{child.name}"] = _encode_file(child)
+                    _encode_or_skip(child, f"{prefix}/{dirname}/{child.name}", entries, skipped)
     return entries
 
 
-def _collect_memory_entries(root: Path) -> dict[str, str]:
+def _collect_memory_entries(root: Path, skipped: list[str]) -> dict[str, str]:
     land = _memory_landing_paths(root)
     persona_note_name = note_file_name(PERSONA_NOTE_REF)
     entries: dict[str, str] = {}
     for key in (MEMORY_MIRROR_KEY, MEMORY_STATE_DB_KEY):
         path = land[key]
         if path.is_file():
-            entries[key] = _encode_file(path)
+            _encode_or_skip(path, key, entries, skipped)
     if MEMORY_STATE_DB_KEY not in entries:
         # 没有记忆库的"记忆面"会导出一份空知识，导入方却按整包替换理解它。
         raise ValueError("bundle_memory_store_missing")
@@ -346,23 +438,23 @@ def _collect_memory_entries(root: Path) -> dict[str, str]:
             if child.name == persona_note_name:
                 continue
             if child.is_file() and child.suffix in MEMORY_NOTE_SUFFIXES:
-                entries[f"{key}/{child.name}"] = _encode_file(child)
+                _encode_or_skip(child, f"{key}/{child.name}", entries, skipped)
     for logical_root in ISOLATED_MEMORY_ROOTS:
-        entries.update(_collect_isolated_memory_entries(root, logical_root))
+        entries.update(_collect_isolated_memory_entries(root, logical_root, skipped))
     return entries
 
 
-def _collect_persona_entries(root: Path) -> dict[str, str]:
+def _collect_persona_entries(root: Path, skipped: list[str]) -> dict[str, str]:
     land = _persona_landing_paths(root)
     entries: dict[str, str] = {}
     note = land[PERSONA_NOTE_KEY]
     if note.is_file():
-        entries[PERSONA_NOTE_KEY] = _encode_file(note)
+        _encode_or_skip(note, PERSONA_NOTE_KEY, entries, skipped)
     photos = land[PERSONA_PHOTOS_KEY]
     if photos.is_dir():
         for child in sorted(photos.iterdir()):
             if child.is_file() and child.suffix.lower() in PERSONA_PHOTO_SUFFIXES:
-                entries[f"{PERSONA_PHOTOS_KEY}/{child.name}"] = _encode_file(child)
+                _encode_or_skip(child, f"{PERSONA_PHOTOS_KEY}/{child.name}", entries, skipped)
     if not entries:
         # 勾了人设却没有任何内容：导出会得到一个"看起来带了人设"的空面，导入方
         # 还会按整包替换清掉目标机的人设，宁可在这里拒绝。
@@ -370,7 +462,9 @@ def _collect_persona_entries(root: Path) -> dict[str, str]:
     return entries
 
 
-def _collect_sticker_entries(root: Path) -> dict[str, str]:
+def _collect_sticker_entries(
+    root: Path, progress: ProgressReport = _noop_progress, skipped: list[str] | None = None
+) -> dict[str, str]:
     """表情包面：操作员的包目录整棵带走，只认 manifest/registry 与分类图片。
 
     目录里可能有编辑器残留、缩略图缓存之类不属于表情包树的文件；入口与出口都按
@@ -381,6 +475,7 @@ def _collect_sticker_entries(root: Path) -> dict[str, str]:
     """
     base = _stickers_landing_paths(root)[STICKERS_DIR_ROOT]
     entries: dict[str, str] = {}
+    skipped = skipped if skipped is not None else []
     builtin_skipped = 0
     if base.is_dir():
         for pack_dir in sorted(base.iterdir(), key=lambda item: item.name):
@@ -391,11 +486,20 @@ def _collect_sticker_entries(root: Path) -> dict[str, str]:
                 continue
             for child in sorted(pack_dir.iterdir(), key=lambda item: item.name):
                 if child.is_file() and not child.is_symlink() and child.name in STICKER_PACK_FILES:
-                    entries[f"{STICKERS_DIR_ROOT}/{pack_dir.name}/{child.name}"] = _encode_file(child)
+                    _encode_or_skip(
+                        child, f"{STICKERS_DIR_ROOT}/{pack_dir.name}/{child.name}", entries, skipped
+                    )
+                    progress("collect", len(entries), 0)
                 elif child.is_dir() and not child.is_symlink() and admin_segment_ok(child.name):
                     for image in sorted(child.iterdir(), key=lambda item: item.name):
                         if image.is_file() and not image.is_symlink() and image.suffix.lower() in IMAGE_SUFFIXES:
-                            entries[f"{STICKERS_DIR_ROOT}/{pack_dir.name}/{child.name}/{image.name}"] = _encode_file(image)
+                            _encode_or_skip(
+                                image,
+                                f"{STICKERS_DIR_ROOT}/{pack_dir.name}/{child.name}/{image.name}",
+                                entries,
+                                skipped,
+                            )
+                            progress("collect", len(entries), 0)
     if not entries:
         # 勾了表情包却没有可导出的包：导出会得到一个"看起来带了表情包"的空面，
         # 导入方还会按整面替换动到目标机的包，宁可在这里拒绝。
@@ -405,17 +509,87 @@ def _collect_sticker_entries(root: Path) -> dict[str, str]:
     return entries
 
 
-def _collect_entries(workspace: Path, scopes: tuple[str, ...]) -> dict[str, str]:
+def _collect_resource_entries(
+    root: Path, selection: dict[str, list[str]], progress: ProgressReport, skipped: list[str]
+) -> dict[str, str]:
+    """资源面：只收勾选的技能/工具目录，整棵带走（含内置）；杂项与锁文件按配置面同一份排除名单。"""
+    land = _resources_landing_paths(root)
+    entries: dict[str, str] = {}
+    for kind in RESOURCE_KINDS:
+        root_key = f"{RESOURCES_DIR_ROOT}/{kind}"
+        base = land[root_key]
+        for resource_id in selection.get(kind) or []:
+            directory = base / resource_id
+            if not directory.is_dir() or directory.is_symlink():
+                continue
+            for child in _iter_tree_files(directory):
+                if child.name in EXCLUDED_NAMES or child.suffix in COMPANION_SUFFIXES:
+                    continue
+                rel = f"{root_key}/{resource_id}/{child.relative_to(directory).as_posix()}"
+                _encode_or_skip(child, rel, entries, skipped)
+                progress("collect", len(entries), 0)
+    if not entries:
+        raise ValueError("bundle_resources_empty")
+    return entries
+
+
+def _collect_output_entries(
+    root: Path, progress: ProgressReport, skipped: list[str]
+) -> dict[str, str]:
+    """产出面：数据根下 `output/` 整棵树；导入方按整面替换理解它。"""
+    base = _output_landing_paths(root)[OUTPUT_DIR_ROOT]
+    entries: dict[str, str] = {}
+    if base.is_dir():
+        for child in _iter_tree_files(base):
+            if child.name in EXCLUDED_NAMES or child.suffix in COMPANION_SUFFIXES:
+                continue
+            rel = f"{OUTPUT_DIR_ROOT}/{child.relative_to(base).as_posix()}"
+            _encode_or_skip(child, rel, entries, skipped)
+            progress("collect", len(entries), 0)
+    if not entries:
+        raise ValueError("bundle_output_empty")
+    return entries
+
+
+def _collect_entries(
+    workspace: Path,
+    scopes: tuple[str, ...],
+    *,
+    resource_selection: dict[str, list[str]] | None = None,
+    progress: ProgressReport = _noop_progress,
+    skipped: list[str] | None = None,
+) -> dict[str, str]:
+    skipped = skipped if skipped is not None else []
     entries: dict[str, str] = {}
     if SCOPE_CONFIG in scopes:
-        entries.update(_collect_config_entries(workspace))
+        entries.update(_collect_config_entries(workspace, skipped))
+        progress("collect", len(entries), 0)
     if SCOPE_MEMORY in scopes:
-        entries.update(_collect_memory_entries(workspace))
+        entries.update(_collect_memory_entries(workspace, skipped))
+        progress("collect", len(entries), 0)
     if SCOPE_PERSONA in scopes:
-        entries.update(_collect_persona_entries(workspace))
+        entries.update(_collect_persona_entries(workspace, skipped))
+        progress("collect", len(entries), 0)
     if SCOPE_STICKERS in scopes:
-        entries.update(_collect_sticker_entries(workspace))
+        entries.update(_collect_sticker_entries(workspace, progress, skipped))
+        progress("collect", len(entries), 0)
+    if SCOPE_RESOURCES in scopes:
+        entries.update(
+            _collect_resource_entries(
+                workspace, _clean_resource_selection(resource_selection), progress, skipped
+            )
+        )
+    if SCOPE_OUTPUT in scopes:
+        entries.update(_collect_output_entries(workspace, progress, skipped))
     return entries
+
+
+def _iter_tree_files(base: Path) -> list[Path]:
+    """遍历一棵活树的可读文件；遍历途中目录消失/不可读只丢那一块，不拖垮整面。"""
+    try:
+        return [item for item in sorted(base.rglob("*")) if item.is_file() and not item.is_symlink()]
+    except OSError:
+        return []
 
 
 def _iter_source_files(workspace: Path) -> list[Path]:
@@ -423,12 +597,16 @@ def _iter_source_files(workspace: Path) -> list[Path]:
     for rel in bundle_paths(workspace):
         root = workspace / rel
         if root.is_dir():
-            files.extend(
-                child
-                for child in sorted(root.rglob("*"))
-                if child.is_file() and child.name not in EXCLUDED_NAMES
-                and child.suffix not in COMPANION_SUFFIXES
-            )
+            try:
+                files.extend(
+                    child
+                    for child in sorted(root.rglob("*"))
+                    if child.is_file() and child.name not in EXCLUDED_NAMES
+                    and child.suffix not in COMPANION_SUFFIXES
+                )
+            except OSError:
+                # 活树在遍历途中被改写：只丢这一块，逐文件读取失败另有跳过账。
+                continue
         elif root.is_file():
             files.append(root)
     return files
@@ -464,15 +642,45 @@ def _encode_file(path: Path) -> str:
     return base64.b64encode(blob).decode("ascii")
 
 
-def _pack_payload(raw: bytes) -> bytes:
-    """v6 载荷压缩：level 1 已吃掉 base64 的结构性冗余（约 23%），再抬档只省 1–2%、
-    却多花十几秒，所以选低档 + 高 memLevel 换速度。"""
-    compressor = zlib.compressobj(level=1, memLevel=9)
-    return compressor.compress(raw) + compressor.flush()
+def _encode_or_skip(path: Path, rel: str, entries: dict[str, str], skipped: list[str]) -> None:
+    """单个文件读不出来（正在被写、被独占、读取途中消失）就跳过并记账，不拖垮整次导出。"""
+    try:
+        entries[rel] = _encode_file(path)
+    except (OSError, sqlite3.Error):
+        skipped.append(rel)
 
 
-def _unpack_payload(blob: bytes) -> bytes:
-    return zlib.decompress(blob)
+def _pack_payload(
+    raw: bytes, *, level: int = 1, progress: ProgressReport | None = None
+) -> bytes:
+    """v6 载荷压缩：默认 level 1 已吃掉 base64 的结构性冗余（约 23%），再抬档只省 1–2%、
+    却多花十几秒，所以默认低档 + 高 memLevel 换速度。产出面（output）可能是几百 MB 的
+    文档与素材，体积比耗时更值钱，该面随包时改用 level 9；解压与档位无关。"""
+    compressor = zlib.compressobj(level=level, memLevel=9)
+    if progress is None:
+        return compressor.compress(raw) + compressor.flush()
+    chunks: list[bytes] = []
+    total = len(raw)
+    step = 4 * 1024 * 1024
+    for start in range(0, total, step):
+        chunks.append(compressor.compress(raw[start:start + step]))
+        progress("compress", min(start + step, total), total)
+    chunks.append(compressor.flush())
+    return b"".join(chunks)
+
+
+def _unpack_payload(blob: bytes, *, progress: ProgressReport | None = None) -> bytes:
+    if progress is None:
+        return zlib.decompress(blob)
+    decompressor = zlib.decompressobj()
+    chunks: list[bytes] = []
+    total = len(blob)
+    step = 4 * 1024 * 1024
+    for start in range(0, total, step):
+        chunks.append(decompressor.decompress(blob[start:start + step]))
+        progress("decompress", min(start + step, total), total)
+    chunks.append(decompressor.flush())
+    return b"".join(chunks)
 
 
 def _validate_password(password: str) -> str:
@@ -488,19 +696,34 @@ def export_bundle(
     password: str = "",
     use_project_password: bool = True,
     scopes: Sequence[str] | None = None,
+    resource_selection: dict[str, Any] | None = None,
+    progress: ProgressReport | None = None,
+    cancel_check: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Pack the selected面 into one encrypted file.
 
     `scopes` decides what travels: 配置面 carries the wiring plus the master key,
     记忆面 carries the memory store, its notes and the resident mirror, 人设面
-    carries the reserved persona note plus `my_image/`, and 表情包面 carries the
-    pack tree under `<workspace>/stickers`. With
+    carries the reserved persona note plus `my_image/`, 表情包面 carries the
+    pack tree under `<workspace>/stickers`, 资源面 carries the checked skill/tool
+    directories (builtins included) named by `resource_selection`, and 产出面
+    carries the whole `output/` tree under the data root. With
     `use_project_password` the bundle key is the live master key and the
     password envelope travels inside the bundle, so the operator types nothing
     here and unlocks the import with their normal project password. The
     envelope is not secret material — it only turns a plaintext password into
     that key — so shipping it keeps the bundle protected by the password.
+
+    `cancel_check` is read at every progress step and right before the file is
+    written; raising from it aborts without leaving a partial bundle.
     """
+    base_report = progress or _noop_progress
+    check = cancel_check or _noop_cancel
+    check()
+
+    def report(phase: str, done: int, total: int) -> None:
+        check()
+        base_report(phase, done, total)
     clean_scopes = _validate_scopes(scopes if scopes is not None else (SCOPE_CONFIG,))
     root = (workspace or Path.cwd()).resolve()
     service = get_bootstrap_security_service(root)
@@ -521,9 +744,18 @@ def export_bundle(
         bundle_key = _key_for(_validate_password(password), salt)
         key_source = KEY_SOURCE_BUNDLE_PASSWORD
 
+    selection = (
+        _clean_resource_selection(resource_selection)
+        if SCOPE_RESOURCES in clean_scopes
+        else {kind: [] for kind in RESOURCE_KINDS}
+    )
+    check()
     stamp = _stamp()
     created_at = _now_iso()
-    entries = _collect_entries(root, clean_scopes)
+    skipped: list[str] = []
+    entries = _collect_entries(
+        root, clean_scopes, resource_selection=selection, progress=report, skipped=skipped
+    )
     payload: dict[str, Any] = {
         "created_at": created_at,
         "workspace_label": root.name,
@@ -532,12 +764,18 @@ def export_bundle(
     if SCOPE_CONFIG in clean_scopes:
         # 只带记忆或人设的包不必再拷一份主密钥：那面根本不动密钥，少一份副本就少一个泄漏面。
         payload["master_key"] = master_key
+    report("compress", 0, 0)
     token = fernet_from_key(bundle_key).encrypt(
-        _pack_payload(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+        _pack_payload(
+            json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8"),
+            level=9 if SCOPE_OUTPUT in clean_scopes else 1,
+            progress=report,
+        )
     )
+    has_new_scopes = SCOPE_RESOURCES in clean_scopes or SCOPE_OUTPUT in clean_scopes
     envelope = {
         "kind": BUNDLE_KIND,
-        "version": COMPRESSED_BUNDLE_VERSION,
+        "version": SCOPES_BUNDLE_VERSION if has_new_scopes else COMPRESSED_BUNDLE_VERSION,
         # 格式版本决定能不能读，程序版本只用于对照：跨设备排障时"两端构建不一致"
         # 是最常见的原因，光靠 version 字段查不出来。
         "app_version": __version__,
@@ -549,14 +787,18 @@ def export_bundle(
         "salt_b64": base64.b64encode(salt).decode("ascii") if salt else "",
         "unlock_envelope": unlock_envelope,
     }
+    if SCOPE_RESOURCES in clean_scopes:
+        envelope["resource_selection"] = selection
 
     output_dir = root / BUNDLE_OUTPUT_DIR
     output_dir.mkdir(parents=True, exist_ok=True)
     filename = f"{BUNDLE_KIND}-{stamp}{BUNDLE_EXTENSION}"
     path = output_dir / filename
+    check()
     _write_bundle_file(path, envelope, token)
     os.chmod(path, 0o600)
 
+    base_report("done", len(entries), len(entries))
     return {
         "path": str(path),
         "filename": filename,
@@ -571,6 +813,12 @@ def export_bundle(
         "memory_entry_count": _count_by_scope(entries, SCOPE_MEMORY),
         "persona_entry_count": _count_by_scope(entries, SCOPE_PERSONA),
         "sticker_entry_count": _count_by_scope(entries, SCOPE_STICKERS),
+        "resource_entry_count": _count_by_scope(entries, SCOPE_RESOURCES),
+        "output_entry_count": _count_by_scope(entries, SCOPE_OUTPUT),
+        "resource_selection": selection,
+        # 导出途中正在变化/被独占的文件：跳过并记账，整次导出不因此失败。
+        "skipped": sorted(skipped),
+        "skipped_entry_count": len(skipped),
         "bytes": path.stat().st_size,
     }
 
@@ -626,7 +874,9 @@ def _read_envelope(archive_path: Path) -> dict[str, Any]:
     return envelope
 
 
-def _decrypt_payload(envelope: dict[str, Any], password: str) -> dict[str, Any]:
+def _decrypt_payload(
+    envelope: dict[str, Any], password: str, *, progress: ProgressReport | None = None
+) -> dict[str, Any]:
     token = envelope.get(_ENVELOPE_TOKEN_KEY)
     if token is None:
         payload_b64 = str(envelope.get("payload_b64") or "").strip()
@@ -646,9 +896,11 @@ def _decrypt_payload(envelope: dict[str, Any], password: str) -> dict[str, Any]:
             raise ValueError("invalid config bundle envelope")
         bundle_key = _key_for(password, base64.b64decode(salt_b64))
     try:
+        if progress is not None:
+            progress("decrypt", 0, 0)
         decrypted = fernet_from_key(bundle_key).decrypt(token)
         if int(envelope.get("version") or 0) >= COMPRESSED_BUNDLE_VERSION:
-            decrypted = _unpack_payload(decrypted)
+            decrypted = _unpack_payload(decrypted, progress=progress)
         payload = json.loads(decrypted.decode("utf-8"))
     except InvalidToken as exc:
         raise ValueError("invalid password") from exc
@@ -750,10 +1002,41 @@ def _stickers_entry_target(land: dict[str, Path], rel: str) -> Path:
     raise ValueError(f"unsupported sticker bundle path: {rel}")
 
 
+def _resources_entry_target(land: dict[str, Path], rel: str) -> Path:
+    """资源面逻辑名 → 本机落点：`resources/<skills|tools>/<id>/<相对路径>`。"""
+    parts = PurePosixPath(rel).parts
+    if (
+        len(parts) < 4
+        or parts[0] != RESOURCES_DIR_ROOT
+        or parts[1] not in RESOURCE_KINDS
+    ):
+        raise ValueError(f"unsupported resource bundle path: {rel}")
+    resource_id = parts[2]
+    if not admin_segment_ok(resource_id):
+        raise ValueError(f"unsafe resource bundle path rejected: {rel}")
+    rest = parts[3:]
+    if any(":" in part or part in {"", ".", ".."} for part in rest):
+        raise ValueError(f"unsafe resource bundle path rejected: {rel}")
+    return land[f"{RESOURCES_DIR_ROOT}/{parts[1]}"].joinpath(resource_id, *rest)
+
+
+def _output_entry_target(land: dict[str, Path], rel: str) -> Path:
+    """产出面逻辑名 → 本机落点：`output/<相对路径>`，整面替换。"""
+    parts = PurePosixPath(rel).parts
+    if len(parts) < 2 or parts[0] != OUTPUT_DIR_ROOT:
+        raise ValueError(f"unsupported output bundle path: {rel}")
+    rest = parts[1:]
+    if any(":" in part or part in {"", ".", ".."} for part in rest):
+        raise ValueError(f"unsafe output bundle path rejected: {rel}")
+    return land[OUTPUT_DIR_ROOT].joinpath(*rest)
+
+
 def _entry_targets(root: Path, rels: list[str]) -> dict[str, Path]:
     memory_land = _memory_landing_paths(root)
     persona_land = _persona_landing_paths(root, memory_land)
     stickers_land = _stickers_landing_paths(root)
+    resources_land = _resources_landing_paths(root)
+    output_land = _output_landing_paths(root)
     targets: dict[str, Path] = {}
     for rel in rels:
         pure = _safe_relative_path(rel)
@@ -764,6 +1047,10 @@ def _entry_targets(root: Path, rels: list[str]) -> dict[str, Path]:
             target = _persona_entry_target(persona_land, str(pure))
         elif scope == SCOPE_STICKERS:
             target = _stickers_entry_target(stickers_land, str(pure))
+        elif scope == SCOPE_RESOURCES:
+            target = _resources_entry_target(resources_land, str(pure))
+        elif scope == SCOPE_OUTPUT:
+            target = _output_entry_target(output_land, str(pure))
         else:
             target = root.joinpath(*pure.parts)
         targets[str(pure)] = target
@@ -825,8 +1112,11 @@ def _restore_backup(backup_root: Path, targets: dict[str, Path], backed_up: list
             shutil.copy2(source, target)
 
 
-def _write_entries(entries: dict[str, str], targets: dict[str, Path]) -> None:
-    for rel, target in targets.items():
+def _write_entries(
+    entries: dict[str, str], targets: dict[str, Path], *, progress: ProgressReport | None = None
+) -> None:
+    total = len(targets)
+    for index, (rel, target) in enumerate(targets.items(), start=1):
         blob = base64.b64decode(str(entries[rel]))
         if PurePosixPath(rel).suffix in SQLITE_SUFFIXES:
             _restore_sqlite(blob, target)
@@ -834,6 +1124,8 @@ def _write_entries(entries: dict[str, str], targets: dict[str, Path]) -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(blob)
             os.chmod(target, 0o600)
+        if progress is not None:
+            progress("apply", index, total)
 
 
 def _persona_backup_sources(root: Path) -> dict[str, Path]:
@@ -906,6 +1198,113 @@ def _apply_sticker_scope(root: Path) -> None:
             continue
 
 
+def _resource_dir_prefixes(rels: Sequence[str]) -> list[str]:
+    return sorted(
+        {
+            "/".join(PurePosixPath(rel).parts[:3])
+            for rel in rels
+            if _entry_scope(rel) == SCOPE_RESOURCES
+        }
+    )
+
+
+def _resources_backup_sources(root: Path, rels: Sequence[str]) -> dict[str, Path]:
+    """资源面按勾选的资源目录逐个替换：只给包里出现的资源目录留底，其余不动。"""
+    land = _resources_landing_paths(root)
+    sources: dict[str, Path] = {}
+    for prefix in _resource_dir_prefixes(rels):
+        parts = PurePosixPath(prefix).parts
+        directory = land[f"{parts[0]}/{parts[1]}"] / parts[2]
+        if directory.is_dir():
+            sources[prefix] = directory
+    return sources
+
+
+def _apply_resources_scope(root: Path, rels: Sequence[str]) -> None:
+    """清掉包里出现的资源目录再写入：目录级替换，包外资源一概不碰。"""
+    land = _resources_landing_paths(root)
+    for prefix in _resource_dir_prefixes(rels):
+        parts = PurePosixPath(prefix).parts
+        directory = land[f"{parts[0]}/{parts[1]}"] / parts[2]
+        if directory.is_dir() and not directory.is_symlink():
+            shutil.rmtree(directory, ignore_errors=True)
+
+
+def _output_backup_sources(root: Path) -> dict[str, Path]:
+    """产出面整面替换：整棵 output 目录先留底。"""
+    base = _output_landing_paths(root)[OUTPUT_DIR_ROOT]
+    if not base.is_dir():
+        return {}
+    return {OUTPUT_DIR_ROOT: base}
+
+
+def _apply_output_scope(root: Path) -> None:
+    """清掉 output 目录内容再写入包内容：产出面按包内集合整体替换。"""
+    base = _output_landing_paths(root)[OUTPUT_DIR_ROOT]
+    if not base.is_dir():
+        return
+    for child in base.iterdir():
+        if child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child, ignore_errors=True)
+            continue
+        try:
+            child.unlink()
+        except OSError:
+            continue
+
+
+def preview_bundle(
+    workspace: Path | None = None,
+    *,
+    archive_path: Path | str,
+    password: str,
+) -> dict[str, Any]:
+    """只解密、不落盘：给操作员看包里有什么，并为资源面列出可勾选的技能/工具。"""
+    envelope = _read_envelope(Path(archive_path))
+    payload = _decrypt_payload(envelope, _validate_password(password))
+    bundle_scopes = _envelope_scopes(envelope)
+    _preflight(payload, bundle_scopes)
+    entries = payload["entries"]
+    inventory: dict[str, dict[str, dict[str, int]]] = {
+        "skills": {},
+        "tools": {},
+    }
+    for rel in entries:
+        if _entry_scope(rel) != SCOPE_RESOURCES:
+            continue
+        parts = PurePosixPath(rel).parts
+        if len(parts) < 4 or parts[1] not in RESOURCE_KINDS:
+            continue
+        bucket = inventory[parts[1]].setdefault(parts[2], {"files": 0, "bytes": 0})
+        bucket["files"] += 1
+        # base64 文本长度反推原始字节（约 3/4），预览不值得为此解码整包。
+        bucket["bytes"] += len(str(entries[rel])) * 3 // 4
+    selection = envelope.get("resource_selection")
+    return {
+        "scopes": list(bundle_scopes),
+        "entry_count": len(entries),
+        "config_entry_count": _count_by_scope(entries, SCOPE_CONFIG),
+        "memory_entry_count": _count_by_scope(entries, SCOPE_MEMORY),
+        "persona_entry_count": _count_by_scope(entries, SCOPE_PERSONA),
+        "sticker_entry_count": _count_by_scope(entries, SCOPE_STICKERS),
+        "resource_entry_count": _count_by_scope(entries, SCOPE_RESOURCES),
+        "output_entry_count": _count_by_scope(entries, SCOPE_OUTPUT),
+        "resources": {
+            kind: [
+                {"id": res_id, "files": info["files"], "bytes": info["bytes"]}
+                for res_id, info in sorted(inventory[kind].items())
+            ]
+            for kind in RESOURCE_KINDS
+        },
+        "resource_selection": (
+            _clean_resource_selection(selection) if isinstance(selection, dict) else {kind: [] for kind in RESOURCE_KINDS}
+        ),
+        "created_at": str(payload.get("created_at") or ""),
+        "workspace_label": str(payload.get("workspace_label") or ""),
+        "source_app_version": str(envelope.get("app_version") or ""),
+    }
+
+
 def import_bundle(
     workspace: Path | None = None,
     *,
@@ -913,7 +1312,18 @@ def import_bundle(
     password: str,
     current_password: str = "",
     scopes: Sequence[str] | None = None,
+    progress: ProgressReport | None = None,
+    cancel_check: Callable[[], None] | None = None,
+    resource_selection: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    base_report = progress or _noop_progress
+    check = cancel_check or _noop_cancel
+    check()
+
+    def report(phase: str, done: int, total: int) -> None:
+        check()
+        base_report(phase, done, total)
+
     clean_scopes = _validate_scopes(scopes if scopes is not None else (SCOPE_CONFIG,))
     root = (workspace or Path.cwd()).resolve()
     security = get_bootstrap_security_service(root)
@@ -930,7 +1340,7 @@ def import_bundle(
             raise ValueError("bundle_current_password_invalid")
         kept_password = clean_current
     envelope = _read_envelope(Path(archive_path))
-    payload = _decrypt_payload(envelope, _validate_password(password))
+    payload = _decrypt_payload(envelope, _validate_password(password), progress=report)
     bundle_scopes = _envelope_scopes(envelope)
     missing = [scope for scope in clean_scopes if scope not in bundle_scopes]
     if missing:
@@ -956,29 +1366,72 @@ def import_bundle(
     sticker_apply = SCOPE_STICKERS in clean_scopes and any(
         _entry_scope(rel) == SCOPE_STICKERS for rel in applied_rels
     )
+    # 资源面：先按预览勾选过滤，再跳过目标机已有的同名项（保持本机版本，绝不覆盖）。
+    resource_imported: list[str] = []
+    resource_skipped_existing: list[str] = []
+    if SCOPE_RESOURCES in clean_scopes:
+        wanted: dict[str, list[str]] | None = None
+        if resource_selection is not None:
+            wanted = _clean_resource_selection(resource_selection)
+            if not wanted["skills"] and not wanted["tools"]:
+                raise ValueError("bundle_resources_empty")
+        groups: dict[str, list[str]] = {}
+        others: list[str] = []
+        for rel in applied_rels:
+            if _entry_scope(rel) != SCOPE_RESOURCES:
+                others.append(rel)
+                continue
+            parts = PurePosixPath(rel).parts
+            groups.setdefault(f"{parts[1]}/{parts[2]}", []).append(rel)
+        land = _resources_landing_paths(root)
+        kept_rels = list(others)
+        for key in sorted(groups):
+            kind, res_id = key.split("/", 1)
+            if wanted is not None and res_id not in wanted.get(kind, []):
+                continue
+            directory = land[f"{RESOURCES_DIR_ROOT}/{kind}"] / res_id
+            if directory.exists():
+                resource_skipped_existing.append(key)
+                continue
+            kept_rels.extend(groups[key])
+            resource_imported.append(key)
+        applied_rels = kept_rels
     entries = {rel: all_entries[rel] for rel in applied_rels}
     persona_land = _persona_landing_paths(root)
     targets = _entry_targets(root, applied_rels)
+    resources_apply = SCOPE_RESOURCES in clean_scopes
+    output_apply = SCOPE_OUTPUT in clean_scopes
 
     backup_root = root / IMPORT_BACKUP_DIR / _stamp()
     backup_root.mkdir(parents=True, exist_ok=True)
-    # 人设与表情包按集合替换：旧的 note、`my_image/` 与操作员表情包包树先留底；
+    # 人设、表情包、资源与产出按集合替换：旧目录先整份留底；
     # 其余面仍只备份会被覆盖的文件。
     backup_sources = {
         rel: source
         for rel, source in targets.items()
-        if _entry_scope(rel) not in {SCOPE_PERSONA, SCOPE_STICKERS}
+        if _entry_scope(rel) not in {SCOPE_PERSONA, SCOPE_STICKERS, SCOPE_RESOURCES, SCOPE_OUTPUT}
     }
     if SCOPE_PERSONA in clean_scopes:
         backup_sources.update(_persona_backup_sources(root))
     if sticker_apply:
         backup_sources.update(_stickers_backup_sources(root))
+    if resources_apply:
+        backup_sources.update(_resources_backup_sources(root, applied_rels))
+    if output_apply:
+        backup_sources.update(_output_backup_sources(root))
+    report("backup", 0, len(backup_sources))
     backed_up = _backup_targets(backup_sources, backup_root)
+    # 备份之后、动目标文件之前是最后一个安全取消点：过此点写入必须跑完，失败才走回滚。
+    check()
     status: dict[str, Any] | None = None
     try:
         if sticker_apply:
             _apply_sticker_scope(root)
-        _write_entries(entries, targets)
+        if resources_apply:
+            _apply_resources_scope(root, applied_rels)
+        if output_apply:
+            _apply_output_scope(root)
+        _write_entries(entries, targets, progress=base_report)
         if SCOPE_PERSONA in clean_scopes:
             _clean_persona_face(persona_land, entries)
         if SCOPE_CONFIG in clean_scopes:
@@ -989,6 +1442,7 @@ def import_bundle(
     except Exception:
         _restore_backup(backup_root, backup_sources, backed_up)
         raise
+    base_report("done", len(targets), len(targets))
     return {
         "entries": sorted(targets),
         "entry_count": len(targets),
@@ -997,8 +1451,12 @@ def import_bundle(
         "memory_entry_count": _count_by_scope(targets, SCOPE_MEMORY),
         "persona_entry_count": _count_by_scope(targets, SCOPE_PERSONA),
         "sticker_entry_count": _count_by_scope(targets, SCOPE_STICKERS),
+        "resource_entry_count": _count_by_scope(targets, SCOPE_RESOURCES),
+        "output_entry_count": _count_by_scope(targets, SCOPE_OUTPUT),
         "sticker_scope_applied": sticker_apply,
         "sticker_builtin_skipped": sorted(builtin_skipped),
+        "resource_imported": sorted(resource_imported),
+        "resource_skipped_existing": sorted(resource_skipped_existing),
         "backup_dir": str(backup_root),
         "created_at": str(payload.get("created_at") or ""),
         "workspace_label": str(payload.get("workspace_label") or ""),

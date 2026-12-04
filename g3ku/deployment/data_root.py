@@ -53,14 +53,33 @@ def pointer_path() -> Path:
     return config_dir() / POINTER_FILENAME
 
 
-def pointer_value() -> str:
+def _read_pointer_file(path: Path) -> str:
     try:
-        raw = json.loads(pointer_path().read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return ""
     if not isinstance(raw, dict):
         return ""
     return str(raw.get("data_dir") or "").strip()
+
+
+def pointer_value() -> str:
+    return _read_pointer_file(pointer_path())
+
+
+def resolve_data_root_for(base: Path) -> Path:
+    """按任意安装根解析数据根（env → 该根的指针 → 根本身），不走进程缓存。
+
+    配置包导出/导入拿到的 workspace 未必是进程 cwd（测试与离线工具会传临时根），
+    资源与产出面的落点必须跟着那个根自己的指针走。
+    """
+    env_value = str(os.getenv(DATA_DIR_ENV, "") or "").strip()
+    if env_value:
+        return _absolute(env_value)
+    pointer_text = _read_pointer_file(Path(base) / G3KU_DIR_NAME / POINTER_FILENAME)
+    if pointer_text:
+        return _absolute(pointer_text)
+    return Path(base)
 
 
 def data_root_source() -> str:
@@ -92,6 +111,12 @@ def _resolve_once(*, force: bool = False) -> None:
 def reset_cache() -> None:
     global _cached_root, _cached_source
     _cached_root, _cached_source = None, ""
+
+
+def pin_resolved_root(root: Path, source: str) -> None:
+    """把进程内解析结果钉在指定根：换指针后活进程继续用旧落点，重启才换锚。"""
+    global _cached_root, _cached_source
+    _cached_root, _cached_source = Path(root), str(source or "")
 
 
 def ensure_dir(path: Path) -> Path:

@@ -219,10 +219,10 @@
 数据根由 `g3ku/deployment/data_root.py` 解析，进程内缓存一次，顺序是：
 
 1. 环境变量 `G3KU_DATA_DIR`
-2. 安装根下的 `.g3ku/data-root.json` 的 `data_dir` 字段（首次初始化时操作员选定的目录）
+2. 安装根下的 `.g3ku/data-root.json` 的 `data_dir` 字段（首次初始化或设置页「数据目录」更改时选定的目录）
 3. 进程 cwd
 
-指针文件刻意留在安装根一侧：它要在解锁之前就读得到，而主密钥信封、配置与导出/导入合同都不随数据根移动——`config_bundle` 的包内路径仍以 `.g3ku/` 为相对根。
+指针文件刻意留在安装根一侧：它要在解锁之前就读得到，而主密钥信封、配置与配置包的配置面合同都不随数据根移动——`config_bundle` 的 `.g3ku/` 条目仍以安装根为相对根（资源面与产出面例外，它们锚在数据根，合同见 `config-and-models.md`「Config Bundle Export And Import」）。
 
 想知道一台机器上真正的数据目录，按可得性取一条：
 
@@ -238,7 +238,8 @@
 
 其它架构文档里的 `.g3ku/...` 路径不重复标根，一律按本节的两半判读；需要新增挂载点时，先确认它该由哪一侧解析。
 
-- 改数据目录只在 `mode=setup` 的首次初始化入口生效（`POST /api/bootstrap/setup` 的 `data_dir` 字段，非绝对路径、落在 `.g3ku/` 内、包住安装根的候选一律拒绝）。已经建好口令的安装要换根，走人工迁移：停 web 与 worker、搬目录、写指针、再起两个进程。
+- 改数据目录有两个入口：`mode=setup` 的首次初始化（`POST /api/bootstrap/setup` 的 `data_dir` 字段），以及已解锁安装的设置页「数据目录」行（`POST /api/bootstrap/data-root`，端点合同见 `config-and-models.md`「Deployment Unlock Contract」）。两处共用同一套候选校验：非绝对路径、落在 `.g3ku/` 内、包住安装根的候选一律拒绝。设置页入口**只换指针、不搬数据**：新目录从空开始，存量任务库/临时文件留在旧根；要把存量一起带走，走人工迁移——停 web 与 worker、搬目录、写指针、再起两个进程。`G3KU_DATA_DIR` 在环境里时设置页入口拒绝写入（`data_root_env_override`），因为指针永远读不到。
+- 换锚生效前活进程钉在旧根：`data-root` 端点写完指针后把进程内解析缓存钉回旧值（`pin_resolved_root`），避免重启前新写入落进新根造成两半混居；设置页因此显示「待重启生效」。
 - 换根只影响此后按数据根重新解析的读写：库里已写死的绝对路径（memory processed 行的 `request_artifact_paths`、节点 artifact 与 `messages_ref` 指向的文件）继续指向旧根。旧根保持原结构在盘上即可读取，改名或清掉会让历史取证失配。
 - 数据根解析变化后 web 与托管 worker 都要重启才一致：worker 继承 web 的 cwd 与环境，指针则在两边各自首次解析时读取。
 - 指针丢失、被改名或 JSON 损坏都按未配置处理（静默回退 cwd），于是旧数据看起来像空库；`data_root_source()` 的 `default` 就是这个形态，判读方法见上。
@@ -528,7 +529,7 @@ Provider retry troubleshooting note:
 
 - 时间点与缺失清单：`.g3ku/security-events.jsonl` 里 `key_store_missing_material` 那行带 `missing` 与当时的备份代数；它上一行的 `key_store_backed_up` 说明最后一次完好是什么时候。
 - 回滚：`negi security status` 看代际，`negi security restore --from <代际>` 先看 dry run 的文件表，确认后加 `--apply`。现场仍有 `master.key` 时 restore 直接拒绝，要人工把现件改名再执行。
-- 没有可用代际（本次故障发生在留证上线之前）时走配置包导入：`negi security` 不补密钥，只有 `.g3ku/config-bundles/*.g3kucb` 能带回信封与 records，且需要该包的口令；导入后 worker 需重启才换链。
+- 没有可用代际（本次故障发生在留证上线之前）时走配置包导入：`negi security` 不补密钥，只有 `.g3ku/config-bundles/*.g3kucb` 能带回信封与 records，且需要该包的口令；导入成功后路由自动发起优雅重启，worker 重启后才换链（重载车道等无法自动重启的形态回 `restarting: false`，需人工重启）。
 - 别把这条读成"数据被删了"：`sessions/`、`memory/MEMORY.md`、`main-runtime/` 都在，恢复凭据即可见。
 
 ### 已解锁但 `runtime.ready` 一直 false：记忆、任务、会话三屏同时空

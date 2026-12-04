@@ -114,6 +114,14 @@ function loadApp(apiClientOverrides = {}) {
                 return { filename: "g3ku-config-bundle-20260924-010203.g3kucb", entry_count: 6 };
             },
             getConfigBundleDownloadUrl: (filename) => `http://localhost/api/bootstrap/config-bundle/download?filename=${filename}`,
+            getConfigBundleProgress: async () => ({ active: false }),
+            // 默认包不带资源面：预览直接过，走原有口令确认。
+            previewConfigBundle: async () => ({
+                scopes: ["config"],
+                entry_count: 6,
+                resources: { skills: [], tools: [] },
+                resource_selection: { skills: [], tools: [] },
+            }),
             importConfigBundle: async (file, password, options) => {
                 calls.push(["import", file.name, password, options]);
                 return { entry_count: 6 };
@@ -250,6 +258,15 @@ function mountDialogs(app) {
     U.configBundleImportPersona.checked = false;
     U.configBundleImportStickers = new StubHTMLElement();
     U.configBundleImportStickers.checked = false;
+    U.configBundleExportResources = new StubHTMLElement();
+    U.configBundleExportResources.checked = false;
+    U.configBundleExportOutput = new StubHTMLElement();
+    U.configBundleExportOutput.checked = false;
+    U.configBundleImportResources = new StubHTMLElement();
+    U.configBundleImportResources.checked = false;
+    U.configBundleImportOutput = new StubHTMLElement();
+    U.configBundleImportOutput.checked = false;
+    U.configBundleExportResourcesCount = new StubHTMLElement();
     U.configBundleImportPassword = new StubHTMLElement();
     U.configBundleImport = new StubHTMLElement();
 }
@@ -324,7 +341,7 @@ test("勾选态下不填任何口令就能导出，提交空口令", async () =>
     await app.submitConfigBundleExport();
 
     assert.deepEqual(plain(app.calls), [
-        ["export", { password: "", useProjectPassword: true, includeConfig: true, includeMemory: false, includePersona: false, includeStickers: false }],
+        ["export", { password: "", useProjectPassword: true, includeConfig: true, includeMemory: false, includePersona: false, includeStickers: false, includeResources: false, includeOutput: false, resourceSelection: null }],
     ]);
     assert.equal(app.anchors.length, 1);
     assert.equal(app.toasts.at(-1).title, "配置包已生成");
@@ -352,7 +369,7 @@ test("自定义口令导出成功后按服务端返回的文件名触发下载�
     await app.submitConfigBundleExport();
 
     assert.deepEqual(plain(app.calls), [
-        ["export", { password: "secret-pass-123", useProjectPassword: false, includeConfig: true, includeMemory: false, includePersona: false, includeStickers: false }],
+        ["export", { password: "secret-pass-123", useProjectPassword: false, includeConfig: true, includeMemory: false, includePersona: false, includeStickers: false, includeResources: false, includeOutput: false, resourceSelection: null }],
     ]);
     assert.equal(app.anchors.length, 1);
     assert.deepEqual(app.anchors[0].clicks, [
@@ -390,7 +407,7 @@ test("未选文件或未填包口令时不进入确认弹窗", async () => {
     assert.deepEqual(app.confirmCalls, []);
 });
 
-test("导入确认弹窗先收掉两层对话框再弹出", async () => {
+test("导入确认弹窗叠在配置包与设置之上，不预关窗口", async () => {
     const app = loadApp();
     app.openProjectSettingsDialog();
     app.openConfigBundleDialog();
@@ -400,11 +417,34 @@ test("导入确认弹窗先收掉两层对话框再弹出", async () => {
     await app.submitConfigBundleImport();
 
     const confirm = app.confirmCalls.at(-1);
-    assert.equal(app.isConfigBundleOpen(), false);
-    assert.equal(app.U.projectSettingsBackdrop.hidden, true);
+    // 口令错误等失败要留在窗里重试：两层对话框保持打开。
+    assert.equal(app.isConfigBundleOpen(), true);
+    assert.equal(app.U.projectSettingsBackdrop.hidden, false);
     assert.equal(confirm.title, "确认导入配置包？");
     assert.equal(confirm.checkbox, null);
-    assert.equal(app.toasts.length, 0);
+    assert.equal(confirm.inlineErrors, true);
+    assert.ok(!app.toasts.some((toast) => toast.kind === "error"));
+});
+
+test("包口令错误时窗口与已填内容原样保留", async () => {
+    const app = loadApp({
+        previewConfigBundle: async () => {
+            throw new Error("bundle_password_invalid");
+        },
+    });
+    app.openProjectSettingsDialog();
+    app.openConfigBundleDialog();
+    app.U.configBundleImportFile.files = [{ name: "bundle.g3kucb" }];
+    app.U.configBundleImportPassword.value = "wrong-pass";
+
+    await app.submitConfigBundleImport();
+
+    assert.equal(app.confirmCalls.length, 0);
+    assert.equal(app.toasts.at(-1).title, "配置包解锁失败");
+    assert.equal(app.isConfigBundleOpen(), true);
+    assert.equal(app.U.projectSettingsBackdrop.hidden, false);
+    assert.equal(app.U.configBundleImportFile.files.length, 1);
+    assert.equal(app.U.configBundleImportPassword.value, "wrong-pass");
 });
 
 test("无在跑工作时确认后按原样导入并刷新页面", async () => {
@@ -425,6 +465,9 @@ test("无在跑工作时确认后按原样导入并刷新页面", async () => {
             includeMemory: false,
             includePersona: false,
             includeStickers: false,
+            includeResources: false,
+            includeOutput: false,
+            resourceSelection: null,
         }],
         ["reload"],
     ]);
@@ -497,7 +540,7 @@ test("有在跑工作时必须勾选暂停才提交", async () => {
         "import",
         "bundle.g3kucb",
         "secret-pass-123",
-        { confirmRunningWork: true, currentPassword: "local-pass-1", includeConfig: true, includeMemory: false, includePersona: false, includeStickers: false },
+        { confirmRunningWork: true, currentPassword: "local-pass-1", includeConfig: true, includeMemory: false, includePersona: false, includeStickers: false, includeResources: false, includeOutput: false, resourceSelection: null },
     ]);
 });
 
@@ -525,8 +568,11 @@ test("勾上记忆才提交 includeMemory，提示按面报数", async () => {
         includeMemory: true,
         includePersona: false,
         includeStickers: false,
+        includeResources: false,
+        includeOutput: false,
+        resourceSelection: null,
     }]);
-    assert.equal(app.toasts.at(-1).text, "共 9 个文件（配置 4、记忆 5、人设 0、表情包 0）。下载已发起，取消保存则不会落盘；导入时输项目解锁密码。");
+    assert.equal(app.toasts.at(-1).text, "共 9 个文件（配置 4、记忆 5、人设 0、表情包 0、技能与工具 0、产出 0）。下载已发起，取消保存则不会落盘；导入时输项目解锁密码。");
 });
 
 test("范围四颗都不勾时导出与导入都不提交", async () => {
@@ -561,11 +607,11 @@ test("只勾记忆时确认文案与载荷都按记忆面走", async () => {
         "import",
         "bundle.g3kucb",
         "secret-pass-123",
-        { confirmRunningWork: false, currentPassword: "local-pass-1", includeConfig: false, includeMemory: true, includePersona: false, includeStickers: false },
+        { confirmRunningWork: false, currentPassword: "local-pass-1", includeConfig: false, includeMemory: true, includePersona: false, includeStickers: false, includeResources: false, includeOutput: false, resourceSelection: null },
     ]);
 });
 
-test("勾上人设才提交 includePersona，提示按四面报数", async () => {
+test("勾上人设才提交 includePersona，提示按六面报数", async () => {
     const sent = [];
     const app = loadApp({
         exportConfigBundle: async (options) => {
@@ -590,8 +636,11 @@ test("勾上人设才提交 includePersona，提示按四面报数", async () =>
         includeMemory: false,
         includePersona: true,
         includeStickers: false,
+        includeResources: false,
+        includeOutput: false,
+        resourceSelection: null,
     }]);
-    assert.equal(app.toasts.at(-1).text, "共 8 个文件（配置 4、记忆 0、人设 4、表情包 0）。下载已发起，取消保存则不会落盘；导入时输项目解锁密码。");
+    assert.equal(app.toasts.at(-1).text, "共 8 个文件（配置 4、记忆 0、人设 4、表情包 0、技能与工具 0、产出 0）。下载已发起，取消保存则不会落盘；导入时输项目解锁密码。");
 });
 
 test("只勾人设时确认文案与载荷都按人设面走", async () => {
@@ -611,19 +660,23 @@ test("只勾人设时确认文案与载荷都按人设面走", async () => {
         "import",
         "bundle.g3kucb",
         "secret-pass-123",
-        { confirmRunningWork: false, currentPassword: "local-pass-1", includeConfig: false, includeMemory: false, includePersona: true, includeStickers: false },
+        { confirmRunningWork: false, currentPassword: "local-pass-1", includeConfig: false, includeMemory: false, includePersona: true, includeStickers: false, includeResources: false, includeOutput: false, resourceSelection: null },
     ]);
 });
 
-test("关窗把四颗范围复位成配置开、记忆/人设/表情包关", () => {
+test("关窗把六颗范围复位成配置开、其余面关", () => {
     const app = loadApp();
     app.U.configBundleExportConfig.checked = false;
     app.U.configBundleExportMemory.checked = true;
     app.U.configBundleExportPersona.checked = true;
     app.U.configBundleExportStickers.checked = true;
+    app.U.configBundleExportResources.checked = true;
+    app.U.configBundleExportOutput.checked = true;
     app.U.configBundleImportMemory.checked = true;
     app.U.configBundleImportPersona.checked = true;
     app.U.configBundleImportStickers.checked = true;
+    app.U.configBundleImportResources.checked = true;
+    app.U.configBundleImportOutput.checked = true;
 
     app.closeConfigBundleDialog();
 
@@ -631,10 +684,14 @@ test("关窗把四颗范围复位成配置开、记忆/人设/表情包关", () 
     assert.equal(app.U.configBundleExportMemory.checked, false);
     assert.equal(app.U.configBundleExportPersona.checked, false);
     assert.equal(app.U.configBundleExportStickers.checked, false);
+    assert.equal(app.U.configBundleExportResources.checked, false);
+    assert.equal(app.U.configBundleExportOutput.checked, false);
     assert.equal(app.U.configBundleImportConfig.checked, true);
     assert.equal(app.U.configBundleImportMemory.checked, false);
     assert.equal(app.U.configBundleImportPersona.checked, false);
     assert.equal(app.U.configBundleImportStickers.checked, false);
+    assert.equal(app.U.configBundleImportResources.checked, false);
+    assert.equal(app.U.configBundleImportOutput.checked, false);
 });
 
 test("配置包对话框的风险文案不被 max-height 裁剪", () => {
@@ -714,7 +771,7 @@ test("导入面板选包之前不显示范围、口令与导入按钮", () => {
     assert.equal(app.U.configBundleImportRest.hidden, true);
 });
 
-test("勾上表情包才提交 includeStickers，提示按四面报数", async () => {
+test("勾上表情包才提交 includeStickers，提示按六面报数", async () => {
     const sent = [];
     const app = loadApp({
         exportConfigBundle: async (options) => {
@@ -733,6 +790,14 @@ test("勾上表情包才提交 includeStickers，提示按四面报数", async (
 
     await app.submitConfigBundleExport();
 
+    // 配置与表情包同选：先给「建议先暂停任务/会话」提示，确认后才真正导出。
+    const hint = app.confirmCalls.at(-1);
+    assert.match(hint.title, /建议先暂停/);
+    assert.match(hint.text, /文件可能正在变化/);
+    assert.deepEqual(sent, []);
+
+    await hint.onConfirm({});
+
     assert.deepEqual(sent, [{
         password: "",
         useProjectPassword: true,
@@ -740,8 +805,44 @@ test("勾上表情包才提交 includeStickers，提示按四面报数", async (
         includeMemory: false,
         includePersona: false,
         includeStickers: true,
+        includeResources: false,
+        includeOutput: false,
+        resourceSelection: null,
     }]);
-    assert.equal(app.toasts.at(-1).text, "共 12 个文件（配置 4、记忆 0、人设 0、表情包 8）。下载已发起，取消保存则不会落盘；导入时输项目解锁密码。");
+    assert.equal(app.toasts.at(-1).text, "共 12 个文件（配置 4、记忆 0、人设 0、表情包 8、技能与工具 0、产出 0）。下载已发起，取消保存则不会落盘；导入时输项目解锁密码。");
+});
+
+test("只勾表情包不勾配置时不给任务暂停提示，直接导出", async () => {
+    const sent = [];
+    const app = loadApp({
+        exportConfigBundle: async (options) => {
+            sent.push(plain(options));
+            return { filename: "g3ku-config-bundle-20260924-010203.g3kucb", entry_count: 8 };
+        },
+    });
+    app.U.configBundleExportConfig.checked = false;
+    app.U.configBundleExportStickers.checked = true;
+
+    await app.submitConfigBundleExport();
+
+    assert.equal(app.confirmCalls.length, 0);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].includeConfig, false);
+    assert.equal(sent[0].includeStickers, true);
+});
+
+test("导出结果报告跳过的无法读取文件", async () => {
+    const app = loadApp({
+        exportConfigBundle: async () => ({
+            filename: "g3ku-config-bundle-20260924-010203.g3kucb",
+            entry_count: 5,
+            skipped_entry_count: 2,
+        }),
+    });
+
+    await app.submitConfigBundleExport();
+
+    assert.match(app.toasts.at(-1).text, /已跳过 2 个无法读取的文件/);
 });
 
 test("勾上表情包先确认导出成本，取消则回退勾选", () => {
@@ -807,7 +908,7 @@ test("只勾表情包时确认文案与载荷都按表情包面走", async () =>
         "import",
         "bundle.g3kucb",
         "secret-pass-123",
-        { confirmRunningWork: false, currentPassword: "local-pass-1", includeConfig: false, includeMemory: false, includePersona: false, includeStickers: true },
+        { confirmRunningWork: false, currentPassword: "local-pass-1", includeConfig: false, includeMemory: false, includePersona: false, includeStickers: true, includeResources: false, includeOutput: false, resourceSelection: null },
     ]);
 });
 

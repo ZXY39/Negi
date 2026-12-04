@@ -313,7 +313,7 @@ const S = {
         task_hall_max_patch_queue_age_ms: 0,
     },
     confirmState: null,
-    toastState: { timeoutId: null, intervalId: null, remaining: 0, action: null },
+    toastState: { timeoutId: null, intervalId: null, remaining: 0, action: null, cancel: null },
     openResourceSelectId: "",
     modelCatalog: {
         items: [],
@@ -766,6 +766,7 @@ const U = {
     toastClose: document.getElementById("app-toast-close"),
     toastIcon: document.getElementById("app-toast-icon"),
     toastAction: document.getElementById("app-toast-action"),
+    toastCancel: document.getElementById("app-toast-cancel"),
     taskLoadNotice: document.getElementById("task-load-notice"),
     taskLoadNoticeText: document.getElementById("task-load-notice-text"),
     confirmBackdrop: document.getElementById("confirm-backdrop"),
@@ -845,6 +846,34 @@ const U = {
     configBundleImportStickers: document.getElementById("config-bundle-import-stickers"),
     configBundleImportPassword: document.getElementById("config-bundle-import-password"),
     configBundleImport: document.getElementById("config-bundle-import-btn"),
+    configBundleExportResources: document.getElementById("config-bundle-export-resources"),
+    configBundleExportOutput: document.getElementById("config-bundle-export-output"),
+    configBundleImportResources: document.getElementById("config-bundle-import-resources"),
+    configBundleImportOutput: document.getElementById("config-bundle-import-output"),
+    configBundleExportResourcesCount: document.getElementById("config-bundle-export-resources-count"),
+    bundleResourcePickerBackdrop: document.getElementById("bundle-resource-picker-backdrop"),
+    bundleResourcePickerDialog: document.getElementById("bundle-resource-picker-dialog"),
+    bundleResourcePickerClose: document.getElementById("bundle-resource-picker-close-btn"),
+    bundleResourcePickerCancel: document.getElementById("bundle-resource-picker-cancel-btn"),
+    bundleResourcePickerConfirm: document.getElementById("bundle-resource-picker-confirm-btn"),
+    bundleResourcePickerAll: document.getElementById("bundle-resource-picker-all-btn"),
+    bundleResourcePickerInvert: document.getElementById("bundle-resource-picker-invert-btn"),
+    bundleResourcePickerSkills: document.getElementById("bundle-resource-picker-skills"),
+    bundleResourcePickerTools: document.getElementById("bundle-resource-picker-tools"),
+    bundleResourcePickerCount: document.getElementById("bundle-resource-picker-count"),
+    bundleResourcePickerStatus: document.getElementById("bundle-resource-picker-status"),
+    bundleImportPreviewBackdrop: document.getElementById("bundle-import-preview-backdrop"),
+    bundleImportPreviewDialog: document.getElementById("bundle-import-preview-dialog"),
+    bundleImportPreviewClose: document.getElementById("bundle-import-preview-close-btn"),
+    bundleImportPreviewCancel: document.getElementById("bundle-import-preview-cancel-btn"),
+    bundleImportPreviewContinue: document.getElementById("bundle-import-preview-continue-btn"),
+    bundleImportPreviewAll: document.getElementById("bundle-import-preview-all-btn"),
+    bundleImportPreviewInvert: document.getElementById("bundle-import-preview-invert-btn"),
+    bundleImportPreviewSkills: document.getElementById("bundle-import-preview-skills"),
+    bundleImportPreviewTools: document.getElementById("bundle-import-preview-tools"),
+    bundleImportPreviewCount: document.getElementById("bundle-import-preview-count"),
+    bundleImportPreviewSummary: document.getElementById("bundle-import-preview-summary"),
+    bundleImportPreviewResources: document.getElementById("bundle-import-preview-resources"),
     passwordChangeBackdrop: document.getElementById("password-change-backdrop"),
     passwordChangeDialog: document.getElementById("password-change-dialog"),
     passwordChangeClose: document.getElementById("password-change-close-btn"),
@@ -856,6 +885,10 @@ const U = {
     projectSettingsAutostart: document.getElementById("project-settings-autostart"),
     projectSettingsLock: document.getElementById("project-settings-lock-btn"),
     projectSettingsExit: document.getElementById("project-settings-exit-btn"),
+    projectSettingsDataRootPath: document.getElementById("project-settings-data-root-path"),
+    projectSettingsDataRootSource: document.getElementById("project-settings-data-root-source"),
+    projectSettingsDataRootChange: document.getElementById("project-settings-data-root-change-btn"),
+    projectSettingsDataRootOpen: document.getElementById("project-settings-data-root-open-btn"),
 };
 
 const esc = (v) => String(v ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
@@ -8688,6 +8721,7 @@ function openProjectSettingsDialog() {
     U.projectSettingsBackdrop.classList.add("is-open");
     U.projectSettings?.setAttribute("aria-expanded", "true");
     void syncProjectSettingsAutostart();
+    void syncProjectSettingsDataRoot();
     renderProjectSettingsUpdate(S.updateStatus);
     renderStarGuide();
     void refreshUpdateStatus();
@@ -8811,6 +8845,146 @@ async function syncProjectSettingsAutostart() {
     }
 }
 
+// ---- 数据目录：显示 / 更改 / 打开文件夹 ------------------------------------
+const DATA_ROOT_SOURCE_LABELS = { default: "默认（安装目录）", pointer: "自定义", env: "环境变量" };
+let dataRootPending = null;
+let dataRootPickerAvailable = false;
+
+function renderProjectSettingsDataRoot(info) {
+    if (!U.projectSettingsDataRootPath) return;
+    const root = String(dataRootPending?.data_root || info?.data_root || "");
+    U.projectSettingsDataRootPath.textContent = root || "读取中…";
+    U.projectSettingsDataRootPath.title = root;
+    if (U.projectSettingsDataRootSource) {
+        U.projectSettingsDataRootSource.textContent = dataRootPending
+            ? "待重启生效"
+            : (DATA_ROOT_SOURCE_LABELS[String(info?.source || "")] || "");
+    }
+}
+
+async function syncProjectSettingsDataRoot() {
+    try {
+        const status = await ApiClient.getBootstrapStatus();
+        dataRootPickerAvailable = Boolean(status?.dir_picker?.available);
+        // 重启回来后指针已是新根：待生效标记随之作废。
+        if (dataRootPending && String(status?.data_root?.data_root || "") === String(dataRootPending.data_root || "")) {
+            dataRootPending = null;
+        }
+        renderProjectSettingsDataRoot(status?.data_root);
+    } catch (error) {
+        renderProjectSettingsDataRoot(null);
+    }
+}
+
+async function openProjectDataDir() {
+    try {
+        await ApiClient.openBootstrapDataDir();
+    } catch (error) {
+        showToast({ title: "打开文件夹失败", text: projectSettingsErrorText(error), kind: "error" });
+    }
+}
+
+function confirmDataRootChange(target) {
+    const text = String(target || "").trim();
+    if (!text) return;
+    openConfirm({
+        title: "确认更改数据目录？",
+        text: `新目录：${text}。现有数据不会自动迁移：任务库、临时文件等仍留在旧目录，新目录从空开始；配置与密钥留在安装目录。更改后项目会自动重启，重启后使用新目录。`,
+        confirmLabel: "更改并重启",
+        confirmKind: "warn",
+        returnFocus: U.projectSettingsDataRootChange,
+        onConfirm: async () => {
+            const item = await ApiClient.changeBootstrapDataRoot(text);
+            dataRootPending = item;
+            renderProjectSettingsDataRoot(null);
+            closeProjectSettingsDialog();
+            await restartProjectAndWatch("数据目录已更改", "正在重启项目，重启后使用新数据目录");
+        },
+    });
+}
+
+async function changeProjectDataRoot() {
+    if (dataRootPickerAvailable) {
+        let picked = null;
+        try {
+            picked = await ApiClient.pickBootstrapDataDir();
+        } catch (error) {
+            showToast({ title: "目录选择框不可用", text: projectSettingsErrorText(error), kind: "error" });
+            return;
+        }
+        if (picked?.cancelled || !picked?.path) return;
+        confirmDataRootChange(picked.path);
+        return;
+    }
+    openConfirm({
+        title: "更改数据目录",
+        text: "当前环境不提供本机目录选择框，请输入新的数据目录绝对路径。",
+        confirmLabel: "下一步",
+        input: { label: "数据目录（绝对路径）", placeholder: "例如 D:\\NegiData", required: true },
+        returnFocus: U.projectSettingsDataRootChange,
+        onConfirm: async ({ value }) => {
+            confirmDataRootChange(String(value || "").trim());
+        },
+    });
+}
+
+// ---- 重启守望：常驻 toast + 轮询状态，服务回来后整页刷新 --------------------
+let restartWatchTimer = null;
+
+function stopRestartWatch() {
+    if (restartWatchTimer) {
+        clearInterval(restartWatchTimer);
+        restartWatchTimer = null;
+    }
+}
+
+function watchProjectRestart(title, detail) {
+    stopRestartWatch();
+    const startedAt = Date.now();
+    const render = (text) => showToast({ title, text, kind: "info", persistent: true, spin: true });
+    render(`${detail}…`);
+    restartWatchTimer = setInterval(async () => {
+        const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+        if (seconds > 240) {
+            stopRestartWatch();
+            showToast({ title: "重启等待超时", text: "服务长时间未恢复，请检查服务状态后手动刷新页面。", kind: "error", persistent: true });
+            return;
+        }
+        try {
+            const status = await ApiClient.getBootstrapStatus({ timeoutMs: 4000 });
+            const mode = String(status?.mode || "").trim().toLowerCase();
+            if (mode === "unlocked" && status?.runtime_ready) {
+                stopRestartWatch();
+                window.location.reload();
+                return;
+            }
+            if (mode === "locked" || mode === "setup") {
+                stopRestartWatch();
+                window.location.reload();
+                return;
+            }
+            render(`${detail}… 已等 ${seconds} 秒`);
+        } catch (error) {
+            render(`${detail}… 等待服务恢复（已等 ${seconds} 秒）`);
+        }
+    }, 1500);
+}
+
+async function restartProjectAndWatch(title, detail) {
+    try {
+        await ApiClient.restartBootstrap();
+    } catch (error) {
+        showToast({
+            title,
+            text: `${detail}。自动重启不可用（${projectSettingsErrorText(error)}），请手动重启项目。`,
+            kind: "warn",
+            persistent: true,
+        });
+        return;
+    }
+    watchProjectRestart(title, detail);
+}
+
 async function submitProjectPasswordChange() {
     const currentPassword = String(U.projectSettingsCurrentPassword?.value || "");
     const newPassword = String(U.projectSettingsNewPassword?.value || "");
@@ -8915,13 +9089,15 @@ function usesProjectBundlePassword() {
     return U.configBundleUseProjectPassword ? U.configBundleUseProjectPassword.checked !== false : true;
 }
 
-// 缺元素（未渲染/被裁掉）一律回默认值：配置在、记忆/人设/表情包不在，与 HTML 的 checked 初始态一致。
-function bundleScopeState(configElement, memoryElement, personaElement, stickersElement) {
+// 缺元素（未渲染/被裁掉）一律回默认值：配置在、其余面不在，与 HTML 的 checked 初始态一致。
+function bundleScopeState(configElement, memoryElement, personaElement, stickersElement, resourcesElement, outputElement) {
     const includeConfig = configElement ? configElement.checked !== false : true;
     const includeMemory = memoryElement ? memoryElement.checked === true : false;
     const includePersona = personaElement ? personaElement.checked === true : false;
     const includeStickers = stickersElement ? stickersElement.checked === true : false;
-    return { includeConfig, includeMemory, includePersona, includeStickers };
+    const includeResources = resourcesElement ? resourcesElement.checked === true : false;
+    const includeOutput = outputElement ? outputElement.checked === true : false;
+    return { includeConfig, includeMemory, includePersona, includeStickers, includeResources, includeOutput };
 }
 
 function configBundleExportScopes() {
@@ -8930,6 +9106,8 @@ function configBundleExportScopes() {
         U.configBundleExportMemory,
         U.configBundleExportPersona,
         U.configBundleExportStickers,
+        U.configBundleExportResources,
+        U.configBundleExportOutput,
     );
 }
 
@@ -8939,6 +9117,8 @@ function configBundleImportScopes() {
         U.configBundleImportMemory,
         U.configBundleImportPersona,
         U.configBundleImportStickers,
+        U.configBundleImportResources,
+        U.configBundleImportOutput,
     );
 }
 
@@ -8948,6 +9128,8 @@ function bundleScopeLabels(scopes) {
         scopes.includeMemory ? "记忆" : "",
         scopes.includePersona ? "人设" : "",
         scopes.includeStickers ? "表情包" : "",
+        scopes.includeResources ? "技能与工具" : "",
+        scopes.includeOutput ? "产出" : "",
     ].filter(Boolean).join("、");
 }
 
@@ -8955,8 +9137,10 @@ function bundleScopeSummary(item) {
     const memory = Number(item?.memory_entry_count || 0);
     const persona = Number(item?.persona_entry_count || 0);
     const stickers = Number(item?.sticker_entry_count || 0);
-    if (!memory && !persona && !stickers) return "";
-    return `（配置 ${Number(item?.config_entry_count || 0)}、记忆 ${memory}、人设 ${persona}、表情包 ${stickers}）`;
+    const resources = Number(item?.resource_entry_count || 0);
+    const output = Number(item?.output_entry_count || 0);
+    if (!memory && !persona && !stickers && !resources && !output) return "";
+    return `（配置 ${Number(item?.config_entry_count || 0)}、记忆 ${memory}、人设 ${persona}、表情包 ${stickers}、技能与工具 ${resources}、产出 ${output}）`;
 }
 
 function resetBundleScopeCheckboxes() {
@@ -8970,9 +9154,15 @@ function resetBundleScopeCheckboxes() {
         U.configBundleImportPersona,
         U.configBundleExportStickers,
         U.configBundleImportStickers,
+        U.configBundleExportResources,
+        U.configBundleImportResources,
+        U.configBundleExportOutput,
+        U.configBundleImportOutput,
     ].forEach((element) => {
         if (element) element.checked = false;
     });
+    bundleResourceSelection = { skills: [], tools: [] };
+    syncBundleResourceCount();
 }
 
 function syncConfigBundlePasswordField() {
@@ -8989,6 +9179,7 @@ function clearConfigBundleInputs() {
     if (U.configBundleImportFile) U.configBundleImportFile.value = "";
     if (U.configBundleUseProjectPassword) U.configBundleUseProjectPassword.checked = true;
     resetBundleScopeCheckboxes();
+    closeBundleImportPreviewDialog();
     syncConfigBundleFileName();
     syncConfigBundlePasswordField();
 }
@@ -9014,32 +9205,353 @@ function downloadConfigBundleFile(filename) {
     triggerMediaDownload(ApiClient.getConfigBundleDownloadUrl(filename), filename);
 }
 
-// 配置包的长请求没有服务端进度流：页面能诚实给出的只有一个自己计时的等待读数。
-// 成功/失败会用各自的结果 toast 覆盖它，调用方在 finally 里停表。
+// 配置包长任务的进度：服务端单飞账本（收集/压缩/解压/落盘逐段上报），页面每秒轮询，
+// 常驻 toast 画「阶段 · 百分比 · 已等 N 秒」。成功/失败用各自的结果 toast 覆盖它。
 let bundleProgressTimer = null;
+let bundleProgressGeneration = 0;
+// 取消已提交：进度渲染改说「取消中」，取消键同时撤掉，避免重复点。
+let bundleCancelRequested = false;
+
+const BUNDLE_PHASE_LABELS = {
+    start: "准备",
+    collect: "收集文件",
+    compress: "压缩",
+    decrypt: "解密",
+    decompress: "解压",
+    backup: "备份现有数据",
+    apply: "写入文件",
+    done: "完成",
+};
 
 function stopConfigBundleProgress() {
+    bundleProgressGeneration += 1;
     if (bundleProgressTimer) {
         clearInterval(bundleProgressTimer);
         bundleProgressTimer = null;
     }
 }
 
-function startConfigBundleProgress(title, detail) {
+function startConfigBundleProgress(title, detail, { onCancel = null } = {}) {
     stopConfigBundleProgress();
+    bundleCancelRequested = false;
+    const generation = bundleProgressGeneration;
     const startedAt = Date.now();
+    let latest = null;
     const render = () => {
+        if (generation !== bundleProgressGeneration) return;
         const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+        let progressText = "";
+        if (latest?.active && !bundleCancelRequested) {
+            const label = BUNDLE_PHASE_LABELS[String(latest.phase || "")] || String(latest.phase || "");
+            const total = Number(latest.total || 0);
+            const done = Number(latest.done || 0);
+            if (label) {
+                progressText = total > 0
+                    ? `${label} ${Math.min(100, Math.floor((done / total) * 100))}%（${done}/${total}）`
+                    : (done > 0 ? `${label} ${done} 项` : label);
+            }
+        }
+        if (bundleCancelRequested) {
+            progressText = "取消中";
+        }
         showToast({
             title,
-            text: `${detail} · 已等 ${seconds} 秒`,
+            text: `${detail} · ${progressText ? `${progressText} · ` : ""}已等 ${seconds} 秒`,
             kind: "info",
             persistent: true,
             spin: true,
+            cancel: onCancel && !bundleCancelRequested ? { label: "取消", onClick: onCancel } : null,
+        });
+    };
+    const poll = async () => {
+        try {
+            latest = await ApiClient.getConfigBundleProgress();
+        } catch (error) {
+            // 读不到进度就退回纯计时：进度面是锦上添花，不能把它变成新的失败源。
+        }
+        render();
+    };
+    render();
+    void poll();
+    bundleProgressTimer = setInterval(() => void poll(), 1000);
+}
+
+// 取消入口：先二次确认，再向服务端发取消信号；真正的终态由在飞请求自己返回。
+function requestBundleJobCancel(kindLabel) {
+    openConfirm({
+        title: `取消${kindLabel}？`,
+        text: "已收集或已解压的部分会被丢弃；一旦进入写入阶段，任务会照常完成而不再中止。",
+        confirmLabel: "取消任务",
+        confirmKind: "danger",
+        onConfirm: async () => {
+            bundleCancelRequested = true;
+            try {
+                await ApiClient.cancelConfigBundle();
+            } catch (error) {
+                // 任务恰好已结束时服务端回 bundle_no_job：不打扰，等在飞请求给终态。
+            }
+        },
+    });
+}
+
+// ---- 刷新恢复：进度账本在服务端，刷新掉页面后按账本重挂进度并补发回执 ----
+const BUNDLE_RESULT_SEEN_KEY = "g3ku.ui.bundle-result-seen.v1";
+let bundleResultHandledFinishedAt = null;
+let bundleResumeStarted = false;
+
+function markBundleResultSeen(finishedAt) {
+    const stamp = String(finishedAt || "").trim();
+    if (!stamp) return;
+    bundleResultHandledFinishedAt = stamp;
+    writeStoredUiPreference(BUNDLE_RESULT_SEEN_KEY, stamp);
+}
+
+// 失败/取消分支拿不到响应里的 finished_at：补读一次账本，把这条结果标记为已处理。
+async function markLatestBundleResultSeen() {
+    try {
+        const snapshot = await ApiClient.getConfigBundleProgress();
+        markBundleResultSeen(snapshot?.last_result?.finished_at);
+    } catch (error) {
+        // 账本读不到就不标记：下次刷新最多重播一次回执，不会丢结果。
+    }
+}
+
+function maybeReplayBundleResult(result) {
+    if (!result || typeof result !== "object") return;
+    const stamp = String(result.finished_at || "").trim();
+    if (!stamp) return;
+    if (stamp === bundleResultHandledFinishedAt) return;
+    if (stamp === String(readStoredUiPreference(BUNDLE_RESULT_SEEN_KEY) || "").trim()) return;
+    markBundleResultSeen(stamp);
+    const op = String(result.op || "");
+    if (result.ok === false) {
+        const code = String(result.code || "");
+        if (code === "bundle_cancelled") {
+            showToast({ title: op === "import" ? "已取消导入" : "已取消导出", kind: "info" });
+            return;
+        }
+        showToast({
+            title: op === "import" ? "导入失败" : "导出失败",
+            text: projectSettingsErrorText({ message: code }),
+            kind: "error",
+        });
+        return;
+    }
+    if (op === "import") {
+        watchProjectRestart("配置包已导入", "导入任务已完成，正在重启项目");
+        return;
+    }
+    const counts = `共 ${Number(result.entry_count || 0)} 个文件${bundleScopeSummary(result)}`;
+    const skipped = Number(result.skipped_entry_count || 0);
+    const skippedNote = skipped > 0 ? `已跳过 ${skipped} 个无法读取的文件。` : "";
+    const filename = String(result.filename || "").trim();
+    if (filename) downloadConfigBundleFile(filename);
+    showToast({
+        title: "配置包已生成",
+        text: `${counts}。${skippedNote}下载已重新发起，若未开始请重新导出。`,
+        kind: "success",
+    });
+}
+
+// 刷新后重挂正在跑的包任务：服务端继续执行，这里只负责把进度与取消入口还给操作员。
+function watchResumedBundleJob(snapshot) {
+    const op = snapshot?.op === "import" ? "import" : "export";
+    const title = op === "import" ? "正在导入配置包" : "正在导出配置包";
+    const kindLabel = op === "import" ? "导入配置包" : "导出配置包";
+    const startedAt = Number(snapshot?.started_at || 0) > 0
+        ? Number(snapshot.started_at) * 1000
+        : Date.now();
+    bundleCancelRequested = false;
+    stopConfigBundleProgress();
+    const generation = bundleProgressGeneration;
+    let current = snapshot;
+    const render = () => {
+        if (generation !== bundleProgressGeneration) return;
+        const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+        let progressText = "";
+        if (!bundleCancelRequested) {
+            const label = BUNDLE_PHASE_LABELS[String(current?.phase || "")] || "";
+            const total = Number(current?.total || 0);
+            const done = Number(current?.done || 0);
+            if (label) {
+                progressText = total > 0
+                    ? `${label} ${Math.min(100, Math.floor((done / total) * 100))}%（${done}/${total}）`
+                    : (done > 0 ? `${label} ${done} 项` : label);
+            }
+        }
+        if (bundleCancelRequested) progressText = "取消中";
+        showToast({
+            title,
+            text: `${progressText ? `${progressText} · ` : ""}已等 ${seconds} 秒`,
+            kind: "info",
+            persistent: true,
+            spin: true,
+            cancel: bundleCancelRequested ? null : { label: "取消", onClick: () => requestBundleJobCancel(kindLabel) },
         });
     };
     render();
-    bundleProgressTimer = setInterval(render, 1000);
+    bundleProgressTimer = setInterval(async () => {
+        if (generation !== bundleProgressGeneration) return;
+        try {
+            current = await ApiClient.getConfigBundleProgress();
+        } catch (error) {
+            // 服务端可能在导入后的重启里：继续等，超时由轮询自然结束前不打扰。
+            return;
+        }
+        if (current && current.active === false) {
+            stopConfigBundleProgress();
+            maybeReplayBundleResult(current.last_result);
+            return;
+        }
+        render();
+    }, 1500);
+}
+
+async function resumeBundleJobOnLoad() {
+    if (bundleResumeStarted) return;
+    bundleResumeStarted = true;
+    let snapshot = null;
+    try {
+        snapshot = await ApiClient.getConfigBundleProgress();
+    } catch (error) {
+        return;
+    }
+    if (!snapshot) return;
+    if (snapshot.active) {
+        watchResumedBundleJob(snapshot);
+        return;
+    }
+    maybeReplayBundleResult(snapshot.last_result);
+}
+
+// ---- 技能与工具选择窗口（导出侧）-------------------------------------------
+let bundleResourceSelection = { skills: [], tools: [] };
+let bundleResourcePickerLists = { skills: [], tools: [] };
+
+function bundleResourceSelectionCount() {
+    return bundleResourceSelection.skills.length + bundleResourceSelection.tools.length;
+}
+
+function syncBundleResourceCount() {
+    if (!U.configBundleExportResourcesCount) return;
+    const count = bundleResourceSelectionCount();
+    U.configBundleExportResourcesCount.textContent = count ? `已选 ${count} 项` : "";
+}
+
+function bundleResourcePickerItems(kind) {
+    const list = kind === "skills" ? bundleResourcePickerLists.skills : bundleResourcePickerLists.tools;
+    return (Array.isArray(list) ? list : []).map((item) => ({
+        id: String((kind === "skills" ? item?.skill_id : item?.tool_id) || "").trim(),
+        name: String(item?.display_name || "").trim(),
+    })).filter((item) => item.id);
+}
+
+function renderBundleResourcePicker() {
+    const selected = {
+        skills: new Set(bundleResourceSelection.skills),
+        tools: new Set(bundleResourceSelection.tools),
+    };
+    let total = 0;
+    [["skills", U.bundleResourcePickerSkills], ["tools", U.bundleResourcePickerTools]].forEach(([kind, container]) => {
+        if (!container) return;
+        const items = bundleResourcePickerItems(kind);
+        total += items.length;
+        container.innerHTML = items.map((item) => `
+            <label class="ui-checkbox-row bundle-resource-picker-item">
+                <input class="ui-checkbox-input" type="checkbox" data-bundle-resource-kind="${kind}"
+                    value="${esc(item.id)}"${selected[kind].has(item.id) ? " checked" : ""}>
+                <span class="ui-checkbox-box" aria-hidden="true"></span>
+                <span class="bundle-resource-picker-item-name">${esc(item.name || item.id)}</span>
+                <span class="bundle-resource-picker-item-id">${esc(item.id)}</span>
+            </label>`).join("");
+    });
+    if (U.bundleResourcePickerCount) {
+        U.bundleResourcePickerCount.textContent = `已选 ${bundleResourceSelectionCount()} / ${total} 项`;
+    }
+    if (U.bundleResourcePickerConfirm) U.bundleResourcePickerConfirm.disabled = false;
+}
+
+function readBundleResourcePickerDom() {
+    const next = { skills: [], tools: [] };
+    [U.bundleResourcePickerSkills, U.bundleResourcePickerTools].forEach((container) => {
+        container?.querySelectorAll("input[data-bundle-resource-kind]").forEach((input) => {
+            if (!input.checked) return;
+            const kind = input.dataset.bundleResourceKind === "tools" ? "tools" : "skills";
+            const id = String(input.value || "").trim();
+            if (id && !next[kind].includes(id)) next[kind].push(id);
+        });
+    });
+    return next;
+}
+
+function setAllBundleResources(checked) {
+    bundleResourceSelection = checked
+        ? {
+            skills: bundleResourcePickerItems("skills").map((item) => item.id),
+            tools: bundleResourcePickerItems("tools").map((item) => item.id),
+        }
+        : { skills: [], tools: [] };
+    renderBundleResourcePicker();
+}
+
+function invertBundleResources() {
+    const current = readBundleResourcePickerDom();
+    const selected = { skills: new Set(current.skills), tools: new Set(current.tools) };
+    bundleResourceSelection = {
+        skills: bundleResourcePickerItems("skills").map((item) => item.id).filter((id) => !selected.skills.has(id)),
+        tools: bundleResourcePickerItems("tools").map((item) => item.id).filter((id) => !selected.tools.has(id)),
+    };
+    renderBundleResourcePicker();
+}
+
+function isBundleResourcePickerOpen() {
+    return !!U.bundleResourcePickerBackdrop && !U.bundleResourcePickerBackdrop.hidden;
+}
+
+function closeBundleResourcePicker({ revert = false } = {}) {
+    if (!U.bundleResourcePickerBackdrop) return;
+    U.bundleResourcePickerBackdrop.hidden = true;
+    U.bundleResourcePickerBackdrop.classList.remove("is-open");
+    if (revert && U.configBundleExportResources) U.configBundleExportResources.checked = false;
+    syncBundleResourceCount();
+}
+
+async function openBundleResourcePicker() {
+    if (!U.bundleResourcePickerBackdrop) {
+        if (U.configBundleExportResources) U.configBundleExportResources.checked = false;
+        return;
+    }
+    U.bundleResourcePickerBackdrop.hidden = false;
+    U.bundleResourcePickerBackdrop.classList.add("is-open");
+    if (U.bundleResourcePickerStatus) {
+        U.bundleResourcePickerStatus.hidden = false;
+        U.bundleResourcePickerStatus.textContent = "正在读取技能与工具清单…";
+    }
+    if (U.bundleResourcePickerConfirm) U.bundleResourcePickerConfirm.disabled = true;
+    if (U.bundleResourcePickerSkills) U.bundleResourcePickerSkills.innerHTML = "";
+    if (U.bundleResourcePickerTools) U.bundleResourcePickerTools.innerHTML = "";
+    window.requestAnimationFrame(() => U.bundleResourcePickerDialog?.focus?.());
+    try {
+        // 与技能/工具页同一数据源（含内置条目）。
+        const [skills, tools] = await Promise.all([ApiClient.getSkills(0, 300), ApiClient.getTools(0, 300)]);
+        if (!isBundleResourcePickerOpen()) return;
+        bundleResourcePickerLists = { skills: skills || [], tools: tools || [] };
+        if (U.bundleResourcePickerStatus) U.bundleResourcePickerStatus.hidden = true;
+        renderBundleResourcePicker();
+    } catch (error) {
+        closeBundleResourcePicker({ revert: true });
+        showToast({ title: "读取技能与工具失败", text: projectSettingsErrorText(error), kind: "error" });
+    }
+}
+
+function confirmBundleResourcePicker() {
+    const next = readBundleResourcePickerDom();
+    if (!next.skills.length && !next.tools.length) {
+        showToast({ title: "请至少勾选一项", text: "一颗都不勾时请取消，而不是导出一个空的资源面。", kind: "error" });
+        return;
+    }
+    bundleResourceSelection = next;
+    closeBundleResourcePicker();
 }
 
 function confirmConfigBundleStickerExport() {
@@ -9058,12 +9570,31 @@ function confirmConfigBundleStickerExport() {
     });
 }
 
+function confirmConfigBundleOutputExport() {
+    if (!U.configBundleExportOutput?.checked) return;
+    openConfirm({
+        title: "产出会大幅增加导出时间",
+        text: "整个 output 文件夹都会打进包里：导出与导入都会明显变慢，包体也会一起变大。仍要包含产出吗？",
+        confirmLabel: "包含产出",
+        confirmKind: "warn",
+        returnFocus: U.configBundleExportOutput,
+        onConfirm: () => {},
+        onClose: () => {
+            if (U.configBundleExportOutput) U.configBundleExportOutput.checked = false;
+        },
+    });
+}
+
 async function submitConfigBundleExport() {
     const useProject = usesProjectBundlePassword();
     const scopes = configBundleExportScopes();
     const scopeLabels = bundleScopeLabels(scopes);
     if (!scopeLabels) {
         showToast({ title: "请先勾选要导出的范围", kind: "error" });
+        return;
+    }
+    if (scopes.includeResources && bundleResourceSelectionCount() === 0) {
+        showToast({ title: "请先选择要导出的技能与工具", kind: "error" });
         return;
     }
     const password = useProject ? "" : String(U.configBundleExportPassword?.value || "");
@@ -9078,10 +9609,35 @@ async function submitConfigBundleExport() {
             return;
         }
     }
+    const run = () => runConfigBundleExport({ useProject, scopes, scopeLabels, password });
+    // 配置与表情包同选：这两面正被运行中的任务/会话改写时最容易被读到半截状态。
+    if (scopes.includeConfig && scopes.includeStickers) {
+        openConfirm({
+            title: "建议先暂停正在进行的任务和会话",
+            text: "导出会逐个读取配置与表情包文件；有任务或会话在跑时文件可能正在变化，读取失败的文件会被跳过。建议等它们结束后再导出。",
+            confirmLabel: "仍要导出",
+            confirmKind: "warn",
+            returnFocus: U.configBundleExport,
+            onConfirm: async () => {
+                await run();
+            },
+            onClose: () => {},
+        });
+        return;
+    }
+    await run();
+}
+
+async function runConfigBundleExport({ useProject, scopes, scopeLabels, password }) {
     setConfigBundleBusy(true);
+    const heavyNotes = [
+        scopes.includeStickers ? "表情包较大" : "",
+        scopes.includeOutput ? "产出面较大" : "",
+    ].filter(Boolean).join("、");
     startConfigBundleProgress(
         "正在导出配置包",
-        scopes.includeStickers ? `${scopeLabels}（表情包较大）` : scopeLabels,
+        heavyNotes ? `${scopeLabels}（${heavyNotes}）` : scopeLabels,
+        { onCancel: () => requestBundleJobCancel("导出配置包") },
     );
     try {
         const item = await ApiClient.exportConfigBundle({
@@ -9091,19 +9647,30 @@ async function submitConfigBundleExport() {
             includeMemory: scopes.includeMemory,
             includePersona: scopes.includePersona,
             includeStickers: scopes.includeStickers,
+            includeResources: scopes.includeResources,
+            includeOutput: scopes.includeOutput,
+            resourceSelection: scopes.includeResources ? bundleResourceSelection : null,
         });
         downloadConfigBundleFile(item?.filename);
         clearConfigBundleInputs();
+        markBundleResultSeen(item?.finished_at);
         const counts = `共 ${item?.entry_count || 0} 个文件${bundleScopeSummary(item)}`;
+        const skipped = Number(item?.skipped_entry_count || 0);
+        const skippedNote = skipped > 0 ? `已跳过 ${skipped} 个无法读取的文件（导出期间文件在变化）。` : "";
         showToast({
             title: "配置包已生成",
             text: useProject
-                ? `${counts}。下载已发起，取消保存则不会落盘；导入时输项目解锁密码。`
-                : `${counts}。下载已发起，取消保存则不会落盘；口令不会随文件另存，丢了无法导入。`,
+                ? `${counts}。${skippedNote}下载已发起，取消保存则不会落盘；导入时输项目解锁密码。`
+                : `${counts}。${skippedNote}下载已发起，取消保存则不会落盘；口令不会随文件另存，丢了无法导入。`,
             kind: "success",
         });
     } catch (error) {
-        showToast({ title: "导出失败", text: projectSettingsErrorText(error), kind: "error" });
+        void markLatestBundleResultSeen();
+        if (String(error?.message || "") === "bundle_cancelled") {
+            showToast({ title: "已取消导出", kind: "info" });
+        } else {
+            showToast({ title: "导出失败", text: projectSettingsErrorText(error), kind: "error" });
+        }
     } finally {
         stopConfigBundleProgress();
         setConfigBundleBusy(false);
@@ -9111,51 +9678,192 @@ async function submitConfigBundleExport() {
 }
 
 function applyConfigBundleImportResult(item) {
+    markBundleResultSeen(item?.finished_at);
     closeConfigBundleDialog();
     closeProjectSettingsDialog();
+    const counts = `已还原 ${item?.entry_count || 0} 个文件${bundleScopeSummary(item)}`;
+    const skippedExisting = Array.isArray(item?.resource_skipped_existing) ? item.resource_skipped_existing : [];
+    const sameNameNote = skippedExisting.length
+        ? `已跳过 ${skippedExisting.length} 个同名技能/工具（保持本机版本）。`
+        : "";
+    if (item?.restarting) {
+        watchProjectRestart("配置包已导入", `${counts}，${sameNameNote}正在重启项目`);
+        return;
+    }
     const source = String(item?.source_app_version || "");
     const local = String(item?.local_app_version || "");
     const versionNote = source && local && source !== local ? `包来自 ${source}，本机 ${local}。` : "";
     showToast({
         title: "配置包已导入",
-        text: `${versionNote}已还原 ${item?.entry_count || 0} 个文件${bundleScopeSummary(item)}，${item?.password_kept ? "解锁口令保持不变" : "解锁口令改成包口令"}；重启后 worker 才用新配置。`,
+        text: `${versionNote}${counts}，${item?.password_kept ? "解锁口令保持不变" : "解锁口令改成包口令"}；${sameNameNote}重启后 worker 才用新配置。`,
         kind: "success",
     });
     window.setTimeout(() => window.location.reload(), 1500);
 }
 
-async function submitConfigBundleImport() {
-    const file = U.configBundleImportFile?.files?.[0];
-    const password = String(U.configBundleImportPassword?.value || "");
-    const scopes = configBundleImportScopes();
-    const scopeLabels = bundleScopeLabels(scopes);
-    if (!file) {
-        showToast({ title: "请选择配置包文件", kind: "error" });
+// ---- 导入预览：先解密（解锁包），列出技能/工具逐项勾选，再进入口令确认 ----
+let bundleImportPreviewState = null;
+let bundleImportPreviewSelection = { skills: [], tools: [] };
+
+function bundleImportInventory(preview) {
+    const resources = preview?.resources && typeof preview.resources === "object" ? preview.resources : {};
+    return {
+        skills: Array.isArray(resources.skills) ? resources.skills : [],
+        tools: Array.isArray(resources.tools) ? resources.tools : [],
+    };
+}
+
+function bundleImportPreviewItems(kind) {
+    const inventory = bundleImportInventory(bundleImportPreviewState?.preview);
+    return inventory[kind]
+        .map((item) => ({ id: String(item?.id || "").trim(), files: Number(item?.files || 0) }))
+        .filter((item) => item.id);
+}
+
+function bundleImportPreviewSelectionCount() {
+    return bundleImportPreviewSelection.skills.length + bundleImportPreviewSelection.tools.length;
+}
+
+function renderBundleImportPreview() {
+    const state = bundleImportPreviewState;
+    if (!state) return;
+    if (U.bundleImportPreviewSummary) {
+        const preview = state.preview || {};
+        const counts = `共 ${Number(preview.entry_count || 0)} 个文件${bundleScopeSummary(preview)}`;
+        U.bundleImportPreviewSummary.textContent = `${counts}。同名技能/工具会自动跳过，不覆盖本机版本。`;
+    }
+    const selected = {
+        skills: new Set(bundleImportPreviewSelection.skills),
+        tools: new Set(bundleImportPreviewSelection.tools),
+    };
+    let total = 0;
+    [["skills", U.bundleImportPreviewSkills], ["tools", U.bundleImportPreviewTools]].forEach(([kind, container]) => {
+        if (!container) return;
+        const items = bundleImportPreviewItems(kind);
+        total += items.length;
+        container.innerHTML = items.map((item) => `
+            <label class="ui-checkbox-row bundle-resource-picker-item">
+                <input class="ui-checkbox-input" type="checkbox" data-bundle-import-resource-kind="${kind}"
+                    value="${esc(item.id)}"${selected[kind].has(item.id) ? " checked" : ""}>
+                <span class="ui-checkbox-box" aria-hidden="true"></span>
+                <span class="bundle-resource-picker-item-name">${esc(item.id)}</span>
+                <span class="bundle-resource-picker-item-id">${item.files} 个文件</span>
+            </label>`).join("");
+    });
+    if (U.bundleImportPreviewCount) {
+        U.bundleImportPreviewCount.textContent = `已选 ${bundleImportPreviewSelectionCount()} / ${total} 项`;
+    }
+}
+
+function readBundleImportPreviewDom() {
+    const next = { skills: [], tools: [] };
+    [U.bundleImportPreviewSkills, U.bundleImportPreviewTools].forEach((container) => {
+        container?.querySelectorAll("input[data-bundle-import-resource-kind]").forEach((input) => {
+            if (!input.checked) return;
+            const kind = input.dataset.bundleImportResourceKind === "tools" ? "tools" : "skills";
+            const id = String(input.value || "").trim();
+            if (id && !next[kind].includes(id)) next[kind].push(id);
+        });
+    });
+    return next;
+}
+
+function setAllBundleImportResources(checked) {
+    bundleImportPreviewSelection = checked
+        ? {
+            skills: bundleImportPreviewItems("skills").map((item) => item.id),
+            tools: bundleImportPreviewItems("tools").map((item) => item.id),
+        }
+        : { skills: [], tools: [] };
+    renderBundleImportPreview();
+}
+
+function invertBundleImportResources() {
+    const current = readBundleImportPreviewDom();
+    const selected = { skills: new Set(current.skills), tools: new Set(current.tools) };
+    bundleImportPreviewSelection = {
+        skills: bundleImportPreviewItems("skills").map((item) => item.id).filter((id) => !selected.skills.has(id)),
+        tools: bundleImportPreviewItems("tools").map((item) => item.id).filter((id) => !selected.tools.has(id)),
+    };
+    renderBundleImportPreview();
+}
+
+function isBundleImportPreviewOpen() {
+    return !!U.bundleImportPreviewBackdrop && !U.bundleImportPreviewBackdrop.hidden;
+}
+
+function closeBundleImportPreviewDialog({ reset = true } = {}) {
+    if (!U.bundleImportPreviewBackdrop) return;
+    U.bundleImportPreviewBackdrop.hidden = true;
+    U.bundleImportPreviewBackdrop.classList.remove("is-open");
+    if (reset) {
+        bundleImportPreviewState = null;
+        bundleImportPreviewSelection = { skills: [], tools: [] };
+    }
+}
+
+function openBundleImportPreviewDialog(state) {
+    if (!U.bundleImportPreviewBackdrop) {
+        // 没有预览层就退回直接导入（旧结构），不让功能整条不可用。
+        void openConfigBundleImportConfirm({ ...state, resourceSelection: null });
         return;
     }
-    if (!scopeLabels) {
-        showToast({ title: "请先勾选要导入的范围", kind: "error" });
-        return;
+    bundleImportPreviewState = state;
+    const inventory = bundleImportInventory(state.preview);
+    bundleImportPreviewSelection = {
+        skills: inventory.skills.map((item) => String(item?.id || "").trim()).filter(Boolean),
+        tools: inventory.tools.map((item) => String(item?.id || "").trim()).filter(Boolean),
+    };
+    U.bundleImportPreviewBackdrop.hidden = false;
+    U.bundleImportPreviewBackdrop.classList.add("is-open");
+    const hasResources = bundleImportPreviewSelectionCount() > 0;
+    if (U.bundleImportPreviewResources) U.bundleImportPreviewResources.hidden = !hasResources;
+    renderBundleImportPreview();
+    window.requestAnimationFrame(() => U.bundleImportPreviewDialog?.focus?.());
+}
+
+function continueBundleImportFromPreview() {
+    const state = bundleImportPreviewState;
+    if (!state) return;
+    const hasResources = bundleImportPreviewItems("skills").length + bundleImportPreviewItems("tools").length > 0;
+    let selection = null;
+    if (hasResources) {
+        const next = readBundleImportPreviewDom();
+        if (!next.skills.length && !next.tools.length) {
+            showToast({ title: "请至少勾选一项", text: "一项都不导入时请直接取消。", kind: "error" });
+            return;
+        }
+        selection = next;
     }
-    if (!password) {
-        showToast({ title: "请输入包口令", kind: "error" });
-        return;
-    }
+    closeBundleImportPreviewDialog({ reset: false });
+    const { file, password, scopes, scopeLabels } = state;
+    void openConfigBundleImportConfirm({
+        file,
+        password,
+        scopes,
+        scopeLabels,
+        resourceSelection: selection,
+    });
+}
+
+async function openConfigBundleImportConfirm({ file, password, scopes, scopeLabels, resourceSelection }) {
     // 锁定态读不到在跑的工作，按"没有"处理：新机器上本来就没有。
     const snapshot = await ApiClient.getBootstrapExitCheck().catch(() => null);
     const hasRunning = !!snapshot?.has_running_work;
     const summary = String(snapshot?.summary_text || "").trim();
-    const heavyNote = scopes.includeStickers ? "表情包会显著增加导入时间。" : "";
-    // 叫起确认框前先收掉配置包与设置两层。
-    closeConfigBundleDialog();
-    closeProjectSettingsDialog();
+    const heavyNote = [
+        scopes.includeStickers ? "表情包会显著增加导入时间。" : "",
+        scopes.includeOutput ? "产出面会显著增加导入时间。" : "",
+    ].filter(Boolean).join("");
     openConfirm({
         title: "确认导入配置包？",
         text: hasRunning
-            ? `${heavyNote}检测到${summary}。导入会整体替换${scopeLabels}，需要先暂停它们。`
-            : `${heavyNote}导入会整体替换当前${scopeLabels}；输入当前项目解锁口令，导入后仍用它解锁。`,
+            ? `${heavyNote}检测到${summary}。导入会整体替换${scopeLabels}，需要先暂停它们；导入完成后项目会自动重启。`
+            : `${heavyNote}导入会整体替换当前${scopeLabels}；输入当前项目解锁口令，导入后仍用它解锁。导入完成后项目会自动重启。`,
         confirmLabel: "导入配置包",
         confirmKind: "danger",
+        // 口令错误等失败必须留在窗里：内联报错保住已填内容，窗口不关。
+        inlineErrors: true,
         // 本机口令是这台机器自己的秘密，包不带着它走：先验一遍证明来的人知道，
         // 再把包里的新主密钥重裹到这把口令下——导入因此不再改项目口令。
         // 只导记忆时这一步同样要验：往这台机写知识必须由知道本机口令的人发起。
@@ -9180,24 +9888,76 @@ async function submitConfigBundleImport() {
             }
             startConfigBundleProgress(
                 "正在导入配置包",
-                scopes.includeStickers ? `${scopeLabels}（包体较大）` : scopeLabels,
+                scopes.includeStickers || scopes.includeOutput ? `${scopeLabels}（包体较大）` : scopeLabels,
+                { onCancel: () => requestBundleJobCancel("导入配置包") },
             );
             let item = null;
             try {
-                item = await ApiClient.importConfigBundle(file, password, {
-                    confirmRunningWork: !!checked,
-                    currentPassword,
-                    includeConfig: scopes.includeConfig,
-                    includeMemory: scopes.includeMemory,
-                    includePersona: scopes.includePersona,
-                    includeStickers: scopes.includeStickers,
-                });
+                try {
+                    item = await ApiClient.importConfigBundle(file, password, {
+                        confirmRunningWork: !!checked,
+                        currentPassword,
+                        includeConfig: scopes.includeConfig,
+                        includeMemory: scopes.includeMemory,
+                        includePersona: scopes.includePersona,
+                        includeStickers: scopes.includeStickers,
+                        includeResources: scopes.includeResources,
+                        includeOutput: scopes.includeOutput,
+                        resourceSelection: scopes.includeResources ? resourceSelection : null,
+                    });
+                } catch (error) {
+                    void markLatestBundleResultSeen();
+                    if (String(error?.message || "") === "bundle_cancelled") {
+                        showToast({ title: "已取消导入", kind: "info" });
+                        return;
+                    }
+                    throw error;
+                }
             } finally {
                 stopConfigBundleProgress();
             }
             applyConfigBundleImportResult(item);
         },
     });
+}
+
+async function submitConfigBundleImport() {
+    const file = U.configBundleImportFile?.files?.[0];
+    const password = String(U.configBundleImportPassword?.value || "");
+    const scopes = configBundleImportScopes();
+    const scopeLabels = bundleScopeLabels(scopes);
+    if (!file) {
+        showToast({ title: "请选择配置包文件", kind: "error" });
+        return;
+    }
+    if (!scopeLabels) {
+        showToast({ title: "请先勾选要导入的范围", kind: "error" });
+        return;
+    }
+    if (!password) {
+        showToast({ title: "请输入包口令", kind: "error" });
+        return;
+    }
+    // 先解密预览：包口令错就停在这里——窗口、文件与已填内容原样保留，可改口令重试。
+    setConfigBundleBusy(true);
+    showToast({ title: "正在解锁配置包", text: "解密后可选择要导入的技能与工具。", kind: "info", persistent: true, spin: true });
+    let preview = null;
+    try {
+        preview = await ApiClient.previewConfigBundle(file, password);
+    } catch (error) {
+        showToast({ title: "配置包解锁失败", text: projectSettingsErrorText(error), kind: "error" });
+        return;
+    } finally {
+        setConfigBundleBusy(false);
+    }
+    closeToast();
+    const state = { file, password, scopes, scopeLabels, preview };
+    const inventory = bundleImportInventory(preview);
+    if (scopes.includeResources && (inventory.skills.length || inventory.tools.length)) {
+        openBundleImportPreviewDialog(state);
+        return;
+    }
+    await openConfigBundleImportConfirm({ ...state, resourceSelection: null });
 }
 
 const GROUP_REF_PREFIX = "group:";
@@ -11658,6 +12418,31 @@ function bindProjectSettings() {
     });
     U.configBundleExport?.addEventListener("click", () => void submitConfigBundleExport());
     U.configBundleExportStickers?.addEventListener("change", () => confirmConfigBundleStickerExport());
+    U.configBundleExportOutput?.addEventListener("change", () => confirmConfigBundleOutputExport());
+    U.configBundleExportResources?.addEventListener("change", () => {
+        if (U.configBundleExportResources?.checked) {
+            void openBundleResourcePicker();
+        } else {
+            bundleResourceSelection = { skills: [], tools: [] };
+            syncBundleResourceCount();
+        }
+    });
+    U.bundleResourcePickerClose?.addEventListener("click", () => closeBundleResourcePicker({ revert: true }));
+    U.bundleResourcePickerCancel?.addEventListener("click", () => closeBundleResourcePicker({ revert: true }));
+    U.bundleResourcePickerConfirm?.addEventListener("click", () => confirmBundleResourcePicker());
+    U.bundleResourcePickerAll?.addEventListener("click", () => setAllBundleResources(true));
+    U.bundleResourcePickerInvert?.addEventListener("click", () => invertBundleResources());
+    U.bundleResourcePickerBackdrop?.addEventListener("click", (e) => {
+        if (e.target === U.bundleResourcePickerBackdrop) closeBundleResourcePicker({ revert: true });
+    });
+    U.bundleImportPreviewClose?.addEventListener("click", () => closeBundleImportPreviewDialog());
+    U.bundleImportPreviewCancel?.addEventListener("click", () => closeBundleImportPreviewDialog());
+    U.bundleImportPreviewContinue?.addEventListener("click", () => continueBundleImportFromPreview());
+    U.bundleImportPreviewAll?.addEventListener("click", () => setAllBundleImportResources(true));
+    U.bundleImportPreviewInvert?.addEventListener("click", () => invertBundleImportResources());
+    U.bundleImportPreviewBackdrop?.addEventListener("click", (e) => {
+        if (e.target === U.bundleImportPreviewBackdrop) closeBundleImportPreviewDialog();
+    });
     U.configBundleUseProjectPassword?.addEventListener("change", () => syncConfigBundlePasswordField());
     U.configBundleImport?.addEventListener("click", () => void submitConfigBundleImport());
     U.configBundleImportPick?.addEventListener("click", () => U.configBundleImportFile?.click());
@@ -11669,6 +12454,8 @@ function bindProjectSettings() {
     U.projectSettingsChangePassword?.addEventListener("click", () => void submitProjectPasswordChange());
     U.projectSettingsAutostart?.addEventListener("change", (e) => void applyProjectAutostartChange(Boolean(e.target?.checked)));
     U.projectSettingsLock?.addEventListener("click", () => void lockProjectFromSettings());
+    U.projectSettingsDataRootChange?.addEventListener("click", () => void changeProjectDataRoot());
+    U.projectSettingsDataRootOpen?.addEventListener("click", () => void openProjectDataDir());
     U.projectSettingsExit?.addEventListener("click", () => {
         closeProjectSettingsDialog();
         void requestProjectExit();
@@ -12464,6 +13251,11 @@ function bindGlobalOverlays() {
         closeToast();
         if (runAction) runAction();
     });
+    // 取消键不收起 toast：任务还在跑，点击只是把请求交回去（调用方自己开二次确认）。
+    U.toastCancel?.addEventListener("click", () => {
+        const runCancel = typeof S.toastState.cancel === "function" ? S.toastState.cancel : null;
+        if (runCancel) runCancel();
+    });
     U.confirmBackdrop?.addEventListener("click", (e) => {
         if (e.target === U.confirmBackdrop) closeConfirm();
     });
@@ -12504,13 +13296,22 @@ function bindGlobalOverlays() {
             U.projectSettingsQrBtn?.focus?.();
             return;
         }
+        // 确认框压在所有对话框之上：口令错误等失败留在窗里，Esc 第一个收起它。
+        if (S.confirmState) {
+            closeConfirm();
+            return;
+        }
+        if (isBundleImportPreviewOpen()) {
+            closeBundleImportPreviewDialog();
+            return;
+        }
+        if (isBundleResourcePickerOpen()) {
+            closeBundleResourcePicker({ revert: true });
+            return;
+        }
         if (isProjectSettingsOpen()) {
             closeProjectSettingsDialog();
             U.projectSettings?.focus?.();
-            return;
-        }
-        if (S.confirmState) {
-            closeConfirm();
             return;
         }
         if (closeTaskMenus({ restoreFocus: true })) return;
@@ -12574,6 +13375,8 @@ function init() {
     void refreshAuditBadge();
     bindUpdateNotice();
     void refreshUpdateStatus();
+    // 刷新前发起、还在服务端跑的配置包任务：把进度与取消入口还给操作员。
+    void resumeBundleJobOnLoad();
     window.addEventListener("beforeunload", () => {
         flushCeoComposerDraftCachePersist();
         flushCeoFollowUpQueueCachePersist();

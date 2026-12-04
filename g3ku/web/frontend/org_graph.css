@@ -1724,6 +1724,13 @@ textarea {
     width: min(954px, calc(calc(100vw / var(--ui-zoom, 1)) - 32px));
 }
 
+/* 音频与信息卡按内容收窗：固定 1180 宽会让一条播放器/一张文件卡悬在空窗里。
+   高度交给内容（.panel 是 flex 列），头部与底部按钮条照常各占一行。 */
+#media-viewer-drawer.media-viewer-drawer.is-compact {
+    width: min(520px, calc(calc(100vw / var(--ui-zoom, 1)) - 32px));
+    height: auto;
+}
+
 #media-viewer-backdrop.detail-backdrop {
     z-index: 1350;
     backdrop-filter: none;
@@ -1772,6 +1779,40 @@ textarea {
     border: 1px solid var(--border-color);
     border-radius: var(--radius-lg);
     background: var(--bg-app);
+}
+
+.media-viewer-audio {
+    width: 100%;
+    margin: auto 0;
+}
+
+.media-viewer-video {
+    align-self: center;
+    max-width: 100%;
+    max-height: min(72vh, calc(calc(100dvh / var(--ui-zoom, 1)) - 190px));
+    border-radius: var(--radius-lg);
+    background: #000;
+}
+
+/* 不可预览类型的信息卡：只留类型字样，文件名与时间在标题行（见 media-viewer.js）。 */
+.media-viewer-file-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 28px 0 32px;
+    color: var(--text-muted);
+}
+
+.media-viewer-file-icon {
+    width: 64px;
+    height: 64px;
+}
+
+.media-viewer-file-ext {
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+    letter-spacing: 0.08em;
 }
 
 /* Markdown 附件预览：正文沿用聊天那套 .markdown-content，只把栏宽收在一个阅读宽度里。
@@ -9203,6 +9244,28 @@ textarea {
 .app-toast-action svg {
     width: 14px;
     height: 14px;
+}
+
+/* toast 上的取消键：长任务进度旁的一颗文字按钮，只在调用方给了取消回调时出现。 */
+.app-toast-cancel {
+    flex-shrink: 0;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    line-height: 1.2;
+    color: var(--brand-primary);
+    background: color-mix(in srgb, var(--brand-primary) 12%, transparent);
+    transition: background 140ms ease, color 140ms ease;
+}
+
+.app-toast-cancel[hidden] {
+    display: none;
+}
+
+.app-toast-cancel:hover,
+.app-toast-cancel:focus-visible {
+    color: var(--text-primary);
+    background: color-mix(in srgb, var(--brand-primary) 22%, transparent);
 }
 
 .app-toast-copy {
@@ -19453,12 +19516,17 @@ a.artifact-item-link:focus-visible {
     gap: var(--ui-space-4);
 }
 
-/* 范围四颗横排：一行读完全部面，纵向陈列会把弹窗无谓拉高。 */
+/* 范围六颗横排：一行读完全部面，纵向陈列会把弹窗无谓拉高。 */
 .config-bundle-scope-row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--ui-space-2) var(--ui-space-5);
+}
+
+.config-bundle-scope-count {
+    color: var(--ui-text-secondary);
+    font-size: 12px;
 }
 
 /* 导出面板底部：解锁口令勾选靠左、导出按钮靠右；导入面板只把按钮推到右边。 */
@@ -19485,6 +19553,91 @@ a.artifact-item-link:focus-visible {
 
 #config-bundle-dialog .project-settings-body {
     max-height: min(86vh, 920px);
+}
+
+/* 设置页数据目录行：路径占满剩余宽，两颗动作键靠右；长路径换行不撑破弹窗。 */
+.project-settings-data-root {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: var(--ui-space-2);
+    flex: 1 1 240px;
+    min-width: 0;
+}
+
+.project-settings-data-root-label {
+    font-weight: 600;
+}
+
+.project-settings-data-root-path {
+    color: var(--ui-text-secondary);
+    font-size: 13px;
+    word-break: break-all;
+}
+
+.project-settings-data-root-source {
+    color: var(--ui-text-muted);
+    font-size: 12px;
+}
+
+/* 技能与工具选择窗口：两组清单各自滚动，工具条常驻计数与全选/反选。 */
+.bundle-resource-picker-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-3);
+    min-height: 0;
+}
+
+.bundle-resource-picker-toolbar {
+    display: flex;
+    align-items: center;
+    gap: var(--ui-space-2);
+}
+
+.bundle-resource-picker-count {
+    flex: 1 1 auto;
+    color: var(--ui-text-secondary);
+    font-size: 13px;
+}
+
+.bundle-resource-picker-status {
+    margin: 0;
+    color: var(--ui-text-secondary);
+    font-size: 13px;
+}
+
+.bundle-resource-picker-group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-2);
+    min-height: 0;
+}
+
+.bundle-resource-picker-group-title {
+    font-weight: 600;
+}
+
+.bundle-resource-picker-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-height: 48px;
+    max-height: min(30vh, 300px);
+    overflow: auto;
+    scrollbar-gutter: stable;
+    padding-right: 2px;
+}
+
+.bundle-resource-picker-item-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bundle-resource-picker-item-id {
+    color: var(--ui-text-muted);
+    font-size: 12px;
+    margin-left: auto;
 }
 
 /* 官方 QQ 机器人账号卡里的沙箱勾选项并入输入档（38px 高、控制圆角、同一表面色）。

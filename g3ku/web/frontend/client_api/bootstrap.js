@@ -155,16 +155,25 @@
         return data.item || null;
     },
 
-    async exportConfigBundle({ password = "", useProjectPassword = true, includeConfig = true, includeMemory = false, includePersona = false, includeStickers = false } = {}) {
+    async exportConfigBundle({ password = "", useProjectPassword = true, includeConfig = true, includeMemory = false, includePersona = false, includeStickers = false, includeResources = false, includeOutput = false, resourceSelection = null } = {}) {
+        const body = {
+            password,
+            use_project_password: !!useProjectPassword,
+            include_config: !!includeConfig,
+            include_memory: !!includeMemory,
+            include_persona: !!includePersona,
+            include_stickers: !!includeStickers,
+            include_resources: !!includeResources,
+            include_output: !!includeOutput,
+        };
+        if (resourceSelection && typeof resourceSelection === "object") {
+            body.resource_selection = {
+                skills: Array.isArray(resourceSelection.skills) ? resourceSelection.skills : [],
+                tools: Array.isArray(resourceSelection.tools) ? resourceSelection.tools : [],
+            };
+        }
         const data = await this._request("POST", "/api/bootstrap/config-bundle/export", {
-            body: {
-                password,
-                use_project_password: !!useProjectPassword,
-                include_config: !!includeConfig,
-                include_memory: !!includeMemory,
-                include_persona: !!includePersona,
-                include_stickers: !!includeStickers,
-            },
+            body,
             // 贴纸面会把几百 MB 图片打进包里，耗时由磁盘与素材量决定；客户端掐表
             // 只会在服务端已经写出包之后再报一次假失败。进度由页面自己的 toast 承担。
             timeoutMs: 0,
@@ -176,10 +185,32 @@
         return this._buildUrl("/api/bootstrap/config-bundle/download", { filename }).toString();
     },
 
+    async getConfigBundleProgress() {
+        const data = await this._request("GET", "/api/bootstrap/config-bundle/progress", { timeoutMs: 4000 });
+        return data.item || null;
+    },
+
+    // 预览只解密不落盘；大包解密同样可能几十秒，客户端不掐表。
+    async previewConfigBundle(file, password) {
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("password", String(password || ""));
+        const data = await this._request("POST", "/api/bootstrap/config-bundle/preview", {
+            body: formData,
+            timeoutMs: 0,
+        });
+        return data.item || null;
+    },
+
+    async cancelConfigBundle() {
+        const data = await this.post("/api/bootstrap/config-bundle/cancel", {});
+        return data.item || null;
+    },
+
     async importConfigBundle(
         file,
         password,
-        { confirmRunningWork = false, currentPassword = "", includeConfig = true, includeMemory = false, includePersona = false, includeStickers = false } = {},
+        { confirmRunningWork = false, currentPassword = "", includeConfig = true, includeMemory = false, includePersona = false, includeStickers = false, includeResources = false, includeOutput = false, resourceSelection = null } = {},
     ) {
         const formData = new FormData();
         formData.append("file", file);
@@ -190,11 +221,34 @@
         formData.append("include_memory", includeMemory ? "true" : "false");
         formData.append("include_persona", includePersona ? "true" : "false");
         formData.append("include_stickers", includeStickers ? "true" : "false");
+        formData.append("include_resources", includeResources ? "true" : "false");
+        formData.append("include_output", includeOutput ? "true" : "false");
+        if (resourceSelection && typeof resourceSelection === "object") {
+            formData.append("resource_selection", JSON.stringify({
+                skills: Array.isArray(resourceSelection.skills) ? resourceSelection.skills : [],
+                tools: Array.isArray(resourceSelection.tools) ? resourceSelection.tools : [],
+            }));
+        }
         const data = await this._request("POST", "/api/bootstrap/config-bundle/import", {
             body: formData,
             // 上传与逐面替换的时长跟着包体走：大包的读、解压和落盘都可能超过几分钟。
             timeoutMs: 0,
         });
+        return data.item || null;
+    },
+
+    async changeBootstrapDataRoot(dataDir) {
+        const data = await this.post("/api/bootstrap/data-root", { data_dir: String(dataDir || "") });
+        return data.item || null;
+    },
+
+    async openBootstrapDataDir() {
+        const data = await this.post("/api/bootstrap/open-data-dir", {});
+        return data.item || null;
+    },
+
+    async restartBootstrap() {
+        const data = await this._request("POST", "/api/bootstrap/restart", { timeoutMs: 15000 });
         return data.item || null;
     },
 

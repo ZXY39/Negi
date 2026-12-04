@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shutil
+import subprocess
+import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Body, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from loguru import logger
 
@@ -18,15 +22,26 @@ from g3ku.config.config_bundle import (
     BUNDLE_OUTPUT_DIR,
     SCOPE_CONFIG,
     SCOPE_MEMORY,
+    SCOPE_OUTPUT,
     SCOPE_PERSONA,
+    SCOPE_RESOURCES,
     SCOPE_STICKERS,
+    BundleCancelledError,
     export_bundle,
     import_bundle,
+    preview_bundle,
 )
 from g3ku.config.loader import load_config
 from g3ku.deployment.autostart import apply_enabled as apply_autostart
 from g3ku.deployment.autostart import describe as describe_autostart
-from g3ku.deployment.data_root import DataRootError, describe_data_root, write_data_root_pointer
+from g3ku.deployment.data_root import (
+    DataRootError,
+    data_root,
+    data_root_source,
+    describe_data_root,
+    pin_resolved_root,
+    write_data_root_pointer,
+)
 from g3ku.security import get_bootstrap_security_service
 from g3ku.shells.web import (
     describe_web_runtime_services,
@@ -132,10 +147,10 @@ async def bootstrap_pick_data_dir():
             },
         )
     mode = str((_service().status() or {}).get("mode") or "").strip().lower()
-    if mode != "setup":
+    if mode not in {"setup", "unlocked"}:
         raise HTTPException(
             status_code=409,
-            detail={"code": "data_root_requires_setup", "message": "数据目录只能在首次初始化时指定。"},
+            detail={"code": "data_root_requires_unlock", "message": "请先解锁项目，再选择数据目录。"},
         )
     if not _DIR_PICKER_LOCK.acquire(blocking=False):
         raise HTTPException(
@@ -153,6 +168,122 @@ async def bootstrap_pick_data_dir():
     finally:
         _DIR_PICKER_LOCK.release()
     return {"ok": True, "item": {"path": path, "cancelled": not path}}
+
+
+@router.post("/bootstrap/data-root")
+async def bootstrap_data_root(payload: dict = Body(...)):
+    """解锁后改数据目录指针：只换锚，不迁移存量数据；重启后新根才生效。"""
+    _assert_unlocked()
+    text = str(payload.get("data_dir") or payload.get("dataDir") or "").strip()
+    if data_root_source() == "env":
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "data_root_env_override",
+                "message": "数据目录由环境变量 G3KU_DATA_DIR 指定，指针不生效；请先移除该环境变量再改。",
+            },
+        )
+    previous_root = data_root()
+    previous_source = data_root_source()
+    try:
+        item = write_data_root_pointer(text)
+    except DataRootError as exc:
+        raise HTTPException(status_code=400, detail={"code": exc.code, "message": exc.message}) from exc
+    # 活进程的运行态还挂在旧根上：缓存钉回旧根，避免重启前新写入落进新根造成混居。
+    pin_resolved_root(previous_root, previous_source)
+    return {"ok": True, "item": {**item, "active_root": str(previous_root), "restart_required": True}}
+
+
+@router.post("/bootstrap/open-data-dir")
+async def bootstrap_open_data_dir():
+    """在本机文件管理器里打开当前数据根；只打开解析出的目录，不收任意路径。"""
+    _assert_unlocked()
+    root = data_root()
+    try:
+        if os.name == "nt":
+            os.startfile(str(root))  # noqa: S606 - 打开的是本机解析出的数据根，无外部输入
+        else:
+            opener = "open" if sys.platform == "darwin" else "xdg-open"
+            subprocess.Popen(
+                [opener, str(root)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "open_data_dir_failed", "message": f"打开文件夹失败：{exc}"},
+        ) from exc
+    return {"ok": True, "item": {"path": str(root)}}
+
+
+_RESTART_SPAWN_LOCK = threading.Lock()
+_restart_spawned_at = 0.0
+RESTART_SINGLE_FLIGHT_SECONDS = 60.0
+
+
+def _restart_gate() -> None:
+    if not can_request_server_shutdown():
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "exit_unavailable_in_reload",
+                "message": "这套服务是 uvicorn 重载车道起的，接口无法让它优雅退出；请在终端按 Ctrl+C 结束进程。",
+            },
+        )
+    from g3ku.update_apply import apply_in_flight
+
+    if apply_in_flight():
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "apply_in_flight", "message": "上一次重启并更新还在执行中，请等它结束再点。"},
+        )
+    if time.monotonic() - _restart_spawned_at < RESTART_SINGLE_FLIGHT_SECONDS:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "restart_in_flight", "message": "刚刚已经发起过一次重启，请等它完成。"},
+        )
+
+
+def _spawn_restart_runner(request: Request) -> int:
+    """踢起 negi_bootstrap 监督进程：它先 POST bootstrap/exit 优雅停车，再拉起 web。
+
+    host/port 取本次请求真正到达的地址：配置值只是兜底，照配置重启可能绑错网卡
+    或关错实例（升级车道实测过同款坑）。
+    """
+    global _restart_spawned_at
+    from g3ku.update_apply import PROJECT_ROOT, _spawn_detached
+
+    with _RESTART_SPAWN_LOCK:
+        _restart_gate()
+        port = request.url.port or request.base_url.port
+        if not port:
+            try:
+                port = int(load_config().web.port or 0) or None
+            except Exception:
+                port = None
+        if not port:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "restart_port_unknown", "message": "读不出服务端口，无法重启。"},
+            )
+        host = str(request.url.hostname or "")
+        args = [str(PROJECT_ROOT / "negi_bootstrap.py"), "web", "--supervise", "--port", str(int(port))]
+        if host and host not in {"0.0.0.0", "::"}:
+            args += ["--host", host]
+        try:
+            _spawn_detached(*args, sink_path=PROJECT_ROOT / ".g3ku" / "logs" / "restart.log")
+        except OSError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        _restart_spawned_at = time.monotonic()
+    logger.info("restart scheduled: port={} host={}", port, host)
+    return int(port)
+
+
+@router.post("/bootstrap/restart")
+async def bootstrap_restart(request: Request):
+    port = _spawn_restart_runner(request)
+    return {"ok": True, "item": {"restarting": True, "port": port}}
 
 
 async def _start_runtime_after_unlock() -> None:
@@ -327,6 +458,9 @@ _BUNDLE_ERROR_CODES: tuple[tuple[str, str, int], ...] = (
     ("bundle_persona_empty", "bundle_persona_empty", 400),
     ("bundle_stickers_empty", "bundle_stickers_empty", 400),
     ("bundle_stickers_only_builtin", "bundle_stickers_only_builtin", 400),
+    ("bundle_resources_empty", "bundle_resources_empty", 400),
+    ("bundle_output_empty", "bundle_output_empty", 400),
+    ("bundle_cancelled", "bundle_cancelled", 400),
     ("rejected", "bundle_path_rejected", 400),
     ("unsupported config bundle version", "bundle_version_unsupported", 400),
     ("config bundle", "bundle_file_invalid", 400),
@@ -549,11 +683,81 @@ def _bundle_flag(payload: dict, snake: str, camel: str, *, default: bool) -> boo
     return default if raw is None else bool(raw)
 
 
+# 配置包长任务的进度账本：同一时刻只跑一个包任务（单飞），前端在请求在飞期间
+# 每秒轮询 progress 端点，把阶段与完成数画进常驻 toast。
+_BUNDLE_STATE_LOCK = threading.Lock()
+_bundle_job_busy = False
+_bundle_cancel = threading.Event()
+_bundle_progress: dict[str, Any] = {"active": False}
+
+
+def _bundle_cancel_check() -> None:
+    if _bundle_cancel.is_set():
+        raise BundleCancelledError("bundle_cancelled")
+
+
+def _bundle_progress_report(phase: str, done: int, total: int) -> None:
+    with _BUNDLE_STATE_LOCK:
+        _bundle_progress.update(
+            {"phase": str(phase), "done": int(done), "total": int(total), "updated_at": time.time()}
+        )
+
+
+def _begin_bundle_job(op: str) -> None:
+    global _bundle_job_busy
+    with _BUNDLE_STATE_LOCK:
+        if _bundle_job_busy:
+            raise HTTPException(status_code=409, detail="bundle_busy")
+        _bundle_job_busy = True
+        _bundle_cancel.clear()
+        _bundle_progress.clear()
+        _bundle_progress.update(
+            {"active": True, "op": op, "phase": "start", "done": 0, "total": 0, "started_at": time.time()}
+        )
+
+
+def _end_bundle_job() -> None:
+    global _bundle_job_busy
+    with _BUNDLE_STATE_LOCK:
+        _bundle_job_busy = False
+        _bundle_cancel.clear()
+        _bundle_progress["active"] = False
+
+
+@router.get("/bootstrap/config-bundle/progress")
+async def bootstrap_config_bundle_progress():
+    with _BUNDLE_STATE_LOCK:
+        return {"ok": True, "item": dict(_bundle_progress)}
+
+
+def _record_bundle_result(op: str, **result: Any) -> float:
+    """把任务终态留给进度账本：刷新掉页面的操作员靠它补发回执（导出补下载、导入进重启守望）。"""
+    finished_at = time.time()
+    with _BUNDLE_STATE_LOCK:
+        _bundle_progress["last_result"] = {**result, "op": op, "finished_at": finished_at}
+    return finished_at
+
+
+@router.post("/bootstrap/config-bundle/cancel")
+async def bootstrap_config_bundle_cancel():
+    """请求取消当前包任务：安全点见 `BundleCancelledError`（导出落盘前、导入动目标前）。"""
+    with _BUNDLE_STATE_LOCK:
+        if not _bundle_job_busy:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "bundle_no_job", "message": "当前没有正在执行的配置包任务。"},
+            )
+        _bundle_cancel.set()
+        return {"ok": True, "item": {"requested": True, "op": _bundle_progress.get("op", "")}}
+
+
 def _bundle_scopes(
     include_config: bool,
     include_memory: bool,
     include_persona: bool,
     include_stickers: bool,
+    include_resources: bool = False,
+    include_output: bool = False,
 ) -> tuple[str, ...]:
     scopes = tuple(
         scope
@@ -562,6 +766,8 @@ def _bundle_scopes(
             (SCOPE_MEMORY, include_memory),
             (SCOPE_PERSONA, include_persona),
             (SCOPE_STICKERS, include_stickers),
+            (SCOPE_RESOURCES, include_resources),
+            (SCOPE_OUTPUT, include_output),
         )
         if selected
     )
@@ -582,7 +788,13 @@ async def bootstrap_config_bundle_export(payload: dict = Body(...)):
         _bundle_flag(payload, "include_memory", "includeMemory", default=False),
         _bundle_flag(payload, "include_persona", "includePersona", default=False),
         _bundle_flag(payload, "include_stickers", "includeStickers", default=False),
+        _bundle_flag(payload, "include_resources", "includeResources", default=False),
+        _bundle_flag(payload, "include_output", "includeOutput", default=False),
     )
+    selection = payload.get("resource_selection")
+    if selection is None:
+        selection = payload.get("resourceSelection")
+    _begin_bundle_job("export")
     try:
         # 打包是纯 CPU/磁盘活，贴纸面能跑上百秒：放线程里，WebSocket、审计与
         # 其它接口照常服务，页面也能收到自己发起的进度。
@@ -592,10 +804,31 @@ async def bootstrap_config_bundle_export(payload: dict = Body(...)):
             password=str(payload.get("password") or ""),
             use_project_password=use_project,
             scopes=scopes,
+            resource_selection=selection if isinstance(selection, dict) else None,
+            progress=_bundle_progress_report,
+            cancel_check=_bundle_cancel_check,
         )
     except Exception as exc:
-        raise _bundle_http_exception(exc) from exc
+        failed = _bundle_http_exception(exc)
+        _record_bundle_result("export", ok=False, code=str(failed.detail))
+        raise failed from exc
+    finally:
+        _end_bundle_job()
     item.pop("path", None)
+    finished_at = _record_bundle_result(
+        "export",
+        ok=True,
+        filename=str(item.get("filename") or ""),
+        entry_count=int(item.get("entry_count") or 0),
+        config_entry_count=int(item.get("config_entry_count") or 0),
+        memory_entry_count=int(item.get("memory_entry_count") or 0),
+        persona_entry_count=int(item.get("persona_entry_count") or 0),
+        sticker_entry_count=int(item.get("sticker_entry_count") or 0),
+        resource_entry_count=int(item.get("resource_entry_count") or 0),
+        output_entry_count=int(item.get("output_entry_count") or 0),
+        skipped_entry_count=int(item.get("skipped_entry_count") or 0),
+    )
+    item["finished_at"] = finished_at
     return {"ok": True, "item": item}
 
 
@@ -614,8 +847,38 @@ def _stage_bundle_upload(file: UploadFile, staged: Path) -> None:
         shutil.copyfileobj(file.file, handle)
 
 
+@router.post("/bootstrap/config-bundle/preview")
+async def bootstrap_config_bundle_preview(
+    file: UploadFile = File(...),
+    password: str = Form(...),
+):
+    """解密但不落盘：导入前的预览与资源勾选清单。"""
+    staging_dir = Path.cwd() / BUNDLE_OUTPUT_DIR / "incoming"
+    staged = staging_dir / f"{uuid4().hex}{BUNDLE_EXTENSION}"
+    try:
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(_stage_bundle_upload, file, staged)
+    except Exception as exc:
+        logger.warning("config bundle preview: staging failed: {}", exc)
+        staged.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail="bundle_staging_failed") from exc
+    try:
+        item = await asyncio.to_thread(
+            preview_bundle,
+            Path.cwd(),
+            archive_path=staged,
+            password=str(password or ""),
+        )
+    except Exception as exc:
+        raise _bundle_http_exception(exc) from exc
+    finally:
+        staged.unlink(missing_ok=True)
+    return {"ok": True, "item": item}
+
+
 @router.post("/bootstrap/config-bundle/import")
 async def bootstrap_config_bundle_import(
+    request: Request,
     file: UploadFile = File(...),
     password: str = Form(...),
     confirm_running_work: bool = Form(False),
@@ -624,8 +887,28 @@ async def bootstrap_config_bundle_import(
     include_memory: bool = Form(False),
     include_persona: bool = Form(False),
     include_stickers: bool = Form(False),
+    include_resources: bool = Form(False),
+    include_output: bool = Form(False),
+    resource_selection: str = Form(""),
 ):
-    scopes = _bundle_scopes(include_config, include_memory, include_persona, include_stickers)
+    scopes = _bundle_scopes(
+        include_config,
+        include_memory,
+        include_persona,
+        include_stickers,
+        include_resources,
+        include_output,
+    )
+    selection_payload: dict[str, Any] | None = None
+    raw_selection = str(resource_selection or "").strip()
+    if raw_selection:
+        try:
+            parsed = json.loads(raw_selection)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="bundle_resource_selection_invalid") from exc
+        if not isinstance(parsed, dict):
+            raise HTTPException(status_code=400, detail="bundle_resource_selection_invalid")
+        selection_payload = parsed
     try:
         await _pause_running_work_for_bundle_import(confirm_running_work)
     except HTTPException:
@@ -643,6 +926,7 @@ async def bootstrap_config_bundle_import(
         logger.warning("config bundle import: staging failed: {}", exc)
         staged.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail="bundle_staging_failed") from exc
+    _begin_bundle_job("import")
     try:
         try:
             # 解密、解压、整面替换同样可能跑上分钟；在线程里跑，事件循环继续服务。
@@ -653,10 +937,16 @@ async def bootstrap_config_bundle_import(
                 password=password,
                 current_password=str(current_password or ""),
                 scopes=scopes,
+                progress=_bundle_progress_report,
+                cancel_check=_bundle_cancel_check,
+                resource_selection=selection_payload,
             )
         except Exception as exc:
-            raise _bundle_http_exception(exc) from exc
+            failed = _bundle_http_exception(exc)
+            _record_bundle_result("import", ok=False, code=str(failed.detail))
+            raise failed from exc
     finally:
+        _end_bundle_job()
         staged.unlink(missing_ok=True)
     try:
         refresh = await _refresh_runtime_after_save('admin_config_bundle_import')
@@ -675,9 +965,40 @@ async def bootstrap_config_bundle_import(
         item["entry_count"],
         ",".join(item["scopes"]),
     )
-    # 只有重启才让托管 worker 换掉内存里的旧主密钥、也让记忆 worker 线程对齐新库，
-    # 界面必须把这条说清楚。
-    return {"ok": True, "item": {**item, "refresh": refresh, "restart_required": True}}
+    # 导入即重启：托管 worker 要换掉内存里的旧主密钥、记忆 worker 线程要对齐新库，
+    # 资源与产出面也只有重启后才被运行时重新读到。重启走 negi_bootstrap 优雅车道
+    # （先暂停在跑工作再拉起）；重载车道/测试环境没有可关停的 server，退回人工重启。
+    restarting = False
+    try:
+        _spawn_restart_runner(request)
+        restarting = True
+    except HTTPException as exc:
+        logger.info("config bundle imported; auto-restart skipped: {}", exc.detail)
+    except Exception as exc:
+        logger.warning("config bundle imported; auto-restart spawn failed: {}", exc)
+    finished_at = _record_bundle_result(
+        "import",
+        ok=True,
+        entry_count=int(item.get("entry_count") or 0),
+        config_entry_count=int(item.get("config_entry_count") or 0),
+        memory_entry_count=int(item.get("memory_entry_count") or 0),
+        persona_entry_count=int(item.get("persona_entry_count") or 0),
+        sticker_entry_count=int(item.get("sticker_entry_count") or 0),
+        resource_entry_count=int(item.get("resource_entry_count") or 0),
+        output_entry_count=int(item.get("output_entry_count") or 0),
+        password_kept=bool(item.get("password_kept")),
+        restarting=restarting,
+    )
+    return {
+        "ok": True,
+        "item": {
+            **item,
+            "refresh": refresh,
+            "restart_required": True,
+            "restarting": restarting,
+            "finished_at": finished_at,
+        },
+    }
 
 
 __all__ = ["router"]

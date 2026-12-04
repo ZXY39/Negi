@@ -16,10 +16,12 @@ function closeToast() {
     if (U.toastClose) U.toastClose.hidden = false;
     // 跳转动作只活在这一条 toast 里：关掉就撤，下一条不会继承上一颗箭头。
     if (U.toastAction) U.toastAction.hidden = true;
+    if (U.toastCancel) U.toastCancel.hidden = true;
     S.toastState.action = null;
+    S.toastState.cancel = null;
 }
 
-function showToast({ title = "操作成功", text = "修改已生效", kind = "success", durationMs = 3000, persistent = false, spin = false, closable = true, action = null } = {}) {
+function showToast({ title = "操作成功", text = "修改已生效", kind = "success", durationMs = 3000, persistent = false, spin = false, closable = true, action = null, cancel = null } = {}) {
     if (!U.toast || !U.toastTitle || !U.toastText || !U.toastClose) return;
     clearToastTimers();
     const sticky = persistent || durationMs <= 0;
@@ -41,6 +43,15 @@ function showToast({ title = "操作成功", text = "修改已生效", kind = "s
             U.toastAction.title = label;
         }
         S.toastState.action = runAction;
+    }
+    // 取消键与跳转键是两回事：它不收起 toast（长任务还在跑），只把这一次点击交回调用方。
+    if (U.toastCancel) {
+        const runCancel = typeof cancel?.onClick === "function" ? cancel.onClick : null;
+        U.toastCancel.hidden = !runCancel;
+        if (runCancel) {
+            U.toastCancel.textContent = String(cancel?.label || "").trim() || "取消";
+        }
+        S.toastState.cancel = runCancel;
     }
     if (!sticky) {
         S.toastState.timeoutId = window.setTimeout(closeToast, durationMs);

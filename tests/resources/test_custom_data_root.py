@@ -367,14 +367,28 @@ def test_pick_endpoint_reports_cancel(clean_env, monkeypatch) -> None:
     assert response.json()["item"] == {"path": "", "cancelled": True}
 
 
-def test_pick_endpoint_refuses_after_setup(clean_env, monkeypatch) -> None:
+def test_pick_endpoint_refuses_when_locked(clean_env, monkeypatch) -> None:
     monkeypatch, tmp_path = clean_env
     client, _calls = _bootstrap_client(monkeypatch, "locked")
 
     response = client.post("/bootstrap/pick-data-dir")
 
     assert response.status_code == 409
-    assert response.json()["detail"]["code"] == "data_root_requires_setup"
+    assert response.json()["detail"]["code"] == "data_root_requires_unlock"
+
+
+def test_pick_endpoint_available_after_unlock(clean_env, monkeypatch) -> None:
+    import main.api.bootstrap_rest as bootstrap_rest
+
+    monkeypatch, tmp_path = clean_env
+    client, _calls = _bootstrap_client(monkeypatch, "unlocked")
+    monkeypatch.setattr(bootstrap_rest, "dir_picker_available", lambda: True)
+    monkeypatch.setattr(bootstrap_rest, "_ask_directory", lambda: str(tmp_path / "picked"))
+
+    response = client.post("/bootstrap/pick-data-dir")
+
+    assert response.status_code == 200
+    assert response.json()["item"]["path"] == str(tmp_path / "picked")
 
 
 def test_pick_endpoint_single_flights_dialogs(clean_env, monkeypatch) -> None:

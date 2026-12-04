@@ -1218,6 +1218,7 @@
                             <div id="app-toast-title" class="app-toast-title">提示</div>
                             <div id="app-toast-text" class="app-toast-text">等待操作</div>
                         </div>
+                        <button id="app-toast-cancel" class="app-toast-cancel" type="button" hidden>取消</button>
                         <button id="app-toast-close" class="icon-btn app-toast-close" type="button" aria-label="关闭提示">
                             <i data-lucide="x"></i>
                         </button>
@@ -1471,6 +1472,18 @@
                                     </span>
                                 </label>
                             </div>
+                            <!-- 数据目录：显示当前数据根，可更改指向（重启生效）与在本机文件管理器里打开。 -->
+                            <div class="project-settings-actions project-settings-data-root-row">
+                                <div class="project-settings-data-root">
+                                    <span class="project-settings-data-root-label">数据目录</span>
+                                    <span id="project-settings-data-root-path" class="project-settings-data-root-path"></span>
+                                    <span id="project-settings-data-root-source" class="project-settings-data-root-source"></span>
+                                </div>
+                                <button id="project-settings-data-root-change-btn" class="toolbar-btn ghost"
+                                    type="button">更改</button>
+                                <button id="project-settings-data-root-open-btn" class="toolbar-btn ghost"
+                                    type="button">打开文件夹</button>
+                            </div>
                             <!-- 这次更新没能保住的本地改动：只报数量，动作就是那颗键；文件清单收进
                                  按钮的 title，面板上不铺原始路径。 -->
                             <div id="update-conflict-block" class="update-conflict-block" hidden>
@@ -1675,6 +1688,17 @@
                                         <span class="ui-checkbox-box" aria-hidden="true"></span>
                                         <span>表情包</span>
                                     </label>
+                                    <label class="ui-checkbox-row" for="config-bundle-export-resources">
+                                        <input id="config-bundle-export-resources" class="ui-checkbox-input" type="checkbox">
+                                        <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                        <span>技能与工具</span>
+                                        <span id="config-bundle-export-resources-count" class="config-bundle-scope-count"></span>
+                                    </label>
+                                    <label class="ui-checkbox-row" for="config-bundle-export-output">
+                                        <input id="config-bundle-export-output" class="ui-checkbox-input" type="checkbox">
+                                        <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                        <span>产出</span>
+                                    </label>
                                 </div>
                             </div>
                             <label id="config-bundle-export-password-field" class="resource-field" hidden>
@@ -1687,7 +1711,7 @@
                                 <input id="config-bundle-export-confirm" class="resource-search" type="password"
                                     autocomplete="new-password">
                             </label>
-                            <p class="confirm-text">配置＝项目配置、模型与 provider 凭据、密钥覆盖层、工具与技能开关、治理审批；记忆＝长期记忆库、笔记正文与常驻镜像；人设＝人设描述与人设图；表情包＝表情包资源与注册表。都不含任务、会话与日志。口令是包的唯一防线，拿到文件即可离线反复试。</p>
+                            <p class="confirm-text">配置＝项目配置、模型与 provider 凭据、密钥覆盖层、工具与技能开关、治理审批；记忆＝长期记忆库、笔记正文与常驻镜像；人设＝人设描述与人设图；表情包＝表情包资源与注册表；技能与工具＝勾选的技能/工具目录（含内置）；产出＝数据目录下 output 文件夹整棵。都不含任务、会话与日志。口令是包的唯一防线，拿到文件即可离线反复试。</p>
                             <div class="config-bundle-footer">
                                 <label class="ui-checkbox-row" for="config-bundle-use-project-password">
                                     <input id="config-bundle-use-project-password" class="ui-checkbox-input" type="checkbox"
@@ -1732,6 +1756,16 @@
                                             <span class="ui-checkbox-box" aria-hidden="true"></span>
                                             <span>表情包</span>
                                         </label>
+                                        <label class="ui-checkbox-row" for="config-bundle-import-resources">
+                                            <input id="config-bundle-import-resources" class="ui-checkbox-input" type="checkbox">
+                                            <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                            <span>技能与工具</span>
+                                        </label>
+                                        <label class="ui-checkbox-row" for="config-bundle-import-output">
+                                            <input id="config-bundle-import-output" class="ui-checkbox-input" type="checkbox">
+                                            <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                            <span>产出</span>
+                                        </label>
                                     </div>
                                 </div>
                                 <label class="resource-field">
@@ -1739,12 +1773,84 @@
                                     <input id="config-bundle-import-password" class="resource-search" type="password"
                                         autocomplete="off">
                                 </label>
-                                <p class="confirm-text">导入按勾选范围整体替换，不做合并：勾配置会换掉配置与密钥覆盖层，勾记忆会换掉这台机器整库记忆与笔记，勾人设会换掉这台机器的人设描述与 my_image 照片，勾表情包会换掉这台机器整棵表情包目录。设备已有解锁口令时导入后仍用它解锁。重启后 worker 才用新包内容。</p>
+                                <p class="confirm-text">导入按勾选范围整体替换，不做合并：勾配置会换掉配置与密钥覆盖层，勾记忆会换掉这台机器整库记忆与笔记，勾人设会换掉这台机器的人设描述与 my_image 照片，勾表情包会换掉这台机器整棵表情包目录，勾技能与工具会逐个替换包里带来的技能/工具目录，勾产出会换掉整个 output 文件夹。设备已有解锁口令时导入后仍用它解锁。导入完成后项目会自动重启。</p>
                                 <div class="config-bundle-footer config-bundle-footer-end">
                                     <button id="config-bundle-import-btn" class="toolbar-btn danger" type="button">导入配置</button>
                                 </div>
                             </div>
                         </div>
+                    </div>
+                </section>
+            </div>
+
+            <!-- 导出勾选「技能与工具」时弹出的选择窗口：清单与技能/工具页同源（含内置），
+                 一键全选/反选作用于两组全部条目；取消会回退勾选。 -->
+            <div id="bundle-resource-picker-backdrop" class="confirm-backdrop" hidden>
+                <section id="bundle-resource-picker-dialog" class="confirm-dialog project-settings-dialog bundle-resource-picker-dialog"
+                    role="dialog" aria-modal="true" aria-labelledby="bundle-resource-picker-title" tabindex="-1">
+                    <div class="confirm-header">
+                        <h2 id="bundle-resource-picker-title">选择技能与工具</h2>
+                        <button id="bundle-resource-picker-close-btn" class="icon-btn dialog-close-btn" type="button"
+                            aria-label="关闭选择">
+                            <i data-lucide="x" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                    <div class="bundle-resource-picker-body">
+                        <div class="bundle-resource-picker-toolbar">
+                            <span id="bundle-resource-picker-count" class="bundle-resource-picker-count" aria-live="polite"></span>
+                            <button id="bundle-resource-picker-all-btn" class="toolbar-btn ghost" type="button">全选</button>
+                            <button id="bundle-resource-picker-invert-btn" class="toolbar-btn ghost" type="button">反选</button>
+                        </div>
+                        <p id="bundle-resource-picker-status" class="bundle-resource-picker-status" hidden></p>
+                        <div class="bundle-resource-picker-group">
+                            <span class="bundle-resource-picker-group-title">技能</span>
+                            <div id="bundle-resource-picker-skills" class="bundle-resource-picker-list"></div>
+                        </div>
+                        <div class="bundle-resource-picker-group">
+                            <span class="bundle-resource-picker-group-title">工具</span>
+                            <div id="bundle-resource-picker-tools" class="bundle-resource-picker-list"></div>
+                        </div>
+                    </div>
+                    <div class="confirm-actions">
+                        <button id="bundle-resource-picker-cancel-btn" class="toolbar-btn ghost" type="button">取消</button>
+                        <button id="bundle-resource-picker-confirm-btn" class="toolbar-btn success" type="button">确定</button>
+                    </div>
+                </section>
+            </div>
+
+            <!-- 导入预览：包口令解开之后先把包里的内容摆出来，技能/工具可逐项勾选，
+                 点「继续导入」才进入项目口令确认与真正落盘。 -->
+            <div id="bundle-import-preview-backdrop" class="confirm-backdrop" hidden>
+                <section id="bundle-import-preview-dialog" class="confirm-dialog project-settings-dialog bundle-resource-picker-dialog"
+                    role="dialog" aria-modal="true" aria-labelledby="bundle-import-preview-title" tabindex="-1">
+                    <div class="confirm-header">
+                        <h2 id="bundle-import-preview-title">选择导入内容</h2>
+                        <button id="bundle-import-preview-close-btn" class="icon-btn dialog-close-btn" type="button"
+                            aria-label="关闭预览">
+                            <i data-lucide="x" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                    <div class="bundle-resource-picker-body">
+                        <p id="bundle-import-preview-summary" class="bundle-resource-picker-status"></p>
+                        <div id="bundle-import-preview-resources" class="bundle-resource-picker-body" hidden>
+                            <div class="bundle-resource-picker-toolbar">
+                                <span id="bundle-import-preview-count" class="bundle-resource-picker-count" aria-live="polite"></span>
+                                <button id="bundle-import-preview-all-btn" class="toolbar-btn ghost" type="button">全选</button>
+                                <button id="bundle-import-preview-invert-btn" class="toolbar-btn ghost" type="button">反选</button>
+                            </div>
+                            <div class="bundle-resource-picker-group">
+                                <span class="bundle-resource-picker-group-title">技能</span>
+                                <div id="bundle-import-preview-skills" class="bundle-resource-picker-list"></div>
+                            </div>
+                            <div class="bundle-resource-picker-group">
+                                <span class="bundle-resource-picker-group-title">工具</span>
+                                <div id="bundle-import-preview-tools" class="bundle-resource-picker-list"></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="confirm-actions">
+                        <button id="bundle-import-preview-cancel-btn" class="toolbar-btn ghost" type="button">取消</button>
+                        <button id="bundle-import-preview-continue-btn" class="toolbar-btn success" type="button">继续导入</button>
                     </div>
                 </section>
             </div>
