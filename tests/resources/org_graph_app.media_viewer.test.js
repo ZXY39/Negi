@@ -297,7 +297,8 @@ test("查看窗口从供文件路由读取真实文件名、创建时间与打�
                     ok: true,
                     name: "季度报告.docx",
                     size: 2048,
-                    created_at: "2026-12-04T15:22:31+08:00",
+                    // 本地日历时刻 → ISO：前端再按宿主时区渲染回同一串，任何时区的 runner 都印 15:22。
+                    created_at: new Date(2026, 11, 4, 15, 22, 31).toISOString(),
                     reveal: true,
                 }),
             };
