@@ -381,7 +381,9 @@ async def test_finalize_cancelled_batch_records_terminal_without_commit(tmp_path
         report = manager._finalize_cancelled_batch(
             batch,
             {"usage": {"input_tokens": 5, "output_tokens": 2, "cache_read_tokens": 1}, "attempt_count": 1},
-            now_iso="2026-11-27T09:00:09+08:00",
+            # 用真实当前时刻：台账按 7 天窗口剪枝，写死过去时间会让这一行在几天后
+            # 从 `_processed_request_ids()` 里过期消失。
+            now_iso=manager._now_iso(),
         )
 
         assert report["status"] == "cancelled"
