@@ -73,7 +73,21 @@ class StubHTMLElement extends StubElement {
     }
 
     querySelectorAll(selector) {
-        return this._qsAll[selector] || [];
+        if (this._qsAll[selector]) return this._qsAll[selector];
+        // 生产侧的选择器是一串类名/标签名，按 token 匹配即可，不必在用例里抄整串。
+        const tokens = String(selector || "").split(",")
+            .map((part) => part.trim())
+            .filter(Boolean);
+        const out = [];
+        const walk = (node) => {
+            node.children.forEach((child) => {
+                const own = `${String(child.className || "")} ${String(child.tagName || "").toLowerCase()}`.split(/\s+/).filter(Boolean);
+                if (tokens.some((token) => own.includes(token.replace(/^\./, "")))) out.push(child);
+                walk(child);
+            });
+        };
+        walk(this);
+        return out;
     }
 
     appendChild(child) {
@@ -113,15 +127,19 @@ function makeToolStep({ detailText = "", expanded = true, scrollTop = 0 } = {}) 
 
 const LONG_OUTPUT = ["line 1", "line 2", "line 3", "line 4", "line 5"].join("\n");
 
-function makeTraceStep({ traceKey = "", traceScrollTop = 0, detailScrollTop = 0 } = {}) {
+function makeTraceStep({ traceKey = "", traceScrollTop = 0, detailScrollTop = 0, traceScrollLeft = 0 } = {}) {
     const step = new StubHTMLElement();
     step.dataset.traceKey = traceKey;
     const code = new ScrollBox("code-block task-trace-code");
     code.scrollTo(traceScrollTop);
+    code.scrollLeft = traceScrollLeft;
     const detail = new ScrollBox("interaction-step-detail");
     detail.scrollTo(detailScrollTop);
     // 文档顺序:d 类(interaction-step-detail)与 c 类(task-trace-code)各自按出现次序编号。
+    step.appendChild(detail);
+    step.appendChild(code);
     step._qsAll[".interaction-step-detail, .task-trace-code"] = [detail, code];
+    step.__els = { detail, code };
     return step;
 }
 
@@ -223,6 +241,7 @@ test("整段重建按阶段键还原输出框与阶段代码块的滚动位置",
         traceKey: "ceo:stage:s1",
         traceScrollTop: 30,
         detailScrollTop: 55,
+        traceScrollLeft: 12,
     });
     const oldTurn = {
         listEl: new StubHTMLElement(),
@@ -233,8 +252,9 @@ test("整段重建按阶段键还原输出框与阶段代码块的滚动位置",
     oldTurn.listEl._qsAll[".task-trace-round-tools"] = [];
 
     const state = api.captureCeoTurnTraceViewState(oldTurn);
-    assert.equal(state.scrolls["ceo:stage:s1::d::0"], 55);
-    assert.equal(state.scrolls["ceo:stage:s1::c::0"], 30);
+    assert.equal(state.scrolls["ceo:stage:s1::detail::0"].top, 55);
+    assert.equal(state.scrolls["ceo:stage:s1::code::0"].top, 30);
+    assert.equal(state.scrolls["ceo:stage:s1::code::0"].left, 12);
 
     const newStep = makeTraceStep({ traceKey: "ceo:stage:s1" });
     const newTurn = { listEl: new StubHTMLElement(), flowEl: { open: false } };
@@ -243,9 +263,10 @@ test("整段重建按阶段键还原输出框与阶段代码块的滚动位置",
 
     api.applyCeoTurnTraceViewState(newTurn, state);
 
-    const [detail, code] = newStep._qsAll[".interaction-step-detail, .task-trace-code"];
+    const { detail, code } = newStep.__els;
     assert.equal(detail.scrollTop, 55);
     assert.equal(code.scrollTop, 30);
+    assert.equal(code.scrollLeft, 12);
 });
 
 test("没有滚动过的输出框不写入状态,避免污染重建快照", () => {

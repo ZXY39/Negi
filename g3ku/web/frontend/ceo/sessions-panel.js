@@ -431,6 +431,18 @@ function renderCeoSessionCard(item, { allowActions = false, index = -1 } = {}) {
 function renderCeoSessions() {
     if (!U.ceoSessionList) return;
     const sessions = visibleCeoSessions();
+    // 会话列表自身是封顶滚动容器，而这一帧在每个 CEO 快照帧上都会整段重建：用户往下翻着
+    // 找会话时，任何一次新消息/状态帧都会把位置拽回顶。先记下两个轴的偏移，重建后放回去。
+    const list = U.ceoSessionList;
+    const preservedScrollTop = Number(list.scrollTop || 0);
+    const preservedScrollLeft = Number(list.scrollLeft || 0);
+    const restoreListScroll = () => {
+        if (preservedScrollTop > 0) {
+            if (typeof setElementScrollTop === "function") setElementScrollTop(list, preservedScrollTop);
+            else list.scrollTop = preservedScrollTop;
+        }
+        if (preservedScrollLeft > 0) list.scrollLeft = preservedScrollLeft;
+    };
     if (U.ceoSessionCurrent) {
         U.ceoSessionCurrent.replaceChildren();
         U.ceoSessionCurrent.hidden = true;
@@ -491,6 +503,8 @@ function renderCeoSessions() {
     syncCeoSessionActions();
     syncCeoCompressionDivider();
     icons();
+    // 图标水合会把占位 <i> 换成 <svg>，行高可能晚一步才定；放在它之后还原才不会被夹住。
+    restoreListScroll();
 }
 
 function ceoSessionDragEnabled() {

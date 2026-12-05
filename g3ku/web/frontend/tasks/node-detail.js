@@ -324,8 +324,9 @@ function noteRequestedRef(step) {
     return String(match?.[1] || "").trim();
 }
 
-function noteReadEntriesFromStep(step) {
-    const raw = String(step?.output_text || "").trim();
+// 一份正文 → 若干行：`{notes, errors}` 批量形状按 key 逐行铺，单条正文原样成一行。
+function noteReadEntriesFromText(text, noteRef = "") {
+    const raw = String(text || "").trim();
     if (!raw) return [];
     let payload = null;
     if (raw.startsWith("{")) {
@@ -338,7 +339,7 @@ function noteReadEntriesFromStep(step) {
     }
     const notes = payload && typeof payload === "object" && !Array.isArray(payload) ? payload.notes : null;
     if (!notes || typeof notes !== "object" || Array.isArray(notes)) {
-        return [noteReadEntry(raw, noteRequestedRef(step))];
+        return [noteReadEntry(raw, noteRef)];
     }
     const entries = Object.entries(notes).map(([ref, body]) => noteReadEntry(body, ref));
     const errors = payload.errors && typeof payload.errors === "object" && !Array.isArray(payload.errors)
@@ -355,6 +356,51 @@ function noteReadEntriesFromStep(step) {
         });
     });
     return entries;
+}
+
+// `reuse_args` 批量执行把 N 份结果聚成**一个** tool_result（g3ku/runtime/tool_impulse.py
+// `aggregate_reuse_results`）：`{ok, tool, executed, failed, items:[{index, args_digest,
+// ok, result|error}]}`。逐份正文在 items[].result 里——不拆这一层，面板印的就是信封本身。
+// 判据收紧到"每一项都带布尔 ok 与 result/error 文本"，普通 note 正文撞不上这个形状。
+function reuseAggregateItems(payload) {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+    const items = payload.items;
+    if (!Array.isArray(items) || !items.length) return null;
+    const shaped = items.every((item) => (
+        item && typeof item === "object" && !Array.isArray(item)
+        && typeof item.ok === "boolean"
+        && (typeof item.result === "string" || typeof item.error === "string")
+    ));
+    return shaped ? items : null;
+}
+
+function noteReadEntriesFromStep(step) {
+    const raw = String(step?.output_text || "").trim();
+    if (!raw) return [];
+    const requestedRef = noteRequestedRef(step);
+    let payload = null;
+    if (raw.startsWith("{")) {
+        try {
+            payload = JSON.parse(raw);
+        } catch {
+            // 截断的批量 JSON（老摘要档的预览）解析不了：退回输出车道，别把半截 JSON 当名字。
+            return [];
+        }
+    }
+    const aggregated = reuseAggregateItems(payload);
+    if (!aggregated) return noteReadEntriesFromText(raw, requestedRef);
+    // 批内逐份各自成行：成功的那份按自己的形状再解一层，失败的那份按失败行画。
+    return aggregated.flatMap((item) => (
+        typeof item.result === "string"
+            ? noteReadEntriesFromText(item.result, requestedRef)
+            : [{
+                ref: requestedRef,
+                title: "",
+                label: requestedRef || "未命名 note",
+                body: String(item.error || "").trim() || "读取失败",
+                failed: true,
+            }]
+    ));
 }
 
 function contextLoadDisplayFor(step) {
@@ -1013,7 +1059,12 @@ function renderLatestThinkingLine(trace) {
         tail.title = latest.tail;
     }
     const paneText = latest.truncated ? `${latest.text}\n\n……（思考过长，仅显示前段）` : latest.text;
-    if (pane && pane.textContent !== paneText) pane.textContent = paneText;
+    // 思考窗自身是封顶滚动容器：换轮次/换节点时整段重写 textContent 会把阅读位置压成 0，
+    // 用户正在往上翻思考过程时被拽回顶。文本没变时那条道自己会跳过。
+    if (pane && pane.textContent !== paneText) {
+        if (typeof setTextContentPreservingScroll === "function") setTextContentPreservingScroll(pane, paneText);
+        else pane.textContent = paneText;
+    }
 }
 
 function buildTurnTraceSteps(turns, initialPromptStep) {
@@ -1656,6 +1707,23 @@ function renderTraceOutputField(label, value, outputRef = "", emptyText = "暂�
     `;
 }
 
+// 输出框的水合是异步的：整段重建后先按预览还原一次滚动偏移，水合落地后内容变高、
+// 之前被预览夹住的那一段要再放一次。所有水合 promise 记在这里，还原道等这一批全部落地
+// 再补一次（见 org_graph_app.js 的 restoreTaskDetailViewState）。
+const TRACE_HYDRATION_PROMISES = new Set();
+
+function trackTraceHydration(promise) {
+    if (!promise || typeof promise.then !== "function") return promise;
+    TRACE_HYDRATION_PROMISES.add(promise);
+    const settle = () => TRACE_HYDRATION_PROMISES.delete(promise);
+    promise.then(settle, settle);
+    return promise;
+}
+
+function whenTraceHydrationSettled() {
+    return Promise.allSettled([...TRACE_HYDRATION_PROMISES]);
+}
+
 function hydrateTraceOutputBlocks(root) {
     if (!(root instanceof HTMLElement)) return;
     if (typeof ensureTraceOutputCodeBlockContent !== "function") return;
@@ -1667,12 +1735,12 @@ function hydrateTraceOutputBlocks(root) {
     }
     outputBlocks.forEach((block) => {
         if (!(block instanceof HTMLElement)) return;
-        void ensureTraceOutputCodeBlockContent(block);
+        void trackTraceHydration(ensureTraceOutputCodeBlockContent(block));
     });
     if (typeof ensureTraceArgumentsCodeBlockContent !== "function") return;
     Array.from(root.querySelectorAll(".task-trace-code[data-arguments-lookup]")).forEach((block) => {
         if (!(block instanceof HTMLElement) || block.dataset.outputHydrated === "true") return;
-        void ensureTraceArgumentsCodeBlockContent(block);
+        void trackTraceHydration(ensureTraceArgumentsCodeBlockContent(block));
     });
 }
 

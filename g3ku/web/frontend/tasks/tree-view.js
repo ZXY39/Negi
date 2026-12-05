@@ -9,6 +9,16 @@ function renderTree() {
     if (String(S.treeBulkLoadingTaskId || "").trim()
         && String(S.treeBulkLoadingTaskId || "").trim() === String(S.currentTaskId || "").trim()) return;
     maybeShowTaskRecoveryNoticeToast();
+    // 树容器自身是滚动容器（overflow: auto hidden），而整树重建会换掉它的全部子节点：
+    // 分支同步/终态帧落下来时，用户横向拖到一半的视口会被拽回原点。先记下再放回去。
+    const treeHost = U.tree;
+    const preservedScrollTop = Number(treeHost?.scrollTop || 0);
+    const preservedScrollLeft = Number(treeHost?.scrollLeft || 0);
+    const restoreTreeScroll = () => {
+        if (!(treeHost instanceof HTMLElement)) return;
+        if (preservedScrollTop > 0) treeHost.scrollTop = preservedScrollTop;
+        if (preservedScrollLeft > 0) treeHost.scrollLeft = preservedScrollLeft;
+    };
     S.treeView = buildExecutionTreeFromSnapshot(
         S.treeRootNodeId,
         new Set(),
@@ -166,6 +176,7 @@ function renderTree() {
     if (typeof enhanceResourceSelects === "function") enhanceResourceSelects();
     if (typeof restoreOpenResourceSelect === "function") restoreOpenResourceSelect(U.tree);
     maybeReapplyTaskTreeLocateHighlight();
+    restoreTreeScroll();
     if (S.selectedNodeId) {
         const selected = findTreeNode(S.treeView, S.selectedNodeId);
         if (selected) {

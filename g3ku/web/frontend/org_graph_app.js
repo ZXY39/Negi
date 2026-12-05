@@ -1714,6 +1714,73 @@ function setTextContentPreservingScroll(element, text) {
     if (previousTop > 0) setElementScrollTop(element, previousTop);
 }
 
+// 整段重建（innerHTML / replaceChildren）会把重建容器里**每一个**滚动容器归零：外层列表
+// 的 scrollTop 有专门的捕获/还原道，卡内那些封顶滚动框没有——工具输出与参数框、横向工具
+// 条、展开后的中途文本与思考、消息正文、派生正文、Markdown 代码块都在这一档。捕获按
+// 「步的稳定键 + 类别 + 同类序号」记两个轴，重建后按同一键放回去；键对不上（内容换了一批）
+// 就自然丢弃，不会把旧偏移写到别的框上。
+const NESTED_SCROLL_KINDS = [
+    ["task-trace-code", "code"],
+    ["task-trace-round-strip", "strip"],
+    ["task-trace-live-steps", "live"],
+    ["interaction-step-detail", "detail"],
+    ["interaction-step-title", "title"],
+    ["task-trace-message-body", "message"],
+    ["spawn-node-text", "spawn"],
+];
+const NESTED_SCROLL_SELECTOR = `${NESTED_SCROLL_KINDS.map(([className]) => `.${className}`).join(", ")}, pre`;
+
+function nestedScrollKind(element) {
+    for (const [className, kind] of NESTED_SCROLL_KINDS) {
+        if (element.classList?.contains?.(className)) return kind;
+    }
+    return "pre";
+}
+
+function nestedScrollTargets(scopeEl = null) {
+    if (!(scopeEl instanceof HTMLElement)) return [];
+    return Array.from(scopeEl.querySelectorAll(NESTED_SCROLL_SELECTOR) || [])
+        .filter((el) => el instanceof HTMLElement);
+}
+
+function captureNestedScrollState(stepEl = null, traceKey = "", sink = null) {
+    if (!sink || !traceKey) return;
+    const counters = {};
+    nestedScrollTargets(stepEl).forEach((el) => {
+        const kind = nestedScrollKind(el);
+        const index = counters[kind] || 0;
+        counters[kind] = index + 1;
+        const top = Number(el.scrollTop || 0);
+        const left = Number(el.scrollLeft || 0);
+        if (top > 0 || left > 0) sink[`${traceKey}::${kind}::${index}`] = { top, left };
+    });
+}
+
+function applyNestedScrollState(stepEl = null, traceKey = "", source = null) {
+    if (!source || !traceKey) return;
+    const counters = {};
+    nestedScrollTargets(stepEl).forEach((el) => {
+        const kind = nestedScrollKind(el);
+        const index = counters[kind] || 0;
+        counters[kind] = index + 1;
+        const saved = source[`${traceKey}::${kind}::${index}`];
+        if (!saved) return;
+        const top = Number(saved.top || 0);
+        if (top > 0) setElementScrollTop(el, top);
+        const left = Number(saved.left || 0);
+        if (left > 0) el.scrollLeft = left;
+    });
+}
+
+// 步内滚动容器的还原：按与展开态同一套身份（traceKey → 标题 → 序号）认出这一步，
+// 再把偏移放回去。必须排在 setTraceRoundActiveTool 之后——hidden 的面板没有布局，
+// 早一步写会被浏览器夹成 0。
+function applyTraceStepNestedScroll(stepEl, traceState, fallbackKey = "") {
+    const key = String(traceState?.key || fallbackKey || "").trim();
+    if (!key) return;
+    applyNestedScrollState(stepEl, key, traceState?.scrolls);
+}
+
 async function copyTextToClipboard(text) {
     const value = String(text || "");
     if (!value) return false;
@@ -2308,6 +2375,21 @@ function normalizeTaskDetailViewState(value) {
             .map(([roundKey, toolKey]) => [String(roundKey || "").trim(), String(toolKey || "").trim()])
             .filter(([roundKey, toolKey]) => roundKey && toolKey))
         : {});
+    const normalizeNestedScrolls = (input) => {
+        if (!input || typeof input !== "object" || Array.isArray(input)) return {};
+        const normalized = {};
+        Object.entries(input).forEach(([key, value]) => {
+            const normalizedKey = String(key || "").trim();
+            if (!normalizedKey) return;
+            const top = Number(value?.top ?? value);
+            const left = Number(value?.left || 0);
+            const entry = {};
+            if (Number.isFinite(top) && top > 0) entry.top = top;
+            if (Number.isFinite(left) && left > 0) entry.left = left;
+            if (entry.top || entry.left) normalized[normalizedKey] = entry;
+        });
+        return normalized;
+    };
     const normalizeTraceItems = (items) => (Array.isArray(items)
         ? items.map((item, index) => ({
             index: Number.isInteger(item?.index) && item.index >= 0 ? item.index : index,
@@ -2319,6 +2401,7 @@ function normalizeTaskDetailViewState(value) {
             // 唯一能把选中态放回正确那一轮的依据：只留 activeToolKey 时还原器会把它
             // 兜到第一轮上，于是用户展开的工具面板在刷新后换轮、等于被折掉。
             roundActiveToolKeys: normalizeRoundActiveToolKeys(item?.roundActiveToolKeys),
+            scrolls: normalizeNestedScrolls(item?.scrolls),
         }))
         : []);
     const traceItems = normalizeTraceItems(value.traceItems);
@@ -2437,19 +2520,25 @@ function readTaskDetailSessionSnapshot() {
 function captureTraceSectionViewState(host) {
     const traceList = host?.querySelector?.(".task-trace-list");
     const traceItems = traceList instanceof HTMLElement
-        ? Array.from(traceList.querySelectorAll(".task-trace-step")).map((step, index) => ({
-            index,
-            key: String(step.dataset.traceKey || "").trim(),
-            title: String(step.querySelector(".interaction-step-title")?.textContent || "").trim(),
-            open: !!step.open,
-            activeToolKey: String(step.querySelector(".task-trace-round-chip.is-active")?.dataset.toolKey || "").trim(),
-            roundActiveToolKeys: Array.from(step.querySelectorAll(".task-trace-round-tools")).reduce((acc, roundHost) => {
-                const roundKey = String(roundHost.dataset.roundKey || "").trim();
-                const activeToolKey = String(roundHost.querySelector(".task-trace-round-chip.is-active")?.dataset.toolKey || "").trim();
-                if (roundKey && activeToolKey) acc[roundKey] = activeToolKey;
-                return acc;
-            }, {}),
-        }))
+        ? Array.from(traceList.querySelectorAll(".task-trace-step")).map((step, index) => {
+            const key = String(step.dataset.traceKey || "").trim();
+            const scrolls = {};
+            captureNestedScrollState(step, key, scrolls);
+            return {
+                index,
+                key,
+                title: String(step.querySelector(".interaction-step-title")?.textContent || "").trim(),
+                open: !!step.open,
+                activeToolKey: String(step.querySelector(".task-trace-round-chip.is-active")?.dataset.toolKey || "").trim(),
+                roundActiveToolKeys: Array.from(step.querySelectorAll(".task-trace-round-tools")).reduce((acc, roundHost) => {
+                    const roundKey = String(roundHost.dataset.roundKey || "").trim();
+                    const activeToolKey = String(roundHost.querySelector(".task-trace-round-chip.is-active")?.dataset.toolKey || "").trim();
+                    if (roundKey && activeToolKey) acc[roundKey] = activeToolKey;
+                    return acc;
+                }, {}),
+                scrolls,
+            };
+        })
         : [];
     return {
         scrollTop: traceList instanceof HTMLElement ? traceList.scrollTop : 0,
@@ -2511,8 +2600,35 @@ function applyTaskTraceItemViewState(traceList, traceItems) {
                 setTraceRoundActiveTool(roundHost, persistedToolKey || fallbackToolKey);
             });
         }
+        applyTraceStepNestedScroll(step, traceState, traceKey);
     });
 }
+
+// 输出框水合落地后内容变高：重建那一刻被预览夹住的偏移要再放一次。只补滚动位置，
+// 不重放展开态——水合是网络往返，这段窗口里用户可能已经又点开了别的卡片。
+function reapplyTaskTraceNestedScroll(state, { trace = true, messages = true, spawnReviews = true } = {}) {
+    if (!state || typeof state !== "object") return;
+    const reapply = (host, traceItems) => {
+        const traceList = host?.querySelector?.(".task-trace-list");
+        if (!(traceList instanceof HTMLElement) || !Array.isArray(traceItems) || !traceItems.length) return;
+        const byKey = new Map();
+        traceItems.forEach((item) => {
+            const key = String(item?.key || "").trim();
+            if (key && !byKey.has(key)) byKey.set(key, item);
+        });
+        Array.from(traceList.querySelectorAll(".task-trace-step")).forEach((step, index) => {
+            const traceKey = String(step.dataset.traceKey || "").trim();
+            const traceState = byKey.get(traceKey) || traceItems[index];
+            applyTraceStepNestedScroll(step, traceState, traceKey);
+        });
+    };
+    if (trace) reapply(U.adFlow, state.traceItems);
+    if (messages) reapply(U.adMessages, state.messageItems);
+    if (spawnReviews) reapply(U.adSpawnReviews, state.spawnReviewItems);
+}
+
+// 还原道的代次：输出框水合是异步的，落地时若已经又还原过一轮，旧偏移就不再补。
+let taskDetailRestoreToken = 0;
 
 function restoreTaskDetailViewState(
     state,
@@ -2553,6 +2669,20 @@ function restoreTaskDetailViewState(
         applyScrollPositions();
         window.requestAnimationFrame(applyScrollPositions);
     });
+    // 输出框水合是异步的：这一刻面板里还是预览，偏移被夹住；等这一批水合落地再补一次。
+    // 期间若又还原过一轮（token 已换），这一份旧偏移就不再补——否则会把用户刚滚到的
+    // 位置拽回去。
+    const restoreToken = ++taskDetailRestoreToken;
+    if (typeof whenTraceHydrationSettled === "function") {
+        whenTraceHydrationSettled().then(() => {
+            if (restoreToken !== taskDetailRestoreToken) return;
+            reapplyTaskTraceNestedScroll(state, {
+                trace: trace && traceItems,
+                messages: messages && messageItems,
+                spawnReviews: spawnReviews && spawnReviewItems,
+            });
+        });
+    }
 }
 
 function renderTaskSectionHeading(heading, { icon, label, count = 0 } = {}) {
@@ -5065,7 +5195,13 @@ function renderCeoThinkingLineIntoTurn(turn) {
     turn.thinkingTailEl.textContent = lines[lines.length - 1] || "";
     turn.thinkingTailEl.title = lines[lines.length - 1] || "";
     if (turn.thinkingPaneEl.textContent !== text) {
-        turn.thinkingPaneEl.textContent = text;
+        // 思考窗是封顶滚动容器：整段重写 textContent 会把内容高度瞬间压到 0、浏览器随之
+        // 把 scrollTop 归零。用户往上翻着看时（thinkingFollowTail 为假）必须原位留住。
+        if (typeof setTextContentPreservingScroll === "function") {
+            setTextContentPreservingScroll(turn.thinkingPaneEl, text);
+        } else {
+            turn.thinkingPaneEl.textContent = text;
+        }
         if (turn.thinkingFollowTail && !turn.thinkingPaneEl.hidden) {
             turn.thinkingPaneEl.scrollTop = turn.thinkingPaneEl.scrollHeight;
         }
@@ -5310,7 +5446,7 @@ function captureCeoTurnTraceViewState(turn = null) {
     Array.from(turn.listEl.querySelectorAll(".task-trace-step") || []).forEach((stepEl) => {
         const traceKey = String(stepEl?.dataset?.traceKey || "").trim();
         if (traceKey) state.steps[traceKey] = !!stepEl.open;
-        captureCeoNestedScrollState(stepEl, traceKey, state.scrolls);
+        captureNestedScrollState(stepEl, traceKey, state.scrolls);
     });
     Array.from(turn.listEl.querySelectorAll(".task-trace-round-tools") || []).forEach((host, hostIndex) => {
         const active = String(host?.dataset?.activeToolKey
@@ -5321,37 +5457,6 @@ function captureCeoTurnTraceViewState(turn = null) {
     return state;
 }
 
-function ceoNestedScrollTargets(scopeEl = null) {
-    // 回合轨道重建只复活 <details> 开合,输出框自身的滚动位置同样需要带过去:
-    // .interaction-step-detail 与 .task-trace-code 都是封顶滚动容器,DOM 换代即归零。
-    if (!(scopeEl instanceof HTMLElement)) return [];
-    return Array.from(scopeEl.querySelectorAll(".interaction-step-detail, .task-trace-code") || [])
-        .filter((el) => el instanceof HTMLElement);
-}
-
-function captureCeoNestedScrollState(stepEl = null, traceKey = "", sink = null) {
-    if (!sink || !traceKey) return;
-    const counters = { d: 0, c: 0 };
-    ceoNestedScrollTargets(stepEl).forEach((el) => {
-        const kind = el.classList.contains("interaction-step-detail") ? "d" : "c";
-        const key = `${traceKey}::${kind}::${counters[kind]}`;
-        counters[kind] += 1;
-        const scrollTop = Number(el.scrollTop || 0);
-        if (scrollTop > 0) sink[key] = scrollTop;
-    });
-}
-
-function applyCeoNestedScrollState(stepEl = null, traceKey = "", source = null) {
-    if (!source || !traceKey) return;
-    const counters = { d: 0, c: 0 };
-    ceoNestedScrollTargets(stepEl).forEach((el) => {
-        const kind = el.classList.contains("interaction-step-detail") ? "d" : "c";
-        const key = `${traceKey}::${kind}::${counters[kind]}`;
-        counters[kind] += 1;
-        const scrollTop = Number(source[key] || 0);
-        if (scrollTop > 0) setElementScrollTop(el, scrollTop);
-    });
-}
 
 function applyCeoTurnTraceViewState(turn = null, viewState = null) {
     // 重建后按稳定键还原;直接赋 open 不触发 toggle 事件,组输出的懒加载副作用由
@@ -5362,13 +5467,25 @@ function applyCeoTurnTraceViewState(turn = null, viewState = null) {
     Array.from(turn.listEl.querySelectorAll(".task-trace-step") || []).forEach((stepEl) => {
         const traceKey = String(stepEl?.dataset?.traceKey || "").trim();
         if (traceKey && typeof viewState.steps?.[traceKey] === "boolean") stepEl.open = viewState.steps[traceKey];
-        applyCeoNestedScrollState(stepEl, traceKey, viewState.scrolls);
+        applyNestedScrollState(stepEl, traceKey, viewState.scrolls);
     });
     Array.from(turn.listEl.querySelectorAll(".task-trace-round-tools") || []).forEach((host, hostIndex) => {
         if (!(host instanceof HTMLElement)) return;
         const toolKey = viewState.roundTools?.[ceoTurnTraceRoundHostKey(host, hostIndex)] || "";
         if (toolKey && typeof setTraceRoundActiveTool === "function") setTraceRoundActiveTool(host, toolKey);
     });
+    // 输出框水合落地后内容变高，重建那一刻被预览夹住的偏移要再放一次。期间若又重建过
+    // 一帧（turn.appliedTraceViewState 已换），这一份旧偏移就不再补——否则会把用户刚滚到
+    // 的位置拽回去。
+    turn.appliedTraceViewState = viewState;
+    if (typeof whenTraceHydrationSettled === "function") {
+        whenTraceHydrationSettled().then(() => {
+            if (!turn?.listEl || turn.appliedTraceViewState !== viewState) return;
+            Array.from(turn.listEl.querySelectorAll(".task-trace-step") || []).forEach((stepEl) => {
+                applyNestedScrollState(stepEl, String(stepEl?.dataset?.traceKey || "").trim(), viewState.scrolls);
+            });
+        });
+    }
 }
 
 // 一个回合被压缩线切成两段时，两段各渲染自己那截：头段 seq <= 边界，续跑段 > 边界。
