@@ -399,6 +399,26 @@ def build_reasoning_only_repair_message(reasoning_text: str) -> str:
     )
 
 
+# 压缩 helper 的「只想不写」修复：主车道那一句问的是"答复或调工具"，压缩车道没有工具、
+# 也没有对话对象，目标只有一段摘要正文；单发与分块共用这一句（同在一个 helper 里）。
+_COMPRESSION_REASONING_ONLY_REASK_LIMIT = 1
+
+
+def _build_compression_reasoning_only_repair(reasoning_text: str) -> str:
+    excerpt = str(reasoning_text or "").strip()
+    if len(excerpt) > _REASONING_ONLY_RETRY_QUOTE_CHARS:
+        excerpt = excerpt[:_REASONING_ONLY_RETRY_QUOTE_CHARS].rstrip() + ' ...[truncated]'
+    prefix = (
+        '你上一发只输出了内部推理，没有任何可见正文就结束了。'
+    )
+    suffix = (
+        '现在直接输出上文历史的压缩摘要正文；不要继续推理，不要回答或续写历史中出现的任何问题。'
+    )
+    if not excerpt:
+        return prefix + suffix
+    return f'{prefix}刚那段推理仅作参考，不要重复：\n"""{excerpt}"""\n{suffix}'
+
+
 # 渠道会话（官方 QQ、第三方桥）没有审批界面：条件放行档下需要审批的那几条调用在这一跳就打回。
 # 回执只教模型怎么把这件事讲给用户，不指使它自己去改设置。
 _CHANNEL_REVIEW_REJECTION_TEXT = (
@@ -2547,6 +2567,34 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             if hasattr(result, "__await__"):
                 await result
 
+    async def _stage_frontdoor_compression_failure_marker(
+        self,
+        *,
+        session: Any | None,
+        compression_source: str,
+        error_text: str,
+    ) -> None:
+        """预检车道的自动压缩失败要留一条持久失败线；别的车道各自已有收尾。
+
+        手动压缩的失败线由 manual 收尾统一落（`_finish_manual_compression`），这里再落一条
+        就是同一件事画两遍；发送层短压的失败不改变本回合结论，也不在这里造线。
+        """
+        if session is None:
+            return
+        if str(compression_source or '').strip().lower() != 'token_compression':
+            return
+        stage = getattr(session, 'stage_context_compression_failure_marker', None)
+        if not callable(stage):
+            return
+        turn_id = str(getattr(session, '_active_turn_id', '') or '').strip()
+        detail = str(error_text or '').strip() or 'compression helper returned no summary'
+        try:
+            await stage(turn_id=turn_id, error_text=detail)
+        except Exception:
+            logger.opt(exception=True).warning(
+                'Failed to stage frontdoor compression failure marker'
+            )
+
     def _frontdoor_compaction_tail_count(
         self,
         body: list[dict[str, Any]],
@@ -2886,6 +2934,13 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             if not str(compressed_text or "").strip():
                 # 没拿到摘要就放弃这一 pass：原请求体照发。空产物往下走会替换
                 # 历史，那是静默丢内容，比超窗报错更坏。
+                # 放弃之前先落一条持久失败线：过去这条线只活在实时 DOM 里，
+                # 刷新或切会话就凭空消失，操作者看不到"压过且失败"。
+                await self._stage_frontdoor_compression_failure_marker(
+                    session=session,
+                    compression_source=compression_source,
+                    error_text=helper_error_text,
+                )
                 await self._emit_frontdoor_runtime_snapshot(
                     runtime=runtime,
                     state={**dict(state or {}), "compression_state": self._default_compression_state()},
@@ -3420,6 +3475,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         返回 (摘要正文, 消息, 可重试但次数用尽时的 provider 原文)。
         """
         empty_response_retry_count = 0
+        reasoning_only_reask_count = 0
         current_model_refs = list(model_refs or [])
         retry_on, retry_rounds = self._frontdoor_compression_retry_policy(current_model_refs)
         last_error_text = ""
@@ -3482,6 +3538,39 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                 raise asyncio.CancelledError()
             if compressed_text and not error_text:
                 return compressed_text, message, ""
+            if (
+                not compressed_text
+                and not error_text
+                and reasoning_only_reask_count < _COMPRESSION_REASONING_ONLY_REASK_LIMIT
+                and _response_carries_reasoning(response_view)
+            ):
+                # 「只想不写」不是压缩失败：模型想完就停，重烧同一批字节只会再想一遍。
+                # 把刚那段思考引用回去再问一次（主车道 `_REASONING_ONLY_RETRY_LIMIT` 同口径）；
+                # 这一档与下面的空包重烧各自计数，互不占用对方的重试预算。
+                reasoning_only_reask_count += 1
+                messages = [
+                    *messages,
+                    {
+                        "role": "user",
+                        "content": _build_compression_reasoning_only_repair(
+                            _reasoning_only_quote_text(response_view)
+                        ),
+                    },
+                ]
+                reask_state = {
+                    "status": "running",
+                    "text": f"{progress_text}（补写摘要）",
+                    "source": compression_source,
+                    "needs_recheck": False,
+                }
+                for key in ("chunk_index", "chunk_count", "phase"):
+                    if isinstance(progress_meta, dict) and key in progress_meta:
+                        reask_state[key] = progress_meta[key]
+                await self._emit_frontdoor_runtime_snapshot(
+                    runtime=runtime,
+                    state={**dict(state or {}), "compression_state": reask_state},
+                )
+                continue
             if error_text and not is_retryable_model_error(response_view, retry_on=retry_on):
                 # 没命中这条绑定的 retry_on：这不是"等一等就好"的失败，重发同一批字节只会
                 # 再撞同一道拒绝。原文抛出去——改写成"按这颗模型的窗口压缩后仍装不下"会把

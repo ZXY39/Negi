@@ -2848,6 +2848,55 @@ async def test_announce_compression_boundary_stages_row_in_memory(tmp_path: Path
     }
 
 
+@pytest.mark.asyncio
+async def test_stage_compression_failure_marker_keeps_one_durable_line(tmp_path: Path) -> None:
+    """自动压缩失败也留一条看得见的线：行进内存账、帧广播、同一回合只记一条、不单独写盘。
+
+    过去失败只活在日志与工件里：实时线一撤，刷新或切会话就什么都没有，操作者分不清
+    "压过且失败"和"压根没压"。手动压缩失败本来就落 `failed` 行，自动失败必须同样落。
+    """
+    session = _idle_session(tmp_path)
+    events: list[AgentEvent] = []
+
+    async def _listener(event: AgentEvent) -> None:
+        events.append(event)
+
+    session.subscribe(_listener)
+
+    assert await session.stage_context_compression_failure_marker(
+        turn_id="a1",
+        error_text="compression helper returned no summary",
+    )
+    # 同一回合多跳预检都失败时只留一条：重复的失败线只会把正文挤下去。
+    assert not await session.stage_context_compression_failure_marker(
+        turn_id="a1",
+        error_text="again",
+    )
+    assert await session.stage_context_compression_failure_marker(turn_id="a2")
+
+    store = session._loop.sessions
+    rows = [
+        item
+        for item in list(store.get_or_create("web:shared").messages or [])
+        if isinstance(item.get("metadata"), dict)
+        and item["metadata"].get("kind") == "context_compression"
+    ]
+    assert [row["metadata"]["compression_state"] for row in rows] == ["failed", "failed"]
+    assert rows[0]["metadata"]["source"] == "auto"
+    assert rows[0]["metadata"]["stats"] == {
+        "turn_id": "a1",
+        "error_text": "compression helper returned no summary",
+    }
+    # 失败没有改写基线，所以这条线不带边界。
+    assert rows[1]["metadata"]["stats"] == {"turn_id": "a2"}
+    # 行记进账但不为它单独写盘：整份转录随回合收尾保存。
+    assert not store.has_transcript("web:shared")
+    marker_events = [event for event in events if event.type == "context_compression_marker"]
+    assert [event.payload["compression_state"] for event in marker_events] == ["failed", "failed"]
+    assert marker_events[0].payload["source"] == "auto"
+    assert marker_events[0].payload["stats"]["turn_id"] == "a1"
+
+
 def _idle_session(tmp_path: Path) -> RuntimeAgentSession:
     store = SessionManager(tmp_path)
     return RuntimeAgentSession(

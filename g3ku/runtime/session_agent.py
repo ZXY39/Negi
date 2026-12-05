@@ -2880,6 +2880,55 @@ class RuntimeAgentSession:
             stats=stats,
         )
 
+    async def stage_context_compression_failure_marker(
+        self,
+        *,
+        turn_id: str,
+        error_text: str = "",
+    ) -> bool:
+        """自动压缩失败也落一条看得见的线：行先进内存账，帧同时广播，整份转录随收尾写盘。
+
+        失败没有改写基线，所以这条线不带边界（`boundary_turn_seq` 缺席，前端按所在回合放）。
+        同一回合只记一条：一次回合里多跳预检都失败时，重复的失败线只会把正文挤下去。
+        """
+        normalized_turn_id = str(turn_id or "").strip()
+        if not normalized_turn_id:
+            return False
+        if (
+            str(getattr(self, "_frontdoor_failed_compression_marker_turn", "") or "").strip()
+            == normalized_turn_id
+        ):
+            return False
+        stats: dict[str, Any] = {"turn_id": normalized_turn_id}
+        detail = str(error_text or "").strip()
+        if detail:
+            stats["error_text"] = detail
+        store = getattr(self._loop, "sessions", None)
+        session_key = str(self._state.session_key or "").strip()
+        wrote = False
+        if store is not None and session_key:
+            try:
+                wrote = self.append_context_compression_marker(
+                    state="failed",
+                    source="auto",
+                    stats=dict(stats),
+                    persisted_session=store.get_or_create(session_key),
+                )
+            except Exception:
+                logger.opt(exception=True).warning(
+                    "Failed to stage context compression failure marker"
+                )
+        if not wrote:
+            return False
+        self._frontdoor_failed_compression_marker_turn = normalized_turn_id
+        await self._emit(
+            "context_compression_marker",
+            compression_state="failed",
+            source="auto",
+            stats=stats,
+        )
+        return True
+
     def _begin_frontdoor_compression_generation(self) -> int:
         self._frontdoor_compression_generation_seq = int(self._frontdoor_compression_generation_seq or 0) + 1
         generation_id = self._frontdoor_compression_generation_seq

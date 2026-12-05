@@ -598,6 +598,155 @@ async def test_frontdoor_compression_aborts_and_keeps_body_when_helper_yields_no
     assert len(calls) == 2, f"重烧轮数取自绑定的重试次数：{len(calls)}"
 
 
+@pytest.mark.asyncio
+async def test_frontdoor_compression_reasks_once_when_helper_reasons_without_writing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """「只想不写」不是压缩失败：引用刚那段思考再问一次，第二发拿到正文就收口。
+
+    实盘（2026-12-05 11:24:59，deepseek-flash）：1650 段增量里 1648 段是 reasoning_delta、
+    0 段 text_delta、finish_reason=stop ⇒ helper 交回空正文；旧逻辑把空正文当"没拿到摘要"，
+    绑定 retry_count=0 时一次都不重问就放弃这次压缩。
+    """
+    runner = _build_runner(monkeypatch)
+    captured: list[list[dict[str, object]]] = []
+
+    async def _call_model_with_tools(**kwargs):
+        captured.append([dict(item) for item in list(kwargs.get("messages") or [])])
+        if len(captured) == 1:
+            return {"content": "", "reasoning_content": "先想一遍历史里发生过什么"}
+        return {"content": "第二次尝试得到的摘要"}
+
+    monkeypatch.setattr(runner, "_call_model_with_tools", _call_model_with_tools)
+    monkeypatch.setattr(runner, "_estimate_frontdoor_send_total_tokens", lambda **kwargs: 10_000, raising=False)
+
+    result = await runner._run_frontdoor_llm_token_compression(
+        state={"session_key": "web:shared", "prompt_cache_key": ""},
+        runtime=_build_runtime(),
+        request_messages=_request_messages(),
+        model_refs=["ceo_primary"],
+        tool_schemas=[],
+    )
+
+    assert len(captured) == 2
+    assert str(captured[1][-1].get("role") or "") == "user"
+    repair = str(captured[1][-1].get("content") or "")
+    assert "只输出了内部推理" in repair
+    assert "先想一遍历史里发生过什么" in repair
+    assert result.history_shrink_reason == "token_compression"
+    assert "第二次尝试得到的摘要" in str(result.request_messages[1].get("content") or "")
+
+
+@pytest.mark.asyncio
+async def test_frontdoor_compression_reasks_reasoning_only_at_most_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """补写摘要只问一次：第二次仍是只想不写，就退回空包重烧/放弃，不无限追问。"""
+    runner = _build_runner(monkeypatch)
+    calls: list[int] = []
+
+    async def _reasoning_only(**kwargs):
+        calls.append(len(calls))
+        return {"content": "", "reasoning_content": "又在想"}
+
+    monkeypatch.setattr(runner, "_call_model_with_tools", _reasoning_only)
+    monkeypatch.setattr(runner, "_estimate_frontdoor_send_total_tokens", lambda **kwargs: 10_000, raising=False)
+    original = _request_messages()
+
+    result = await runner._run_frontdoor_llm_token_compression(
+        state={"session_key": "web:shared", "prompt_cache_key": ""},
+        runtime=_build_runtime(),
+        request_messages=[dict(item) for item in original],
+        model_refs=["ceo_primary"],
+        tool_schemas=[],
+    )
+
+    # 1 发首问 + 1 发补写 + 绑定的 2 轮空包重烧（测试里固定 2 轮）。
+    assert len(calls) == 3
+    assert result.diagnostics.get("applied") is False, result.diagnostics
+    assert [dict(item) for item in result.request_messages] == original
+
+
+class _RecordingCompressionSession(SimpleNamespace):
+    def __init__(self, *, turn_id: str = "turn-9ef") -> None:
+        super().__init__(
+            state=SimpleNamespace(session_key="web:shared"),
+            _compression_state={},
+            _active_turn_id=turn_id,
+        )
+        self.staged: list[tuple[str, str]] = []
+
+    async def stage_context_compression_failure_marker(
+        self,
+        *,
+        turn_id: str,
+        error_text: str = "",
+    ) -> bool:
+        self.staged.append((str(turn_id), str(error_text)))
+        return True
+
+
+def _runtime_with_session(session: SimpleNamespace) -> SimpleNamespace:
+    return SimpleNamespace(
+        context=CeoRuntimeContext(loop=None, session=session, session_key="web:shared", on_progress=None)
+    )
+
+
+@pytest.mark.asyncio
+async def test_frontdoor_compression_failure_stages_a_durable_marker_for_auto_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """预检车道（自动压缩）放弃这一 pass 时把失败线交给会话记账，别再只活在 DOM 里。
+
+    过去的失败只剩日志里一行 warning 与工件里的 failure_kind：实时线一撤，刷新或切会话
+    就什么都没有；手动压缩失败会落 `failed` 行，自动失败必须同样落。
+    """
+    runner = _build_runner(monkeypatch)
+    session = _RecordingCompressionSession()
+
+    async def _empty(**_kwargs):
+        return {"content": ""}
+
+    monkeypatch.setattr(runner, "_call_model_with_tools", _empty)
+    monkeypatch.setattr(runner, "_estimate_frontdoor_send_total_tokens", lambda **kwargs: 10_000, raising=False)
+
+    await runner._run_frontdoor_llm_token_compression(
+        state={"session_key": "web:shared", "prompt_cache_key": ""},
+        runtime=_runtime_with_session(session),
+        request_messages=_request_messages(),
+        model_refs=["ceo_primary"],
+        tool_schemas=[],
+    )
+
+    assert session.staged == [("turn-9ef", "compression helper returned no summary")]
+
+
+@pytest.mark.asyncio
+async def test_frontdoor_compression_failure_leaves_the_marker_to_manual_finish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """手动压缩的失败线由 manual 收尾统一落（`_finish_manual_compression`），不能画两遍。"""
+    runner = _build_runner(monkeypatch)
+    session = _RecordingCompressionSession()
+
+    async def _empty(**_kwargs):
+        return {"content": ""}
+
+    monkeypatch.setattr(runner, "_call_model_with_tools", _empty)
+    monkeypatch.setattr(runner, "_estimate_frontdoor_send_total_tokens", lambda **kwargs: 10_000, raising=False)
+
+    await runner._run_frontdoor_llm_token_compression(
+        state={"session_key": "web:shared", "prompt_cache_key": ""},
+        runtime=_runtime_with_session(session),
+        request_messages=_request_messages(),
+        model_refs=["ceo_primary"],
+        tool_schemas=[],
+        compression_source="manual_context_compression",
+    )
+
+    assert session.staged == []
+
+
 def test_over_window_messages_state_facts_and_never_order_a_chain_edit() -> None:
     """两条超窗故障文案只陈述事实：模型看得见的那句里不许出现"改模型链配置"。
 
