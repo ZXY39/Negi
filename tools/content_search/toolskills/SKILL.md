@@ -22,3 +22,9 @@ If both `ref` and `path` are provided, each target is attempted separately and r
 ## Binary targets (PDF, images, xlsx, archives)
 
 For a binary target the search runs over **raw bytes** (its text view is only a placeholder, so a text search would always miss). The result then carries `byte_level: true`, `binary: true`, `size_bytes` (real on-disk size), `line_count` / `char_count` = 0, and hits with `byte_offset` (0-based byte position) + `preview` (context bytes, non-printables shown as `.`). Byte-level search is how you verify binary structure cheaply — e.g. `query: "%PDF"` returns a hit at `byte_offset: 0` for a real PDF. Absence of a hit is meaningful only with `byte_level: true`.
+
+## Large text targets
+
+Text targets above the streaming threshold (default 1 MiB) are searched with ripgrep, so a large log or report does not have to be split or handed to `exec` first. Line numbers, previews, `line_count` and `char_count` keep the same meaning as for small files.
+
+The streaming lane steps aside for gzip artifacts, images/binaries, and text views that are not uniform (BOM, bare CR, exotic line separators, very long single lines, the Turkish `İ`/`ı` case-folding pair). Those fall back to the read-based implementation; above the read limit they still return the navigation read limit error and the `exec` route. Targets above the streaming ceiling (default 256 MiB) return a `streaming search limit` error — slice them first with `exec`.

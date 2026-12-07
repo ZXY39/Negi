@@ -141,6 +141,26 @@ CEO/frontdoor 另有任务生命周期、分发控制与贴纸选图类固定工
 
 少一处的症状分成两类，都不会指向注册环节：名字没进任何名单 ⇒ "模型从不使用它"；名字进了 callable/visible 却没进对象字典或 `tools[]` ⇒ "调了就报错"。实盘两种形态都出现过——`silent` 曾在名单齐全而执行束缺实例时被回成 `Error: tool not available: silent`（名字可见 ≠ 对象可解析），时钟那条则是完全没有曝光面时模型只能心算时刻或用 `exec` 问系统时间。契约测试：`tests/resources/test_frontdoor_silent_tool_exposure.py` 与 `tests/resources/test_frontdoor_time_wake_resident_tools.py` 逐处钉前门五处，节点侧由 `tests/test_node_time_and_wake_tools.py` 钉注册与持久化。
 
+### 3.1.2 内容检索的流式后端（ripgrep）
+
+`content_search` 的目标按体积分两条车道（`g3ku/content/navigation.py` 的 `search()` 分发，后端在 `g3ku/content/rg_backend.py`）：
+
+- **≤ `rg_search_threshold_bytes`（默认 1 MiB）**：整读实现，行为与既有口径逐字节一致。
+- **> 阈值**：定位目标（不读正文）→ 流式预检 → 用 ripgrep 的 `--json` 事件流搜索，命中行文本直接来自事件流。payload 键集合、行号栏、`preview` 截断、`requires_refine` 语义与整读实现同形。
+- **不进流式车道**：gzip artifact（必须解压）、图片 MIME、UTF-8 预检失败（二进制占位/字节通道）、超过 `rg_search_max_bytes`（默认 256 MiB，报独立的 streaming limit 错误）。
+
+预检（`preflight_text`）在一次流式解码里产出与 `read_text` + `splitlines` 完全一致的读数，是两条车道 payload 相等的根据：
+
+- universal newlines：`\r\n` / `\n` 归一，`char_count` / 内容字节数按归一后文本算；**裸 `\r` 拒绝**（rg 不把它当行分隔，行号会错位）。
+- 行数公式与 `str.splitlines` 对齐；BOM、`\v \f \x1c-\x1e \x85 \u2028 \u2029`、单行超过 4 MiB 判不适用。
+- 大小写折叠差集：`İ`(U+0130) / `ı`(U+0131) 与 `i`/`I` 的互相匹配只在 CPython 侧成立（UnicodeData 简单映射 vs CaseFolding），目标或查询里出现这两个字符即回退。
+
+rg 调用是固定 argv：`--json --no-config --no-ignore --text --crlf --no-messages -j 1 -i --max-count limit+1`。`--no-config` 隔离用户配置，`--text` 让含 NUL 的合法 UTF-8 可搜，`--crlf` 让 `$`/`.` 与归一后行内容对齐，`--max-count` 按**命中行**计数（一行多条 match 事件按 `line_number` 去重）。正则降级顺序对齐 Python 实现：默认引擎 → `--pcre2` → `-F` 字面量；单次调用 30 s 超时并杀进程树。
+
+回退矩阵：rg 缺失、超时、预检不适用、正则三个引擎都编不过 → 整读实现；> 8 MiB 的目标在原整读实现里仍报 `CONTENT_SIZE_LIMIT_HINT`。≤ 阈值的目标永远走整读实现，不承担 rg 的进程启动成本。工具层把 `search` 放进 `asyncio.to_thread`，大目标搜索不阻塞事件循环。
+
+配置面：`ContentToolSettings` 的 `rg_search_threshold_bytes` / `rg_search_max_bytes` / `rg_path`，经 `tools/content_search/resource.yaml` 的 `settings:` 下发；`bins` 保持为空——rg 是可选的加速器，不是工具可用性前提。二进制由安装器分发到用户 bin 目录（`~/.local/bin`），解析顺序为显式 `rg_path` → `PATH` → 安装器落点兜底（详见 `operations-and-maintenance.md`「安装器与外部二进制分发」）。沙箱内的 `content_search` 由 `g3ku/sandbox/router.py` 独立实现，不走这条车道。
+
 ### 3.2 candidate tools
 
 候选工具是“本轮推荐给 agent 的具体工具列表”，默认可见但不可直接调用；需要先 `load_tool_context(tool_id="...")`。来源链路：资源注册表 → RBAC 过滤 → 检索/排序 → 节点上下文选择。

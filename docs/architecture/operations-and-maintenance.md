@@ -55,6 +55,16 @@
 - 发版动作 = 打**附注**标签（`git tag -a`，正文写这一版发出去的内容）+ 同步 `pyproject.toml` 与 `g3ku/__init__.py` 两处版本号 + 跑 `uv lock`（`uv.lock` 里钉着 `g3ku-ai` 自身版本，漏这一步会让所有 `uv sync --frozen` 的安装与升级直接失败）+ 抬 `install.ps1` / `install.sh` 里的 `$Ref` / `REF` 钉值到新标签（README 的一行命令不含标签号，不在此列）。标签推上去后 `.github/workflows/release.yml` 自动建 release 并把 `install.ps1` / `install.sh` 挂成资产，不需要手工建；发布页正文取自**标签附注**，工作流按 `/git/ref/tags/<name>` 拿到对象再读 `/git/tags/<sha>` 的 message，末尾补一句中文说明这些资产是什么（`<version>` 写在反引号里，否则 GitHub 会把它当 HTML 标签吃掉）。走 API 而不是 `git tag -l --format=%(contents)` 的前提是：runner 本地那个 tag 引用可能被剥成 commit，届时 git 侧读到的正文是提交消息而不是发布说明；轻量标签按提交消息回落。该工作流以**标签所在提交**里的版本运行，所以改 `release.yml` 的效果落在下一个标签；重复推同一标签会同时刷新资产与正文。这段正文也就是设备上「查看新版本」弹窗显示的内容 —— 写标签附注时写的是给这一版读者看的话（弹窗与端点契约见 `web-and-admin.md`「Update Notification And Restart-And-Upgrade Contract」）。`build-setup.ps1` 出 exe 前只接受一份**校验过**的套件：`kit.json` 的平台必须是 win-x64、版本必须等于本次构建、`source/g3ku/__init__.py` 也必须声明同一版，再把它与 `__version__`／`$Ref`／`REF` 对齐，不一致就失败——exe 名、脚本钉值、载荷版本与 kit 清单因此不会各说各话。一行命令与发布页通道读的都是这两个脚本资产：**标签没推、或 CI 还没挂上资产时，`releases/latest` 给的就是上一个发布**——这是一行命令不会因发版中途而失效的原因，也是排障"用户装到的是旧版"时的第一个读数点。exe 资产在 `windows-installer` 的升级验证通过后才上传：工作流先装上一版发布的 exe，再就地升级到本次构建，断言项目数据保留、`update-transaction.json` 为 `verified`、服务能起来，然后让 `uv` 失败一次并要求事务收口为 `rolled_back`、上一版仍能启动；任一步不过都只留 `install.ps1` / `install.sh` 两条资产与一条失败的工作流运行。
 - 取码与查版本只认**当前克隆的 `origin`**：脚本里的仓库名常量只服务首次 `git clone` 与无 git 的源码包兜底，而 `ls-remote` / `fetch` 打的是设备自己 `.git/config` 里的 remote。仓库改名之后已装设备照常检查与升级，不需要通知使用者；这条通道的前提是旧仓库名不被重新占用——GitHub 在名字被建走的那一刻停止重定向，而失败的表现是 `Release:` 行不出现、设置行不点亮，不是一句报错，设备会静默停在旧版本上
 
+#### 安装器与外部二进制分发
+
+安装器往设备上放两类项目外二进制：**uv**（取解释器与依赖）和 **ripgrep**（`content_search` 大目标流式搜索的加速器，契约见 `tool-and-skill-system.md`「内容检索的流式后端（ripgrep）」）。两者的分发口径一致：
+
+- **落点**是用户 bin 目录（Windows `%USERPROFILE%\.local\bin`，POSIX `~/.local/bin`），与 uv 同目录；运行时不只认 PATH——显式配置 → `PATH` → 该目录兜底，PATH 尚未刷新的新装设备也能用上。
+- **钉版本 + 官方 sha256**：ripgrep 16.0.0，六个平台资产（win x64/arm64、linux x64 musl、linux arm64 gnu、macOS x64/arm64）；下载先直连 GitHub，失败重试内置镜像。解出的二进制必须落在套件与安装器预期的子目录布局里，布局不符按失败处理。
+- **失败不是安装失败**：下载、校验或解包任一步失败只写警告，安装继续，`content_search` 回退整读实现。同版本视为已装，换版本直接覆盖；升级车道每次重跑这一步。
+- **离线套件自带**：二进制放在套件根，`kit.json` 用 `uv_binary` / `rg_binary`（附 `rg_sha256`）点名文件名；消费车道在复制任何东西前先校验并按字段复制到用户 bin。老套件没有 `rg_binary` 字段照样安装，只是没有加速。
+- **判据**：`rg --version` 在读得到的路径上输出 `ripgrep 16.0.0`；`content_search` 对一个 > 1 MiB 的文本目标返回命中，且与整读实现同形（`FIX_PLAN_content-search-ripgrep` 的 parity 用例是以小尺寸同文件做对照）。
+
 ### 升级可靠性与受管设备兼容
 
 - 升级与安装面**分家**：`-Upgrade` 只换代码 + 同步环境 + 保本地改动，默认不刷新命令 stub／用户 PATH／桌面快捷方式／卸载注册表项（这些是安装期工作，首装恒全量，`-RefreshEntrySurface`／`--refresh-entry-surface` 供手动全量刷新）。这一刀把 .NET/COM 调用整体移出升级路径——受管设备把 PowerShell 锁进 ConstrainedLanguage（机器级 `__PSLockdownPolicy=4`，非核心 .NET/COM 方法全拒）时，升级路径上没有任何会被拒的调用。首装路径仍可能用到这些调用，故各备 cmdlet-only 兼容道：`Ensure-Uv` 锁定下直走官方 release zip（`Invoke-WebRequest` + `Expand-Archive` 落 `~/.local/bin`，正常模式 astral 失败也回退该道）；`Add-UserPathEntry` 用 `reg.exe` 原始读 + 注册表 provider 写（保留 `%VAR%`、不广播 WM_SETTINGCHANGE，新终端需注销/重启 Explorer 才认）；`Get-TreeSizeBytes` 改 `Get-ChildItem | Measure-Object`；`Install-DesktopIcons` 锁定下显式跳过（COM 被禁，服务与 negi 命令仍可用）。判据是 `$ExecutionContext.SessionState.LanguageMode`（属性读，锁定下合法）
