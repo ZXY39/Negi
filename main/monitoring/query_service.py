@@ -53,6 +53,7 @@ from main.runtime.append_notice_context import (
     normalize_pending_append_notice_records,
 )
 from main.runtime.execution_trace_compaction import build_execution_trace_summary
+from main.runtime.node_message_kind import KIND_FRONTDOOR_NOTICE
 from main.token_usage import aggregate_node_token_usage
 
 _CONTROL_TOOL_NAMES = {'wait_tool_execution', 'stop_tool_execution'}
@@ -347,7 +348,14 @@ class TaskQueryService:
         )
         return deliveries
 
-    def _node_message_list(self, *, task_id: str, node_id: str, runtime_node: NodeRecord | None) -> list[dict[str, Any]]:
+    def _node_message_list(
+        self,
+        *,
+        task_id: str,
+        node_id: str,
+        runtime_node: NodeRecord | None,
+        session_id: str = '',
+    ) -> list[dict[str, Any]]:
         metadata = dict(runtime_node.metadata or {}) if runtime_node is not None and isinstance(runtime_node.metadata, dict) else {}
         append_notice_context = normalize_append_notice_context(metadata.get(APPEND_NOTICE_CONTEXT_KEY))
         pending_root_records = normalize_pending_append_notice_records(metadata.get(PENDING_APPEND_NOTICE_RECORDS_KEY))
@@ -483,6 +491,17 @@ class TaskQueryService:
             _store_entry(entry)
 
         entries = list(entries_by_id.values())
+        # 前门来信的会话地址：任务归属会话就是发信的那条会话（投递侧按
+        # `task.session_id` 校验发送方），消息行据此挂「会话」药丸并跳会话页。
+        # 其余来源（节点 / 操作员输入框 / 运行时自投）没有会话地址。
+        normalized_session_id = str(session_id or '').strip()
+        for entry in entries:
+            entry['source_session_id'] = (
+                normalized_session_id
+                if normalized_session_id
+                and str(entry.get('kind') or '').strip() == KIND_FRONTDOOR_NOTICE
+                else ''
+            )
         entries.sort(
             key=lambda entry: (
                 str(entry.get('received_at') or entry.get('consumed_at') or ''),
@@ -1243,6 +1262,7 @@ class TaskQueryService:
             task_id=task_id,
             node_id=node_id,
             runtime_node=runtime_node,
+            session_id=str(getattr(task, 'session_id', '') or '').strip(),
         )
         sent_message_list = self._node_sent_message_list(
             task_id=task_id,
@@ -1487,6 +1507,7 @@ class TaskQueryService:
             task_id=task.task_id,
             node_id=node_id,
             runtime_node=runtime_node,
+            session_id=str(getattr(task, 'session_id', '') or '').strip(),
         )
         sent_message_list = self._node_sent_message_list(
             task_id=task.task_id,

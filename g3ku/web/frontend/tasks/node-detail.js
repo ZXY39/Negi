@@ -811,6 +811,47 @@ function bindTurnToolWheelAutoScroll(traceList) {
     }, true);
 }
 
+// 展开执行流程总框时直接落到最新位置：列表先滚到框底；若最下方是一条
+// 中途文本，连同它一起展开，并把内部工具轮（老→新、10.5 条封顶）滚到框底。
+// 只响应用户打开总框这一次动作——列表重建、流式刷新都不碰开合与滚动。
+function revealNewestFlowRows(traceList) {
+    if (!(traceList instanceof HTMLElement)) return false;
+    const steps = Array.from(traceList.querySelectorAll(".task-trace-step"));
+    const last = steps.length ? steps[steps.length - 1] : null;
+    const isTurnText = last instanceof HTMLElement
+        && last.classList.contains("task-trace-step--turn-text");
+    let opened = false;
+    // 纯文本条（没有工具轮）展开也不多内容，只给带轮次的那档自动开。
+    if (isTurnText && !last.open
+        && last.querySelector(".task-trace-body .task-trace-round-group")) {
+        // 程序化开合同样走既有 toggle 车道：正文水合与轮内定位由既有监听接手。
+        last.open = true;
+        opened = true;
+    }
+    traceList.scrollTop = traceList.scrollHeight;
+    if (isTurnText) {
+        const body = last.querySelector(":scope > .task-trace-body");
+        if (body instanceof HTMLElement) body.scrollTop = body.scrollHeight;
+    }
+    return opened;
+}
+
+function bindTaskFlowBoxAutoReveal() {
+    const box = U.taskFlowBox;
+    if (!(box instanceof HTMLElement) || box.dataset.flowAutoReveal === "true") return;
+    box.dataset.flowAutoReveal = "true";
+    box.addEventListener("toggle", () => {
+        if (!box.open) return;
+        const traceList = U.adFlow?.querySelector(".task-trace-list");
+        if (!(traceList instanceof HTMLElement)) return;
+        // 展开后列表才可量：等一帧落滚动；再补一帧兜住自动展开正文带来的高度变化。
+        window.requestAnimationFrame(() => {
+            revealNewestFlowRows(traceList);
+            window.requestAnimationFrame(() => revealNewestFlowRows(traceList));
+        });
+    });
+}
+
 function bindTaskTraceListInteractions(traceList) {
     if (!(traceList instanceof HTMLElement) || traceList.dataset.traceUiBindings === "true") return;
     traceList.dataset.traceUiBindings = "true";
@@ -1232,10 +1273,10 @@ function taskSessionDisplayId(sessionId) {
     return chars.length > TASK_REF_ID_DISPLAY_CHARS ? chars.slice(0, TASK_REF_ID_DISPLAY_CHARS).join("") : id;
 }
 
-function renderTaskSessionRef(sessionId) {
+function renderTaskSessionRef(sessionId, { icon = "arrow-up-right" } = {}) {
     const raw = String(sessionId || "").trim();
     if (!raw) return "";
-    return `<button type="button" class="task-node-ref" data-session-jump="${esc(raw)}" title="打开会话 ${esc(raw)}"><i data-lucide="${esc("arrow-up-right")}"></i><span class="task-node-ref-type">会话</span><span class="task-node-ref-id">${esc(taskSessionDisplayId(raw))}</span></button>`;
+    return `<button type="button" class="task-node-ref" data-session-jump="${esc(raw)}" title="打开会话 ${esc(raw)}"><i data-lucide="${esc(icon)}"></i><span class="task-node-ref-type">会话</span><span class="task-node-ref-id">${esc(taskSessionDisplayId(raw))}</span></button>`;
 }
 
 // 输入框药丸：chatbox 来源/去向的消息行没有可跳转的会话或节点，静态展示即可。
@@ -1277,18 +1318,22 @@ function buildNodeMessageListSteps(node = {}) {
     return entries.map((entry, index) => {
         const status = messageListStatusDescriptor(entry?.status);
         const sourceNodeId = String(entry?.source_node_id || "").trim();
+        // 前门来信带来源会话：与发出侧同一颗「会话」药丸，方向图标反过来（来信）。
+        const sourceSessionId = String(entry?.source_session_id || "").trim();
         const isChatbox = String(entry?.kind || "").trim() === "chatbox_direct";
         const leadHtml = [
             renderTaskMessageStatus(status),
             `<span class="task-message-time">${esc(taskMessageTimeText(entry))}</span>`,
-            isChatbox
-                ? renderChatboxRef({ icon: "arrow-down-left" })
-                : sourceNodeId
-                    ? renderTaskNodeRef(sourceNodeId, {
-                        icon: "arrow-down-left",
-                        relation: taskNodeRelationLabel(entry),
-                    })
-                    : "",
+            sourceSessionId
+                ? renderTaskSessionRef(sourceSessionId, { icon: "arrow-down-left" })
+                : isChatbox
+                    ? renderChatboxRef({ icon: "arrow-down-left" })
+                    : sourceNodeId
+                        ? renderTaskNodeRef(sourceNodeId, {
+                            icon: "arrow-down-left",
+                            relation: taskNodeRelationLabel(entry),
+                        })
+                        : "",
         ].join("");
         return {
             traceKey: `message:${String(entry?.notification_id || entry?.epoch_id || index).trim() || index}`,
@@ -2258,6 +2303,7 @@ function renderExecutionTrace(node, { viewState = null } = {}) {
     bindTraceRoundToolStrips(traceList);
     bindTraceOutputAutoLoad(traceList);
     bindTurnToolWheelAutoScroll(traceList);
+    bindTaskFlowBoxAutoReveal();
     bindTraceFieldCopyActions(traceList);
     bindTaskTraceListInteractions(traceList);
     traceItems.filter((item) => item instanceof HTMLElement && item.open).forEach((item) => hydrateTraceOutputBlocks(item));

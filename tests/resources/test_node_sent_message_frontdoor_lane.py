@@ -10,6 +10,7 @@ from main.models import FrontdoorNodeMessage, NodeRecord, TaskNodeNotification, 
 from main.monitoring.query_service import TaskQueryService
 from main.runtime.node_message_kind import (
     KIND_CHILD_FINAL,
+    KIND_FRONTDOOR_NOTICE,
     KIND_PROCESS_EXIT,
     KIND_TOOL_JOB_FINISHED,
     KIND_WAKE_TIMER,
@@ -163,6 +164,65 @@ def test_sent_list_keeps_node_lane_and_sorts_both_lanes_together() -> None:
     assert entries[0]['target_kind'] == 'session'
     assert entries[1]['target_node_id'] == 'node:child-1'
     assert entries[1]['target_title'] == '子节点'
+
+
+def test_frontdoor_notice_in_inbox_carries_source_session_id(tmp_path) -> None:
+    """收件列表的前门来信要带来源会话：界面据此挂「会话」药丸并跳会话页。
+
+    判定源是任务归属会话——投递侧按 `task.session_id` 校验发送方，节点不可能
+    收到别家会话的前门来信；其余 kind（节点消息 / 运行时自投）不带会话地址。
+    """
+    timestamp = '2026-11-05T23:00:00+08:00'
+    store = SQLiteTaskStore(tmp_path / 'runtime.sqlite3')
+    store.upsert_task(
+        TaskRecord(
+            task_id=TASK_ID,
+            session_id=SESSION_ID,
+            title='前门来信会话地址',
+            user_request='验证消息列表',
+            root_node_id=ROOT_NODE,
+            created_at=timestamp,
+            updated_at=timestamp,
+        )
+    )
+    store.upsert_node(
+        NodeRecord(
+            node_id=ROOT_NODE,
+            task_id=TASK_ID,
+            root_node_id=ROOT_NODE,
+            goal='验证消息列表',
+            prompt='',
+            created_at=timestamp,
+            updated_at=timestamp,
+        )
+    )
+    store.upsert_task_node_notification(
+        _notification(
+            'notif:frontdoor',
+            source_node_id='',
+            node_id=ROOT_NODE,
+            message='前门来信',
+            kind=KIND_FRONTDOOR_NOTICE,
+            created_at='2026-11-05T23:30:00+08:00',
+        )
+    )
+    store.upsert_task_node_notification(
+        _notification(
+            'notif:child-final',
+            source_node_id=CHILD_NODE,
+            node_id=ROOT_NODE,
+            message='子节点交付',
+            kind=KIND_CHILD_FINAL,
+            created_at='2026-11-05T23:40:00+08:00',
+        )
+    )
+    service = TaskQueryService(store=store, file_store=None, log_service=None)
+
+    payload = service.get_node_messages(TASK_ID, ROOT_NODE)
+
+    by_id = {item['notification_id']: item for item in payload['message_list']}
+    assert by_id['notif:frontdoor']['source_session_id'] == SESSION_ID
+    assert by_id['notif:child-final']['source_session_id'] == ''
 
 
 def test_runtime_self_messages_only_land_in_inbox(tmp_path) -> None:

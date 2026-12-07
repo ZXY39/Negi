@@ -3333,6 +3333,237 @@ def test_build_node_message_list_steps_keeps_only_time_status_and_preview() -> N
         assert removed not in result["bodyHtml"]
 
 
+def test_build_node_message_list_steps_shows_session_pill_for_frontdoor_rows() -> None:
+    result = _run_node_script(
+        """
+        const fs = require("fs");
+        const vm = require("vm");
+        global.window = global;
+        global.S = {};
+        global.U = {};
+        global.normalizeInt = (value, fallback = 0) => {
+          const parsed = Number.parseInt(String(value ?? ""), 10);
+          return Number.isFinite(parsed) ? parsed : fallback;
+        };
+        global.treeNormalizeInt = global.normalizeInt;
+        global.esc = (value) => String(value ?? "");
+        global.readableText = (value, { emptyText = "" } = {}) => String(value ?? "").trim() || emptyText;
+        global.formatCompactTime = (value) => String(value || "");
+        const code = ["g3ku/web/frontend/tasks/tree-store.js", "g3ku/web/frontend/tasks/tree-view.js", "g3ku/web/frontend/tasks/node-detail-store.js", "g3ku/web/frontend/tasks/node-detail.js", "g3ku/web/frontend/org_graph_task_view.js"].map((name) => fs.readFileSync(name, "utf8")).join("\\n");
+        vm.runInThisContext(code);
+
+        const steps = buildNodeMessageListSteps({
+          message_list: [
+            {
+              notification_id: "notif:fd",
+              source_node_id: "",
+              source_session_id: "ext:qq-official-1903529517:f8a8001865631301",
+              kind: "frontdoor_notice",
+              message: "前门来信",
+              received_at: "2026-11-20T10:00:00+08:00",
+              status: "pending",
+            },
+            {
+              notification_id: "notif:node",
+              source_node_id: "node:parent-1",
+              kind: "parent_notice",
+              message: "节点来信",
+              received_at: "2026-11-20T09:00:00+08:00",
+              status: "pending",
+            },
+          ],
+        });
+
+        console.log(JSON.stringify({
+          leadHtml: steps[0].leadHtml,
+          nodeLeadHtml: steps[1].leadHtml,
+        }));
+        """
+    )
+
+    # 前门来信：时间后面挂「会话」药丸，id 与会话药丸同一套截断，点击跳会话页。
+    assert 'data-session-jump="ext:qq-official-1903529517:f8a8001865631301"' in result["leadHtml"]
+    assert '<span class="task-node-ref-type">会话</span>' in result["leadHtml"]
+    assert '<span class="task-node-ref-id">f8a800186563</span>' in result["leadHtml"]
+    assert 'data-lucide="arrow-down-left"' in result["leadHtml"]
+    assert result["leadHtml"].index('<span class="task-message-time"') < result["leadHtml"].index("data-session-jump")
+    # 节点来信没有会话地址，不挂会话药丸。
+    assert "data-session-jump" not in result["nodeLeadHtml"]
+    assert 'data-node-jump="node:parent-1"' in result["nodeLeadHtml"]
+
+
+def test_reveal_newest_flow_rows_scrolls_bottom_and_expands_last_turn_text() -> None:
+    result = _run_node_script(
+        """
+        const fs = require("fs");
+        const vm = require("vm");
+        global.window = global;
+        global.S = {};
+        global.U = {};
+        global.normalizeInt = (value, fallback = 0) => Number.isFinite(Number(value)) ? Number(value) : fallback;
+        global.treeNormalizeInt = global.normalizeInt;
+        global.esc = (value) => String(value ?? "");
+        global.readableText = (value, { emptyText = "" } = {}) => String(value ?? "").trim() || emptyText;
+        global.formatCompactTime = (value) => String(value || "");
+        global.requestAnimationFrame = (callback) => { callback(); return 1; };
+        global.Element = class {};
+        global.HTMLElement = class extends Element {};
+        function makeEl(classes = []) {
+          const element = new HTMLElement();
+          element.className = classes.join(" ");
+          const classSet = new Set(classes);
+          element.classList = { contains: (name) => classSet.has(name) };
+          element.dataset = {};
+          element.open = false;
+          element.scrollTop = 0;
+          element.scrollHeight = 0;
+          element.children = [];
+          element.querySelector = () => null;
+          element.querySelectorAll = () => [];
+          element.addEventListener = () => {};
+          return element;
+        }
+        const code = ["g3ku/web/frontend/tasks/tree-store.js", "g3ku/web/frontend/tasks/tree-view.js", "g3ku/web/frontend/tasks/node-detail-store.js", "g3ku/web/frontend/tasks/node-detail.js", "g3ku/web/frontend/org_graph_task_view.js"].map((name) => fs.readFileSync(name, "utf8")).join("\\n");
+        vm.runInThisContext(code);
+
+        // 末条是带工具轮的中途文本：展开它，列表与轮次窗都落到框底。
+        const roundHost = makeEl(["task-trace-round-group"]);
+        const body = makeEl(["task-trace-body"]);
+        body.scrollHeight = 900;
+        const textStep = makeEl(["interaction-step", "task-trace-step", "task-trace-step--turn-text"]);
+        textStep.querySelector = (selector) =>
+          selector === ".task-trace-body .task-trace-round-group"
+            ? roundHost
+            : selector === ":scope > .task-trace-body"
+              ? body
+              : null;
+        const bareStep = makeEl(["interaction-step", "task-trace-step", "task-trace-step--bare"]);
+        const list = makeEl(["task-trace-list"]);
+        list.scrollHeight = 1200;
+        list.querySelectorAll = (selector) => (selector === ".task-trace-step" ? [bareStep, textStep] : []);
+
+        const opened = revealNewestFlowRows(list);
+
+        // 纯文本条（没有工具轮）不自动展开，只把列表落到框底。
+        const textOnlyBody = makeEl(["task-trace-body"]);
+        const textOnlyStep = makeEl(["task-trace-step", "task-trace-step--turn-text"]);
+        textOnlyStep.querySelector = (selector) => (selector === ":scope > .task-trace-body" ? textOnlyBody : null);
+        const textOnlyList = makeEl(["task-trace-list"]);
+        textOnlyList.scrollHeight = 400;
+        textOnlyList.querySelectorAll = () => [textOnlyStep];
+        const openedTextOnly = revealNewestFlowRows(textOnlyList);
+
+        // 末条是纯工具段（bare）：没有可展开的 details，只滚列表。
+        const bareOnlyList = makeEl(["task-trace-list"]);
+        bareOnlyList.scrollHeight = 250;
+        bareOnlyList.querySelectorAll = () => [bareStep];
+        const openedBare = revealNewestFlowRows(bareOnlyList);
+
+        console.log(JSON.stringify({
+          opened,
+          stepOpen: textStep.open,
+          listScrollTop: list.scrollTop,
+          listScrollHeight: list.scrollHeight,
+          bodyScrollTop: body.scrollTop,
+          bodyScrollHeight: body.scrollHeight,
+          openedTextOnly,
+          textOnlyOpen: textOnlyStep.open,
+          textOnlyScrollTop: textOnlyList.scrollTop,
+          openedBare,
+          bareScrollTop: bareOnlyList.scrollTop,
+        }));
+        """
+    )
+
+    assert result["opened"] is True
+    assert result["stepOpen"] is True
+    assert result["listScrollTop"] == result["listScrollHeight"]
+    # 中途文本内部工具轮窗也定位到框底（老→新，最新在下面）。
+    assert result["bodyScrollTop"] == result["bodyScrollHeight"]
+    assert result["openedTextOnly"] is False
+    assert result["textOnlyOpen"] is False
+    assert result["textOnlyScrollTop"] == 400
+    assert result["openedBare"] is False
+    assert result["bareScrollTop"] == 250
+
+
+def test_task_flow_box_open_reveals_newest_rows_once() -> None:
+    result = _run_node_script(
+        """
+        const fs = require("fs");
+        const vm = require("vm");
+        global.window = global;
+        global.S = {};
+        global.U = {};
+        global.normalizeInt = (value, fallback = 0) => Number.isFinite(Number(value)) ? Number(value) : fallback;
+        global.treeNormalizeInt = global.normalizeInt;
+        global.esc = (value) => String(value ?? "");
+        global.readableText = (value, { emptyText = "" } = {}) => String(value ?? "").trim() || emptyText;
+        global.formatCompactTime = (value) => String(value || "");
+        global.requestAnimationFrame = (callback) => { callback(); return 1; };
+        global.Element = class {};
+        global.HTMLElement = class extends Element {};
+        function makeEl(classes = []) {
+          const element = new HTMLElement();
+          element.className = classes.join(" ");
+          const classSet = new Set(classes);
+          element.classList = { contains: (name) => classSet.has(name) };
+          element.dataset = {};
+          element.open = false;
+          element.scrollTop = 0;
+          element.scrollHeight = 0;
+          element.children = [];
+          element.querySelector = () => null;
+          element.querySelectorAll = () => [];
+          element.addEventListener = () => {};
+          return element;
+        }
+        const code = ["g3ku/web/frontend/tasks/tree-store.js", "g3ku/web/frontend/tasks/tree-view.js", "g3ku/web/frontend/tasks/node-detail-store.js", "g3ku/web/frontend/tasks/node-detail.js", "g3ku/web/frontend/org_graph_task_view.js"].map((name) => fs.readFileSync(name, "utf8")).join("\\n");
+        vm.runInThisContext(code);
+
+        const listeners = [];
+        const box = makeEl(["task-flow-box"]);
+        box.addEventListener = (type, handler) => { listeners.push({ type, handler }); };
+        const body = makeEl(["task-trace-body"]);
+        const textStep = makeEl(["task-trace-step", "task-trace-step--turn-text"]);
+        textStep.querySelector = (selector) =>
+          selector === ".task-trace-body .task-trace-round-group"
+            ? makeEl(["task-trace-round-group"])
+            : selector === ":scope > .task-trace-body"
+              ? body
+              : null;
+        const list = makeEl(["task-trace-list"]);
+        list.scrollHeight = 640;
+        list.querySelectorAll = () => [textStep];
+        global.U.taskFlowBox = box;
+        global.U.adFlow = { querySelector: (selector) => (selector === ".task-trace-list" ? list : null) };
+
+        bindTaskFlowBoxAutoReveal();
+        bindTaskFlowBoxAutoReveal();
+
+        box.open = false;
+        listeners.forEach((item) => item.handler());
+        const closedOpenState = textStep.open;
+        box.open = true;
+        listeners.forEach((item) => item.handler());
+
+        console.log(JSON.stringify({
+          listenerCount: listeners.length,
+          closedOpenState,
+          openState: textStep.open,
+          listScrollTop: list.scrollTop,
+          listScrollHeight: list.scrollHeight,
+        }));
+        """
+    )
+
+    # 只绑一次；关闭动作不触发；打开总框即落到底并展开末条中途文本。
+    assert result["listenerCount"] == 1
+    assert result["closedOpenState"] is False
+    assert result["openState"] is True
+    assert result["listScrollTop"] == result["listScrollHeight"]
+
+
 def test_build_node_sent_message_list_steps_shows_target_and_message_only() -> None:
     result = _run_node_script(
         """
