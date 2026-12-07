@@ -5553,18 +5553,26 @@ def test_subtree_chip_and_focus_view_anchor_the_clicked_node() -> None:
         out.focusEntered = enterTaskTreeFocusView({ nodeId: "a", roundId: "call:spawn-1", childIds: ["a1"] });
         out.focusIds = collectIds();
         out.focusClass = buttonOf("a").classList.contains("task-tree-node-focused");
-        out.focusChipHidden = !hasChip("a");
+        out.focusChipOnTarget = hasChip("a");
+        out.focusChipLabelOnTarget = String(buttonOf("a").innerHTML).includes("折叠子树");
+        out.focusChipOnAncestor = hasChip("root");
         out.focusCentered = rectOf("a");
         out.backVisibleInFocus = !U.taskTreeResetRounds.hidden;
         out.scaleInFocus = S.treePan.scale;
 
-        out.pathEntered = enterTaskTreeFocusView({ nodeId: "b" });
+        // 节点定位：只画到该节点为止，目标默认折叠并挂着自己的「展开子树」。
+        out.pathEntered = enterTaskTreeFocusView({ nodeId: "a" });
         out.pathIds = collectIds();
+        out.pathChipOnTarget = hasChip("a");
+        out.pathChipLabel = String(buttonOf("a").innerHTML).includes("展开子树");
+        out.pathExpanded = click("a", "[data-node-subtree-action]");
+        out.pathExpandedIds = collectIds();
+        out.pathChipLabelAfter = String(buttonOf("a").innerHTML).includes("折叠子树");
 
         out.exited = exitTaskTreeFocusView();
         out.backIds = collectIds();
         out.backHiddenAfterExit = U.taskTreeResetRounds.hidden;
-        out.backCentered = rectOf("b");
+        out.backCentered = rectOf("a");
         out.focusCleared = S.treeFocusView === null;
         out.missing = enterTaskTreeFocusView({ nodeId: "nope" });
 
@@ -5621,14 +5629,22 @@ def test_subtree_chip_and_focus_view_anchor_the_clicked_node() -> None:
     assert result["focusEntered"] is True
     assert result["focusIds"] == ["a", "a1", "root"]
     assert result["focusClass"] is True
-    assert result["focusChipHidden"] is True
+    # 焦点视图里链上的祖先不挂钮，目标节点照常挂（本批已铺开，方向是收起）。
+    assert result["focusChipOnTarget"] is True
+    assert result["focusChipLabelOnTarget"] is True
+    assert result["focusChipOnAncestor"] is False
     assert result["focusCentered"]["cx"] == 600
     assert result["focusCentered"]["cy"] == 400
     assert result["backVisibleInFocus"] is True
     assert result["scaleInFocus"] == 1
-    # 节点定位只画「根 → 该节点」这条链。
+    # 节点定位只画「根 → 该节点」这条链；目标默认折叠，钮点开才放出它的子树。
     assert result["pathEntered"] is True
-    assert result["pathIds"] == ["b", "root"]
+    assert result["pathIds"] == ["a", "root"]
+    assert result["pathChipOnTarget"] is True
+    assert result["pathChipLabel"] is True
+    assert result["pathExpanded"] is True
+    assert result["pathExpandedIds"] == ["a", "a1", "root"]
+    assert result["pathChipLabelAfter"] is True
     # 回到最新树：恢复最新树、钮收起、仍居中到刚才那个节点。
     assert result["exited"] is True
     assert result["backIds"] == ["a", "b", "root"]

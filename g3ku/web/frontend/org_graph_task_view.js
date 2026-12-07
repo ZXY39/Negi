@@ -1188,12 +1188,15 @@ function enterTaskTreeFocusView({ nodeId = "", roundId = "", childIds = [] } = {
     const normalizedNodeId = String(nodeId || "").trim();
     // 快照里没有的节点画不出链，直接拒绝，免得整棵树退成空态。
     if (!normalizedNodeId || !treeSnapshotNode(normalizedNodeId)) return false;
+    const normalizedChildIds = (Array.isArray(childIds) ? childIds : [])
+        .map((item) => String(item || "").trim())
+        .filter(Boolean);
     S.treeFocusView = {
         nodeId: normalizedNodeId,
         roundId: String(roundId || "").trim(),
-        childIds: (Array.isArray(childIds) ? childIds : [])
-            .map((item) => String(item || "").trim())
-            .filter(Boolean),
+        childIds: normalizedChildIds,
+        // 定位进来只画到该节点为止：目标默认折叠，由它自己的子树钮放出子树。
+        targetFolded: normalizedChildIds.length === 0,
     };
     renderTree();
     centerTaskNodeInView(normalizedNodeId);

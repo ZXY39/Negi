@@ -102,11 +102,13 @@ function renderTree() {
             ? '<span class="status-badge acceptance-badge" data-status="acceptance">\u9a8c\u6536</span>'
             : "";
         // 有子节点就有钮（统一模式）：钮在「显示更多」与「全部收起」之间走一格，
-        // 任务终态整树铺开时它就是收起入口。焦点视图下树上只剩一条链，不挂。
+        // 任务终态整树铺开时它就是收起入口。焦点视图里链上的祖先不挂（它们只剩一条链），
+        // 目标节点照常挂——定位进来的节点要能就地展开自己的子树。
         const focusView = treeFocusView();
         const childCount = treeNormalizeInt(node.child_count, 0);
+        const isFocusTarget = !!focusView && focusView.nodeId === String(node.node_id || "").trim();
         const toggleLabel = node.subtree_toggle === "expand" ? "\u5c55\u5f00\u5b50\u6811" : "\u6298\u53e0\u5b50\u6811";
-        const subtreeAction = !focusView && childCount > 0
+        const subtreeAction = childCount > 0 && (!focusView || isFocusTarget)
             ? `<span class="execution-tree-subtree-action${node.subtree_toggle === "collapse" ? " is-expanded" : ""}" data-node-subtree-action="true" role="button" tabindex="0" title="${toggleLabel}">${toggleLabel}<span class="execution-tree-subtree-count">${childCount}</span></span>`
             : "";
         // 未读消息角标（设计 §10）：信箱里有待并入的消息时，节点行必须自己说出来，

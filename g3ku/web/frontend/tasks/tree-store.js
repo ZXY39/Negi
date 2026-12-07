@@ -140,6 +140,13 @@ function treeFoldedNodeIds() {
 function toggleTreeNodeChildren(node) {
     const key = String(node?.node_id || "").trim();
     if (!key) return;
+    // 焦点视图的目标节点：折叠态记在视图自己身上，不写进全局折叠集——回到最新树时
+    // 不该留下一个把子树藏起来的残留。
+    const view = treeFocusView();
+    if (view && view.nodeId === key) {
+        S.treeFocusView = { ...S.treeFocusView, targetFolded: !node.folded };
+        return;
+    }
     const expanded = treeExpandedNodeIds();
     const folded = treeFoldedNodeIds();
     if (node.folded) {
@@ -158,7 +165,8 @@ function toggleTreeNodeChildren(node) {
 }
 
 // 焦点视图（派生记录的「查看树」与节点定位共用）：树上只留「任务根 → 该节点」这条链，
-// 目标节点下再挂本轮派生的子节点（childIds 为空即只到该节点为止）。
+// 目标节点下再挂本轮派生的子节点（childIds 为空即只到该节点为止，此时目标默认折叠，
+// 由它自己的子树钮放出来）。
 function treeFocusView() {
     const view = S.treeFocusView;
     if (!view || typeof view !== "object") return null;
@@ -167,7 +175,12 @@ function treeFocusView() {
     const childIds = (Array.isArray(view.childIds) ? view.childIds : [])
         .map((item) => String(item || "").trim())
         .filter(Boolean);
-    return { nodeId, roundId: String(view.roundId || "").trim(), childIds };
+    return {
+        nodeId,
+        roundId: String(view.roundId || "").trim(),
+        childIds,
+        targetFolded: view.targetFolded === true,
+    };
 }
 
 // 任务根 → 目标节点的父链（根在前）。父链断了就只返回已知的这一段。
@@ -244,11 +257,14 @@ function buildExecutionTreeFromSnapshot(
     const focusPath = options.focusPath || null;
     const pathIndex = focusPath ? focusPath.indexOf(normalizedNodeId) : -1;
     const expanded = expandedNodeIds.has(normalizedNodeId);
-    const folded = treeFoldedNodeIds().has(normalizedNodeId);
+    // 焦点视图的目标节点：折叠态记在视图上（定位进来时默认折叠，钮点开才放出子树）。
+    const isFocusTarget = !!focusView && focusView.nodeId === normalizedNodeId;
+    const folded = treeFoldedNodeIds().has(normalizedNodeId)
+        || (isFocusTarget && focusView.targetFolded);
     let childIds = snapshotNodeVisibleChildIds(snapshotNode);
     if (focusView && pathIndex >= 0) {
-        childIds = normalizedNodeId === focusView.nodeId
-            ? focusView.childIds
+        childIds = isFocusTarget
+            ? (focusView.childIds.length ? focusView.childIds : snapshotNodeVisibleChildIds(snapshotNode))
             : [focusPath[pathIndex + 1]].map((item) => String(item || "").trim()).filter(Boolean);
     }
     const builtChildren = childIds
