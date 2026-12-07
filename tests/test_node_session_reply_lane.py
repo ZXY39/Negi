@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +10,7 @@ import pytest
 from g3ku.runtime import web_ceo_sessions as wcs
 from g3ku.runtime.external_sessions import reset_external_session_registry
 from g3ku.session.manager import SessionManager
-from main.models import NodeRecord, TaskRecord, TaskNodeNotification
+from main.models import NodeRecord, TaskNodeNotification, TaskRecord
 from main.service.runtime_service import MainRuntimeService
 
 TASK = 'task:session-reply'
