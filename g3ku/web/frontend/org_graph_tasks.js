@@ -1502,7 +1502,8 @@ function renderTaskErrorLog() {
     U.taskErrorLogContent.innerHTML = items.map((item) => {
         const nodeId = String(item?.node_id || "").trim();
         const title = String(item?.node_title || nodeId || "未知节点").trim();
-        const timestamp = String(item?.created_at || "").trim();
+        // 与日志页同一渲染口径：浏览器本地时区 YYYY-MM-DD HH:mm:ss，不直接展示后端 ISO。
+        const timestamp = formatAuditTimestamp(item?.created_at);
         const errorText = String(item?.error_text || "").trim();
         return `<article class="task-error-log-item">
             <div class="task-error-log-meta"><time>${esc(timestamp)}</time><span>${esc(title)}</span></div>

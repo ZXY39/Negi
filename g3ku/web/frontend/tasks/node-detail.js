@@ -2285,9 +2285,10 @@ function paintTaskNodeErrorHistory(items) {
         U.adErrorHistory.innerHTML = '<div class="empty-state">暂无历史错误。</div>';
         return false;
     }
+    // 时间与日志页同一渲染口径：浏览器本地时区 YYYY-MM-DD HH:mm:ss，不直接展示后端 ISO。
     U.adErrorHistory.innerHTML = rows.map((item) => `
         <article class="node-error-item">
-            <div class="node-error-meta"><time>${esc(item.created_at || "")}</time>${item.node_title ? `<span>${esc(item.node_title)}</span>` : ""}</div>
+            <div class="node-error-meta"><time>${esc(formatAuditTimestamp(item.created_at))}</time>${item.node_title ? `<span>${esc(item.node_title)}</span>` : ""}</div>
             <pre class="node-error-text">${esc(item.error_text || "")}</pre>
         </article>`).join("");
     return true;
