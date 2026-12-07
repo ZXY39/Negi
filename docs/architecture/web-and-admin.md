@@ -429,6 +429,19 @@ This is intentional. The composer button means "pause only when the user has not
 
 `.chat-input-area textarea` 带 `min-height: 120px` / `max-height: 180px` 与 `field-sizing: content`：支持该属性的浏览器由 CSS 按内容增高、由这两个边界封顶，`syncCeoInputHeight` 检测到支持就不写 inline height（inline height 会覆盖 field-sizing）。不支持的浏览器走同函数的 scrollHeight 回退车道。顶边拖拽柄写下的 `S.ceoInputManualHeight` 是用户的持久显式意图：一旦非零，自动增高整条退场（并把 max-height 抬到 none），内容超出靠 overflow-y 滚动；消息流底部留白由 ResizeObserver 按实测高度补，不在各路径上补写。
 
+#### 1.3 Pending Attachment Chips And Upload Entry Points
+
+输入区上方的待发送附件条（`#ceo-upload-list`，渲染 `S.ceoUploads`）是发送前的附件详情面，`ceo/composer.js::renderPendingCeoUploads` 一处生成：
+
+- 每条 chip 的主体是一条 `a.ceo-upload-open` 媒体锚点：`href = GET /api/ceo/uploads/file?session_id=&path=`，`data-media-open` 带 `kind`、`data-media-name` 带文件名，点击由 `bindMediaViewer` 的文档级委托接住，图片/音视频/可预览文档在应用内媒体层按扩展名分派打开，其余类型开文件信息卡；修饰键点击仍交浏览器默认行为。
+- 叉号留在锚点之外（按钮不能嵌在 `<a>` 里），只负责把该条从 `S.ceoUploads` 移除，不触发打开。
+- 类型胶囊只放图标，按 `kind` 与扩展名/MIME 取 `file-image` / `file-audio` / `file-video` / `file-archive` / `file-spreadsheet` / `file-code` / `file-text` / `file`，不画「图片」「文件」文字胶囊。
+- 文件名与大小包在 `.ceo-upload-meta` 里按基线对齐，再整体与类型图标、叉号按中线排：两档字号不同，各自 flex 居中会让两行字的基线错开，界面缩放放大后更明显。
+- 三个上传入口共用一条车道 `uploadCeoComposerFiles`：附件按钮的文件选择（`#ceo-file-input`）、把文件拖进 `.chat-input-area`（只接携带 `Files` 的 drag，拖入时输入面换虚线品牌色；窗口级 drop 兜底只阻止导航，不接管别处的放置）、在 `#ceo-input` 内粘贴（`clipboardData.files` 非空才拦截，截图直接进待发送条）。三者都发 `POST /api/ceo/uploads` 并把返回描述符追加进 `S.ceoUploads`。
+- 三个入口受同一道闸：需要活动会话且 `activeSessionCanMessage()` 为真（渠道只读会话拒绝并给 toast），上传在途（`S.ceoUploadBusy`）时不接收新文件，草稿缓存与占用预估随追加即时刷新。
+
+已发送附件的渲染契约见「Attachment Bubble Rendering Contract」；媒体查看器的分派档与下载键见「In-App Media Viewer And Download Lane」。
+
 ### 2. Queued Follow-Ups
 
 - The composer-side queue lane above the input box is two lists merged on render: the runtime's accepted queue (read from `ceo.state.queued_follow_up_messages`, which carries `content` / `attachments` / `metadata._transcript_turn_id`) painted first, then the browser's not-yet-sent drafts. 行上的状态字只出现在已经交给 runtime 的那一档：插话那颗按钮的位置换成一句“本轮结束后发送”。动作集随档位变——本地草稿给 插话（仅回合在跑时）、编辑、删除三颗；已交给 runtime 的条目（服务端排队里的那条，或刚转出去、镜像帧还没回来的本地副本）给 编辑、删除两颗。插话 = 只把这一条按普通 `client.user_message` 车道转出去；编辑 (pencil) 把条目弄走并把正文与附件还给输入框（走草稿车道，不自动发送）；删除 (trash-2) 同样弄走但不还正文。编辑与删除对服务端条目都先打 `POST /api/ceo/sessions/{id}/queued-follow-ups/withdraw` `{turn_id}`——那边的队列才是真相——两条走同一个 `releaseCeoQueuedFollowUp`，差别只在 `refillComposer`。点击当帧先把条目从输入区上方拿走（编辑同时回填正文）；服务端撤回失败且不是 409 时再把镜像放回去并报错，因为界面说撤下了而服务端没撤，下一轮就会照常发出去。The endpoint resolves both local `web:` sessions and channel (`ext:` / `china:`) sessions through the same frontdoor-session resolver, because the runtime queue and its durable pending rows are shared by both families; resolving only `web:` made every channel-session delete answer `session_not_found` even though the chip was real. It answers `409 follow_up_not_queued` for a turn the runtime already consumed, because deleting that row would erase an answered user message, and it emits a `state_snapshot` afterwards so other tabs painting the same session converge. 浏览器把这一颗 409 当**退场信号**而不是错误：按"服务端已不持有这条"摘掉条目并给 info 提示（"已被本轮接走"），不给 failure toast——409 在这里说的是"你看到的行是过期的"，让用户以为删除失败是把一个正常交接读成故障。

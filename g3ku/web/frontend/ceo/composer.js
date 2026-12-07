@@ -1211,6 +1211,58 @@ function syncCeoAttachButton() {
     );
 }
 
+// 待发送 chip 的图标按文件类型取，不再画「图片」「文件」文字胶囊。
+// 分组只影响图标；kind 已经判出 image/audio 时优先按 kind 走。
+const CEO_UPLOAD_ICON_GROUPS = [
+    { icon: "file-image", suffixes: ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "ico", "heic", "heif", "tif", "tiff"] },
+    { icon: "file-audio", suffixes: ["mp3", "wav", "ogg", "oga", "m4a", "aac", "flac", "opus", "weba"] },
+    { icon: "file-video", suffixes: ["mp4", "webm", "m4v", "ogv", "mov", "avi", "mkv"] },
+    { icon: "file-archive", suffixes: ["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst"] },
+    { icon: "file-spreadsheet", suffixes: ["csv", "tsv", "xls", "xlsx", "ods"] },
+    { icon: "file-code", suffixes: ["json", "jsonl", "yaml", "yml", "toml", "ini", "cfg", "conf", "xml", "py", "js", "jsx", "ts", "tsx", "sh", "bash", "bat", "ps1", "sql", "java", "c", "h", "cpp", "hpp", "rs", "go", "rb", "php", "lua", "r", "kt", "swift", "css", "html", "htm"] },
+    { icon: "file-text", suffixes: ["pdf", "doc", "docx", "txt", "md", "markdown", "rst", "rtf", "odt", "log", "srt", "vtt", "tex"] },
+];
+
+function ceoUploadFileSuffix(item = {}) {
+    const base = String(item.name || item.path || "").split(/[\\/]/).pop() || "";
+    const dot = base.lastIndexOf(".");
+    return dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
+}
+
+function ceoUploadIconName(item = {}) {
+    const kind = String(item.kind || "").trim();
+    const mime = String(item.mime_type || item.mimeType || "").toLowerCase();
+    if (kind === "image" || mime.startsWith("image/")) return "file-image";
+    if (kind === "audio" || mime.startsWith("audio/")) return "file-audio";
+    if (mime.startsWith("video/")) return "file-video";
+    const suffix = ceoUploadFileSuffix(item);
+    const group = CEO_UPLOAD_ICON_GROUPS.find((entry) => entry.suffixes.includes(suffix));
+    return group ? group.icon : "file";
+}
+
+function renderCeoUploadChip(item = {}, index = 0) {
+    const name = String(item.name || item.path || "附件");
+    const href = typeof ceoAttachmentHref === "function"
+        ? ceoAttachmentHref(item, activeSessionId())
+        : String(item.url || "").trim();
+    const kind = String(item.kind || "").trim() || "auto";
+    return `
+        <div class="ceo-upload-chip" role="listitem">
+            <a class="ceo-upload-open" href="${esc(href || "#")}" data-media-open="${esc(kind)}"
+               data-media-name="${esc(name)}" title="打开 ${esc(name)}">
+                <span class="ceo-upload-kind" aria-hidden="true"><i data-lucide="${ceoUploadIconName(item)}"></i></span>
+                <span class="ceo-upload-meta">
+                    <span class="ceo-upload-name">${esc(name)}</span>
+                    <span class="ceo-upload-size">${esc(formatFileSize(item.size))}</span>
+                </span>
+            </a>
+            <button type="button" class="ceo-upload-remove" data-upload-remove="${index}" aria-label="移除附件">
+                <i data-lucide="x"></i>
+            </button>
+        </div>
+    `;
+}
+
 function renderPendingCeoUploads() {
     if (!U.ceoUploadList) return;
     const uploads = normalizeUploadList(S.ceoUploads);
@@ -1223,16 +1275,7 @@ function renderPendingCeoUploads() {
         U.ceoUploadList.innerHTML = `
             ${status}
             <div class="ceo-upload-chip-list" role="list">
-                ${uploads.map((item, index) => `
-                    <div class="ceo-upload-chip" role="listitem">
-                        <span class="ceo-upload-kind">${String(item.kind || "") === "image" ? "图片" : "文件"}</span>
-                        <span class="ceo-upload-name">${esc(String(item.name || item.path || "附件"))}</span>
-                        <span class="ceo-upload-size">${esc(formatFileSize(item.size))}</span>
-                        <button type="button" class="ceo-upload-remove" data-upload-remove="${index}" aria-label="移除附件">
-                            <i data-lucide="x"></i>
-                        </button>
-                    </div>
-                `).join("")}
+                ${uploads.map((item, index) => renderCeoUploadChip(item, index)).join("")}
             </div>
         `;
     }

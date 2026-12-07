@@ -7348,7 +7348,9 @@ textarea {
    内缩 10px/12px、圆角 18px，待发送和已发送看起来是同一个东西。 */
 .ceo-upload-chip {
     min-width: 0;
+    max-width: 100%;
     display: inline-flex;
+    flex-wrap: nowrap;
     align-items: center;
     gap: 8px;
     padding: 10px 12px;
@@ -7359,15 +7361,60 @@ textarea {
     box-shadow: none;
 }
 
+/* 打开动作是一条真链接（媒体查看器按 a[data-media-open] 接住），叉号留在链接外：
+   按钮不能嵌在 <a> 里。整条 chip 的底色由外层画，链接只负责内容。 */
+.ceo-upload-open {
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: inherit;
+    text-decoration: none;
+    border-radius: 12px;
+}
+
+.ceo-upload-open:hover .ceo-upload-name,
+.ceo-upload-open:focus-visible .ceo-upload-name {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-decoration-style: dashed;
+    text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
+    text-underline-offset: 3px;
+}
+
+.ceo-upload-open:focus-visible {
+    outline: 0;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-primary) 18%, transparent);
+}
+
+/* 类型胶囊只放图标；具体图标由 renderCeoUploadChip 按扩展名挑。 */
 .ceo-upload-kind,
 .chat-attachment-kind {
     flex-shrink: 0;
-    padding: 2px 8px;
+    width: 26px;
+    height: 26px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     border-radius: 999px;
     background: color-mix(in srgb, var(--brand-primary) 16%, transparent);
     color: var(--brand-primary);
-    font-size: 0.72rem;
-    font-weight: 700;
+}
+
+.ceo-upload-kind svg,
+.chat-attachment-kind svg {
+    width: 14px;
+    height: 14px;
+}
+
+/* 文件名和大小放进同一条基线上：两档字号不同，按 flex 居中会让两行字的
+   基线错开，界面缩放放大后更明显。meta 整体再和图标/叉号按中线对齐。 */
+.ceo-upload-meta,
+.chat-attachment-meta {
+    min-width: 0;
+    display: inline-flex;
+    align-items: baseline;
+    gap: 8px;
 }
 
 .ceo-upload-name,
@@ -7384,6 +7431,7 @@ textarea {
     flex-shrink: 0;
     font-size: 0.76rem;
     color: var(--text-muted);
+    white-space: nowrap;
 }
 
 .chat-attachment-stack {
@@ -7513,13 +7561,14 @@ textarea {
 
 .chat-attachment-image-meta {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     gap: 10px;
     padding: 10px 12px 12px;
     min-width: 0;
 }
 
 .ceo-upload-remove {
+    flex: none;
     width: 26px;
     height: 26px;
     border: 0;
@@ -7623,6 +7672,13 @@ textarea {
 .chat-input-area textarea:focus {
     border-color: var(--brand-primary);
     box-shadow: var(--shadow-md), 0 0 0 4px color-mix(in srgb, var(--brand-primary) 18%, transparent);
+}
+
+/* 文件拖到输入区上方时的落点提示：输入面换虚线品牌色，松手即上传。 */
+.chat-input-area.is-dragover textarea {
+    border-color: var(--brand-primary);
+    border-style: dashed;
+    background: color-mix(in srgb, var(--brand-primary) 6%, var(--ui-bg-input));
 }
 
 .chat-input-area textarea::placeholder {

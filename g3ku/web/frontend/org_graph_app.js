@@ -3497,11 +3497,14 @@ function renderStructuredChatAttachmentCard(item = {}, { sessionId = activeSessi
             </a>
         `;
     }
+    const kindIcon = typeof ceoUploadIconName === "function" ? ceoUploadIconName(item) : "file";
     return `
         <a class="chat-attachment-link chat-attachment-file" role="listitem" href="${safeHref}" data-media-open="auto" data-media-name="${label}">
-            <span class="chat-attachment-kind">文件</span>
-            <span class="chat-attachment-name">${label}</span>
-            <span class="chat-attachment-size">${size}</span>
+            <span class="chat-attachment-kind" aria-hidden="true"><i data-lucide="${kindIcon}"></i></span>
+            <span class="chat-attachment-meta">
+                <span class="chat-attachment-name">${label}</span>
+                <span class="chat-attachment-size">${size}</span>
+            </span>
         </a>
     `;
 }
@@ -4223,24 +4226,78 @@ function handleCeoPrimaryAction() {
     sendCeoMessage();
 }
 
-async function handleCeoFileSelection(event) {
-    const files = [...(event?.target?.files || [])];
-    if (!files.length) return;
+// 文件选择、拖入与粘贴走同一条上传车道：只在这里改 S.ceoUploads 与忙碌位，
+// 三种入口的区别仅在于文件从哪里来。
+async function uploadCeoComposerFiles(files = []) {
+    const list = [...(files || [])];
+    if (!list.length) return false;
     S.ceoUploadBusy = true;
     renderPendingCeoUploads();
     try {
-        const uploaded = await ApiClient.uploadCeoFiles(files, activeSessionId());
+        const uploaded = await ApiClient.uploadCeoFiles(list, activeSessionId());
         S.ceoUploads = [...normalizeUploadList(S.ceoUploads), ...normalizeUploadList(uploaded)];
         syncActiveCeoComposerDraft();
         renderPendingCeoUploads();
         showToast({ title: "上传完成", text: `已添加 ${uploaded.length} 个附件`, kind: "success" });
+        return true;
     } catch (e) {
         addMsg(`附件上传失败：${e.message || "unknown error"}`, "system");
+        return false;
     } finally {
         S.ceoUploadBusy = false;
         renderPendingCeoUploads();
         if (U.ceoFileInput) U.ceoFileInput.value = "";
     }
+}
+
+function ceoComposerUploadBlockedReason() {
+    if (S.ceoUploadBusy) return "";
+    if (!activeSessionId()) return "先在左侧选择一个会话。";
+    if (!activeSessionCanMessage()) return "当前只能查看渠道历史消息，不能往这个会话添加附件。";
+    return "";
+}
+
+function handleCeoFileSelection(event) {
+    const files = [...(event?.target?.files || [])];
+    if (!files.length) return;
+    void uploadCeoComposerFiles(files);
+}
+
+function ceoComposerDragCarriesFiles(event) {
+    const types = event?.dataTransfer?.types;
+    return Array.isArray(types) ? types.includes("Files") : !!(types && typeof types.includes === "function" && types.includes("Files"));
+}
+
+function setCeoComposerDropActive(active) {
+    const area = U.ceoInput?.closest(".chat-input-area");
+    if (area?.classList) area.classList.toggle("is-dragover", !!active);
+}
+
+function handleCeoComposerFileDrop(event) {
+    if (!ceoComposerDragCarriesFiles(event)) return;
+    event.preventDefault();
+    setCeoComposerDropActive(false);
+    if (S.ceoUploadBusy) return;
+    const blocked = ceoComposerUploadBlockedReason();
+    if (blocked) {
+        showToast({ title: "无法添加附件", text: blocked, kind: "warn" });
+        return;
+    }
+    const files = [...(event?.dataTransfer?.files || [])];
+    if (files.length) void uploadCeoComposerFiles(files);
+}
+
+function handleCeoComposerPaste(event) {
+    const files = [...(event?.clipboardData?.files || [])];
+    if (!files.length) return;
+    event.preventDefault();
+    if (S.ceoUploadBusy) return;
+    const blocked = ceoComposerUploadBlockedReason();
+    if (blocked) {
+        showToast({ title: "无法添加附件", text: blocked, kind: "warn" });
+        return;
+    }
+    void uploadCeoComposerFiles(files);
 }
 
 // ===== 语音输入（本机 whisper.cpp 转写） =====
@@ -13078,6 +13135,30 @@ function bindCeoComposerAndFeedActions() {
         U.ceoFileInput?.click();
     });
     U.ceoFileInput?.addEventListener("change", (e) => void handleCeoFileSelection(e));
+    // 拖入与粘贴都落到同一张待发送列表；拖拽只认携带文件的 drag，
+    // 会话卡/模型链那些 DOM 拖动没有 Files 类型，不受影响。
+    const composerDropArea = U.ceoInput?.closest?.(".chat-input-area");
+    composerDropArea?.addEventListener("dragover", (event) => {
+        if (!ceoComposerDragCarriesFiles(event)) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+        setCeoComposerDropActive(true);
+    });
+    composerDropArea?.addEventListener("dragleave", (event) => {
+        if (event.relatedTarget && composerDropArea.contains(event.relatedTarget)) return;
+        setCeoComposerDropActive(false);
+    });
+    composerDropArea?.addEventListener("drop", handleCeoComposerFileDrop);
+    // 拖到别处松手不该把页面导航去打开本地文件（会丢掉整段会话视图）。
+    window.addEventListener("dragover", (event) => {
+        if (ceoComposerDragCarriesFiles(event)) event.preventDefault();
+    });
+    window.addEventListener("drop", (event) => {
+        if (!ceoComposerDragCarriesFiles(event)) return;
+        event.preventDefault();
+        setCeoComposerDropActive(false);
+    });
+    U.ceoInput?.addEventListener("paste", handleCeoComposerPaste);
     U.ceoVoiceBtn?.addEventListener("click", handleCeoVoiceClick);
     U.ceoVoiceAutoSend?.addEventListener("change", (e) => {
         setCeoVoiceAutoSend(Boolean(e?.target?.checked));
