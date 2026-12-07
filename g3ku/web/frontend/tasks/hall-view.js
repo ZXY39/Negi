@@ -24,7 +24,9 @@ function renderTasks() {
         task_hall_full_render_count: Number(S.taskHallStats?.task_hall_full_render_count || 0) + 1,
     };
     U.taskGrid.replaceChildren();
-    U.taskGrid.classList?.toggle?.("is-long-term-expanded", longTermExpanded);
+    // 没有长期任务面板时不挂外扩类：搜索态在这里总为 0，否则卡片会被
+    // 负外边距多撑 16px 而没有面板兜住。
+    U.taskGrid.classList?.toggle?.("is-long-term-expanded", longTermExpanded && !!longTermStats.total);
     const metricAnimationTaskIds = S.taskMetricAnimationTaskIds || new Set();
     const workerState = normalizeTaskWorkerState(S.tasksWorkerState);
     const workerNotice = taskWorkerNoticeText(workerState);
@@ -74,9 +76,7 @@ function renderTasks() {
         const empty = document.createElement("div");
         empty.className = "empty-state";
         empty.style.gridColumn = "1/-1";
-        empty.textContent = longTermStats.total && !longTermExpanded
-            ? "暂无一次性任务"
-            : taskSessionEmptyText();
+        empty.textContent = taskHallEmptyText(longTermStats, longTermExpanded);
         U.taskGrid.appendChild(empty);
         icons();
         return updateTaskToolbar();

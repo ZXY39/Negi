@@ -170,7 +170,44 @@ function taskLongTermGroups(tasks = S.tasks) {
     return { longTerm, oneOff };
 }
 
+function taskSearchActive() {
+    return !!String(S.taskSearchQuery || "").trim();
+}
+
+function taskSearchMatchedIdSet() {
+    const matched = S.taskSearchMatchedIds;
+    return matched && typeof matched.has === "function" ? matched : new Set();
+}
+
+// 大厅当前页的数据源：搜索态是服务端匹配到的 id 集合（跨长期/一次性两组平铺，
+// 搜索是查找，折叠的长期分组不能把匹配项藏起来）；否则是当前展开的分组。
+function taskHallCurrentPageItems() {
+    const ordered = orderedTasks(S.tasks);
+    if (taskSearchActive()) {
+        const matched = taskSearchMatchedIdSet();
+        return ordered.filter((task) => matched.has(String(task?.task_id || "")));
+    }
+    const grouped = taskLongTermGroups(ordered);
+    return S.taskLongTermExpanded ? grouped.longTerm : grouped.oneOff;
+}
+
+// 搜索态的空列表文案：失败 > 无匹配；非搜索态沿用原口径。
+function taskHallEmptyText(longTermStats = null, longTermExpanded = false) {
+    if (taskSearchActive()) {
+        const error = String(S.taskSearchError || "").trim();
+        return error ? `搜索失败：${error}` : "未找到匹配任务";
+    }
+    return longTermStats?.total && !longTermExpanded ? "暂无一次性任务" : taskSessionEmptyText();
+}
+
 function taskHallGroupedMeta() {
+    if (taskSearchActive()) {
+        const items = taskHallCurrentPageItems();
+        return {
+            grouped: { longTerm: [], oneOff: items },
+            meta: paginateResources(items, S.taskPage, S.taskPageSize),
+        };
+    }
     const grouped = taskLongTermGroups(orderedTasks(S.tasks));
     const pageItems = S.taskLongTermExpanded ? grouped.longTerm : grouped.oneOff;
     return { grouped, meta: paginateResources(pageItems, S.taskPage, S.taskPageSize) };
@@ -939,6 +976,12 @@ function taskGridRenderSignature(meta) {
         sortMode: String(S.taskSortMode || "time"),
         longTermExpanded: !!S.taskLongTermExpanded,
         longTermStats: [longTermStats.total, longTermStats.running, longTermStats.standby],
+        // 搜索态进签名：查询/匹配集合/失败文案/截断标都会改变可见像素，
+        // 不进签名时新结果到了也不会重建网格。
+        searchQuery: taskSearchActive() ? String(S.taskSearchQuery || "") : "",
+        searchMatchedIds: taskSearchActive() ? [...taskSearchMatchedIdSet()].sort() : [],
+        searchTruncated: !!S.taskSearchTruncated,
+        searchEmptyText: taskHallEmptyText(longTermStats, !!S.taskLongTermExpanded),
         emptyText: taskSessionEmptyText(),
         selectedTaskIds: [...S.selectedTaskIds].map((id) => String(id || "")).sort(),
         items: visibleItems.map((task) => {
@@ -2122,4 +2165,84 @@ function stopTaskWorkerStatusPolling() {
 
 // 任务列表 WebSocket 的帧表：每个 entry 只处理自己那一种 type，未知帧直接丢弃。
 ;
+
+// 任务大厅搜索：输入框在「全局任务树深度」右侧，按 Task ID / 标题 / 初始提示词
+// 过滤卡片。初始提示词不在列表窄读载荷里，所以匹配在服务端做
+// （GET /api/tasks/search），前端只拿 id 集合过滤已加载列表；长期/一次性分组
+// 在搜索态让位，匹配项平铺展示（搜索是查找，折叠的组不能把匹配项藏起来）。
+const TASK_HALL_SEARCH_DEBOUNCE_MS = 250;
+
+function scheduleTaskHallSearch(rawQuery) {
+    const query = String(rawQuery || "").trim();
+    if (S.taskSearchTimer) {
+        window.clearTimeout(S.taskSearchTimer);
+        S.taskSearchTimer = null;
+    }
+    if (!query) {
+        applyTaskHallSearchResult("", [], false, "");
+        return;
+    }
+    S.taskSearchTimer = window.setTimeout(() => {
+        S.taskSearchTimer = null;
+        void runTaskHallSearch(query);
+    }, TASK_HALL_SEARCH_DEBOUNCE_MS);
+}
+
+function taskHallSearchInputValue() {
+    const input = U.taskSearchInput;
+    return input ? String(input.value || "").trim() : null;
+}
+
+async function runTaskHallSearch(query) {
+    const normalized = String(query || "").trim();
+    if (!normalized) return;
+    const seq = Number(S.taskSearchSeq || 0) + 1;
+    S.taskSearchSeq = seq;
+    try {
+        const payload = await ApiClient.searchTasks(normalized, { sessionId: taskSessionQueryValue() });
+        if (seq !== S.taskSearchSeq) return;
+        // 输入框已被改写：这次结果属于旧查询，丢弃等下一拍。
+        const inputValue = taskHallSearchInputValue();
+        if (inputValue !== null && inputValue !== normalized) return;
+        const taskIds = Array.isArray(payload?.task_ids)
+            ? payload.task_ids.map((taskId) => String(taskId || "").trim()).filter(Boolean)
+            : [];
+        applyTaskHallSearchResult(normalized, taskIds, !!payload?.truncated, "");
+        reconcileTaskHallSearchCoverage(taskIds);
+    } catch (error) {
+        if (isAbortLike(error) || seq !== S.taskSearchSeq) return;
+        const inputValue = taskHallSearchInputValue();
+        if (inputValue !== null && inputValue !== normalized) return;
+        applyTaskHallSearchResult(
+            normalized,
+            [],
+            false,
+            ApiClient.friendlyErrorMessage(error, error?.message || "未知错误"),
+        );
+    }
+}
+
+// 列表落后于服务端（搜索命中刚建的任务）时补拉一次：匹配集合不变，
+// 列表补齐后的那次渲染就会把它带出来。
+function reconcileTaskHallSearchCoverage(taskIds) {
+    if (!Array.isArray(taskIds) || !taskIds.length) return;
+    const known = new Set((S.tasks || []).map((task) => String(task?.task_id || "")));
+    if (taskIds.some((taskId) => !known.has(String(taskId)))) void loadTasks();
+}
+
+function refreshTaskHallSearchIfActive() {
+    if (!taskSearchActive()) return;
+    void runTaskHallSearch(S.taskSearchQuery);
+}
+
+function applyTaskHallSearchResult(query, taskIds, truncated, error) {
+    const normalizedQuery = String(query || "").trim();
+    if (normalizedQuery !== String(S.taskSearchQuery || "").trim()) S.taskPage = 1;
+    S.taskSearchQuery = normalizedQuery;
+    S.taskSearchMatchedIds = normalizedQuery ? new Set(taskIds || []) : null;
+    S.taskSearchTruncated = !!truncated;
+    S.taskSearchError = String(error || "");
+    S.taskGridSignature = "";
+    if (taskListViewVisible()) renderTasks();
+}
 

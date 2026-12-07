@@ -20093,6 +20093,30 @@ a.artifact-item-link:focus-visible {
     display: none;
 }
 
+/* 任务大厅搜索框：树深度按钮右侧，同一 40px 控件档；按 Task ID / 初始提示词
+   过滤卡片，宽度按关键词输入收窄，不抢性能读数那一行。 */
+#view-tasks-list .task-search-setting {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+}
+
+#view-tasks-list #task-search-input {
+    width: clamp(180px, 18vw, 260px);
+    min-width: 160px;
+    min-height: 40px;
+    padding: 0 var(--ui-space-3);
+    border: 1px solid var(--ui-border);
+    border-radius: var(--ui-radius-control);
+    background: var(--ui-bg-surface);
+    color: var(--ui-text);
+    font-size: 13px;
+    font-weight: 600;
+    box-shadow: none;
+    /* type=search 的原生清除键跟随主题；不设 appearance:none，保留一键清空。 */
+    color-scheme: var(--ui-color-scheme);
+}
+
 /* 树深度“自定义”：这一行本身就是输入位。 */
 .resource-select-option--custom {
     cursor: text;

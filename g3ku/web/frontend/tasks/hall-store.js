@@ -405,6 +405,9 @@ function patchTaskListItem(task) {
     S.lastTaskSummaryPatchAt = new Date().toISOString();
     S.taskMetricAnimationTaskIds = new Set([taskId]);
     syncTaskSelection();
+    // 搜索态里新任务只有重新问一次服务端才可能进匹配集合；列表落后时
+    // 结果不会凭空出现。
+    if (change.added && typeof refreshTaskHallSearchIfActive === "function") refreshTaskHallSearchIfActive();
     if (!taskListViewVisible()) {
         noteTaskHallHiddenDefer();
         return;

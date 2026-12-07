@@ -1093,6 +1093,55 @@ class SQLiteTaskStore:
             })
         return summaries
 
+    def search_task_ids(
+        self,
+        query: str,
+        session_id: str | None = None,
+        *,
+        limit: int = 200,
+    ) -> list[str]:
+        """任务大厅搜索窄读：任务 ID / 标题 / 初始提示词（user_request）的
+        大小写不敏感子串匹配，只回 task_id——前端用这个集合过滤已加载列表，
+        不搬 user_request（报告类任务可达数 MB）。
+
+        整表 payload 扫描是用户触发的一次性批量读：走独立只读连接，不占
+        light/read 两条共享读锁（大 payload 冷页扫描会把 worker-status 这类
+        高频小读堵在后面）。json1 不可用时由调用方回退整包解析路径。"""
+        text = str(query or '').strip()
+        if not text:
+            return []
+        sql = (
+            'SELECT task_id FROM tasks WHERE ('
+            'instr(lower(task_id), lower(?)) > 0'
+            " OR instr(lower(COALESCE(json_extract(payload_json, '$.title'), '')), lower(?)) > 0"
+            " OR instr(lower(COALESCE(json_extract(payload_json, '$.user_request'), '')), lower(?)) > 0"
+            ')'
+        )
+        params: list[Any] = [text, text, text]
+        if session_id:
+            sql += ' AND session_id = ?'
+            params.append(session_id)
+        sql += ' ORDER BY updated_at DESC LIMIT ?'
+        params.append(max(1, int(limit)))
+        conn = self._open_read_conn()
+        try:
+            try:
+                conn.execute('PRAGMA busy_timeout=5000')
+            except sqlite3.Error:
+                pass
+            started_at = datetime.now().astimezone().isoformat(timespec='seconds')
+            started = time.perf_counter()
+            rows = conn.execute(sql, tuple(params)).fetchall()
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            self._record_query_latency(
+                self._with_reader_lane(self._query_section('sqlite.query.fetchall', sql), elapsed_ms),
+                elapsed_ms,
+                started_at,
+            )
+        finally:
+            conn.close()
+        return [str(row['task_id'] or '') for row in rows if str(row['task_id'] or '').strip()]
+
     def update_task(self, task_id: str, mutator) -> TaskRecord | None:
         def operation(conn: sqlite3.Connection) -> TaskRecord | None:
             row = conn.execute('SELECT payload_json FROM tasks WHERE task_id = ?', (task_id,)).fetchone()

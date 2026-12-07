@@ -668,6 +668,63 @@ class TaskQueryService:
                 )
         return items
 
+    _TASK_SEARCH_LIMIT = 200
+
+    def search_tasks(
+        self,
+        query: str,
+        session_id: str | None,
+        *,
+        limit: int = _TASK_SEARCH_LIMIT,
+    ) -> dict[str, Any]:
+        """任务大厅搜索：ID / 标题 / 初始提示词子串匹配，只回 id 集合。
+
+        窄读不可用（老 sqlite 无 json1）时回退整包 TaskRecord 解析，两条路径
+        同口径（大小写不敏感子串）。多取一条用于判定结果是否被上限截断。"""
+        normalized_query = str(query or '').strip()
+        capped_limit = max(1, int(limit))
+        if not normalized_query:
+            return {'task_ids': [], 'truncated': False}
+        try:
+            task_ids = self._store.search_task_ids(
+                normalized_query,
+                session_id,
+                limit=capped_limit + 1,
+            )
+        except Exception:
+            task_ids = self._search_task_ids_from_records(
+                normalized_query,
+                session_id,
+                limit=capped_limit + 1,
+            )
+        truncated = len(task_ids) > capped_limit
+        return {'task_ids': list(task_ids[:capped_limit]), 'truncated': truncated}
+
+    def _search_task_ids_from_records(
+        self,
+        query: str,
+        session_id: str | None,
+        *,
+        limit: int,
+    ) -> list[str]:
+        needle = query.casefold()
+        matched: list[str] = []
+        for task in list(self._store.list_tasks(session_id) or []):
+            task_id = str(getattr(task, 'task_id', '') or '')
+            if not task_id:
+                continue
+            haystacks = (
+                task_id,
+                str(getattr(task, 'title', '') or ''),
+                str(getattr(task, 'user_request', '') or ''),
+            )
+            if not any(needle in value.casefold() for value in haystacks):
+                continue
+            matched.append(task_id)
+            if len(matched) >= limit:
+                break
+        return matched
+
     def _task_list_item_from_record(self, item: Any) -> TaskListItem:
         metadata = item.metadata or {}
         return TaskListItem(

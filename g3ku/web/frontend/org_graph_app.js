@@ -287,6 +287,15 @@ const S = {
     taskPageSize: RESOURCE_PAGE_SIZES[0],
     taskSortMode: "time",
     taskLongTermExpanded: false,
+    // 任务大厅搜索：query 为空表示不过滤；MatchedIds 为服务端匹配到的任务 id
+    // 集合（null=未启用）。匹配覆盖 Task ID / 标题 / 初始提示词，见
+    // org_graph_tasks.js::runTaskHallSearch。
+    taskSearchQuery: "",
+    taskSearchMatchedIds: null,
+    taskSearchTruncated: false,
+    taskSearchError: "",
+    taskSearchTimer: null,
+    taskSearchSeq: 0,
     taskLongTermHintUntil: 0,
     taskLongTermHintTimer: null,
     taskTerminalReconcileId: null,
@@ -655,6 +664,7 @@ const U = {
     taskToolbar: document.getElementById("task-toolbar"),
     taskDepthSelect: document.getElementById("task-depth-select"),
     taskDepthHint: document.getElementById("task-depth-hint"),
+    taskSearchInput: document.getElementById("task-search-input"),
     taskPageSize: document.getElementById("task-page-size"),
     taskPageInfo: document.getElementById("task-page-info"),
     taskPagePrev: document.getElementById("task-page-prev"),
@@ -2793,8 +2803,10 @@ function resetToolPagination() {
 
 function syncTaskPagination(meta) {
     if (U.taskPageInfo) {
+        // 搜索结果被上限截断时总数未知，标一个 `+` 而不是谎报精确值。
+        const truncatedMark = String(S.taskSearchQuery || "").trim() && S.taskSearchTruncated ? "+" : "";
         U.taskPageInfo.textContent = meta.total
-            ? `第 ${meta.currentPage}/${meta.totalPages} 页 · 显示 ${meta.startIndex}-${meta.endIndex} / 共 ${meta.total} 项`
+            ? `第 ${meta.currentPage}/${meta.totalPages} 页 · 显示 ${meta.startIndex}-${meta.endIndex} / 共 ${meta.total}${truncatedMark} 项`
             : "共 0 项";
     }
     if (U.taskPagePrev) U.taskPagePrev.disabled = meta.currentPage <= 1 || meta.total === 0;
@@ -2812,7 +2824,8 @@ function scrollTaskListToTop() {
 }
 
 function setTaskPage(page) {
-    const meta = paginateResources(orderedTasks(S.tasks), page, S.taskPageSize);
+    // 分页基准与大厅当前展示的条目同源（搜索态是匹配集合，否则是当前分组）。
+    const meta = paginateResources(taskHallCurrentPageItems(), page, S.taskPageSize);
     S.taskPage = meta.currentPage;
     renderTasks();
     scrollTaskListToTop();
@@ -13477,6 +13490,20 @@ function bindTaskHall() {
     });
     U.taskSortSelect?.addEventListener("change", (e) => {
         setTaskSortMode(String(e.target.value || "time"));
+    });
+    U.taskSearchInput?.addEventListener("input", (e) => {
+        scheduleTaskHallSearch(e.target.value);
+    });
+    U.taskSearchInput?.addEventListener("search", (e) => {
+        // 原生清除键只保证发 search 事件：空值时立即撤掉过滤。
+        if (!String(e.target.value || "").trim()) scheduleTaskHallSearch("");
+    });
+    U.taskSearchInput?.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        if (!String(U.taskSearchInput.value || "")) return;
+        event.preventDefault();
+        U.taskSearchInput.value = "";
+        scheduleTaskHallSearch("");
     });
     U.taskGrid?.addEventListener("click", (e) => {
         const toggle = e.target?.closest?.("[data-task-long-term-toggle]");

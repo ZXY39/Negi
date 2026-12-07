@@ -101,6 +101,31 @@ async def get_task_worker_status():
     }
 
 
+@router.get('/tasks/search')
+async def search_tasks(
+    q: str = Query(''),
+    session_id: str = Query('web:shared'),
+    limit: int = Query(200, ge=1, le=500),
+):
+    """任务大厅搜索：ID / 标题 / 初始提示词子串匹配，只回 id 集合。
+
+    声明必须排在 `/tasks/{task_id}` 之前，否则会被它当成 task_id 吞掉。
+    匹配扫描是整表 payload 读，卸载到线程池并走存储层的一次性只读连接；
+    前端拿 id 集合过滤已加载列表，不在这条响应里搬 user_request。"""
+    service = _service()
+    await service.startup()
+    normalized_query = str(q or '').strip()
+    normalized_session_id = str(session_id or 'web:shared').strip() or 'web:shared'
+    effective_session_id = None if normalized_session_id.lower() == 'all' else normalized_session_id
+    payload = await asyncio.to_thread(
+        service.query_service.search_tasks,
+        normalized_query,
+        effective_session_id,
+        limit=int(limit),
+    )
+    return {'ok': True, 'query': normalized_query, **payload}
+
+
 @router.get('/tasks/{task_id}')
 async def get_task(
     task_id: str,

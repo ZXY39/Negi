@@ -12,6 +12,16 @@
         return data || { items: [] };
     },
 
+    // 任务大厅搜索：服务端按 Task ID / 标题 / 初始提示词匹配，只回 id 集合；
+    // 同一 requestKey 让后发请求中止前一条，乱序回包不会盖住新结果。
+    async searchTasks(query, { sessionId = "all", limit = 200 } = {}) {
+        const data = await this._request("GET", "/api/tasks/search", {
+            params: { q: String(query || "").trim(), session_id: sessionId, limit },
+            requestKey: "tasks:search",
+        });
+        return data || { task_ids: [], truncated: false };
+    },
+
     async getTaskWorkerStatus() {
         const data = await this._request("GET", "/api/tasks/worker-status", {
             requestKey: "tasks:worker-status",
