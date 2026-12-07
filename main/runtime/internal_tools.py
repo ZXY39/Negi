@@ -503,8 +503,7 @@ class SendMessageTool(Tool):
         return (
             'Send a message to your parent node, to execution nodes below you, to a sibling, to a '
             'descendant acceptance node, (root or any execution node) to the front-door agent, to '
-            'the session that asked you (`session:<short id>`, only for a session that signed an '
-            'incoming message on this task), or '
+            'any session by its short id (`session:<short id>`), or '
             'to the Master\'s chat box (`chatbox`: the web input box on your node detail page — use '
             'it when a chat-box message asks you to answer there). Each target is '
             'judged on its own: a terminal target rejects and says so, a paused target still accepts '
@@ -535,10 +534,9 @@ class SendMessageTool(Tool):
                     'type': ['string', 'array'],
                     'items': {'type': 'string'},
                     'description': (
-                        "`parent`, `frontdoor`, `chatbox`, `session:<short id>` (only a session that "
-                        "signed an incoming message on this task), a node id you may message, or a "
-                        "list of them. Node ids may be bare or `node:`-prefixed; a bare id is never "
-                        "a session. Stray spaces are accepted."
+                        "`parent`, `frontdoor`, `chatbox`, `session:<short id>` (any session), a "
+                        "node id you may message, or a list of them. Node ids may be bare or "
+                        "`node:`-prefixed; a bare id is never a session. Stray spaces are accepted."
                     ),
                     'minLength': 1,
                 },

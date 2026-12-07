@@ -229,11 +229,12 @@ class TestNodeToSession:
         assert result['ok'] is True, result
         assert len(service.store.list_frontdoor_node_messages(ASKER) or []) == 1
 
-    def test_session_that_never_asked_is_refused(self, service):
+    def test_session_that_never_asked_is_still_reachable(self, service):
+        """节点可以给任意会话发消息：不要求对方先给本任务发过消息。"""
         result = _send(service, CHILD, f'session:{service.session_short_id(STRANGER)}')
-        assert result['ok'] is False
-        assert result['results'][0]['reason'] == 'session_not_reachable'
-        assert list(service.store.list_frontdoor_node_messages(STRANGER) or []) == []
+        assert result['ok'] is True, result
+        assert result['results'][0]['status'] == 'delivered'
+        assert len(service.store.list_frontdoor_node_messages(STRANGER) or []) == 1
 
     def test_unknown_session_id_is_missing(self, service):
         result = _send(service, CHILD, 'session:deadbeef')
@@ -254,20 +255,20 @@ class TestNodeToSession:
         assert result['ok'] is False
         assert result['results'][0]['reason'] == 'acceptance_node_not_messageable'
 
-    def test_legal_targets_list_reachable_sessions(self, service):
+    def test_legal_targets_list_known_session_hints(self, service):
         _ask_from_session(service, ASKER)
-        result = _send(service, CHILD, f'session:{service.session_short_id(STRANGER)}')
+        result = _send(service, CHILD, 'session:deadbeef')
         targets = result['legal_targets']
         assert f'session:{service.session_short_id(OWNER)}' in targets
         assert f'session:{service.session_short_id(ASKER)}' in targets
 
-    def test_replyable_keys_fail_closed_to_the_owner(self, service, monkeypatch):
+    def test_session_hints_fail_closed_to_the_owner(self, service, monkeypatch):
         monkeypatch.setattr(
             service.store,
             'list_task_source_session_keys',
             lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('boom')),
         )
-        assert service._node_replyable_session_keys(TASK) == [OWNER]
+        assert service._node_session_target_hints(TASK) == [OWNER]
 
 
 class TestReceivingSession:

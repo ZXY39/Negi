@@ -19,9 +19,9 @@
   （前门 `send_message` 的 task 目标不受会话归属拦截，见 `main-task-runtime.md`
   「节点信箱与唤醒（现行）」）。
 - 节点道不渲染会话名册、不给节点目录工具（`long_term_tasks` 只在会话道的先例），
-  但节点可以**回投问过它的会话**：来信签名带会话短标识，节点用
-  `send_message(to="session:<短标识>")` 回信，落点与授权见
-  `main-task-runtime.md`「节点信箱与唤醒（现行）」。
+  但节点可以**给任意会话发消息**：来信签名带会话短标识时按那个 id 回
+  （`send_message(to="session:<短标识>")`），不要求对方先给本任务发过消息；
+  落点与拒收档见 `main-task-runtime.md`「节点信箱与唤醒（现行）」。
 
 ## 关系模型与短标识
 

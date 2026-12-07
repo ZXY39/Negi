@@ -7218,9 +7218,9 @@ class MainRuntimeService:
                 )
                 continue
             elif namespace == 'session':
-                # 节点回投会话：只认显式 `session:` 前缀（裸 id 仍然是节点）。目标是
-                # "问过这个任务的会话"——关联边是会话侧的 ACL，节点不能凭一个 id 闯进
-                # 陌生会话并唤醒它。
+                # 节点发往会话：只认显式 `session:` 前缀（裸 id 仍然是节点）。任何会话
+                # 都可投——不要求对方先给本任务发过消息；这里只判「投得进去吗」：
+                # 不存在 → session_missing，internal:/china:/隐藏 ext → session_not_linkable。
                 session_key = self.resolve_session_target(value)
                 if not session_key:
                     results.append(
@@ -7231,11 +7231,6 @@ class MainRuntimeService:
                 if problem:
                     results.append(
                         {'target': requested_target, 'status': 'rejected', 'reason': problem}
-                    )
-                    continue
-                if session_key not in self._node_replyable_session_keys(normalized_task_id):
-                    results.append(
-                        {'target': requested_target, 'status': 'rejected', 'reason': 'session_not_reachable'}
                     )
                     continue
                 results.append(
@@ -7352,7 +7347,7 @@ class MainRuntimeService:
             node_map=node_map,
         )
         task_id = str(getattr(sender, 'task_id', '') or '').strip()
-        for key in self._node_replyable_session_keys(task_id):
+        for key in self._node_session_target_hints(task_id):
             token = f'session:{self.session_short_id(key)}'
             if not token.endswith(':') and token not in targets:
                 targets.append(token)
@@ -7360,10 +7355,12 @@ class MainRuntimeService:
             return targets[:50], True
         return targets, truncated
 
-    def _node_replyable_session_keys(self, task_id: str) -> list[str]:
-        """节点可以回投的会话：任务归属会话 + 该任务收到过的前门来信来源会话。
+    def _node_session_target_hints(self, task_id: str) -> list[str]:
+        """`legal_targets` 里给节点看的会话地址提示：任务归属会话 + 来信来源会话。
 
-        读不到来源集合时退化成只剩归属会话——这是安全的一侧（少发而不是多发）。
+        只是提示，不是白名单——节点可以给任意会话发消息，目标合法性由
+        `session_link_problem` 判（不存在 / internal: / china: / 隐藏 ext）。
+        读不到来源集合时退化成只剩归属会话。
         """
         normalized_task_id = self.normalize_task_id(task_id)
         task = self.store.get_task(normalized_task_id)
@@ -7379,7 +7376,7 @@ class MainRuntimeService:
                 normalized = str(key or '').strip()
                 if normalized and normalized not in keys:
                     keys.append(normalized)
-        except Exception:  # noqa: BLE001 - 白名单退化成归属会话，不拦投递
+        except Exception:  # noqa: BLE001 - 提示可缺，投递不因此失败
             pass
         return keys
 
@@ -7396,7 +7393,8 @@ class MainRuntimeService:
 
         与 `deliver_frontdoor_message` 同一张表、同一个扫描器：会话侧照常按行上的
         `session_id` 入队唤醒。区别只在落点——`frontdoor` 回任务归属会话，这条回
-        来信签名里的那个会话。授权（白名单）在寻址层判，这里只负责投递。
+        来信签名里的那个会话。目标合法性与可否投递在寻址层判（任何会话都可投），
+        这里只负责投递。
         """
         normalized_task_id = self.normalize_task_id(task_id)
         task = self.store.get_task(normalized_task_id)
