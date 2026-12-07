@@ -242,6 +242,9 @@ class RuntimeAgentSession:
         self._event_log: list[dict] = []
         self._pending_tool_call_names: dict[str, str] = {}
         self._pending_tool_name_calls: dict[str, deque[str]] = {}
+        # 在飞工具的账本形状明细：刷新重连与手动暂停要能把这几行原样重建出来，
+        # 而 `_pending_tool_call_names` 只有 id→名字，撑不起一行工具卡。
+        self._pending_tool_call_details: dict[str, dict[str, Any]] = {}
         self._tool_seq: int = 0
         self._active_cancel_token: ToolCancellationToken | None = None
         self._tool_job_runner = None
@@ -2122,6 +2125,15 @@ class RuntimeAgentSession:
             "source": "manual_pause_archive",
             "archived_paused_turn": True,
         }
+        # 被暂停掐掉的那几条工具永远不会走完工具周期，也就永远进不了账本；把它们按
+        # 暂停态钉在这一行上，快照投影才会把它们画回这一回合，刷新后也还在。
+        paused_tools = [
+            {**dict(item), "status": "paused"}
+            for item in list(snapshot.get("inflight_tools") or [])
+            if isinstance(item, dict) and str(item.get("tool_call_id") or "").strip()
+        ]
+        if paused_tools:
+            metadata["paused_tools"] = paused_tools
         archived_task_ids = self._task_ids_from_turns(snapshot_turns)
         if archived_task_ids:
             metadata["task_ids"] = archived_task_ids
@@ -3334,6 +3346,15 @@ class RuntimeAgentSession:
         }
         if self._frontdoor_turns:
             snapshot["frontdoor_turns"] = copy.deepcopy(self._frontdoor_turns)
+        # 账本只在工具周期收尾才写 `tools[]`，所以正在跑的那几条在账本里根本不存在。
+        # 它们随在飞快照一起走：刷新重连要靠它重建工具行，手动暂停要靠它归档成暂停态。
+        inflight_tools = [
+            dict(detail)
+            for detail in (self._pending_tool_call_details or {}).values()
+            if isinstance(detail, dict)
+        ]
+        if inflight_tools:
+            snapshot["inflight_tools"] = inflight_tools
         turn_id = self._current_turn_id()
         if turn_id:
             snapshot["turn_id"] = turn_id
@@ -3501,6 +3522,14 @@ class RuntimeAgentSession:
             self._discard_pending_tool_call(call_id)
         self._pending_tool_call_names[call_id] = normalized
         self._pending_tool_name_calls.setdefault(normalized, deque()).append(call_id)
+        payload = data if isinstance(data, dict) else {}
+        self._pending_tool_call_details[call_id] = {
+            "tool_call_id": call_id,
+            "tool_name": normalized,
+            "status": "running",
+            "arguments_text": str(payload.get("arguments_text") or ""),
+            "started_at": self._now(),
+        }
         return call_id
 
     def _resolve_completed_tool_call(self, tool_name: str, data: dict[str, Any] | None = None) -> tuple[str, str]:
@@ -4142,6 +4171,7 @@ class RuntimeAgentSession:
         self._state.pending_tool_calls.clear()
         self._pending_tool_call_names.clear()
         self._pending_tool_name_calls.clear()
+        self._pending_tool_call_details.clear()
         self._state.pending_interrupts = serialized_interrupts
         self._set_paused_execution_context(
             {
@@ -5862,6 +5892,7 @@ class RuntimeAgentSession:
         self._state.pending_tool_calls.clear()
         self._pending_tool_call_names.clear()
         self._pending_tool_name_calls.clear()
+        self._pending_tool_call_details.clear()
         self._state.pending_interrupts = []
         self._preserved_inflight_turn = None
         if manual:
@@ -5899,6 +5930,19 @@ class RuntimeAgentSession:
             accepted=True,
             source=self._internal_prompt_source() or "user",
             **({"turn_id": paused_turn_id} if paused_turn_id else {}),
+            # 被掐掉的工具永远进不了账本，而暂停后前端会按缓存重建轨道：随确认帧把这几条
+            # 送过去，暂停态的工具行才不会在收尾那一帧消失。
+            **(
+                {
+                    "paused_tools": [
+                        {**dict(item), "status": "paused"}
+                        for item in list((paused_snapshot or {}).get("inflight_tools") or [])
+                        if isinstance(item, dict) and str(item.get("tool_call_id") or "").strip()
+                    ]
+                }
+                if list((paused_snapshot or {}).get("inflight_tools") or [])
+                else {}
+            ),
         )
         await self._emit_state_snapshot()
 
@@ -6022,6 +6066,7 @@ class RuntimeAgentSession:
         self._state.pending_tool_calls.clear()
         self._pending_tool_call_names.clear()
         self._pending_tool_name_calls.clear()
+        self._pending_tool_call_details.clear()
         self._state.pending_interrupts = []
         await self._emit("control_ack", action="cancel", accepted=True, reason=reason)
         await self._emit_state_snapshot()
@@ -6074,6 +6119,7 @@ class RuntimeAgentSession:
         call_id = str(tool_call_id or "").strip()
         if not call_id:
             return
+        self._pending_tool_call_details.pop(call_id, None)
         tool_name = self._pending_tool_call_names.pop(call_id, "")
         if not tool_name:
             return

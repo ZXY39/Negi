@@ -616,6 +616,38 @@ def _build_preserved_turn_snapshot(
     return snapshot
 
 
+def _append_tools_turn(
+    turns: list[dict[str, Any]] | None,
+    turn_id: str,
+    tools: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """把还没进账本的工具挂成一条尾部 turn，浏览器按既有账本车道渲染。
+
+    账本只在工具周期收尾才写 `tools[]`，在飞（以及被暂停掐掉）的工具在账本里不存在；
+    另起一条空叙述的 turn 挂上去，前端既不用新增字段，也不会和收尾后落下来的那条重复
+    ——那时 `inflight_tools` 已经空了。
+    """
+    existing = [dict(item) for item in list(turns or []) if isinstance(item, dict)]
+    if not tools:
+        return existing
+    next_seq = 0
+    for item in existing:
+        try:
+            next_seq = max(next_seq, int(item.get("seq") or 0))
+        except (TypeError, ValueError):
+            continue
+    existing.append(
+        {
+            "seq": next_seq + 1,
+            "turn_id": str(turn_id or ""),
+            "text": "",
+            "status": "running",
+            "tools": [dict(tool) for tool in tools if isinstance(tool, dict)],
+        }
+    )
+    return existing
+
+
 def _build_live_turn_payload(
     session: Any,
     session_id: str,
@@ -632,6 +664,13 @@ def _build_live_turn_payload(
         selected = frontdoor_turns_for_turn(session_turns, turn_snapshot.get("turn_id"))
         if selected:
             turn_snapshot["turns"] = copy.deepcopy(selected)
+        inflight_tools = turn_snapshot.get("inflight_tools")
+        if isinstance(inflight_tools, list) and inflight_tools:
+            turn_snapshot["turns"] = _append_tools_turn(
+                turn_snapshot.get("turns"),
+                str(turn_snapshot.get("turn_id") or ""),
+                inflight_tools,
+            )
     payload: dict[str, Any] = {"inflight_turn": inflight_turn}
     if preserved_turn is not None:
         payload["preserved_turn"] = preserved_turn
@@ -1218,6 +1257,11 @@ def _build_ceo_snapshot(
             or str((metadata.get('_transcript_turn_id')) or '').strip()
         )
         row_turns = copy.deepcopy(turns_by_turn_id.get(row_turn_id) or []) if row_turn_id else []
+        paused_tools = [
+            dict(item)
+            for item in list(metadata.get('paused_tools') or [])
+            if isinstance(item, dict) and str(item.get('tool_call_id') or '').strip()
+        ]
         if metadata.get('ui_visible') is False:
             continue
         if is_internal_ceo_user_message(raw):
@@ -1247,7 +1291,7 @@ def _build_ceo_snapshot(
             if role == 'assistant' and isinstance(raw.get('thinking'), dict)
             else {}
         )
-        if not content and not attachments and not row_turns and not compression and not thinking:
+        if not content and not attachments and not row_turns and not paused_tools and not compression and not thinking:
             continue
         item = {'role': role, 'content': content}
         if role == 'assistant':
@@ -1272,8 +1316,14 @@ def _build_ceo_snapshot(
         turn_id = row_turn_id
         if turn_id:
             item['turn_id'] = turn_id
-            if role == 'assistant' and row_turns:
-                item['turns'] = row_turns
+            if role == 'assistant' and (row_turns or paused_tools):
+                # 手动暂停掐掉的工具停在归档行的 metadata 上：它们永远不会走完工具周期，
+                # 也就永远不会进账本，这一行是它们唯一的落点。
+                item['turns'] = (
+                    _append_tools_turn(row_turns, turn_id, paused_tools)
+                    if paused_tools
+                    else row_turns
+                )
         if role == 'user':
             if edit_fork_gates and edit_fork_gates.get(index):
                 item['can_edit_fork'] = True

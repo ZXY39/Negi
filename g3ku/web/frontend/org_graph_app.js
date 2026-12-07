@@ -3796,11 +3796,38 @@ function syncCeoPrimaryButton() {
     icons();
 }
 
-function finalizePausedCeoTurn(text = "已暂停", { source = null, landTranscriptRows = false, turnId = "" } = {}) {
+// 被暂停掐掉的工具永远进不了账本（账本只在工具周期收尾才写 tools[]）：按账本形状挂成
+// 一条尾部 turn，重建出来的就是暂停图标 + 「已暂停」输出，而不是直接消失。
+function appendCeoPausedToolsTurn(turns = [], turnId = "", tools = []) {
+    const list = Array.isArray(turns) ? turns.slice() : [];
+    const normalizedTools = (Array.isArray(tools) ? tools : []).filter(
+        (item) => item && typeof item === "object" && String(item.tool_call_id || "").trim(),
+    );
+    if (!normalizedTools.length) return list;
+    const lastSeq = list.reduce((max, item) => {
+        const seq = Number.parseInt(String(item?.seq ?? ""), 10);
+        return Number.isFinite(seq) && seq > max ? seq : max;
+    }, 0);
+    list.push({
+        seq: lastSeq + 1,
+        turn_id: String(turnId || "").trim(),
+        text: "",
+        status: "paused",
+        tools: normalizedTools,
+    });
+    return list;
+}
+
+function finalizePausedCeoTurn(text = "已暂停", { source = null, landTranscriptRows = false, turnId = "", pausedTools = [] } = {}) {
     const hasExplicitSource = source !== null && source !== undefined && String(source || "").trim();
     const normalizedSource = hasExplicitSource ? normalizeCeoTurnSource(source) : null;
     const normalizedTurnId = normalizeCeoTurnId(turnId);
     const turn = pullActiveCeoTurn(normalizedSource, normalizedTurnId);
+    const pausedRailTurns = appendCeoPausedToolsTurn(
+        Array.isArray(turn?.turns) ? turn.turns : [],
+        normalizedTurnId,
+        pausedTools,
+    );
     // live 元素可能已经不在（心跳内部轮、或这一跳在别处被摘掉），但那不代表这一回合
     // 没发生过。收尾的两半——气泡就地定稿、缓存补转录行——必须各自独立：早退一次，
     // 随后补发的门槛帧会按缓存整页重建，把这一回合的用户行、回复行和分组卡一起抹掉，
@@ -3812,7 +3839,12 @@ function finalizePausedCeoTurn(text = "已暂停", { source = null, landTranscri
             renderCeoLiveStreamTextIntoTurn(turn);
             turn.textEl.textContent = String(text || "已暂停");
             turn.textEl.classList.remove("pending");
-            if (turn.steps > 0) {
+            if (pausedRailTurns.length) {
+                // 按账本形状重画一遍：实时行（转圈）换成暂停图标与「已暂停」输出。
+                renderCeoTurnsIntoTurn(turn, pausedRailTurns);
+                turn.flowEl.hidden = false;
+                updateCeoTurnMeta(turn, "已暂停");
+            } else if (turn.steps > 0) {
                 turn.flowEl.hidden = false;
                 updateCeoTurnMeta(turn, "已暂停");
             } else {
@@ -3851,9 +3883,13 @@ function finalizePausedCeoTurn(text = "已暂停", { source = null, landTranscri
         ).map((item) => (item.turn_id || !laneTurnId ? item : { ...item, turn_id: laneTurnId }));
         // 回合轨道优先取 live 回合自己渲染出的那份；live 元素已经不在时回退到在飞快照
         // 携带的 turns。少了这一步，暂停后重建出来的回复行没有轨道，工具组整段消失。
-        const pausedTurns = (Array.isArray(turn?.turns) && turn.turns.length)
-            ? turn.turns
-            : (Array.isArray(inflightTurn?.turns) ? inflightTurn.turns : []);
+        const pausedTurns = appendCeoPausedToolsTurn(
+            (Array.isArray(turn?.turns) && turn.turns.length)
+                ? turn.turns
+                : (Array.isArray(inflightTurn?.turns) ? inflightTurn.turns : []),
+            laneTurnId,
+            pausedTools,
+        );
         const payload = buildFinalizedCeoTurnPayload(sessionId, {
             normalizedSource: normalizedSource || inflightSource,
             normalizedTurnId: laneTurnId,
@@ -3980,7 +4016,12 @@ function handleCeoControlAck(payload = {}) {
     }
     S.ceoTurnActive = false;
     if (patchCeoSessionRuntimeState(activeSessionId(), false)) renderCeoSessions();
-    finalizePausedCeoTurn("已暂停", { source, turnId, landTranscriptRows: true });
+    finalizePausedCeoTurn("已暂停", {
+        source,
+        turnId,
+        landTranscriptRows: true,
+        pausedTools: Array.isArray(payload?.paused_tools) ? payload.paused_tools : [],
+    });
     syncCeoSessionActions();
     syncCeoPrimaryButton();
     pruneRuntimeSentCeoFollowUps(activeSessionId());
@@ -4552,6 +4593,52 @@ function settleCeoWsOpenWaiters(opened) {
     }
 }
 
+// 等这条连接的**完整**握手快照落地。截断重发这类「先重连再发送」的时序里，
+// 握手快照会把整页重建一次，而截断后的转录里还没有刚发的那条消息：先发后到就会
+// 把乐观用户气泡整颗抹掉，后续 ceo.turn.patch 只补回合、不补用户气泡。
+function whenCeoWsSnapshot(timeoutMs = 10000) {
+    return new Promise((resolve, reject) => {
+        const socket = S.ceoWs;
+        if (!socket) {
+            reject(new Error("Connection is not ready"));
+            return;
+        }
+        if (socket.snapshotSeen) {
+            resolve();
+            return;
+        }
+        if (!Array.isArray(S.ceoWsSnapshotWaiters)) S.ceoWsSnapshotWaiters = [];
+        let settled = false;
+        const entry = { timer: 0 };
+        entry.resolve = () => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(entry.timer);
+            resolve();
+        };
+        entry.reject = (reason) => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(entry.timer);
+            reject(reason instanceof Error ? reason : new Error(String(reason || "ws_closed")));
+        };
+        entry.timer = window.setTimeout(
+            () => entry.reject(new Error("等待会话快照超时")),
+            Math.max(1000, Number(timeoutMs) || 10000),
+        );
+        S.ceoWsSnapshotWaiters.push(entry);
+    });
+}
+
+function settleCeoWsSnapshotWaiters(landed) {
+    if (!Array.isArray(S.ceoWsSnapshotWaiters) || !S.ceoWsSnapshotWaiters.length) return;
+    const waiters = S.ceoWsSnapshotWaiters.splice(0, S.ceoWsSnapshotWaiters.length);
+    for (const waiter of waiters) {
+        if (landed) waiter.resolve();
+        else waiter.reject(new Error("连接已关闭"));
+    }
+}
+
 async function submitCeoEditResend({ text = "", uploads = [] } = {}) {
     const state = S.ceoEditResend;
     if (!state) return false;
@@ -4599,6 +4686,10 @@ async function submitCeoEditResend({ text = "", uploads = [] } = {}) {
         S.ceoSessionBusy = true;
         initCeoWs();
         await whenCeoWsOpen(10000);
+        // 握手快照会整页重建一次，而截断后的转录里还没有这条新消息：先等完整快照落地
+        // 再发，否则刚画的乐观气泡会被那一帧抹掉，而后续 turn.patch 只补回合、不补用户气泡，
+        // 表现就是「重发后气泡消失，刷新才出现」。
+        await whenCeoWsSnapshot(10000);
         const sent = sendImmediateCeoMessage({ text: normalizedText, uploads: normalizedUploads, scrollMode: "bottom" });
         if (!sent) {
             restoreComposerPayload();
@@ -7505,6 +7596,7 @@ function ceoToolStatusIcon(status = "running") {
     const normalized = String(status || "").trim().toLowerCase();
     if (normalized === "success") return { name: "check", tone: "is-success" };
     if (normalized === "error") return { name: "alert-circle", tone: "is-error" };
+    if (normalized === "paused") return { name: "pause", tone: "is-paused" };
     if (normalized === "background" || normalized === "background_running") return { name: "clock-3", tone: "is-running" };
     return { name: "loader", tone: "is-running" };
 }
@@ -10938,6 +11030,7 @@ function initCeoWs() {
     const token = ++S.ceoWsToken;
     const socket = new WebSocket(ApiClient.getCeoWsUrl(requestedSessionId));
     socket.sessionId = requestedSessionId;
+    socket.snapshotSeen = false;
     S.ceoWs = socket;
     if (requestedSessionId && !getCeoSessionSnapshotCache(requestedSessionId)) {
         showCeoSessionLoadingToast(requestedSessionId);
@@ -10971,6 +11064,11 @@ function initCeoWs() {
         const payloadSessionId = String(payload?.session_id || payload?.data?.session_id || "").trim();
         const effectiveSessionId = payloadSessionId || requestedSessionId || activeSessionId();
         dispatchCeoWsFrame(payload, effectiveSessionId);
+        // 尾窗帧不是权威快照：等完整那一帧落地才算握手完成。
+        if (payload?.type === "snapshot.ceo" && payload.data?.partial !== true) {
+            socket.snapshotSeen = true;
+            settleCeoWsSnapshotWaiters(true);
+        }
     };
     S.ceoWs.onclose = () => {
         if (token !== S.ceoWsToken) return;
@@ -10981,6 +11079,7 @@ function initCeoWs() {
         renderCeoSessions();
         syncCeoSessionActions();
         syncCeoPrimaryButton();
+        settleCeoWsSnapshotWaiters(false);
         window.setTimeout(() => {
             if (token !== S.ceoWsToken) return;
             initCeoWs();

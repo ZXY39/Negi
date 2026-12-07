@@ -4658,6 +4658,11 @@ textarea {
     animation: tool-status-spin 0.9s linear infinite;
 }
 
+/* 暂停的工具停在这里：不能沿用 is-running 的旋转，否则一颗暂停图标会一直转。 */
+.tool-status-icon.is-paused {
+    color: var(--status-paused-text, var(--text-secondary));
+}
+
 @keyframes tool-status-spin {
     to { transform: rotate(360deg); }
 }

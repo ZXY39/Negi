@@ -684,6 +684,7 @@ This is intentional. The composer button means "pause only when the user has not
 - 快照与实时同源：`snapshot.ceo.messages[]` 的 assistant 行携带该回合的 `turns`（不是累计的整本账），实时 `ceo.turn.patch` 携带 `turns` 全量并按 `seq` 合并；补丁不带 turns 时对轨道是 no-op，浏览器保留已渲染的组与在飞行，不退回等待占位。渲染签名投影 turns 骨架（seq / status / text / 工具的 name + status + 输出长度），漏字段会让新组被缓存先行渲染整份跳过。
 - 节点详情摘要档的 `execution_trace_summary.turns[]` 与本契约同形；摘要工具步的入参/出参按 160 字预览（`arguments_text` / `output_text`）时仍要能在面板上打开全量输出（`output_ref`）。full 档窗口内的非尾部轮与摘要档同形（预览 + `output_ref` 回取），只有尾部几轮全文直出，档位见「Node Detail Trace Turn Window And Narrow Lanes Contract」。`contract_delivery` 必须穿过每一个重建工具行的归一化器（读侧 sanitizer、两份前端 normalizer、摘要构造器），漏一层就把加载卡片画回成普通工具调用。
 - 前端不得从平铺 `tool_events` 或 session 级累计账本重建轨道；`turns` 由服务端按消息顺序生成，刷新/重连因此重建出同一份分组。
+- 账本只在**工具周期收尾**才写 `tools[]`，所以正在跑的工具在账本里根本不存在。它们的明细随在飞快照的 `inflight_tools` 下发，由快照车道挂成一条尾部 turn（空叙述、`status="running"`），于是刷新重连后这条工具行照旧在；工具走完周期后 `inflight_tools` 转空，那条尾部 turn 自然消失，不会和收尾落下来的账本行重复。手动暂停掐掉的工具永远走不到收尾，改由 `ceo.control_ack.paused_tools` 落进这一回合的缓存行（形状同账本，`status="paused"`），并在归档行上由 `metadata.paused_tools` 持久化。`paused` 这一档画**暂停图标**（`is-paused`，不沿用 `is-running` 的旋转）并在展开的输出区显示「已暂停」——暂停后这一行留在会话面上，图标停在暂停档。
 
 ### CEO Feed View State And Scroll Preservation Contract
 
