@@ -67,7 +67,7 @@ _APP_SANDBOX = """
 const fs = require("fs");
 const vm = require("vm");
 
-const appCode = ["g3ku/web/frontend/resources/store.js", "g3ku/web/frontend/org_graph_app.js", "g3ku/web/frontend/memory/store.js", "g3ku/web/frontend/memory/actions.js", "g3ku/web/frontend/memory/view.js"].map((name) => fs.readFileSync(name, "utf8")).join("\\n");
+const appCode = ["g3ku/web/frontend/resources/store.js", "g3ku/web/frontend/org_graph_app.js", "g3ku/web/frontend/tasks/node-detail.js", "g3ku/web/frontend/memory/store.js", "g3ku/web/frontend/memory/actions.js", "g3ku/web/frontend/memory/view.js"].map((name) => fs.readFileSync(name, "utf8")).join("\\n");
 
 class StubElement {}
 class StubHTMLElement extends StubElement {}
@@ -1770,27 +1770,40 @@ def test_memory_page_shows_every_source_without_a_scope_selector() -> None:
 
 
 def test_memory_detail_marks_the_domain_of_each_row() -> None:
-    """基础信息的「来源」带会话/任务 id 与全局/私有；卡片上不再挂「本地」这类图标。"""
+    """全局/私有标记挂在详情主标题旁；来源字段只留会话/节点药丸，卡片上不再挂「本地」这类图标。"""
     result = _run_app_script(
         """
+        vm.runInContext("renderMemoryDetailPreview = () => {};", context);
         const __ex = context.__testExports;
-        __out.globalField = __ex.memorySourceField("processed", {
-          session_keys: ["web:s1"], domain: "global",
-        });
-        __out.privateField = __ex.memorySourceField("queue", {
-          session_key: "ext:qq:group-a", domain: "private", request_id: "r1",
-        });
+        __ex.S.memoryProcessedItems = [
+          { batch_id: "b_global", op: "write", status: "applied", session_keys: ["web:s1"], domain: "global",
+            processed_at: "2026-12-02T10:00:00+08:00", payload_texts: ["甲"] },
+        ];
+        __ex.S.memoryQueueItems = [
+          { request_id: "r1", op: "write", status: "pending", session_key: "ext:qq:group-a", domain: "private", payload_text: "乙" },
+        ];
+        __ex.openMemoryDetailPreview("processed", "b_global");
+        __out.globalDomain = __ex.S.memoryDetailPreview.domainText;
+        __out.globalField = __ex.S.memoryDetailPreview.fields[0];
+        __ex.openMemoryDetailPreview("queue", "r1");
+        __out.privateDomain = __ex.S.memoryDetailPreview.domainText;
+        __out.privateField = __ex.S.memoryDetailPreview.fields[0];
         __out.card = __ex.renderMemoryProcessedCard({ batch_id: "b1", status: "applied", source_op: "write", domain: "private" });
         __out.chip = __ex.renderMemoryDetailFieldValue(__out.privateField);
         """,
-        ["memorySourceField", "renderMemoryProcessedCard", "renderMemoryDetailFieldValue", "S"],
+        ["openMemoryDetailPreview", "renderMemoryProcessedCard", "renderMemoryDetailFieldValue", "S"],
     )
 
-    assert result["globalField"]["domainText"] == "全局"
-    assert result["privateField"]["domainText"] == "私有"
+    assert result["globalDomain"] == "全局"
+    assert result["privateDomain"] == "私有"
+    assert "domainText" not in result["globalField"]
+    assert "domainText" not in result["privateField"]
     assert "memory-scope-chip" not in str(result["card"])
-    assert "data-memory-domain=\"private\"" in str(result["chip"])
-    assert ">私有</span>" in str(result["chip"])
+    assert "memory-detail-domain-chip" not in str(result["chip"])
+
+    app_js = _memory_frontend_source()
+    assert 'id="memory-detail-preview-domain" class="memory-detail-domain-chip" hidden' in app_js
+    assert "U.memoryDetailDomain.dataset.memoryDomain" in app_js
 
 
 def test_memory_processed_surfaces_mark_merged_batches_separately_from_round_count() -> None:
@@ -2014,7 +2027,7 @@ def test_memory_queue_cards_carry_cancel_cross_and_browser_owns_dream_button() -
 
 
 def test_memory_detail_source_points_back_to_the_session_or_node() -> None:
-    """基础信息不再重复标题下的请求/批次 ID；原位置给「来源」，值是可点击的会话/节点 ID。
+    """基础信息不再重复标题下的请求/批次 ID；原位置给「来源」，值是与节点详情消息行同款的会话/节点药丸。
 
     节点道写入优先指回节点（节点比会话更精确），内部调度（整理/归并）没有可跳转目标，
     退回卡片同款来源文案。
@@ -2032,6 +2045,9 @@ def test_memory_detail_source_points_back_to_the_session_or_node() -> None:
             payload_text: "{}" },
           { request_id: "q_admin", op: "write", status: "pending", session_key: "internal:memory_admin",
             decision_source: "user", payload_text: "丙" },
+          { request_id: "q_ext", op: "write", status: "pending",
+            session_key: "ext:qq-official-19035295f8a8001865631301",
+            decision_source: "user", payload_text: "丁" },
         ];
         __ex.S.memoryProcessedItems = [
           { batch_id: "p_mixed", op: "write", status: "applied",
@@ -2057,6 +2073,7 @@ def test_memory_detail_source_points_back_to_the_session_or_node() -> None:
         __out.processedLabels = __ex.S.memoryDetailPreview.fields.map((item) => item.label);
         __out.nodeFieldHtml = __ex.renderMemoryDetailFieldValue(field("queue", "q_node"));
         __out.sessionFieldHtml = __ex.renderMemoryDetailFieldValue(field("queue", "q_session"));
+        __out.extFieldHtml = __ex.renderMemoryDetailFieldValue(field("queue", "q_ext"));
         __out.plainFieldHtml = __ex.renderMemoryDetailFieldValue({ label: "来源", value: "内部调度", links: [] });
         """,
         ["openMemoryDetailPreview", "renderMemoryDetailFieldValue", "S"],
@@ -2096,19 +2113,31 @@ def test_memory_detail_source_points_back_to_the_session_or_node() -> None:
     assert "状态" in processed_labels
 
     node_html = str(result["nodeFieldHtml"])
+    assert 'class="task-node-ref"' in node_html
     assert 'data-memory-source-jump="node"' in node_html
     assert 'data-memory-source-id="node123"' in node_html
     assert 'data-memory-source-task="task9"' in node_html
     assert "打开节点 node123" in node_html
+    assert '<span class="task-node-ref-type">节点</span>' in node_html
+    assert '<span class="task-node-ref-id">node123</span>' in node_html
     session_html = str(result["sessionFieldHtml"])
     assert 'data-memory-source-jump="session"' in session_html
     assert 'data-memory-source-id="web:s1"' in session_html
+    assert "打开会话 web:s1" in session_html
+    assert '<span class="task-node-ref-type">会话</span>' in session_html
+    assert '<span class="task-node-ref-id">s1</span>' in session_html
+    # 长会话键只露短 id（与节点详情消息行的会话药丸同一取值），完整键留在 title
+    ext_html = str(result["extFieldHtml"])
+    assert 'data-memory-source-id="ext:qq-official-19035295f8a8001865631301"' in ext_html
+    assert "打开会话 ext:qq-official-19035295f8a8001865631301" in ext_html
+    assert '<span class="task-node-ref-id">qq-official-</span>' in ext_html
     assert "内部调度" in str(result["plainFieldHtml"])
-    assert "memory-source-link" not in str(result["plainFieldHtml"])
+    assert "task-node-ref" not in str(result["plainFieldHtml"])
 
     css = (REPO_ROOT / "g3ku/web/frontend/org_graph.css").read_text(encoding="utf-8")
-    assert ".memory-source-link {" in css
+    assert ".memory-source-link {" not in css
     assert ".memory-detail-preview-source-links {" in css
+    assert ".memory-detail-preview-title-row {" in css
 
 
 def test_processed_detail_shows_processing_duration_instead_of_start_time() -> None:

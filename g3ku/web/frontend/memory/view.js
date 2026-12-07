@@ -1142,7 +1142,10 @@ function ensureMemoryDetailPreviewUi() {
     drawer.innerHTML = `
         <div class="detail-modal-header">
             <div class="memory-detail-preview-head">
-                <h2 id="memory-detail-preview-title">只读记忆详情</h2>
+                <div class="memory-detail-preview-title-row">
+                    <h2 id="memory-detail-preview-title">只读记忆详情</h2>
+                    <span id="memory-detail-preview-domain" class="memory-detail-domain-chip" hidden></span>
+                </div>
                 <p id="memory-detail-preview-subtitle" class="subtitle">完整内容仅供查看，不支持编辑或保存。</p>
             </div>
             <button type="button" class="toolbar-btn ghost" data-memory-detail-close data-modal-close>关闭</button>
@@ -1176,6 +1179,7 @@ function ensureMemoryDetailPreviewUi() {
     U.memoryDetailBackdrop = backdrop;
     U.memoryDetailDrawer = drawer;
     U.memoryDetailTitle = drawer.querySelector("#memory-detail-preview-title");
+    U.memoryDetailDomain = drawer.querySelector("#memory-detail-preview-domain");
     U.memoryDetailSubtitle = drawer.querySelector("#memory-detail-preview-subtitle");
     U.memoryDetailMeta = drawer.querySelector("#memory-detail-preview-meta");
     U.memoryDetailPrimarySection = drawer.querySelector("#memory-detail-preview-primary-section");
@@ -1241,6 +1245,12 @@ function renderMemoryDetailPreview() {
     const preview = S.memoryDetailPreview || {};
     if (U.memoryDetailTitle) U.memoryDetailTitle.textContent = String(preview.title || "").trim() || "只读记忆详情";
     if (U.memoryDetailSubtitle) U.memoryDetailSubtitle.textContent = String(preview.subtitle || "").trim() || "完整内容仅供查看，不支持编辑或保存。";
+    if (U.memoryDetailDomain) {
+        const domainText = String(preview.domainText || "").trim();
+        U.memoryDetailDomain.textContent = domainText;
+        U.memoryDetailDomain.dataset.memoryDomain = domainText === "全局" ? "global" : "private";
+        U.memoryDetailDomain.hidden = !domainText;
+    }
     if (U.memoryDetailMeta) {
         const explicitGroups = Array.isArray(preview.groups) ? preview.groups : [];
         const fallbackFields = Array.isArray(preview.fields) ? preview.fields : [];
@@ -1351,6 +1361,7 @@ function renderMemoryDetailPreview() {
         }
     }
     setDrawerOpen(U.memoryDetailBackdrop, U.memoryDetailDrawer, !!preview.open);
+    icons();
 }
 
 function closeMemoryDetailPreview() {
@@ -1363,7 +1374,7 @@ function memorySessionJumpable(sessionKey) {
     return key.startsWith("web:") || key.startsWith("ext:") || key.startsWith("china:");
 }
 
-// 行所属的记忆域：全局 / 私有。聚合读面每行自带，域标记只出现在基础信息里。
+// 行所属的记忆域：全局 / 私有。聚合读面每行自带，域标记挂在详情主标题旁。
 function memoryRowDomainText(source) {
     const domain = String(source?.domain || source?.memory_domain || "").trim().toLowerCase();
     if (domain === "global") return "全局";
@@ -1401,7 +1412,6 @@ function memorySourceField(kind, source) {
             label: "来源",
             value: links.map((link) => link.id).join("、"),
             links,
-            domainText: memoryRowDomainText(source),
         };
     }
     const nodeId = String(source?.node_id || "").trim();
@@ -1413,27 +1423,24 @@ function memorySourceField(kind, source) {
         label: "来源",
         value: links.length ? links.map((link) => link.id).join("、") : fallback,
         links,
-        domainText: memoryRowDomainText(source),
     };
 }
 
+// 来源药丸与节点详情消息行同一版式（.task-node-ref + 短 id），完整 id 留在 title。
 function renderMemoryDetailFieldValue(item) {
     const links = Array.isArray(item?.links) ? item.links.filter((link) => String(link?.id || "").trim()) : [];
-    const domainText = String(item?.domainText || "").trim();
-    const domainChip = domainText
-        ? `<span class="memory-detail-domain-chip" data-memory-domain="${esc(domainText === "全局" ? "global" : "private")}">${esc(domainText)}</span>`
-        : "";
     if (!links.length) {
-        return `${esc(String(item?.value || "").trim() || "-")}${domainChip}`;
+        return esc(String(item?.value || "").trim() || "-");
     }
     return `<span class="memory-detail-preview-source-links">${links.map((link) => {
-        const linkKind = String(link.kind || "").trim() === "node" ? "node" : "session";
+        const isNode = String(link.kind || "").trim() === "node";
         const id = String(link.id || "").trim();
-        const title = linkKind === "node" ? `打开节点 ${id}` : `打开会话 ${id}`;
-        return `<button type="button" class="memory-source-link" data-memory-source-jump="${linkKind}"
+        const title = isNode ? `打开节点 ${id}` : `打开会话 ${id}`;
+        const displayId = isNode ? taskNodeDisplayId(id) : taskSessionDisplayId(id);
+        return `<button type="button" class="task-node-ref" data-memory-source-jump="${isNode ? "node" : "session"}"
             data-memory-source-id="${esc(id)}" data-memory-source-task="${esc(String(link.taskId || "").trim())}"
-            title="${esc(title)}">${esc(id)}</button>`;
-    }).join("")}</span>${domainChip}`;
+            title="${esc(title)}"><i data-lucide="${isNode ? "circle-dot" : "arrow-up-right"}"></i><span class="task-node-ref-type">${isNode ? "节点" : "会话"}</span><span class="task-node-ref-id">${esc(displayId)}</span></button>`;
+    }).join("")}</span>`;
 }
 
 function openMemoryDetailPreview(kind, key) {
@@ -1510,6 +1517,7 @@ function openMemoryDetailPreview(kind, key) {
             : isFailed
                 ? `失败停车批次 ${normalizedKey}`
                 : `队列请求 ${normalizedKey}`,
+        domainText: memoryRowDomainText(source),
         fields,
         // 三面正文都按条给块（每块自带 request id、已显示区间与取全文按钮），
         // 正文只投服务端给的首屏，其余留在存储里原样不动。

@@ -12392,6 +12392,13 @@ textarea {
     gap: 6px;
 }
 
+.memory-detail-preview-title-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
 .memory-detail-preview-shell {
     display: grid;
     gap: 16px;
@@ -12466,26 +12473,8 @@ textarea {
 .memory-detail-preview-source-links {
     display: flex;
     flex-wrap: wrap;
-    gap: 2px 12px;
+    gap: 6px;
     white-space: normal;
-}
-
-.memory-source-link {
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--ui-brand);
-    font: inherit;
-    line-height: 1.5;
-    text-align: left;
-    text-decoration: underline;
-    text-underline-offset: 3px;
-    cursor: pointer;
-    overflow-wrap: anywhere;
-}
-
-.memory-source-link:hover {
-    color: color-mix(in srgb, var(--ui-brand) 76%, var(--text-primary) 24%);
 }
 
 .memory-detail-preview-text-section {
@@ -21681,13 +21670,17 @@ a.artifact-item-link:focus-visible {
 .memory-detail-domain-chip {
     display: inline-flex;
     align-items: center;
-    margin-left: 8px;
+    flex: none;
     padding: 1px 8px;
     border-radius: 999px;
     background: var(--ui-bg-subtle);
     color: var(--ui-text-secondary);
     font-size: 12px;
     font-weight: 600;
+}
+
+.memory-detail-domain-chip[hidden] {
+    display: none;
 }
 
 .memory-domain-pick-row {
