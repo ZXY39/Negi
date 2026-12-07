@@ -164,7 +164,7 @@ Start here when you are new to the repository or when a change crosses subsystem
 - 节点 error_text 是不带 `Error executing` 前缀的裸异常（`FileNotFoundError: …png` 一类）而对应工具结果显示 success、或 `content_open` 声称图片已打开却没有进上下文 → `tool-and-skill-system.md`「fixed builtin tools」（图片 reopen 的存在性校验与 overlay 单图降级）
 - Token统计窗口打开期间表格不随实时事件变化、搜索/筛选与搜索框内容保留、需点「刷新」才更新、点「刷新」看似没反应或总数与明细都不动、Token统计按钮的 tooltip 比窗口顶部五格多一个缓存命中、顶部五格与逐次明细的命中率对不上、明细行数开着开着变少（跨节点同序号顶行）、模型调用明细按时间倒序/搜索只覆盖窗口或本页的行为疑问、底栏共 N 页但翻页时才发消息、停在历史页收不到新调用或「回到最新」后行数变化、任务级统计有数字却显示「尚无按模型明细」、分发期那一段调用在明细里读不到或「类型」列分不清、模型列显示整条尝试链或只显示真正服务的那颗模型的口径疑问，或总耗时/首 Token 耗时/思考 Token 显示 `--` → `web-and-admin.md`「Task Token Stats Window Contract」
 - Node pause or resume behaves unexpectedly -> `main-task-runtime.md`「Node-Level Pause and Recovery」
-- 节点 error-pause 的 remark 是 `PermissionError: [WinError 5] 拒绝访问` 的改名失败，且网页同时在刷同一节点详情 → `runtime-overview.md`「磁盘写保护与治理」（原子改名的争用重试与错误码判据）
+- 节点 error-pause 的 remark 是 `PermissionError: [WinError 5] 拒绝访问` 的改名失败，且网页同时在刷同一节点详情 → `runtime-overview.md`「磁盘写保护与治理」（原子改名的争用重试与错误码判据；单例正文换名落盘、记账正文写失败不升级成节点故障）
 - 节点被恢复后仍不推进（暂停标志已清、再无模型调用，最后被 `orphan node parked as candidate` 停成人等），或 `manage_task_nodes resume` 回了 `resumed`/`queued` 却分不清执行器是否真的复活 → `main-task-runtime.md`「Node-Level Pause and Recovery」（resume 结果档位、`task_node_resume_intents`、拾取消费顺序与收尸器跳过；日志锚点见 `operations-and-maintenance.md`「节点投递与冻结/复活排查」）
 - 节点因一次 `submit_final_result` 参数错误就终止，或参数错误文本里没有必填项与类型 → `main-task-runtime.md`「Node-Level Pause and Recovery」（模型交付违约与回包形态故障分账，两道的上限与早停不同）+ `tool-hydration-and-callable-chain.md`「参数错误与状态分类」（必填与可选字段都带类型的契约回贴）
 - 模型反复提交空串 / 空数组 / `start_line=0` 这类越界值、而它看到的 schema 里没有那条边界 → `tool-hydration-and-callable-chain.md`「参数错误与状态分类」（模型面投影只裁篇幅不裁判定；字段级 description 到不了模型）

@@ -7,6 +7,7 @@ import hashlib
 import json
 import time
 from pathlib import Path
+from uuid import uuid4
 
 from main.ids import new_artifact_id
 from main.models import TaskArtifactRecord
@@ -84,6 +85,8 @@ class TaskArtifactStore:
         # 存量空哈希行的哈希记忆：一行最多读一次正文，之后判等只比哈希
         self._artifact_hash_by_id: dict[str, str] = {}
         self._content_index: dict[tuple[str, str], TaskArtifactRecord] = {}
+        # 退场时删不掉的旧文件（读端还开着）：下一次写再试，不留永久垃圾。
+        self._pending_unlink: set[Path] = set()
 
     def _write_artifact_content(self, *, base_path: Path, text: str) -> tuple[Path, int, str]:
         """写入 artifact 内容；超阈值转 gzip（tmp + 原子 replace）。
@@ -345,23 +348,15 @@ class TaskArtifactStore:
                 mime_type=mime_type,
             )
 
-        path = Path(existing.path)
-        if not path.parent.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-        if not path.suffix and extension:
-            safe_artifact_id = existing.artifact_id.replace(':', '_').replace('/', '_').replace('\\', '_')
-            path = path.parent / f'{safe_artifact_id}{extension}'
-        # 旧路径若是历史 .gz 而新内容低于阈值（或反之），先按新内容重算目标基路径：
-        # 以去后缀的原始名为基准，避免 .gz 反复叠加。
-        base_path = path
-        if base_path.suffix == '.gz':
-            base_path = base_path.with_name(base_path.name[: -len('.gz')])
+        self._drain_pending_unlinks()
+        previous_path = Path(existing.path)
+        base_path = self._next_singleton_base_path(
+            task_id=normalized_task_id,
+            artifact_id=existing.artifact_id,
+            previous_path=previous_path,
+            extension=extension,
+        )
         final_path, size_bytes, content_encoding = self._write_artifact_content(base_path=base_path, text=content)
-        if final_path != path and path.exists():
-            try:
-                path.unlink()
-            except OSError:
-                pass
         content_hash = hashlib.sha256(str(content or '').encode('utf-8')).hexdigest()
         updated = existing.model_copy(
             update={
@@ -383,7 +378,52 @@ class TaskArtifactStore:
         # singleton 覆盖写：按新旧 size 差值记账（旧行无 size_bytes 时按全量计）。
         previous_size = int(getattr(existing, 'size_bytes', 0) or 0)
         self._note_disk_written(normalized_task_id, size_bytes - previous_size)
+        self._retire_path(previous_path)
         return persisted
+
+    def _next_singleton_base_path(
+        self,
+        *,
+        task_id: str,
+        artifact_id: str,
+        previous_path: Path,
+        extension: str,
+    ) -> Path:
+        """单例重写的落点：每次换一个新文件名，artifact_id 不变。
+
+        原地覆盖（tmp → replace 盖同一个名字）撞上任何正打开旧文件的读端就整笔失败，
+        2026-12-07 实盘把它变成一次节点 error-pause；换名之后改名目标永远没有读者，
+        旧文件由 `_retire_path` 在指针换过去之后退场。
+        """
+        suffix = previous_path.suffix
+        if suffix == '.gz':
+            suffix = ''
+        if not suffix and extension:
+            suffix = extension
+        safe_artifact_id = artifact_id.replace(':', '_').replace('/', '_').replace('\\', '_')
+        task_dir = self._task_dir(task_id)
+        task_dir.mkdir(parents=True, exist_ok=True)
+        return task_dir / f'{safe_artifact_id}-{uuid4().hex[:8]}{suffix}'
+
+    def _retire_path(self, path: Path) -> None:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return
+        except OSError:
+            # 读端还开着旧文件（Windows 上删不掉）：记下来，下一次写再试。
+            self._pending_unlink.add(path)
+
+    def _drain_pending_unlinks(self) -> None:
+        for path in list(self._pending_unlink):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                self._pending_unlink.discard(path)
+            except OSError:
+                continue
+            else:
+                self._pending_unlink.discard(path)
 
     def _note_disk_written(self, task_id: str, delta_bytes: int) -> None:
         """磁盘治理（P1）增量记账：失败静默（对账 loop 会以目录实测值纠偏）。"""
@@ -427,6 +467,9 @@ class TaskArtifactStore:
                 except FileNotFoundError:
                     pass
         remove_tree(self._task_dir(task_id))
+        self._pending_unlink = {
+            path for path in self._pending_unlink if path.parent != self._task_dir(task_id)
+        }
         self._content_index = {
             key: value
             for key, value in self._content_index.items()

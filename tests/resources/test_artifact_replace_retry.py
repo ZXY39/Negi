@@ -1,7 +1,12 @@
-"""artifact 原子替换撞读重试（2026-10-16 实盘：WinError 5 把已成功返回的模型回合作废成 error-pause）。
+"""单例 artifact 覆盖写：换名落盘 + 争用重试（2026-10-16 / 2026-12-07 实盘：WinError 5 把已成功返回的模型回合作废成 error-pause）。
 
 用例从车道进口喂：一律走 `create_or_replace_singleton_text_artifact`（`node_input`
-每回合覆盖写同一文件的真实入口），只把 `Path.replace` 换成"前几次抛争用错误"的桩。
+每回合重写的真实入口），只把 `Path.replace` 换成"前几次抛争用错误"的桩。
+
+契约：
+1) 重写**不再原地覆盖**——新正文落一个新文件名，改名目标永远不是读端可能正打开的旧文件。
+2) 记录换指针之后旧文件才退场；读端还开着旧文件时删不掉，留给下一次写再试。
+3) 争用重试档位不变：最多 4 次、间隔 25 ms；放弃时旧正文原样还在、不留 `.tmp`。
 """
 
 from __future__ import annotations
@@ -95,6 +100,26 @@ def _write_singleton(artifacts, content: str):
     )
 
 
+def _task_files(artifacts) -> list[Path]:
+    return sorted(path.name for path in artifacts._task_dir('task:t1').iterdir())
+
+
+def test_rewrite_lands_on_a_new_file_and_retires_the_previous_one(tmp_path, policies_guard):
+    """改名目标永远不是旧文件：读端正开着旧文件也拦不住这一笔。"""
+    store, artifacts = _singleton_store(tmp_path)
+    try:
+        first = _write_singleton(artifacts, 'first')
+        second = _write_singleton(artifacts, 'second')
+
+        assert second.artifact_id == first.artifact_id
+        assert Path(second.path) != Path(first.path)
+        assert read_artifact_text(second) == 'second'
+        assert not Path(first.path).exists()
+        assert _task_files(artifacts) == [Path(second.path).name]
+    finally:
+        store.close()
+
+
 def test_reader_contention_retries_then_lands(tmp_path, policies_guard, sleeps, monkeypatch):
     store, artifacts = _singleton_store(tmp_path)
     try:
@@ -106,11 +131,13 @@ def test_reader_contention_retries_then_lands(tmp_path, policies_guard, sleeps, 
 
         second = _write_singleton(artifacts, 'second')
 
-        assert calls == [Path(first.path), Path(first.path), Path(first.path)]
+        assert len(calls) == 3
+        assert all(target != Path(first.path) for target in calls)
         assert sleeps == [0.025, 0.025]
         assert second.artifact_id == first.artifact_id
         assert read_artifact_text(second) == 'second'
-        assert not Path(f'{first.path}.tmp').exists()
+        assert not Path(f'{second.path}.tmp').exists()
+        assert not Path(first.path).exists()
     finally:
         store.close()
 
@@ -127,9 +154,10 @@ def test_contention_gives_up_after_four_attempts_and_clears_tmp(tmp_path, polici
         # 档位是定稿数字：改名最多试 4 次、间隔 25 ms
         assert len(calls) == 4
         assert sleeps == [0.025, 0.025, 0.025]
-        # 放弃后旧正文必须原样还在，且不残留 .tmp（否则下一回合仍撞同一份脏文件）
+        # 放弃后旧正文必须原样还在、指针不动，且不残留 .tmp（否则下一回合仍撞同一份脏文件）
         assert read_artifact_text(artifacts.get_artifact(first.artifact_id)) == 'first'
-        assert not Path(f'{first.path}.tmp').exists()
+        assert str(artifacts.get_artifact(first.artifact_id).path) == str(first.path)
+        assert not any(name.endswith('.tmp') for name in _task_files(artifacts))
     finally:
         store.close()
 
@@ -148,5 +176,37 @@ def test_non_contention_error_is_not_retried(tmp_path, policies_guard, sleeps, m
         assert len(calls) == 1
         assert sleeps == []
         assert read_artifact_text(first) == 'first'  # 非争用失败同样不能碰坏旧正文
+    finally:
+        store.close()
+
+
+def test_locked_previous_file_does_not_fail_the_write_and_is_retired_later(tmp_path, policies_guard, monkeypatch):
+    """旧文件被读端开着（Windows 上删不掉）不许把这一笔写带崩。"""
+    store, artifacts = _singleton_store(tmp_path)
+    try:
+        first = _write_singleton(artifacts, 'first')
+        original_unlink = Path.unlink
+        locked: set[str] = set()
+
+        def _unlink(self: Path, *args, **kwargs):
+            if str(self) in locked:
+                raise PermissionError(errno.EACCES, CONTENTION_MESSAGE)
+            return original_unlink(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, 'unlink', _unlink)
+        locked.add(str(first.path))
+
+        second = _write_singleton(artifacts, 'second')
+
+        assert read_artifact_text(second) == 'second'
+        assert Path(first.path).exists()  # 读端还开着，这一拍删不掉
+
+        locked.clear()
+        third = _write_singleton(artifacts, 'third')
+
+        assert read_artifact_text(third) == 'third'
+        assert not Path(first.path).exists()  # 下一次写把欠着的旧文件清掉
+        assert not Path(second.path).exists()
+        assert _task_files(artifacts) == [Path(third.path).name]
     finally:
         store.close()

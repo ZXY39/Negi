@@ -884,7 +884,15 @@ class TaskLogService:
 
     def update_node_input(self, task_id: str, node_id: str, content: str) -> NodeRecord | None:
         with self._task_lock(task_id):
-            text, ref = self._summarize_node_input(task_id=task_id, node_id=node_id, content=content)
+            summarized = self._guard_bookkeeping_write(
+                lambda: self._summarize_node_input(task_id=task_id, node_id=node_id, content=content),
+                task_id=task_id,
+                node_id=node_id,
+                source_kind='node_input',
+            )
+            if summarized is None:
+                return None
+            text, ref = summarized
             updated = self._store.update_node(
                 node_id,
                 lambda record: record.model_copy(update={'input': text, 'input_ref': ref, 'updated_at': now_iso()}),
@@ -2083,6 +2091,32 @@ class TaskLogService:
             source_kind=source_kind,
             force=force,
         )
+
+    def _guard_bookkeeping_write(
+        self,
+        summarize: Callable[[], tuple[str, str]],
+        *,
+        task_id: str,
+        node_id: str | None,
+        source_kind: str,
+    ) -> tuple[str, str] | None:
+        """记账用正文外置（node_input / 帧正文）：写失败返回 None，不把整回合作废。
+
+        这两份正文只给界面与取证读，模型面另有原件；2026-12-07 实盘里一次改名撞读端
+        就把已成功返回的回合废成 error-pause。失败时调用方保留旧指针，下一跳会重写。
+        """
+        try:
+            return summarize()
+        except OSError as exc:
+            logger.warning(
+                'bookkeeping content externalization failed; keeping previous pointer: '
+                'task={} node={} kind={} error={}',
+                task_id,
+                node_id,
+                source_kind,
+                f'{type(exc).__name__}: {exc}',
+            )
+            return None
 
     def externalize_node_artifact(
         self,
@@ -4508,16 +4542,21 @@ class TaskLogService:
                 ensure_ascii=False,
                 indent=2,
             )
-            _summary, ref = self._summarize_content(
-                serialized,
+            summarized = self._guard_bookkeeping_write(
+                lambda: self._summarize_content(
+                    serialized,
+                    task_id=task.task_id,
+                    node_id=node_id,
+                    display_name=f'runtime-frame-messages:{node_id}',
+                    source_kind='task_runtime_messages',
+                    force=True,
+                ),
                 task_id=task.task_id,
                 node_id=node_id,
-                display_name=f'runtime-frame-messages:{node_id}',
                 source_kind='task_runtime_messages',
-                force=True,
             )
-            if ref:
-                payload['messages_ref'] = ref
+            if summarized is not None and summarized[1]:
+                payload['messages_ref'] = summarized[1]
                 payload['messages_count'] = len(messages)
         payload.pop('messages', None)
         next_frame = {
