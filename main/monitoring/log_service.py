@@ -4167,7 +4167,10 @@ class TaskLogService:
     ) -> TaskProjectionNodeDetailRecord:
         prompt_summary = _single_line_text(node.prompt or node.goal or '', max_chars=400)
         tool_file_changes = normalize_tool_file_changes((node.metadata or {}).get('tool_file_changes'))
-        execution_trace = self._projection_execution_trace(node)
+        # 整份轨迹只在外置时才需要：在飞车道（`invalidate_execution_trace_ref=True`）与
+        # 启动重建（`externalize_execution_trace=False`）都只是把它算出来再丢掉。实盘
+        # 6,956 轮的节点算一次是 0.67 s，而那九条在飞车道每拍都来一趟。
+        execution_trace = self._projection_execution_trace(node) if externalize_execution_trace else {}
         latest_spawn_round_id, direct_child_results = self._latest_direct_child_results_payload(node)
         spawn_review_rounds = self._spawn_review_rounds_payload(node)
         execution_trace_ref = str(preserved_execution_trace_ref or '').strip()

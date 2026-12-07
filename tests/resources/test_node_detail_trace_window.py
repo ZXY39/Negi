@@ -237,12 +237,12 @@ def test_window_not_exceeded_keeps_every_turn(monkeypatch) -> None:
     assert len(detail.execution_trace['tool_steps']) == 4
 
 
-def test_shipped_default_window_slices_at_one_thousand_turns(monkeypatch) -> None:
-    service, _log, _calls = _service(monkeypatch, turn_count=1001, window=None, tail=None)
+def test_shipped_default_window_slices_at_two_hundred_turns(monkeypatch) -> None:
+    service, _log, _calls = _service(monkeypatch, turn_count=201, window=None, tail=None)
     detail = service.get_node_detail(TASK_ID, NODE_ID, detail_level='full')
 
-    assert detail.execution_trace_total_turns == 1001
-    assert detail.execution_trace_window['window_turns'] == NODE_DETAIL_TRACE_TURN_WINDOW == 1000
+    assert detail.execution_trace_total_turns == 201
+    assert detail.execution_trace_window['window_turns'] == NODE_DETAIL_TRACE_TURN_WINDOW == 200
     assert detail.execution_trace_window['first_seq'] == 2
     assert detail.execution_trace_window['truncated'] is True
     assert len(detail.execution_trace['turns'][-1]['tools']) == 2
@@ -339,6 +339,7 @@ def test_messages_lane_rejects_a_foreign_node(monkeypatch) -> None:
 
 def test_shipped_defaults_are_the_documented_ones() -> None:
     # 哨兵：这三个数就是契约里写的那一档，被"顺手调大"时窗口/水合的成本会一起回来。
-    assert NODE_DETAIL_TRACE_TURN_WINDOW == 1000
+    # 窗口与分页口单页同宽（200），所以首屏那一段与「加载更早轮次」每一拍是同一档大小。
+    assert NODE_DETAIL_TRACE_TURN_WINDOW == 200
     assert NODE_DETAIL_TRACE_HYDRATED_TAIL_TURNS == 2
     assert _NODE_DETAIL_TRACE_PAGE_MAX_TURNS == 1000

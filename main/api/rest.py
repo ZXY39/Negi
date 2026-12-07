@@ -279,7 +279,40 @@ async def get_task_node_detail(
     payload = await asyncio.to_thread(service.node_detail, task_id, node_id, detail_level=detail_level)
     if not isinstance(payload, dict):
         raise HTTPException(status_code=404, detail='node_not_found')
+    _slim_node_detail_http_payload(payload)
     return payload
+
+
+# 节点 input 正文在 HTTP 车道上只发这么长的头段：`input_ref` 始终保留，完整正文走
+# content 车道。实盘根节点那一份是 3.82 MB，占 full 档响应（23.3 MB）的 16%。
+_NODE_DETAIL_HTTP_INPUT_CHARS = 400
+
+
+def _slim_node_detail_http_payload(payload: dict) -> None:
+    """HTTP 车道裁掉浏览器从不读的字段；agent 面的 `task_node_detail` 工具不受影响。
+
+    实盘 `task:93f215c1db72` 根节点 full 档 23.3 MB 里，下面这几项在前端
+    `g3ku/web/frontend/**/*.js` 的引用数是 **0**：
+
+    - `input_preview`（5.63 MB，与 `input` 是同一个字符串的第二份；前端只读树节点的
+      `node.input`，不读 `detail.input`）
+    - `append_notice_messages`（1.42 MB，是 `message_list` 里 consumed/merged 行的投影）
+    - `latest_tool_calls_full`（agent 面排查用，网页时间线不读）
+
+    加上把 `input` 收成头段，这一档从 23.3 MB 降到 ~1 MB 量级。裁剪只发生在 HTTP
+    边界：`runtime_service.node_detail` 的返回形状不变，工具与单测读到的仍是全量。
+    """
+    item = payload.get('item')
+    if not isinstance(item, dict):
+        return
+    item.pop('append_notice_messages', None)
+    item.pop('input_preview', None)
+    text = item.get('input')
+    if isinstance(text, str) and len(text) > _NODE_DETAIL_HTTP_INPUT_CHARS:
+        item['input'] = f'{text[:_NODE_DETAIL_HTTP_INPUT_CHARS].rstrip()}...'
+    summary = item.get('execution_trace_summary')
+    if isinstance(summary, dict):
+        summary.pop('latest_tool_calls_full', None)
 
 
 @router.get('/tasks/{task_id}/nodes/{node_id}/messages')

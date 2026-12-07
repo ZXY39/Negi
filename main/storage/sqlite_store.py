@@ -5580,6 +5580,36 @@ class SQLiteTaskStore:
         )
         return [self._parse(row['payload_json'], TaskProjectionToolResultRecord) for row in rows]
 
+    def count_task_node_tool_results(self, task_id: str, node_id: str) -> int:
+        """节点工具结果行数——只走 `idx_task_node_tool_results_task_node_order`，不碰正文。"""
+        row = self._fetchone(
+            'SELECT COUNT(*) AS n FROM task_node_tool_results WHERE task_id = ? AND node_id = ?',
+            (task_id, node_id),
+        )
+        return int(row['n'] or 0) if row else 0
+
+    def list_task_node_tool_results_range(
+        self,
+        task_id: str,
+        node_id: str,
+        *,
+        offset: int,
+        limit: int,
+    ) -> list[TaskProjectionToolResultRecord]:
+        """整表读的一段：`ORDER BY order_index` 上的 `LIMIT ? OFFSET ?`。
+
+        尾部直取车道用：多轮节点整表读是 0.19–0.74 s（实盘 7,233 行 / 25 MB），而
+        `idx_task_node_tool_results_task_node_order` 让 OFFSET 跳过的那一段只走索引、
+        不碰 `payload_json`，取尾 300 行实测 4–6 ms。行序与 `list_task_node_tool_results`
+        逐字相同，调用方按 call id 校验覆盖，不全就自行加余量重取或回落整表读。
+        """
+        rows = self._fetchall(
+            'SELECT payload_json FROM task_node_tool_results WHERE task_id = ? AND node_id = ? '
+            'ORDER BY order_index ASC, tool_call_id ASC LIMIT ? OFFSET ?',
+            (task_id, node_id, max(0, int(limit)), max(0, int(offset))),
+        )
+        return [self._parse(row['payload_json'], TaskProjectionToolResultRecord) for row in rows]
+
     def get_task_runtime_frame(self, task_id: str, node_id: str) -> TaskProjectionRuntimeFrameRecord | None:
         row = self._fetchone(
             'SELECT payload_json FROM task_runtime_frames WHERE task_id = ? AND node_id = ?',

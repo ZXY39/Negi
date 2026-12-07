@@ -65,9 +65,11 @@ _TOOL_CALL_FULL_OUTPUT_MAX_CHARS = 8000
 
 # full 档轨迹按轮窗口:轮 = 一次模型回合(含其中途文本输出与该轮全部工具调用),
 # 窗口永远按整轮对齐切片,不切半个回合。默认只随包下发最近这么多的轮次;更早的
-# 轮次由前端经 /trace-turns 分页口按 execution_trace_ref 现取。实盘详情响应
-# 1.82 MB 里轨迹占 1.42 MB 且随轮数无上限,这是多轮节点详情打开慢的主因。
-NODE_DETAIL_TRACE_TURN_WINDOW = 1000
+# 轮次由前端经 /trace-turns 分页口按 execution_trace_ref 现取。窗口与分页口单页
+# 同宽(200),所以「首屏那一段」与「加载更早轮次」每一拍是同一档大小。
+# 实盘 task:93f215c1db72 根节点 6,956 轮:1000 轮窗口仍占 7.2 MB 且前端一次性
+# innerHTML 全量渲染,窗口收到 200 轮后轨迹 ~1.4 MB、DOM 少一个数量级。
+NODE_DETAIL_TRACE_TURN_WINDOW = 200
 # /trace-turns 分页口单页轮数上限。前端"加载更早轮次"每拍 200 轮,分页按
 # before_seq 向前翻;上限挡住把分页口重新变成整包轨迹的用法。
 _NODE_DETAIL_TRACE_PAGE_MAX_TURNS = 1000
@@ -75,6 +77,19 @@ _NODE_DETAIL_TRACE_PAGE_MAX_TURNS = 1000
 # 档同形,前端已有按 ref 回取的车道),只有最近这几轮把出参解析成全文——操作员
 # 打开详情最先看的就是刚跑完的轮次,这几轮不点开也要能读。
 NODE_DETAIL_TRACE_HYDRATED_TAIL_TURNS = 2
+
+# 尾部直取车道的取数余量。按 output 切片推出来的行位置只是估算:缺行(在飞调用
+# 还没落账)让它更靠前,运行时补写的行(恢复核验等)让它更靠后。所以按估算减余量
+# 取一页,再按 call id 校验覆盖;覆盖不全就把余量翻四倍重取,到上限仍不全则返回
+# None,由调用方回落整表读。实盘 7,234 次调用 / 7,233 行里只有 3 条缺行、2 条补写,
+# 初始余量 64 已经够;上限只是别让它无限翻倍。
+_TAIL_READ_INITIAL_SLACK = 64
+_TAIL_READ_MAX_SLACK = 4096
+# 只有超过这么多轮才走尾部直取:小节点整表读本来就便宜,不值得多一次校验往返。
+_TAIL_READ_MIN_TURNS = 200
+# 任务快照 root_node 带的轨迹尾巴轮数:看门狗只读最后 3 条工具行,带上最近这几轮
+# 就够它那一档,不必为它把整份摘要(实盘 10.29 MB)随快照下发。
+_SNAPSHOT_ROOT_TRACE_TAIL_TURNS = 5
 
 
 def _optional_int(value: Any) -> int | None:
@@ -1015,10 +1030,16 @@ class TaskQueryService:
         }
 
     def _snapshot_root_node_detail(self, task_id: str, node_id: str) -> dict[str, Any] | None:
-        """任务快照用的根节点详情：不带轨迹正文，并按明细行写戳复用。
+        """任务快照用的根节点**瘦身投影**：标量 + 一小段轨迹尾巴，按明细行写戳复用。
 
-        实盘（8 个并发详情）一次构造 449–1082 ms，而这一档的读者是轮询方——工具看门狗、
-        心跳的停滞诊断、浏览器每次打开详情。戳没动时重算出来的字节与上一份相同。
+        这一档的读者只有三个：浏览器打开任务（`S.rootNode` 全仓只读 `.node_id`，塞进
+        `S.taskNodeDetails` 的那份又因 `detail_level != full` 必定触发重取）、工具看门狗
+        每 5 s 一拍（`summarize_runtime_snapshot` 只读 node_id / status / goal / title /
+        updated_at / output / final_output / failure_reason 与最后 3 条工具行）、心跳的
+        停滞诊断。整份 summary 档详情对它就是纯浪费：实盘 6,956 轮的根节点那一份是
+        **14.6 MB**（轨迹摘要 10.29 MB + 消息 3.8 MB），打开任务 4.3–7.8 s。
+        所以这里只带标量，轨迹只带最近 `_SNAPSHOT_ROOT_TRACE_TAIL_TURNS` 轮——看门狗
+        要的「最后 3 条工具行」就落在这一段里。
         """
         record = self._store.get_task_node_detail(node_id)
         if record is None:
@@ -1036,12 +1057,93 @@ class TaskQueryService:
             and (now_mono - cached[2]) < _SNAPSHOT_ROOT_DETAIL_MAX_AGE_SECONDS
         ):
             return cached[1]
-        detail = self.get_node_detail(task_id, node_id, ship_execution_trace_body=False)
-        dumped = detail.model_dump(mode='json') if detail is not None else None
+        dumped = self._snapshot_root_node_projection(task_id, node_id, record)
         while len(self._snapshot_root_detail_cache) >= _SNAPSHOT_ROOT_DETAIL_CACHE_MAX_TASKS:
             self._snapshot_root_detail_cache.pop(next(iter(self._snapshot_root_detail_cache)), None)
         self._snapshot_root_detail_cache[task_id] = (key, dumped, now_mono)
         return dumped
+
+    def _snapshot_root_node_projection(
+        self,
+        task_id: str,
+        node_id: str,
+        record: Any,
+    ) -> dict[str, Any]:
+        payload = dict(record.payload or {})
+        node_record = self._store.get_task_node(node_id)
+        if node_record is not None and str(node_record.task_id or '').strip() != task_id:
+            node_record = None
+        node_payload = dict(getattr(node_record, 'payload', None) or {}) if node_record is not None else {}
+        runtime_node = self._store.get_node(node_id)
+        if runtime_node is not None and str(runtime_node.task_id or '').strip() != task_id:
+            runtime_node = None
+        entries = list(getattr(runtime_node, 'output', None) or []) if runtime_node is not None else []
+        tail_entries = entries[-_SNAPSHOT_ROOT_TRACE_TAIL_TURNS:]
+        trace_summary: dict[str, Any] = {}
+        if runtime_node is not None and tail_entries:
+            sliced = self._execution_trace_for_output_slice(
+                task_id=task_id,
+                node=runtime_node,
+                entries=tail_entries,
+                entries_before=self._output_entries_tool_call_count(
+                    entries[: len(entries) - len(tail_entries)]
+                ),
+            )
+            if sliced is None:
+                # 尾部直取覆盖不成立时回落整份解析再切片：宁可付一次整表读，
+                # 也不能给看门狗一份空的工具行。
+                sliced, _window = self._window_full_execution_trace(
+                    self._resolve_execution_trace(
+                        detail_record=record,
+                        runtime_node=runtime_node,
+                        payload=payload,
+                    ),
+                    window_turns=_SNAPSHOT_ROOT_TRACE_TAIL_TURNS,
+                )
+            trace_summary = self._sanitize_execution_trace_summary(
+                build_execution_trace_summary(sliced)
+            )
+        output_text = str(payload.get('output_text') or record.output_text or '')
+        final_output_text = str(payload.get('final_output') or record.final_output or '')
+        check_result_text = str(payload.get('check_result') or record.check_result or '')
+        return {
+            'node_id': str(payload.get('node_id') or record.node_id),
+            'task_id': str(payload.get('task_id') or record.task_id),
+            'parent_node_id': payload.get('parent_node_id', node_payload.get('parent_node_id')),
+            'depth': int(payload.get('depth') or node_payload.get('depth') or 0),
+            'node_kind': str(payload.get('node_kind') or node_payload.get('node_kind') or 'execution'),
+            'status': str(payload.get('status') or node_payload.get('status') or 'in_progress'),
+            'is_paused': bool(getattr(runtime_node, 'is_paused', False) or node_payload.get('is_paused')),
+            'pause_reason': str(getattr(runtime_node, 'pause_reason', '') or node_payload.get('pause_reason') or '').strip(),
+            'goal': str(payload.get('goal') or ''),
+            'title': str(getattr(node_record, 'title', '') or ''),
+            # 刻意不是 full：前端 `taskNodeDetailNeedsRefresh` 对非 full 一律重取，
+            # 选中根节点时正文走 detail_level=full 那条道。
+            'detail_level': 'summary',
+            'prompt_summary': str(payload.get('prompt_summary') or record.prompt_summary or ''),
+            'updated_at': str(payload.get('updated_at') or record.updated_at or ''),
+            'children_fingerprint': str(payload.get('children_fingerprint') or node_payload.get('children_fingerprint') or ''),
+            'execution_trace_summary': trace_summary,
+            'execution_trace_ref': str(payload.get('execution_trace_ref') or record.execution_trace_ref or '').strip(),
+            'execution_trace_total_turns': len(entries),
+            'output': self._summary_inline_text(output_text, str(payload.get('output_ref') or record.output_ref or '')),
+            'output_preview': self._preview_text(output_text),
+            'output_ref': str(payload.get('output_ref') or record.output_ref or ''),
+            'check_result': self._summary_inline_text(check_result_text, str(payload.get('check_result_ref') or record.check_result_ref or '')),
+            'check_result_preview': self._preview_text(check_result_text),
+            'check_result_ref': str(payload.get('check_result_ref') or record.check_result_ref or ''),
+            'final_output': self._summary_inline_text(final_output_text, str(payload.get('final_output_ref') or record.final_output_ref or '')),
+            'final_output_preview': self._preview_text(final_output_text),
+            'final_output_ref': str(payload.get('final_output_ref') or record.final_output_ref or ''),
+            'failure_reason': str(payload.get('failure_reason') or record.failure_reason or ''),
+            'latest_spawn_round_id': str(payload.get('latest_spawn_round_id') or ''),
+            'token_usage': TokenUsageSummary.model_validate(payload.get('token_usage') or {}).model_dump(mode='json'),
+            'token_usage_by_model': [
+                ModelTokenUsageRecord.model_validate(item).model_dump(mode='json')
+                for item in list(payload.get('token_usage_by_model') or [])
+                if isinstance(item, dict)
+            ],
+        }
 
     def get_node_detail(
         self,
@@ -1073,43 +1175,41 @@ class TaskQueryService:
             normalized_detail_level = 'summary'
         payload = dict(detail_record.payload or {})
         node_payload = dict(getattr(node_record, 'payload', None) or {}) if node_record is not None else {}
-        execution_trace_summary = (
-            dict(payload.get('execution_trace_summary') or {})
-            if isinstance(payload.get('execution_trace_summary'), dict)
-            else {}
-        )
-        execution_trace_summary = self._sanitize_execution_trace_summary(execution_trace_summary)
+        # 空 ref 是在飞车道作废过的痕迹。读侧按需现算（`_resolve_execution_trace` 的
+        # 兜底 / 下面的尾部直取），**不再**顺手补一次外置——补那一次要把整份轨迹重新
+        # 序列化再 gzip 落盘（实盘 38.5 MB → 11.4 MB gz，约 3.4 s），是节点详情打开慢
+        # 的头名。这里只做一次不外置的投影自愈：带正文的旧明细行第一次被读时重投影，
+        # 第二份副本自行消失（`_task_projection_node_detail_record` 在不外置时不再重建
+        # 轨迹，所以这一趟本身很便宜）。
         execution_trace_ref = str(payload.get('execution_trace_ref') or detail_record.execution_trace_ref or '').strip()
         if not execution_trace_ref and runtime_node is not None:
-            refreshed = self._log_service.sync_node_read_model(task.task_id, node_id, externalize_execution_trace=True)
+            refreshed = self._log_service.sync_node_read_model(
+                task.task_id,
+                node_id,
+                externalize_execution_trace=False,
+            )
             if refreshed is not None:
                 detail_record = refreshed
                 payload = dict(detail_record.payload or {})
-                execution_trace_summary = (
-                    dict(payload.get('execution_trace_summary') or {})
-                    if isinstance(payload.get('execution_trace_summary'), dict)
-                    else {}
-                )
-                execution_trace_summary = self._sanitize_execution_trace_summary(execution_trace_summary)
-                execution_trace_ref = str(payload.get('execution_trace_ref') or detail_record.execution_trace_ref or '').strip()
+        # 摘要只服务 summary 档，以及 full 档「轨迹一轮都没有」那条兜底。full 档的摘要
+        # 由 runtime_service 直接丢弃，构造它（实盘 6,956 轮 0.33 s + 一次全量 sanitize）
+        # 是纯浪费，所以这里按档惰性取。
+        execution_trace_summary: dict[str, Any] = {}
+        if normalized_detail_level != 'full':
+            execution_trace_summary = self._sanitize_execution_trace_summary(
+                dict(payload.get('execution_trace_summary') or {})
+                if isinstance(payload.get('execution_trace_summary'), dict)
+                else {}
+            )
         execution_trace = {}
         # 只有 full 档切片，其余档不带窗口读数：零值字典会被读成「切过窗口且节点 0 轮」。
         trace_window: dict[str, Any] = {}
         if normalized_detail_level == 'full':
-            execution_trace = self._resolve_execution_trace(
+            execution_trace, trace_window = self._full_detail_execution_trace(
+                task_id=task.task_id,
                 detail_record=detail_record,
                 runtime_node=runtime_node,
                 payload=payload,
-            )
-            if not execution_trace_summary:
-                execution_trace_summary = self._sanitize_execution_trace_summary(
-                    build_execution_trace_summary(execution_trace)
-                )
-            # 按整轮切片:响应体只带最近 NODE_DETAIL_TRACE_TURN_WINDOW 轮,更早的轮次
-            # 经 /trace-turns 分页口按 ref 现取。切片先行,尾部全文水合只花在窗口内。
-            execution_trace, trace_window = self._window_full_execution_trace(
-                execution_trace,
-                window_turns=NODE_DETAIL_TRACE_TURN_WINDOW,
             )
             # full 档不再对全部轮次逐步水合出参全文:工具行与 summary 档同形,
             # 保持「预览 + output_ref」由前端按 ref 回取;只有尾部几轮全文直出,
@@ -1251,9 +1351,13 @@ class TaskQueryService:
             detail.final_output = self._summary_inline_text(detail.final_output, detail.final_output_ref)
         if normalized_detail_level == 'full':
             # 底部「最新思考」那一行要正文：账本里每一轮都有全文，轨迹只带读数，
-            # 读侧在这里补最近一轮。摘要只在轨迹没带回合时兜底（前端优先读轨迹）。
+            # 读侧在这里补最近一轮。摘要只在轨迹没带回合时兜底（前端优先读轨迹），
+            # 所以也只在那时才构造——full 档其余情况这一份会被 runtime_service 丢掉。
             attach_latest_thinking_text(execution_trace, runtime_node)
             if not list(execution_trace.get('turns') or []):
+                execution_trace_summary = self._sanitize_execution_trace_summary(
+                    build_execution_trace_summary(execution_trace)
+                )
                 attach_latest_thinking_text(execution_trace_summary, runtime_node)
             final_output_full = self._resolve_detail_text(detail.final_output, detail.final_output_ref)
             if final_output_full:
@@ -1289,11 +1393,11 @@ class TaskQueryService:
     ) -> dict[str, Any] | None:
         """full 档轮次窗口的分页口：返回 `before_seq` 之前（不含）的最多 `limit` 轮，老→新排序。
 
-        「加载更早轮次」的取数道：full 档只随包下发最近窗口的轮次，更早的轮次按
-        `execution_trace_ref` 在这里现解析（每拍一次 artifact 读，显式翻页才发生）。
-        工具步保持「预览 + output_ref」不水合，与 full 档窗口内的行为一致。
-        `before_seq<=0` 退化为最新窗口（同 full 档切片口径），`has_more=false` 表示
-        更早再无轮次，`next_before_seq` 是本页最老一轮的 seq（下一拍用它续翻）。
+        「加载更早轮次」的取数道：full 档只随包下发最近窗口的轮次，更早的轮次在这里
+        现取。轮数多时走尾部直取——只为这一页那几轮造轨迹，工具结果只取它们引用的
+        那几行，不再每次把整份轨迹读回来。工具步保持「预览 + output_ref」不水合，与
+        full 档窗口内的行为一致。`before_seq<=0` 退化为最新窗口（同 full 档切片口径），
+        `has_more=false` 表示更早再无轮次，`next_before_seq` 是本页最老一轮的 seq。
         """
         task = self._store.get_task(task_id)
         detail_record = self._store.get_task_node_detail(node_id)
@@ -1303,12 +1407,41 @@ class TaskQueryService:
         if runtime_node is not None and str(runtime_node.task_id or '').strip() != task.task_id:
             runtime_node = None
         payload = dict(detail_record.payload or {})
-        execution_trace_ref = str(payload.get('execution_trace_ref') or detail_record.execution_trace_ref or '').strip()
-        if not execution_trace_ref and runtime_node is not None:
-            refreshed = self._log_service.sync_node_read_model(task.task_id, node_id, externalize_execution_trace=True)
-            if refreshed is not None:
-                detail_record = refreshed
-                payload = dict(detail_record.payload or {})
+        normalized_limit = min(max(1, int(limit or 200)), _NODE_DETAIL_TRACE_PAGE_MAX_TURNS)
+        anchor = int(before_seq or 0)
+        entries = list(getattr(runtime_node, 'output', None) or []) if runtime_node is not None else []
+        total = len(entries)
+        if runtime_node is not None and total > max(normalized_limit, _TAIL_READ_MIN_TURNS):
+            seqs = [self._output_entry_seq(entry, index) for index, entry in enumerate(entries, start=1)]
+            candidate_indexes = [
+                index for index, seq in enumerate(seqs) if seq < anchor
+            ] if anchor > 0 else list(range(total))
+            page_indexes = candidate_indexes[-normalized_limit:]
+            if page_indexes:
+                start, end = page_indexes[0], page_indexes[-1] + 1
+                sliced = self._execution_trace_for_output_slice(
+                    task_id=task.task_id,
+                    node=runtime_node,
+                    entries=entries[start:end],
+                    entries_before=self._output_entries_tool_call_count(entries[:start]),
+                )
+                if sliced is not None:
+                    turns = [turn for turn in list(sliced.get('turns') or []) if isinstance(turn, dict)]
+                    turns.sort(key=lambda turn: int(turn.get('seq') or 0))
+                    if anchor > 0:
+                        turns = [turn for turn in turns if int(turn.get('seq') or 0) < anchor]
+                    page = turns[-normalized_limit:]
+                    return {
+                        'node_id': node_id,
+                        'task_id': task.task_id,
+                        'total_turns': total,
+                        'before_seq': anchor,
+                        'limit': normalized_limit,
+                        'turns': page,
+                        'returned_turns': len(page),
+                        'has_more': len(candidate_indexes) > len(page_indexes),
+                        'next_before_seq': int(page[0].get('seq') or 0) if page else 0,
+                    }
         execution_trace = self._resolve_execution_trace(
             detail_record=detail_record,
             runtime_node=runtime_node,
@@ -1317,8 +1450,6 @@ class TaskQueryService:
         turns = [turn for turn in list(execution_trace.get('turns') or []) if isinstance(turn, dict)]
         turns.sort(key=lambda turn: int(turn.get('seq') or 0))
         total = len(turns)
-        normalized_limit = min(max(1, int(limit or 200)), _NODE_DETAIL_TRACE_PAGE_MAX_TURNS)
-        anchor = int(before_seq or 0)
         candidates = [turn for turn in turns if int(turn.get('seq') or 0) < anchor] if anchor > 0 else turns
         page = candidates[-normalized_limit:]
         has_more = len(candidates) > len(page)
@@ -1594,6 +1725,159 @@ class TaskQueryService:
         if len(text) <= max_chars:
             return text
         return ''
+
+    def _full_detail_execution_trace(
+        self,
+        *,
+        task_id: str,
+        detail_record: Any,
+        runtime_node: NodeRecord | None,
+        payload: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """full 档的窗口轨迹 + 窗口读数。
+
+        节点轮数超过窗口时走尾部直取：只为最近那 `NODE_DETAIL_TRACE_TURN_WINDOW` 轮
+        现造轨迹，工具结果只取它们引用的那几行，不再为了一个窗口把整份轨迹读回来
+        （实盘 6,956 轮 / 46.7 MB artifact：读+解压+解析 0.52 s；整表重建 0.67 s）。
+        轮数不超过窗口、或尾部直取校验不通过时，回落原有的整份解析再切片。
+        """
+        window_turns = NODE_DETAIL_TRACE_TURN_WINDOW
+        entries = list(getattr(runtime_node, 'output', None) or []) if runtime_node is not None else []
+        if runtime_node is not None and len(entries) > max(window_turns, _TAIL_READ_MIN_TURNS):
+            head, tail = entries[:-window_turns], entries[-window_turns:]
+            if all(self._output_entry_seq(entry, index) > 0 for index, entry in enumerate(tail, start=1)):
+                sliced = self._execution_trace_for_output_slice(
+                    task_id=task_id,
+                    node=runtime_node,
+                    entries=tail,
+                    entries_before=self._output_entries_tool_call_count(head),
+                )
+                if sliced is not None:
+                    turns = [turn for turn in list(sliced.get('turns') or []) if isinstance(turn, dict)]
+                    ordered = sorted(turns, key=lambda turn: int(turn.get('seq') or 0))
+                    sliced['turns'] = ordered
+                    return sliced, {
+                        'total_turns': len(entries),
+                        'window_turns': len(ordered),
+                        'truncated': True,
+                        'first_seq': int(ordered[0].get('seq') or 0) if ordered else 0,
+                        'last_seq': int(ordered[-1].get('seq') or 0) if ordered else 0,
+                    }
+        execution_trace = self._resolve_execution_trace(
+            detail_record=detail_record,
+            runtime_node=runtime_node,
+            payload=payload,
+        )
+        # 按整轮切片:响应体只带最近 NODE_DETAIL_TRACE_TURN_WINDOW 轮,更早的轮次
+        # 经 /trace-turns 分页口按 execution_trace_ref 现取。切片先行,尾部全文水合只花在窗口内。
+        return self._window_full_execution_trace(execution_trace, window_turns=window_turns)
+
+    def _tool_results_for_output_slice(
+        self,
+        *,
+        task_id: str,
+        node_id: str,
+        entries: list[Any],
+        entries_before: int,
+    ) -> list[Any] | None:
+        """按 output 切片取它引用的工具结果行——尾部直取，不整表读。
+
+        `entries_before` 是切片之前那些 output 条目的工具调用数。行位置与调用顺序在
+        实盘上零逆序（7,234 次调用 / 7,233 行，`order_index` 连续且单调），所以切片
+        引用的那些行在表里是**一段连续区间** `[p, q]`。缺行（在飞调用还没落账）让 `p`
+        更靠前，运行时补写的行让它更靠后，所以按估算减余量取一页，再用**位置**判覆盖：
+
+        - 起点够靠前 ⇔ 偏移已经是 0，或取回的第一行不属于切片（那一行必然在 `p` 之前）；
+        - 终点够靠后 ⇔ 这一页已经取到表尾，或取回的最后一行不属于切片（必然在 `q` 之后）。
+
+        两条都成立时切片引用的行全部落在这一页里，缺行就是真的没有行——**不能**按
+        「每个 call id 都要有一行」判覆盖，那会把在飞调用误读成没取够（实盘根节点
+        7,234 次调用 / 7,233 行，就是这样把尾部直取打回整表读 0.86 s 的）。
+        覆盖不成立就把余量翻四倍重取，到上限返回 None 由调用方回落整表读。
+        """
+        call_ids: list[str] = []
+        for entry in entries:
+            for call in list(getattr(entry, 'tool_calls', None) or []):
+                call_id = str((call or {}).get('id') or '').strip() if isinstance(call, dict) else ''
+                if call_id:
+                    call_ids.append(call_id)
+        if not call_ids:
+            return []
+        wanted = set(call_ids)
+        total = self._store.count_task_node_tool_results(task_id, node_id)
+        slack = _TAIL_READ_INITIAL_SLACK
+        while slack <= _TAIL_READ_MAX_SLACK:
+            offset = max(0, int(entries_before) - slack)
+            rows = self._store.list_task_node_tool_results_range(
+                task_id,
+                node_id,
+                offset=offset,
+                limit=len(call_ids) + 2 * slack,
+            )
+            if not rows:
+                return []
+            by_id: dict[str, Any] = {}
+            for row in rows:
+                call_id = str(getattr(row, 'tool_call_id', '') or '').strip()
+                if call_id in wanted:
+                    by_id[call_id] = row
+            if len(by_id) == len(wanted):
+                return [by_id[call_id] for call_id in call_ids if call_id in by_id]
+            first_id = str(getattr(rows[0], 'tool_call_id', '') or '').strip()
+            last_id = str(getattr(rows[-1], 'tool_call_id', '') or '').strip()
+            start_covered = offset == 0 or first_id not in wanted
+            end_covered = (offset + len(rows)) >= total or last_id not in wanted
+            if start_covered and end_covered:
+                return [by_id[call_id] for call_id in call_ids if call_id in by_id]
+            slack *= 4
+        return None
+
+    @staticmethod
+    def _output_entries_tool_call_count(entries: Iterable[Any]) -> int:
+        total = 0
+        for entry in entries:
+            total += len(list(getattr(entry, 'tool_calls', None) or []))
+        return total
+
+    def _execution_trace_for_output_slice(
+        self,
+        *,
+        task_id: str,
+        node: NodeRecord,
+        entries: list[Any],
+        entries_before: int,
+    ) -> dict[str, Any] | None:
+        """只为 `entries` 这几轮现造轨迹；工具结果只取它们引用的那几行。
+
+        切片是"最近 N 轮"时行位置落在表尾，`entries_before` 直接就是取数偏移的上界；
+        切片在中间时（分页口往前翻）同样成立，只是那一页要多带一点余量。
+        运行时补写的独立工具步不在任何一轮里，与窗口口径一致地被排除——现有
+        `_window_full_execution_trace` 本来就把扁平 `tool_steps` 收敛到窗口内轮次
+        引用的 call id。
+        """
+        rows = self._tool_results_for_output_slice(
+            task_id=task_id,
+            node_id=node.node_id,
+            entries=entries,
+            entries_before=entries_before,
+        )
+        if rows is None:
+            return None
+        frame = self._log_service.read_runtime_frame(task_id, node.node_id)
+        live_tool_calls = [
+            dict(item)
+            for item in list((frame or {}).get('tool_calls') or [])
+            if isinstance(item, dict)
+        ]
+        return build_execution_trace(
+            node.model_copy(update={'output': entries}),
+            tool_results=rows,
+            live_tool_calls=live_tool_calls,
+        )
+
+    @staticmethod
+    def _output_entry_seq(entry: Any, fallback_index: int) -> int:
+        return int(getattr(entry, 'seq', 0) or fallback_index)
 
     def _resolve_execution_trace(
         self,

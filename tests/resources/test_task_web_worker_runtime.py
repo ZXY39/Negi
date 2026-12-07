@@ -6313,7 +6313,13 @@ async def test_worker_startup_reuses_existing_execution_trace_refs_without_reext
         await seed_service.close()
 
 
-def test_get_node_detail_payload_rebuilds_missing_execution_trace_ref_on_demand(tmp_path: Path):
+def test_get_node_detail_payload_does_not_re_externalize_a_missing_execution_trace_ref(tmp_path: Path):
+    """读侧不再顺手补外置：那一趟要把整份轨迹重新序列化再 gzip 落盘。
+
+    实盘 `task:93f215c1db72` 根节点 6,956 轮：38.5 MB → 11.4 MB gz，约 3.4 s，是节点
+    详情打开慢的头名。空 ref 是在飞车道作废过的痕迹，读侧按需现算即可；外置留给
+    状态转换/终态同步与启动重建那两条道。
+    """
     service = MainRuntimeService(
         chat_backend=_DummyChatBackend(),
         workspace_root=tmp_path,
@@ -6346,10 +6352,10 @@ def test_get_node_detail_payload_rebuilds_missing_execution_trace_ref_on_demand(
     payload = service.get_node_detail_payload(record.task_id, record.root_node_id)
 
     assert payload is not None
-    assert payload["item"]["execution_trace_ref"].startswith("artifact:")
+    assert payload["item"]["execution_trace_ref"] == ""
     detail_after = service.store.get_task_node_detail(record.root_node_id)
     assert detail_after is not None
-    assert detail_after.execution_trace_ref.startswith("artifact:")
+    assert detail_after.execution_trace_ref == ""
 
 
 def test_get_node_detail_payload_summary_mode_rebuilds_flattened_execution_trace_summary_with_rounds(tmp_path: Path):

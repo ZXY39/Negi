@@ -114,30 +114,68 @@ def test_snapshot_lane_drops_body_but_keeps_summary_contents(monkeypatch) -> Non
 
 def test_snapshot_detail_is_reused_until_the_record_stamp_moves(monkeypatch) -> None:
     service, calls = _service(monkeypatch)
+    built: list[str] = []
+    real_projection = service._snapshot_root_node_projection
+
+    def _spy_projection(task_id, node_id, record):
+        built.append('projection')
+        return real_projection(task_id, node_id, record)
+
+    monkeypatch.setattr(service, '_snapshot_root_node_projection', _spy_projection)
     first = service._snapshot_root_node_detail(TASK_ID, NODE_ID)
     second = service._snapshot_root_node_detail(TASK_ID, NODE_ID)
     assert first is second, '同一戳直接复用，不再重算'
-    assert len(calls) == 1
+    assert len(built) == 1
+    assert calls == [], '快照档不再解析整份轨迹——那一份实盘 14.6 MB，打开任务 4.3–7.8 s'
 
     service._store.record.updated_at = '2026-10-13T01:00:09+08:00'
     third = service._snapshot_root_node_detail(TASK_ID, NODE_ID)
     assert third is not first, '节点写戳动了必须重算'
-    assert len(calls) == 2
+    assert len(built) == 2
     assert third and not third.get('execution_trace')
 
 
 def test_snapshot_cache_honours_the_age_cap(monkeypatch) -> None:
-    service, calls = _service(monkeypatch)
+    service, _calls = _service(monkeypatch)
+    built: list[str] = []
+    real_projection = service._snapshot_root_node_projection
+
+    def _spy_projection(task_id, node_id, record):
+        built.append('projection')
+        return real_projection(task_id, node_id, record)
+
+    monkeypatch.setattr(service, '_snapshot_root_node_projection', _spy_projection)
     service._snapshot_root_node_detail(TASK_ID, NODE_ID)
     stamp, dumped, built_at = service._snapshot_root_detail_cache[TASK_ID]
     service._snapshot_root_detail_cache[TASK_ID] = (stamp, dumped, built_at - 60.0)
     service._snapshot_root_node_detail(TASK_ID, NODE_ID)
-    assert len(calls) == 2, '超过 TTL 要重算——秒级粒度下戳相同不等于没改'
+    assert len(built) == 2, '超过 TTL 要重算——秒级粒度下戳相同不等于没改'
 
 
-def test_task_snapshot_uses_the_body_free_lane() -> None:
-    # 哨兵：这条道一旦被"顺手改回去"，1.42 MB 正文与并发排队会一起回来。
+def test_snapshot_root_node_is_a_slim_projection(monkeypatch) -> None:
+    service, _calls = _service(monkeypatch)
+    projected = service._snapshot_root_node_detail(TASK_ID, NODE_ID)
+
+    assert projected is not None
+    assert projected['detail_level'] == 'summary', '非 full ⇒ 前端选中时必定重取正文'
+    for dropped in (
+        'message_list',
+        'sent_message_list',
+        'append_notice_messages',
+        'input',
+        'input_preview',
+        'spawn_review_rounds',
+        'tool_file_changes',
+        'direct_child_results',
+        'artifacts_preview',
+    ):
+        assert dropped not in projected, f'{dropped} 没有读者，不该随快照下发'
+    assert not projected.get('execution_trace')
+
+
+def test_task_snapshot_uses_the_slim_root_node_lane() -> None:
+    # 哨兵：这条道一旦被"顺手改回 get_node_detail"，14.6 MB 的 root_node 与并发排队会一起回来。
     body = inspect.getsource(TaskQueryService.get_task_snapshot)
     assert '_snapshot_root_node_detail(' in body
     lane = inspect.getsource(TaskQueryService._snapshot_root_node_detail)
-    assert 'ship_execution_trace_body=False' in lane
+    assert 'get_node_detail(' not in lane
