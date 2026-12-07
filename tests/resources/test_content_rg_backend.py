@@ -205,6 +205,21 @@ def test_artifact_ref_streams_and_matches_python(tmp_path: Path) -> None:
 
 
 @requires_rg
+def test_large_binary_target_keeps_byte_level_search(tmp_path: Path) -> None:
+    payload = b"%PDF-1.4\n" + bytes(range(256)) * 6000  # ~1.5 MiB：超过阈值但不可作文本
+    path = tmp_path / "big.pdf"
+    path.write_bytes(payload)
+
+    streamed = _service(tmp_path).search(path=str(path), query="%PDF", limit=5)
+    expected = _python_service(tmp_path).search(path=str(path), query="%PDF", limit=5)
+
+    assert streamed == expected
+    assert streamed["binary"] is True
+    assert streamed["byte_level"] is True
+    assert streamed["hits"][0]["byte_offset"] == 0
+
+
+@requires_rg
 def test_canonical_wrapper_streams_the_resolved_target(tmp_path: Path) -> None:
     target = _write(tmp_path, "wrapped-body.txt", "needle in body\n" + PAD_LINE)
     wrapper_body = '{"type": "content_ref", "ref": "artifact:beef02"}'
