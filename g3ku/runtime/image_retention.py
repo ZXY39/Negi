@@ -23,7 +23,10 @@ CARRIER_TEXT = (
     "需要更细的像素内容时可再次 content_open 同一路径。"
 )
 
-DUPLICATE_OPEN_TEXT = "该图片已在上下文中附带，无需重复打开；请直接使用已附带的视觉内容。"
+DUPLICATE_OPEN_TEXT = (
+    "这张图你之前打开过、仍保留在上下文里；本次重开把它的像素重新贴到这一跳请求的末尾，"
+    "现在就在这条消息后面，可以直接看。若某一跳仍读不到，就在那跳之前再 content_open 一次同一路径。"
+)
 
 RETIRED_PLACEHOLDER_TEMPLATE = (
     "[图片已退休] {path} —— 原因：{reason}。"
@@ -47,6 +50,23 @@ def _key(entry: dict[str, Any]) -> str:
     if digest:
         return f"sha:{digest}"
     return "path:" + os.path.normcase(str(entry.get("path") or "").strip())
+
+
+def _keys(entry: dict[str, Any]) -> set[str]:
+    """一条台账条目可被哪些键命中。
+
+    `retire` 会把准入算出的 sha256 回填进条目，之后 `_key` 就从 path 键翻成 sha 键；
+    而 content_open 来的 occurrence 永远不带 sha。两者对不上，重开就永远匹配不到
+    存量条目——重开因此不是"去重"而是又登记一条，`duplicates` 恒空。
+    """
+    keys: set[str] = set()
+    digest = str(entry.get("sha256") or "").strip().lower()
+    if digest:
+        keys.add(f"sha:{digest}")
+    path = os.path.normcase(str(entry.get("path") or "").strip())
+    if path:
+        keys.add(f"path:{path}")
+    return keys
 
 
 def normalize_ledger(raw: Any) -> list[dict[str, Any]]:
@@ -84,7 +104,10 @@ def record_occurrences(
 ) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]]]:
     """登记新图；返回 (新台账, 新增数, 已存在而被去重的条目)。"""
     entries = normalize_ledger(ledger)
-    index = {_key(entry): entry for entry in entries}
+    index: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        for key in _keys(entry):
+            index.setdefault(key, entry)
     added = 0
     duplicates: list[dict[str, Any]] = []
     for raw in list(occurrences or []):
@@ -102,17 +125,23 @@ def record_occurrences(
             "added_turn": str(turn_id or "").strip(),
             "retired_reason": "",
         }
-        key = _key(candidate)
-        existing = index.get(key)
+        candidate_keys = _keys(candidate)
+        existing = next((index[key] for key in candidate_keys if key in index), None)
         if existing is not None:
-            if not existing.get("retired_reason"):
+            existing_digest = str(existing.get("sha256") or "").strip().lower()
+            candidate_digest = str(candidate.get("sha256") or "").strip().lower()
+            # 候选没带 sha（content_open 永远不带）就按同一路径认作重开；带了且与存量
+            # 不同才是"同一个路径换了内容"，那种情况要换一条新记录。
+            same_content = not candidate_digest or candidate_digest == existing_digest
+            if same_content and not existing.get("retired_reason"):
                 duplicates.append(existing)
                 continue
             # 退过的图被显式重开 = 新 occurrence：原地复活会破坏只前进语义，
             # 因此替换为一条新记录（位置仍在附录末尾）。
-            entries = [item for item in entries if _key(item) != key]
+            entries = [item for item in entries if not (_keys(item) & candidate_keys)]
         entries.append(candidate)
-        index[key] = candidate
+        for key in candidate_keys:
+            index[key] = candidate
         added += 1
     return entries, added, duplicates
 
@@ -216,10 +245,15 @@ def build_appendix_blocks(
     admit: Callable[..., Any] | None = None,
     include_retired_placeholders: bool = True,
 ) -> list[dict[str, Any]]:
-    """附录内容：载体文案 + 每张活图（句柄文本 + 图块）+ 退休占位。"""
+    """附录内容：载体文案 + 每张活图（句柄文本 + 图块）+ 退休占位。
+
+    活图一律排在退休占位之前：占位文案本身在教模型"图不在你眼里、去重开"，
+    堆在活图前面会把刚打开的图埋进几十条噪声里。
+    """
     admit_fn = admit or image_admission.admit_image
     entries = normalize_ledger(ledger)
     blocks: list[dict[str, Any]] = [{"type": "text", "text": CARRIER_TEXT}]
+    retired_blocks: list[dict[str, Any]] = []
     live_count = 0
     for entry in entries:
         path = entry["path"]
@@ -233,7 +267,7 @@ def build_appendix_blocks(
                         "compaction": "上下文压缩后退休",
                     }.get(entry["retired_reason"], entry["retired_reason"]),
                 )
-                blocks.append(
+                retired_blocks.append(
                     {
                         "type": "text",
                         "text": RETIRED_PLACEHOLDER_TEMPLATE.format(path=path, reason=reason),
@@ -267,6 +301,7 @@ def build_appendix_blocks(
                 "image_url": {"url": image_admission.image_data_url(result)},
             }
         )
+    blocks.extend(retired_blocks)
     return blocks if live_count or include_retired_placeholders else blocks
 
 

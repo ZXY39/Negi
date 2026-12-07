@@ -915,7 +915,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
     _ALLOWED_FRONTDOOR_SHRINK_REASONS = frozenset({"", "token_compression", "user_edit_truncation"})
     _TOKEN_COMPRESSION_TRIGGER_RATIO = 0.80
     _TOKEN_COMPRESSION_ESTIMATE_SAFETY_RATIO = 0.95
-    _CONTENT_OPEN_IMAGE_CONTEXT_TEXT = "图片已通过 content_open 打开，视觉内容已附带在本轮上下文中"
+    _CONTENT_OPEN_IMAGE_CONTEXT_TEXT = "图片已通过 content_open 打开；它的像素就附在这条消息后面（本次请求的末尾），现在可以直接看"
     # LLM token 压缩会保留一段 body 消息作为 recent_tail。若某条尾部
     # 消息本身是超大工具结果（例如 content_open 带出单行巨型 artifact），压缩后
     # 的估算依然超窗，压缩检查必然抛错、回合必然失败，且基线永远带着这条消息，
@@ -2216,6 +2216,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             if isinstance(item, dict) and str(item.get("kind") or "").strip().lower() == "image"
         ]
         open_occurrences = []
+        open_payloads: list[dict[str, Any]] = []
         sticker_payloads: list[dict[str, Any]] = []
         for raw in list(payloads or []):
             payload = self._content_open_image_overlay_payload(raw)
@@ -2227,6 +2228,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             if str(target.get("source_ref") or "").startswith("sticker-sheet:"):
                 sticker_payloads.append(raw)
                 continue
+            open_payloads.append(raw)
             open_occurrences.append(
                 {
                     "path": str(target.get("path") or "").strip(),
@@ -2282,15 +2284,31 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         ]
         blocks = image_retention.build_appendix_blocks(visible) if visible and image_enabled else []
         live_messages, anchor = image_retention.inject_appendix(request_messages, blocks, anchor=anchor)
-        if sticker_payloads and image_enabled:
-            live_messages, _sticker_durable = self._append_content_open_image_overlay_to_live_request_messages(
-                request_messages=live_messages,
-                payloads=sticker_payloads,
-                model_refs=model_refs,
-            )
         durable = strip_multimodal_blocks_from_message_records(
             [item for item in live_messages if not image_retention.is_appendix_message(item)]
         )
+        # 固定锚点的附录只保证"跨轮保留"，不保证"这一跳看得见"：锚点落在长上下文深处时
+        # 上游读不到那张图。所以每一次 content_open（首开与重开）都额外在本跳末尾贴一份，
+        # 让"重开"真的能把图送到眼前。尾部本就是未缓存区，代价只有那一份图的 token；
+        # 载体只活这一跳，不进 durable，否则历史里会留下一句已经不成立的"像素就在后面"。
+        duplicate_paths = {
+            os.path.normcase(str(item.get("path") or "").strip())
+            for item in list(duplicates or [])
+            if isinstance(item, dict)
+        }
+        tail_payloads = list(sticker_payloads)
+        for raw in open_payloads:
+            item = dict(raw)
+            target = dict(item.get("runtime_image_target") or {})
+            if os.path.normcase(str(target.get("path") or "").strip()) in duplicate_paths:
+                item["overlay_text"] = image_retention.DUPLICATE_OPEN_TEXT
+            tail_payloads.append(item)
+        if tail_payloads and image_enabled:
+            live_messages, _tail_durable = self._append_content_open_image_overlay_to_live_request_messages(
+                request_messages=live_messages,
+                payloads=tail_payloads,
+                model_refs=model_refs,
+            )
         if session is not None and commit:
             session._frontdoor_image_ledger = ledger
             session._frontdoor_image_anchor = anchor
@@ -2300,6 +2318,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             "added_uploads": added_uploads,
             "added_opens": added_opens,
             "duplicate_opens": len(duplicates),
+            "tail_overlay_images": len(tail_payloads) if image_enabled else 0,
             "live_images": sum(1 for entry in ledger if not entry.get("retired_reason")),
             "retired": [
                 {"path": item.entry.get("path"), "reason": item.reason} for item in decisions

@@ -91,7 +91,12 @@ class ContentTool:
             'resolved_ref': resolved_ref,
             'wrapper_ref': wrapper_ref,
             'wrapper_depth': wrapper_depth,
-            'summary': f'Image {display_name} was opened via content_open; its visual content is attached to multimodal requests and retained until context-budget retirement.',
+            'summary': (
+                f'Image {display_name} is open. Its pixels ride the very next request of this session, '
+                'appended at the end of that request, and stay in the retained-image appendix until the '
+                'context budget retires them. If a hop ever shows no image, call content_open on the same '
+                'path again before that hop: a re-open re-appends the pixels at the end of the next request.'
+            ),
             'multimodal_open_pending': True,
             'runtime_image_target': {
                 'path': path,

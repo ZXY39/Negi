@@ -190,7 +190,7 @@ Start here when you are new to the repository or when a change crosses subsystem
 - 限流/上游故障期间某轮记忆没写进去、`memory/failed.jsonl` 有停车记录、或医生检查报 `failed_parked` → `runtime-overview.md`「队列状态机与失败停车语义」+ `operations-and-maintenance.md`「Memory Queue Workflow」
 - 记忆页点重试/放弃提示失败、或弹条正文是 `Request timeout` → `web-and-admin.md`「Memory Management Page And Admin Contract」（四条失败正文各自的指向与 30s 客户端超时）
 - 用户说「记住/忘掉」但模型照旧，或某轮命中前缀在第二条消息就分叉 → `runtime-overview.md`「Memory Runtime State」（头部基座的压缩边界更新与修订增量）+ `context-and-cache-troubleshooting.md`「长期记忆的头部基座与增量」
-- 群聊/第三方私聊里说「记住」后本地记忆没变、会话看不到自己的隔离记忆、群/DM 会话里能看到操作员的本地记忆或本地 notes（应默认不可见）、记忆页切不到某个群/私聊，或 owner DM 仍读写错误域 → `sandbox-execution-plane.md`「记忆分域」+ `runtime-overview.md`「记忆分域（本地 / 群聊 / 第三方私聊）」+ `web-and-admin.md`「Memory Management Page And Admin Contract」
+- 群聊/第三方私聊里说「记住」后本地记忆没变、会话看不到自己的隔离记忆、群/DM 会话里能看到操作员的本地记忆或本地 notes（应默认不可见）、记忆页切不到某个群/私聊，或 owner DM 仍读写错误域 → `sandbox-execution-plane.md`「记忆分域」+ `runtime-overview.md`「记忆分域（全局 / 私有）」+ `web-and-admin.md`「Memory Management Page And Admin Contract」
 - 记忆页【外部渠道记忆隔离设置】保存后不生效、群/DM 默认隔离勾选不对、本地会话不在可隔离清单里、Master 注册/注销或「当操作员」变化后仍沿用旧范围、关闭同步后旧本地记忆通知还留在上下文 → `web-and-admin.md`（隔离设置 API/弹窗）+ `runtime-overview.md`「记忆分域」（fresh-turn 签名与投影过滤）+ `external-agent-api.md`「入站身份契约」（管理面即时信任切换）
 - 人设没生效、头部没有「我的人设」、没有人设时模型仍自称 Negi、改了人设旧会话没变、压缩后还留着旧人设通知、或同一条人设通知重复出现 → `runtime-overview.md`「人设块、人设 note 与身份」+ `context-and-cache-troubleshooting.md`「长期记忆的头部基座与增量」
 - 初次引导不弹、卡在半途、照片没进 `my_image`、设置页画廊空、保存模型链后人设没入队 → `web-and-admin.md`「First-Run Onboarding And Persona Contract」+ `operations-and-maintenance.md`「人设与初次引导」
@@ -243,7 +243,7 @@ Start here when you are new to the repository or when a change crosses subsystem
 - 直接编辑 `skills/` 或 `tools/` 下的文件后注册表不认（新 skill 看不到、改过的正文仍以旧内容参与）→ `tool-and-skill-system.md`「资源目录代检查与语义目录新鲜度」
 - 会话固定了指定模型却仍走模型链、固定模型被删除/禁用后未回退、或切换后用量表按旧模型窗口显示 → `config-and-models.md`「会话级模型链与固定模型」+ `web-and-admin.md`「Composer Model Mode Panel」
 - 脑图标面板改了链却影响别的会话、会话链保存后仍按全局链发请求、或带图回合模型回"看不到图/没勾多模态" → `config-and-models.md`「会话级模型链与固定模型」+ `web-and-admin.md`「Image Upload Gating」
-- 图确实进了请求体、模型仍说没收到像素（勾了多模态也一样）→ `context-and-cache-troubleshooting.md`「Baseline 合同与恢复顺序」+ `web-and-admin.md`「Image Upload Gating」（比 `image_count` 与 `image_blocks_at_tail` 两个读数，别信模型自述）
+- 图确实进了请求体、模型仍说没收到像素（勾了多模态也一样）、或模型反复 `content_open` 同一张图仍报"已打开未进视野"→ `context-and-cache-troubleshooting.md`「Baseline 合同与恢复顺序」+ `web-and-admin.md`「Image Upload Gating」（比 `image_count` / `image_blocks_at_tail` / `tail_overlay_images` 三个读数，别信模型自述）
 - 模型面板显示的不是模型链链首、或显示名与实跑绑定对不上（多条绑定共用同一 provider 模型名）→ `config-and-models.md`「角色路由：有序 fallback 与负载均衡组」+ `web-and-admin.md`「Composer Model Mode Panel」
 - 任务链引用负载均衡组后节点冻在排队、任务「模型配置」保存后仍走全局、或任务面板操作后全局配置变了 → `config-and-models.md`「任务级模型链覆盖」+ `runtime-overview.md`「节点模型路由与准入绑定」+ `web-and-admin.md`「Task Model Config Panel Contract」
 - 节点一直打同一个模型、组内分布不均、或"改了组配置没生效" → `runtime-overview.md`「节点模型路由与准入绑定」+ `operations-and-maintenance.md`「节点模型负载不均 / 一直打同一个模型」

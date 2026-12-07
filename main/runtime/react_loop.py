@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import inspect
 import json
+import os
 import re
 import time
 import traceback
@@ -346,7 +347,7 @@ _NODE_TOKEN_COMPRESSION_CHUNK_INSTRUCTION_TEMPLATE = (
     + "只写本块内真实出现过的事实，不要为其它块的内容编造结论，也不要声称这份摘要覆盖整个任务；\n"
     + _NODE_TOKEN_COMPRESSION_GUARDRAIL
 )
-_CONTENT_OPEN_IMAGE_CONTEXT_TEXT = "图片已通过 content_open 打开，视觉内容已附带在本轮上下文中"
+_CONTENT_OPEN_IMAGE_CONTEXT_TEXT = "图片已通过 content_open 打开；它的像素就附在这条消息后面（本次请求的末尾），现在可以直接看"
 # 未终态子节点列表的稳定块段标：压缩时由运行时机器重算写进压缩块（元数据行之后、
 # 摘要正文之前），不依赖摘要器保真。下一跳起随压缩基线驻留在请求体稳定区，
 # 直到下一次压缩用新快照整段重写——旧段随之一起进可压缩历史，不会叠加两份。
@@ -10627,6 +10628,7 @@ class ReActToolLoop:
         raw_anchor = metadata.get('image_retention_anchor')
         anchor = int(raw_anchor) if isinstance(raw_anchor, int) and raw_anchor >= 0 else None
         occurrences = []
+        tail_payloads: list[dict[str, Any]] = []
         for item in list(payloads or []):
             if not isinstance(item, dict):
                 continue
@@ -10638,6 +10640,7 @@ class ReActToolLoop:
             # 这里只防同形载荷被误登记）。
             if str(target.get('source_ref') or '').startswith('sticker-sheet:'):
                 continue
+            tail_payloads.append(item)
             occurrences.append(
                 {
                     'path': path,
@@ -10645,7 +10648,7 @@ class ReActToolLoop:
                     'mime_type': str(target.get('mime_type') or item.get('mime_type') or '').strip(),
                 }
             )
-        ledger, _added, _dupes = image_retention.record_occurrences(
+        ledger, _added, duplicates = image_retention.record_occurrences(
             ledger, occurrences, turn_id='', source='content_open'
         )
         ledger, _decisions = image_retention.retire(
@@ -10665,6 +10668,27 @@ class ReActToolLoop:
             else []
         )
         live_messages, anchor = image_retention.inject_appendix(request_messages, blocks, anchor=anchor)
+        # 固定锚点只保证"跨轮保留"，不保证"这一跳看得见"：锚点落在长上下文深处时上游
+        # 读不到那张图。每次 content_open（首开与重开）都额外在本跳末尾贴一份，让"重开"
+        # 真的能把图送到眼前；尾部本就是未缓存区，代价只有那一份图的 token。
+        if tail_payloads and image_multimodal_enabled:
+            duplicate_paths = {
+                os.path.normcase(str(item.get('path') or '').strip())
+                for item in list(duplicates or [])
+                if isinstance(item, dict)
+            }
+            overlay_payloads = []
+            for raw in tail_payloads:
+                entry = dict(raw)
+                target = dict(entry.get('runtime_image_target') or {})
+                if os.path.normcase(str(target.get('path') or '').strip()) in duplicate_paths:
+                    entry['overlay_text'] = image_retention.DUPLICATE_OPEN_TEXT
+                overlay_payloads.append(entry)
+            live_messages = self._append_content_open_image_overlay_to_request_messages(
+                live_messages,
+                payloads=overlay_payloads,
+                runtime_context={'image_multimodal_enabled': image_multimodal_enabled},
+            )
         node_id = str(getattr(node, 'node_id', '') or '')
         mutator = getattr(self._log_service, 'update_node_metadata', None)
         if node_id and callable(mutator):
@@ -10689,7 +10713,14 @@ class ReActToolLoop:
     ) -> list[dict[str, Any]]:
         if not self._runtime_image_multimodal_enabled(runtime_context):
             return []
-        blocks: list[dict[str, Any]] = [{'type': 'text', 'text': _CONTENT_OPEN_IMAGE_CONTEXT_TEXT}]
+        carrier_text = ''
+        for raw in list(payloads or []):
+            if isinstance(raw, dict) and str(raw.get('overlay_text') or '').strip():
+                carrier_text = str(raw.get('overlay_text') or '').strip()
+                break
+        blocks: list[dict[str, Any]] = [
+            {'type': 'text', 'text': carrier_text or _CONTENT_OPEN_IMAGE_CONTEXT_TEXT}
+        ]
         seen: set[str] = set()
         for raw in list(payloads or []):
             payload = self._tool_result_content_open_image_payload(raw)
@@ -10762,7 +10793,7 @@ class ReActToolLoop:
         existing_text = str(last_message.get('content') or '').strip()
         if existing_text:
             blocks = [
-                {'type': 'text', 'text': f'{existing_text}\n\n{_CONTENT_OPEN_IMAGE_CONTEXT_TEXT}'},
+                {'type': 'text', 'text': f'{existing_text}\n\n{str(blocks[0].get("text") or "").strip()}'},
                 *list(blocks[1:]),
             ]
         return [
