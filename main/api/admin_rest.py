@@ -3541,12 +3541,28 @@ def _memory_router():
     return router
 
 
-def _runtime_memory_manager_for_domain(domain_key: str, *, read_only: bool = False):
-    """按域键取管理器；未知域回 404，不回落到全局。"""
+def _memory_domain_key_is_wellformed(domain_key: Any) -> bool:
+    kind, sep, raw = str(domain_key or '').strip().partition(':')
+    return bool(sep) and kind in {'session', 'group', 'dm', 'task'} and bool(raw.strip())
+
+
+def _runtime_memory_manager_for_domain(
+    domain_key: str,
+    *,
+    read_only: bool = False,
+    allow_missing: bool = False,
+):
+    """按域键取管理器；未知域回 404，不回落到全局。
+
+    `allow_missing=True` 供浏览面读道使用：域键写得对、但这个会话/任务还没有私有记忆
+    （目录没落盘）时返回 None，由调用方回空列表——选一个空域不是错误。
+    """
     key = str(domain_key or '').strip()
     if not key or key.lower() in {'global', 'local', 'default'}:
         return _runtime_memory_manager('')
     manager = _memory_router().manager_for_domain(key, read_only=read_only)
+    if manager is None and allow_missing and _memory_domain_key_is_wellformed(key):
+        return None
     if manager is None:
         raise HTTPException(
             status_code=404,
@@ -4301,7 +4317,9 @@ async def get_memory_processed(
 
 @router.get('/memory/current')
 async def get_current_memories(scope: str = Query(''), domain: str = Query('')):
-    manager = _runtime_memory_manager(domain or scope)
+    manager = _runtime_memory_manager_for_domain(domain or scope, allow_missing=True)
+    if manager is None:
+        return {'ok': True, 'items': [], 'total': 0, 'mutations_enabled': True}
     reader = getattr(manager, 'list_current_memories', None)
     if not callable(reader):
         raise HTTPException(status_code=503, detail='memory_current_unavailable')
@@ -4329,7 +4347,9 @@ async def get_memory_index_notes(scope: str = Query(''), domain: str = Query('')
 
     断链的分类同样返回（`unusable` 为真），让浏览面把问题显示出来而不是静默少一类。
     """
-    manager = _runtime_memory_manager(domain or scope)
+    manager = _runtime_memory_manager_for_domain(domain or scope, allow_missing=True)
+    if manager is None:
+        return {'ok': True, 'items': [], 'total': 0}
     reader = getattr(manager, 'list_consolidation_categories', None)
     if not callable(reader):
         raise HTTPException(status_code=503, detail='memory_index_notes_unavailable')

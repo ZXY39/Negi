@@ -1011,7 +1011,9 @@ async function loadMemoryIndexNotes() {
     } catch (error) {
         if (requestToken !== preview.indexToken) return;
         preview.indexItems = [];
-        preview.indexError = error?.message || "归并记忆暂时不可读取，请稍后刷新。";
+        preview.indexError = memoryDomainMissingError(error)
+            ? "这个会话或任务还没有归并记忆。"
+            : (error?.message || "归并记忆暂时不可读取，请稍后刷新。");
     } finally {
         if (requestToken !== preview.indexToken) return;
         preview.indexBusy = false;
@@ -2283,6 +2285,11 @@ function closeMemoryBrowser() {
     renderMemoryBrowser();
 }
 
+function memoryDomainMissingError(error) {
+    const text = String(error?.message || "").trim().toLowerCase();
+    return text.includes("unknown memory domain") || text.includes("memory_domain_not_found");
+}
+
 async function loadMemoryBrowser() {
     ensureMemoryBrowserUi();
     if (!memoryBrowserDomainQuery()) {
@@ -2312,6 +2319,13 @@ async function loadMemoryBrowser() {
         S.memoryBrowser.error = "";
     } catch (error) {
         if (requestToken !== S.memoryBrowser.requestToken) return;
+        // 这个会话/任务还没有私有记忆：读道回 404，按空列表处理，不是加载失败。
+        if (memoryDomainMissingError(error)) {
+            S.memoryBrowser.items = [];
+            S.memoryBrowser.total = 0;
+            S.memoryBrowser.error = "";
+            return;
+        }
         S.memoryBrowser.error = error?.message || "当前记忆加载失败";
         showToast({ title: "记忆加载失败", text: S.memoryBrowser.error, kind: "error" });
     } finally {
