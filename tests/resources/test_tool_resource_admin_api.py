@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 import g3ku.config.model_manager as model_manager
@@ -3233,6 +3233,40 @@ def test_load_config_rejects_legacy_tools_config(tmp_path: Path, monkeypatch):
 
     with pytest.raises(ValueError, match='config.tools has been removed'):
         load_config()
+
+
+def test_admin_memory_routes_resolve_the_global_domain_key(monkeypatch):
+    """`domain=global` 是「查看记忆」的默认域：它必须解析到全局 manager，而不是当成作用域键 404。"""
+
+    class _StubMemoryManager:
+        def list_current_memories(self):
+            return [{'memory_id': 'm1'}]
+
+        def list_consolidation_categories(self):
+            return []
+
+        def load_note(self, ref):
+            return 'note body'
+
+    monkeypatch.setattr(admin_rest, '_runtime_memory_manager', lambda scope='': _StubMemoryManager())
+    app = FastAPI()
+    app.include_router(admin_rest.router, prefix='/api')
+    client = TestClient(app)
+
+    assert client.get('/api/memory/current?domain=global').status_code == 200
+    assert client.get('/api/memory/index-notes?domain=global').status_code == 200
+    assert client.get('/api/memory/notes/note_a?domain=global').status_code == 200
+
+    # 未知域键仍然 404，不静默回落到全局。
+    router = SimpleNamespace(manager_for_domain=lambda key, read_only=False: None)
+    monkeypatch.setattr(
+        admin_rest,
+        'get_agent',
+        lambda: SimpleNamespace(memory_scope_router=router),
+    )
+    with pytest.raises(HTTPException) as raised:
+        admin_rest._runtime_memory_manager_for_domain('task:missing')
+    assert raised.value.status_code == 404
 
 
 def test_admin_memory_queue_and_processed_endpoints_return_paged_payloads(monkeypatch):

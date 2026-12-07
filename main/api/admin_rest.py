@@ -3477,9 +3477,9 @@ async def delete_sticker_pack(pack: str):
 
 
 def _memory_normalize_scope(value: Any) -> str:
-    """管理面作用域：空 / local 指本地；其余按群作用域键解析。"""
+    """管理面作用域：空 / local / global 指全局；其余按群作用域键解析。"""
     raw = str(value or '').strip()
-    return '' if raw.lower() in {'', 'local', 'default'} else raw
+    return '' if raw.lower() in {'', 'local', 'default', 'global'} else raw
 
 
 def _memory_scope_from_request(request: Request) -> str:
@@ -4719,7 +4719,7 @@ async def resolve_memory_note_names(
     if view is not None and callable(getattr(view, 'resolve_note_ref', None)):
         resolver = view.resolve_note_ref
     else:
-        manager = _runtime_memory_manager(scope)
+        manager = _runtime_memory_manager(domain or scope)
         resolver = getattr(manager, 'resolve_note_ref', None)
         if not callable(resolver):
             raise HTTPException(
