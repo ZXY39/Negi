@@ -102,9 +102,10 @@ function renderTree() {
             ? '<span class="status-badge acceptance-badge" data-status="acceptance">\u9a8c\u6536</span>'
             : "";
         // 焦点视图下树上只剩一条链与本批子树，子树钮没有可展开的东西。
+        // 默认过滤下没有子节点被藏起来时同样不挂：展开与折叠画出来是同一棵树，点了没反应。
         const focusView = treeFocusView();
         const childCount = treeNormalizeInt(node.child_count, 0);
-        const subtreeAction = !focusView && node.has_children
+        const subtreeAction = !focusView && node.expandable
             ? `<span class="execution-tree-subtree-action${node.expanded ? " is-expanded" : ""}" data-node-subtree-action="true" role="button" tabindex="0" title="${node.expanded ? "\u6298\u53e0\u5b50\u6811" : "\u5c55\u5f00\u5b50\u6811"}">${node.expanded ? "\u6298\u53e0\u5b50\u6811" : "\u5c55\u5f00\u5b50\u6811"}<span class="execution-tree-subtree-count">${childCount}</span></span>`
             : "";
         // 未读消息角标（设计 §10）：信箱里有待并入的消息时，节点行必须自己说出来，

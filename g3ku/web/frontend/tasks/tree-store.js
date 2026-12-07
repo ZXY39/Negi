@@ -117,7 +117,7 @@ function treeShowTerminalEffective() {
 // 增删这些元素要重排 DOM；签名一变就说明必须整树重建一次。
 function treeNodeChipSignature(node) {
     return [
-        node?.has_children ? "1" : "0",
+        node?.expandable ? "1" : "0",
         treeNormalizeInt(node?.child_count, 0),
         node?.expanded ? "1" : "0",
         treeNormalizeInt(node?.pending_notice_count, 0),
@@ -257,6 +257,11 @@ function buildExecutionTreeFromSnapshot(
     });
     // 子树钮上的读数是直属子节点数（验收节点常驻显示，不计入）：展开后正好出现这么多。
     const childCount = builtChildren.filter((child) => !isAcceptanceNodeKind(child?.kind)).length;
+    // 默认过滤下会被藏起来的直属子节点数：它为零时展开与折叠画出来是同一棵树，
+    // 钮点了没反应，就不该出现（全部子节点都还在跑、任务已终态都会落到这一档）。
+    const hiddenChildCount = builtChildren.filter((child) => (
+        !isAcceptanceNodeKind(child?.kind) && !(showTerminal || child?.contains_live)
+    )).length;
     const containsLive = !isTerminalTreeNodeStatus(status)
         || builtChildren.some((child) => !!child?.contains_live);
     const inspectionPending = inspectionNodes.some((child) => !isTerminalTreeNodeStatus(child?.state));
@@ -302,8 +307,9 @@ function buildExecutionTreeFromSnapshot(
         contains_live: containsLive,
         expanded,
         pending_notice_count: Math.max(0, treeNormalizeInt(snapshotNode.pending_notice_count, 0)),
-        has_children: childCount > 0,
         child_count: childCount,
+        hidden_child_count: hiddenChildCount,
+        expandable: hiddenChildCount > 0,
         parent_visible: snapshotNode.parent_visible !== false,
         acceptance_handshake_state: String(snapshotNode.acceptance_handshake_state || "").trim(),
         task_paused: taskPaused,
