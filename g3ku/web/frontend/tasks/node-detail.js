@@ -1388,13 +1388,59 @@ function spawnSpecModeDescriptor(spec = null) {
     return { key: "focus", label: "专注", icon: "target" };
 }
 
+// 没有子节点的候选必须说清"为什么没派生"：评审否决看 blocked_reason，创建闸门
+// （深度/节点额度）看 creation_reject_reason，物化或运行失败看 runtime_error_text。
+// 三档都为空时也要给一句兜底，不能让轮次记录只剩一句"无派生节点"。
+function spawnEntryRejectText(entry = {}) {
+    const reviewDecision = String(entry?.review_decision || "").trim().toLowerCase();
+    const childNodeId = String(entry?.child_node_id || "").trim();
+    if (reviewDecision === "blocked") {
+        return String(entry?.blocked_reason || "").trim() || "派生评审未通过（未记录原因）";
+    }
+    if (childNodeId) return "";
+    const gateReason = String(entry?.creation_reject_reason || "").trim();
+    if (gateReason) return gateReason;
+    const runtimeError = String(entry?.runtime_error_text || "").trim();
+    if (runtimeError) return runtimeError;
+    return "未创建子节点（未记录原因）";
+}
+
 function renderSpawnNodeItem(entry = {}, spec = null, childResult = null) {
     const childNodeId = String(entry?.child_node_id || "").trim();
     const goal = String(entry?.goal || spec?.goal || childNodeId || "未命名节点").trim();
     const mode = spawnSpecModeDescriptor(spec);
     const prompt = String(spec?.prompt || "").trim() || "暂无提示词";
-    const acceptance = String(childResult?.check_result || "").trim() || "暂无验收结果";
     const nodeRef = renderTaskNodeRef(childNodeId, { relation: taskNodeRelationLabel(entry) });
+    const rejectText = spawnEntryRejectText(entry);
+    if (rejectText) {
+        const isReviewBlocked = String(entry?.review_decision || "").trim().toLowerCase() === "blocked";
+        const suggestion = String(entry?.blocked_suggestion || "").trim();
+        return `
+        <details class="spawn-node spawn-node--rejected"${childNodeId ? ` data-spawn-node-id="${esc(childNodeId)}"` : ""}>
+            <summary class="spawn-node-summary">
+                <span class="spawn-node-mode spawn-node-mode--${mode.key}"><i data-lucide="${mode.icon}"></i>${mode.label}</span>
+                <span class="spawn-node-goal">${esc(goal)}</span>
+                ${nodeRef || `<span class="spawn-node-reject-badge"><i data-lucide="ban"></i>${isReviewBlocked ? "已拦截" : "未创建"}</span>`}
+            </summary>
+            <div class="spawn-node-body">
+                <div class="spawn-node-field">
+                    <span class="spawn-node-label">提示词</span>
+                    <div class="spawn-node-text">${esc(prompt)}</div>
+                </div>
+                <div class="spawn-node-field">
+                    <span class="spawn-node-label">${isReviewBlocked ? "拦截原因" : "失败原因"}</span>
+                    <div class="spawn-node-text">${esc(rejectText)}</div>
+                </div>
+                ${suggestion ? `<div class="spawn-node-field">
+                    <span class="spawn-node-label">建议</span>
+                    <div class="spawn-node-text">${esc(suggestion)}</div>
+                </div>` : ""}
+            </div>
+        </details>
+    `;
+    }
+    // 旧轮次没有 `direct_child_results`：条目自己的 runtime_error_text 就是失败原因。
+    const acceptance = String(childResult?.check_result || entry?.runtime_error_text || "").trim() || "暂无验收结果";
     return `
         <details class="spawn-node" data-spawn-node-id="${esc(childNodeId)}">
             <summary class="spawn-node-summary">
@@ -1431,21 +1477,49 @@ function buildSpawnReviewTraceSteps(rounds = [], childResults = []) {
                 spec,
             ]),
         );
-        const allowedEntries = (Array.isArray(round?.entries) ? round.entries : [])
-            .filter((entry) => String(entry?.review_decision || "").trim().toLowerCase() === "allowed");
-        const nodeItems = allowedEntries.map((entry, entryIndex) => {
+        const entries = (Array.isArray(round?.entries) ? round.entries : [])
+            .filter((entry) => entry && typeof entry === "object");
+        // 旧轮次可能只留下 blocked_specs 而没有对应条目：按候选下标补出来，
+        // 否则整轮又会退化成一句"无派生节点"。
+        const entryIndexes = new Set(entries.map((entry, entryIndex) => (
+            Number.isFinite(Number(entry?.index)) ? Number(entry.index) : entryIndex
+        )));
+        const missingBlockedEntries = (Array.isArray(round?.blocked_specs) ? round.blocked_specs : [])
+            .filter((item) => item && !entryIndexes.has(Number(item?.index)))
+            .map((item) => {
+                const specIndex = Number(item?.index);
+                return {
+                    index: specIndex,
+                    goal: String(specByIndex.get(specIndex)?.goal || "").trim(),
+                    review_decision: "blocked",
+                    blocked_reason: String(item?.reason || "").trim(),
+                    blocked_suggestion: String(item?.suggestion || "").trim(),
+                };
+            });
+        const displayEntries = [...entries, ...missingBlockedEntries];
+        const nodeItems = displayEntries.map((entry, entryIndex) => {
             const specIndex = Number.isFinite(Number(entry?.index)) ? Number(entry.index) : entryIndex;
             const childNodeId = String(entry?.child_node_id || "").trim();
-            const childResult = results.find((item) => (
-                String(item?.child_node_id || "").trim() === childNodeId
-            )) || null;
+            const childResult = childNodeId
+                ? results.find((item) => String(item?.child_node_id || "").trim() === childNodeId) || null
+                : null;
             return renderSpawnNodeItem(entry, specByIndex.get(specIndex) || null, childResult);
         }).join("");
+        // 标题读数：派生出来的节点数 + 被拦下的候选数（评审否决与未创建分开数）。
+        const rejectedEntries = displayEntries.filter((entry) => !!spawnEntryRejectText(entry));
+        const createdCount = displayEntries.length - rejectedEntries.length;
+        const blockedCount = rejectedEntries.filter((entry) => (
+            String(entry?.review_decision || "").trim().toLowerCase() === "blocked"
+        )).length;
+        const uncreatedCount = rejectedEntries.length - blockedCount;
+        const countParts = [];
+        if (createdCount) countParts.push(`${createdCount} 个节点`);
+        if (blockedCount) countParts.push(`${blockedCount} 个候选被拦截`);
+        if (uncreatedCount) countParts.push(`${uncreatedCount} 个候选未创建`);
+        const countText = countParts.length ? ` · ${countParts.join(" · ")}` : "";
         return {
             traceKey: `spawn-review:${String(round?.round_id || index).trim() || index}`,
-            title: nodeItems
-                ? `派生记录${titleSuffix} · ${allowedEntries.length} 个节点`
-                : `派生记录${titleSuffix}`,
+            title: `派生记录${titleSuffix}${countText}`,
             status: spawnReviewRoundStatus(round),
             showStatus: false,
             open: false,

@@ -3596,11 +3596,14 @@ def test_build_spawn_review_trace_steps_lists_nodes_with_mode_and_details() -> N
     assert result["count"] == 1
     assert "派生记录" in result["title"]
     assert "2 个节点" in result["title"]
-    # 轮次体内只列派生出来的节点；被拦截候选不占节点列表。
+    # 被拦截候选也进记录并计入标题读数，不能只剩一句"无派生节点"。
+    assert "1 个候选被拦截" in result["title"]
     assert "coverage branch" in result["body"]
     assert "focus branch" in result["body"]
-    assert "blocked branch" not in result["body"]
-    assert "拆分过细" not in result["body"]
+    assert "blocked branch" in result["body"]
+    assert "拆分过细" in result["body"]
+    assert "请由父节点直接执行，或收缩为更聚焦的单一派生" in result["body"]
+    assert "已拦截" in result["body"]
     # 节点用图标标记专注 / 全面。
     assert "全面" in result["body"]
     assert "专注" in result["body"]
@@ -3621,9 +3624,141 @@ def test_build_spawn_review_trace_steps_lists_nodes_with_mode_and_details() -> N
     assert "验收通过：四个角色全部接好" in result["body"]
     assert "暂无验收结果" in result["body"]
     assert result["body"].count('class="spawn-node"') == 2
+    assert result["body"].count('class="spawn-node spawn-node--rejected"') == 1
     assert 'class="task-trace-label"' not in result["body"]
     assert result["showStatus"] is False
     assert result["hasStatusBadge"] is False
+
+
+def test_build_spawn_review_trace_steps_reports_blocked_counts_and_reasons() -> None:
+    result = _run_node_script(
+        """
+        const fs = require("fs");
+        const vm = require("vm");
+        global.window = global;
+        global.S = {};
+        global.U = {};
+        global.ApiClient = {};
+        global.showToast = () => {};
+        global.isAbortLike = () => false;
+        global.renderTree = () => {};
+        global.esc = (value) => String(value ?? "");
+        global.readableText = (value, { emptyText = "" } = {}) => {
+          const text = String(value ?? "").trim();
+          return text || emptyText;
+        };
+        global.formatCompactTime = (value) => String(value || "");
+        const code = ["g3ku/web/frontend/tasks/tree-store.js", "g3ku/web/frontend/tasks/tree-view.js", "g3ku/web/frontend/tasks/node-detail-store.js", "g3ku/web/frontend/tasks/node-detail.js", "g3ku/web/frontend/org_graph_task_view.js"].map((name) => fs.readFileSync(name, "utf8")).join("\\n");
+        vm.runInThisContext(code);
+
+        const steps = buildSpawnReviewTraceSteps([
+          {
+            round_id: "call:all-blocked",
+            reviewed_at: "2026-12-06T12:51:57+08:00",
+            requested_specs: [
+              { index: 0, goal: "三镜复判", prompt: "复判提示词", execution_policy: { mode: "focus" } },
+            ],
+            allowed_indexes: [],
+            blocked_specs: [
+              {
+                index: 0,
+                reason: "属于对父级执行产出做验收裁决",
+                suggestion: "给被验的执行节点写 acceptance_prompt",
+              },
+            ],
+            entries: [
+              {
+                index: 0,
+                goal: "三镜复判",
+                review_decision: "blocked",
+                blocked_reason: "属于对父级执行产出做验收裁决",
+                blocked_suggestion: "给被验的执行节点写 acceptance_prompt",
+              },
+            ],
+          },
+          {
+            round_id: "call:legacy-blocked",
+            reviewed_at: "2026-12-05T08:00:00+08:00",
+            requested_specs: [
+              { index: 0, goal: "旧轮候选", prompt: "旧轮提示词", execution_policy: { mode: "coverage" } },
+            ],
+            allowed_indexes: [],
+            blocked_specs: [
+              { index: 0, reason: "旧轮只留了 blocked_specs", suggestion: "" },
+            ],
+            entries: [],
+          },
+          {
+            round_id: "call:gated",
+            reviewed_at: "2026-12-05T09:00:00+08:00",
+            requested_specs: [
+              { index: 0, goal: "超额度候选", prompt: "额度提示词", execution_policy: { mode: "focus" } },
+            ],
+            allowed_indexes: [0],
+            blocked_specs: [],
+            entries: [
+              {
+                index: 0,
+                goal: "超额度候选",
+                review_decision: "allowed",
+                creation_gate: "max_nodes",
+                creation_reject_reason: "任务节点总数上限 200 已不足以容纳本批",
+              },
+            ],
+          },
+          {
+            round_id: "call:old-error",
+            reviewed_at: "2026-12-05T10:00:00+08:00",
+            requested_specs: [
+              { index: 0, goal: "运行失败候选", prompt: "失败提示词", execution_policy: { mode: "focus" } },
+            ],
+            allowed_indexes: [0],
+            blocked_specs: [],
+            entries: [
+              {
+                index: 0,
+                goal: "运行失败候选",
+                review_decision: "allowed",
+                child_node_id: "node:child-x",
+                runtime_error_text: "RuntimeError: child pipeline crashed",
+              },
+            ],
+          },
+        ], []);
+        console.log(JSON.stringify(steps.map((step) => ({
+          title: step.title,
+          status: step.status,
+          body: step.bodyHtml,
+        }))));
+        """
+    )
+
+    blocked, legacy, gated, old_error = result
+    # 全部被拦截的一轮：标题写数量，轮次体写原因与建议，不再是空白记录。
+    assert "派生记录" in blocked["title"]
+    assert "2026-12-06T12:51:57+08:00" in blocked["title"]
+    assert "1 个候选被拦截" in blocked["title"]
+    assert "0 个节点" not in blocked["title"]
+    assert blocked["status"] == "error"
+    assert "三镜复判" in blocked["body"]
+    assert "属于对父级执行产出做验收裁决" in blocked["body"]
+    assert "给被验的执行节点写 acceptance_prompt" in blocked["body"]
+    assert "已拦截" in blocked["body"]
+    assert 'class="spawn-node spawn-node--rejected"' in blocked["body"]
+    assert "data-node-jump" not in blocked["body"]
+    assert "本轮无派生节点" not in blocked["body"]
+    # 旧轮只有 blocked_specs、没有 entries：按候选下标补出原因，记录不再空白。
+    assert "1 个候选被拦截" in legacy["title"]
+    assert "旧轮候选" in legacy["body"]
+    assert "旧轮只留了 blocked_specs" in legacy["body"]
+    # 创建闸门拒绝：没派生成功也要写"未创建"与原因。
+    assert "1 个候选未创建" in gated["title"]
+    assert "任务节点总数上限 200 已不足以容纳本批" in gated["body"]
+    assert "未创建" in gated["body"]
+    # 旧轮次拿不到 direct_child_results 时，条目上的 runtime_error_text 兜底成失败原因。
+    assert "1 个节点" in old_error["title"]
+    assert "RuntimeError: child pipeline crashed" in old_error["body"]
+    assert "spawn-node--rejected" not in old_error["body"]
 
 
 def test_build_execution_tree_from_snapshot_keeps_undispatched_acceptance_visible_as_waiting() -> None:

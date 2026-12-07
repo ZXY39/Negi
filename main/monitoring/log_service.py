@@ -4328,6 +4328,12 @@ class TaskLogService:
                             'blocked_reason': str(item.get('blocked_reason') or ''),
                             'blocked_suggestion': str(item.get('blocked_suggestion') or ''),
                             'synthetic_result_summary': str(item.get('synthetic_result_summary') or ''),
+                            # 没有子节点的候选只能靠这三档之一说清"为什么没派生"：评审否决在
+                            # blocked_reason，创建闸门在 creation_reject_reason，物化/运行失败在
+                            # runtime_error_text。少传一档，轮次里就只剩一句"无派生节点"。
+                            'runtime_error_text': str(item.get('runtime_error_text') or ''),
+                            'creation_gate': str(item.get('creation_gate') or ''),
+                            'creation_reject_reason': str(item.get('creation_reject_reason') or ''),
                             'child_node_id': str(item.get('child_node_id') or ''),
                             'acceptance_node_id': str(item.get('acceptance_node_id') or ''),
                         }

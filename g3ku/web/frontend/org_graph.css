@@ -20170,6 +20170,29 @@ a.artifact-item-link:focus-visible {
     overflow: hidden;
 }
 
+/* 被评审/创建闸门拦下的候选留在记录里，用红边和徽标标明"这一行没有派生"。 */
+.spawn-node--rejected {
+    border-color: color-mix(in srgb, var(--status-failed-text) 36%, var(--border-color));
+}
+
+.spawn-node-reject-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    padding: 1px 8px;
+    border-radius: var(--radius-full);
+    background: var(--status-failed-bg);
+    color: var(--status-failed-text);
+    font-size: 0.72rem;
+    line-height: 1.6;
+}
+
+.spawn-node-reject-badge svg {
+    width: 12px;
+    height: 12px;
+}
+
 .spawn-node-summary {
     display: flex;
     align-items: center;
