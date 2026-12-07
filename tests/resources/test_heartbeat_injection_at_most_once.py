@@ -445,6 +445,42 @@ def test_already_injected_event_is_consumed_without_a_model_turn(tmp_path: Path)
     assert store.frontdoor_marks == ["m1"]
 
 
+def test_previous_shutdown_cycle_bundle_does_not_swallow_the_next_wake(tmp_path: Path) -> None:
+    """shutdown_resume 的去重键按台账行分期：上一轮已注入的束不能让本轮唤醒静默作废。
+
+    实盘 2026-12-08：会话在 11-08 已被关机唤醒过一次，转录里留着恒定键
+    `shutdown-resume:<key>` 的事件束；再次重启时注入前查重把新事件当成"已注入"，
+    直接消费台账行、不跑模型，会话停在「已暂停」。
+    """
+    persisted = _FakePersistedSession()
+    persisted.add_message(
+        "user",
+        "previous shutdown bundle",
+        metadata={
+            "internal_prompt_kind": "heartbeat_event_bundle",
+            "prompt_visible": True,
+            "ui_visible": False,
+            "heartbeat_event_dedupe_keys": [f"shutdown-resume:{KEY}:2026-11-08T22:52:16+08:00"],
+        },
+    )
+    store = _FakeStore()
+    session = _InjectThenBoomSession(persisted)
+    service = _build_service(tmp_path, session, persisted, store)
+    _enqueue(
+        service,
+        reason="shutdown_resume",
+        dedupe_key=f"shutdown-resume:{KEY}:2026-12-08T00:38:55+08:00",
+        payload={"session_id": KEY, "event_reason": "shutdown_resume"},
+    )
+
+    asyncio.run(service._run_session(KEY))
+
+    assert session.prompt_calls == 1
+    assert len(_bundle_messages(persisted)) == 2
+    assert service._events.peek_ready(KEY) == []
+    assert store.shutdown_marks == [("session", KEY)]
+
+
 def test_node_error_injection_success_does_not_retry_or_escalate(tmp_path: Path) -> None:
     persisted = _FakePersistedSession()
     store = _FakeStore()

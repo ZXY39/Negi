@@ -417,22 +417,30 @@ class WebSessionHeartbeatService:
             self._wake.request(session_id, delay_s=0.25)
         return True
 
-    def enqueue_shutdown_resume(self, session_id: str) -> bool:
+    def enqueue_shutdown_resume(self, session_id: str, *, cycle_id: str = "") -> bool:
         """Wake a session that was paused by a graceful project shutdown.
 
         The paused user request is reconciled back into the request seed by the
         frontdoor continuation path, and this internal turn instructs the model
         to finish the interrupted work and produce a user-visible reply.
         Startup consumes the durable shutdown-pause ledger row after enqueuing.
+
+        `cycle_id` scopes the dedupe key to one ledger row (`created_at`). The
+        at-injection pre-check reads the transcript's persisted dedupe keys and
+        treats a match as "bundle already in context", so a constant key made
+        every shutdown after a session's first resume look already delivered:
+        the wake was consumed without a model turn and the session stayed
+        paused. Same-row replays (crash before injection) still match.
         """
         key = str(session_id or "").strip()
         if not key:
             return False
+        cycle = str(cycle_id or "").strip()
         event = self._events.enqueue(
             session_id=key,
             source="main_runtime",
             reason="shutdown_resume",
-            dedupe_key=f"shutdown-resume:{key}",
+            dedupe_key=f"shutdown-resume:{key}" + (f":{cycle}" if cycle else ""),
             payload={"session_id": key, "event_reason": "shutdown_resume"},
             delay_seconds=0.0,
         )

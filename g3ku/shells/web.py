@@ -1083,7 +1083,9 @@ async def resume_shutdown_paused_sessions(
         channel = str(entry.get("channel") or "").strip() or "web"
         chat_id = str(entry.get("chat_id") or "").strip() or session_key
         current_manager.get_or_create(session_key=session_key, channel=channel, chat_id=chat_id)
-        if enqueue(session_key):
+        # 去重键按台账行分期：上一轮唤醒的事件束留在转录里，恒定键会让注入前查重
+        # 把本轮唤醒当成"已注入"直接消费掉（不跑模型），会话永远停在已暂停。
+        if enqueue(session_key, cycle_id=str(entry.get("created_at") or "").strip()):
             resumed += 1
         # 消费点不在 enqueue：heartbeat 在事件束成功注入上下文后才
         # mark_shutdown_pause_entry_consumed。这里保留 ledger 行，注入失败/进程重启后

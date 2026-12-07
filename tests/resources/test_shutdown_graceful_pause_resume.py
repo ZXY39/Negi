@@ -717,6 +717,7 @@ async def test_resume_shutdown_paused_sessions_enqueues_and_keeps_ledger_until_i
     store.record_shutdown_pause_entry(kind="session", ref_id="web:missing", channel="web", chat_id="missing")
     try:
         woken: list[str] = []
+        cycles: list[str] = []
 
         class _Path:
             def __init__(self, exists: bool) -> None:
@@ -738,8 +739,9 @@ async def test_resume_shutdown_paused_sessions_enqueues_and_keeps_ledger_until_i
                 return SimpleNamespace()
 
         class _Heartbeat:
-            def enqueue_shutdown_resume(self, session_id: str) -> bool:
+            def enqueue_shutdown_resume(self, session_id: str, *, cycle_id: str = "") -> bool:
                 woken.append(str(session_id))
+                cycles.append(str(cycle_id))
                 return True
 
         agent = SimpleNamespace(main_task_service=SimpleNamespace(store=store), sessions=_SessionManager())
@@ -748,6 +750,8 @@ async def test_resume_shutdown_paused_sessions_enqueues_and_keeps_ledger_until_i
 
         assert resumed == 1
         assert woken == ["web:resume"]
+        # 唤醒的去重键按台账行分期，必须有台账 created_at 作为 cycle id。
+        assert cycles and cycles[0].strip()
         assert manager.created == ["web:resume|web|resume"]
         # 缺失 session 的 retire 保留；成功 enqueue 的 ledger 行留到 heartbeat 注入后消费。
         remaining = store.list_shutdown_pause_entries(kind="session")
@@ -821,6 +825,9 @@ def test_heartbeat_enqueue_shutdown_resume_requests_wake_when_started(monkeypatc
     assert requests == [("web:shared", 0.25)]
     # Duplicate within the same queue lifetime is rejected.
     assert service.enqueue_shutdown_resume("web:shared") is False
+    # 跨关机轮次：同一会话的下一次关机用新台账行 created_at，必须还能入队。
+    assert service.enqueue_shutdown_resume("web:shared", cycle_id="2026-12-08T00:38:55+08:00") is True
+    assert service.enqueue_shutdown_resume("web:shared", cycle_id="2026-12-08T00:38:55+08:00") is False
 
 
 # ---------------------------------------------------------------------------
