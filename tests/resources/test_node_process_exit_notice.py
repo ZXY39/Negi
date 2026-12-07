@@ -283,7 +283,7 @@ async def test_handleless_watcher_treats_pid_reuse_as_gone(
 
 
 @pytest.mark.asyncio
-async def test_startup_consumer_delivers_survived_notice_and_keeps_entry(
+async def test_startup_consumer_leaves_node_survived_notice_for_passive_injection(
     isolated_root, tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     scope = "task:task:abc"
@@ -306,18 +306,15 @@ async def test_startup_consumer_delivers_survived_notice_and_keeps_entry(
 
     await service._consume_owned_process_notices()
 
-    assert len(service.deliver_node_message.calls) == 1
-    call = service.deliver_node_message.calls[0]
-    assert call["system_kind"] == KIND_PROCESS_EXIT
-    assert call["wake"] is True
-    assert "survived the project restart" in call["message"]
-    assert "still running" in call["message"]
+    # 存活告知不投信箱、不唤醒：凭证留在盘上等下一回合被动注入。
+    assert service.deliver_node_message.calls == []
     assert owned_processes.find(scope, 123) is not None
-    assert owned_processes.list_notices() == []
+    notices = owned_processes.list_notices()
+    assert [(n["pid"], n["exit_reason"]) for n in notices] == [(123, "survived_restart")]
 
 
 @pytest.mark.asyncio
-async def test_startup_consumer_enqueues_session_survived_event(
+async def test_startup_consumer_keeps_session_survived_notice_passive(
     isolated_root, tmp_path
 ) -> None:
     scope = "session:web:proc"
@@ -348,12 +345,38 @@ async def test_startup_consumer_enqueues_session_survived_event(
 
     await service._consume_owned_process_notices()
 
-    assert len(service.store.calls) == 1
-    payload = service.store.calls[0]["payload"]
-    assert payload["kind"] == "process"
-    assert payload["status"] == "survived_restart"
-    assert ":g" in payload["dedupe_key"]
+    # 会话侧同样不写心跳 outbox（写入即 0.25s 主动激活）。
+    assert service.store.calls == []
     assert owned_processes.find(scope, 456) is not None
+    notices = owned_processes.list_notices()
+    assert [(n["pid"], n["exit_reason"]) for n in notices] == [(456, "survived_restart")]
+
+
+@pytest.mark.asyncio
+async def test_startup_consumer_drops_survived_notice_for_terminal_node(
+    isolated_root, tmp_path
+) -> None:
+    scope = "task:task:abc"
+    owned_processes.register(
+        scope=scope,
+        pid=123,
+        cmd="node server.js",
+        log_path=str(tmp_path / "process.log"),
+        session_key="web:proc",
+        task_id="task:abc",
+        node_id="node:a",
+        owner_pid=888_888_888,
+        label="dev server :3000",
+    )
+    assert owned_processes.mark_notice(
+        scope, 123, exit_reason="survived_restart", keep_entry=True
+    )
+    service = _service(node_status="success")
+
+    await service._consume_owned_process_notices()
+
+    # 目标已不可能再跑：被动车道永远不会来取，凭证在这里退休。
+    assert service.deliver_node_message.calls == []
     assert owned_processes.list_notices() == []
 
 

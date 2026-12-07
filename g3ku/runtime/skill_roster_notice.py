@@ -73,6 +73,13 @@ SESSION_LINKS_NOTICE_HINT = (
     'Messaging a session id links it automatically, so an id you hold stays usable. '
     'The pinned roster may lag until the next compaction; this notice is the current set.'
 )
+# 重启后仍存活的后台进程：与 skill/记忆增量同一条被动通知，随下一跳装配并入，
+# 不主动激活目标。仅当进程没存活时才走主动通知（死亡由常驻观察道投递）。
+SURVIVED_PROCESS_NOTICE_HEADING = '### Background processes that survived the project restart'
+SURVIVED_PROCESS_NOTICE_HINT = (
+    'They kept their pid, log file and process_kill ownership; do not start duplicates.'
+)
+_SURVIVED_PROCESS_MAX_ROWS = 8
 # 头部快照与当刻值的差量：两次重印之间唯一的变化出口。
 RUNTIME_CONTRACT_UPDATE_HEADING = '### Runtime contract updates (supersede the pinned snapshot)'
 # 渲染顺序固定：同一组变化每次投出来的字节稳定，便于模型与测试比对。
@@ -170,6 +177,7 @@ def deliver_for_scope(
     covered_contract_sections: dict[str, Any] | None = None,
     session_links_provider: Any = None,
     covered_session_ids: list[Any] | None = None,
+    survived_process_notices: list[Any] | None = None,
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
     """每跳唯一动作：记账 + 有未宣布的就投一条。
 
@@ -182,6 +190,10 @@ def deliver_for_scope(
     `contract_sections` 是运行时合同的当刻值（key → 单行正文），`covered_contract_sections`
     是头部快照里已经覆盖的那几组（初值用它，避免把头部已有的值再宣布一遍）。两组只在值
     变化时进通知，台账按摘要去重。
+
+    `survived_process_notices` 是重启后仍存活的后台进程凭证（`owned_processes` 的
+    `.notice` 行）：只并进这一条被动通知，不主动激活目标；调用方在本条消息真正
+    装配出来后再删凭证。
     """
     readable_skills = readable_skill_items(list(live_skills or []))
     context, _fresh = record_live_skills(
@@ -411,6 +423,7 @@ def deliver_for_scope(
         and not media_failures
         and not session_links_added
         and not session_links_removed
+        and not survived_process_notices
     ):
         set_notice_context(scope_key, context)
         return None, []
@@ -429,6 +442,7 @@ def deliver_for_scope(
         media_failures=media_failures,
         session_links_added=session_links_added,
         session_links_removed=session_links_removed,
+        survived_process_notices=survived_process_notices,
     )
     if message is not None:
         if pending:
@@ -1245,6 +1259,44 @@ def render_operator_action_lines(actions: list[Any] | None) -> list[str]:
     return [OPERATOR_ACTIONS_HEADING, *rows]
 
 
+def render_survived_process_lines(records: list[Any] | None) -> list[str]:
+    """重启后仍存活的后台进程：一行一台，按登记顺序、按 pid 去重。
+
+    这批进程的身份、日志与 `process_kill` 归属都没变，模型唯一要改的判断是
+    "不要起重复进程"；原因（重启认领）写在抬头，不逐行重复。
+    """
+    rows: list[str] = []
+    seen_pids: set[int] = set()
+    for item in list(records or []):
+        if not isinstance(item, dict):
+            continue
+        try:
+            pid = int(item.get('pid') or 0)
+        except (TypeError, ValueError):
+            continue
+        if pid <= 0 or pid in seen_pids:
+            continue
+        seen_pids.add(pid)
+        label = str(item.get('label') or '').strip() or ' '.join(
+            str(item.get('cmd') or '').split()
+        )
+        log_path = str(item.get('log_path') or '').strip()
+        columns = [f'pid {pid}']
+        if label:
+            columns.append(label)
+        if log_path:
+            columns.append(f'log {log_path}')
+        rows.append('- ' + ' | '.join(columns))
+    if not rows:
+        return []
+    lines = [SURVIVED_PROCESS_NOTICE_HEADING, *rows[:_SURVIVED_PROCESS_MAX_ROWS]]
+    overflow = len(rows) - _SURVIVED_PROCESS_MAX_ROWS
+    if overflow > 0:
+        lines.append(f'- (+{overflow} more)')
+    lines.append(SURVIVED_PROCESS_NOTICE_HINT)
+    return lines
+
+
 def render_session_link_lines(
     added: list[Any] | None,
     *,
@@ -1294,15 +1346,16 @@ def build_notice_message(
     media_failures: list[Any] | None = None,
     session_links_added: list[Any] | None = None,
     session_links_removed: list[Any] | None = None,
+    survived_process_notices: list[Any] | None = None,
 ) -> dict[str, Any] | None:
     """一次性投递那条消息：role=user，落在本轮历史末尾。
 
     各节共用一条消息：上一轮未发出的表情包在最前（那是模型自己上一轮的动作，最
     就近、最该先看到），没发出去的媒体文件紧随其后（同一类事实：引用过、用户没
     收到），控制台动作其次（先交代是谁改的），skill 名单再次（新增在
-    前、删除/收回紧随），记忆增量居中，群聊专属记忆紧随其后，人设更新在其后，
-    运行时合同变化在最后（最近处，便于模型把"以最新通知为准"落在下一次判断上）；
-    空节省略。
+    前、删除/收回紧随），会话可达性与重启后仍存活的后台进程居中，记忆增量随后，
+    群聊专属记忆紧随其后，人设更新在其后，运行时合同变化在最后（最近处，便于
+    模型把"以最新通知为准"落在下一次判断上）；空节省略。
     """
     sections: list[str] = []
     sticker_lines = render_sticker_failure_lines(sticker_failures)
@@ -1329,6 +1382,9 @@ def build_notice_message(
     )
     if session_link_lines:
         sections.append('\n'.join(session_link_lines))
+    survived_process_lines = render_survived_process_lines(survived_process_notices)
+    if survived_process_lines:
+        sections.append('\n'.join(survived_process_lines))
     memory_section = str(memory_text or '').strip()
     if memory_section:
         sections.append('\n'.join([MEMORY_NOTICE_HEADING, memory_section]))
@@ -1422,6 +1478,7 @@ def strip_skill_roster_notice_echo(text: Any) -> str:
         or MEDIA_FAILURE_NOTICE_HEADING in tail
         or SESSION_LINKS_ADDED_HEADING in tail
         or SESSION_LINKS_REMOVED_HEADING in tail
+        or SURVIVED_PROCESS_NOTICE_HEADING in tail
     ):
         return normalized.strip()
     return normalized[:marker_index].strip()
@@ -1503,6 +1560,8 @@ __all__ = [
     'SESSION_LINKS_ADDED_HEADING',
     'SESSION_LINKS_REMOVED_HEADING',
     'SESSION_LINKS_NOTICE_HINT',
+    'SURVIVED_PROCESS_NOTICE_HEADING',
+    'SURVIVED_PROCESS_NOTICE_HINT',
     'STICKER_FAILURE_NOTICE_HEADING',
     'STICKER_FAILURE_NOTICE_HINT',
     'build_carried_message',
@@ -1523,6 +1582,7 @@ __all__ = [
     'normalize_media_failures',
     'normalize_notice_record',
     'render_session_link_lines',
+    'render_survived_process_lines',
     'normalize_skill_roster_notice_context',
     'normalize_skill_visibility_cursor',
     'normalize_sticker_failures',

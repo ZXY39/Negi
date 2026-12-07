@@ -391,7 +391,8 @@ class WebSessionHeartbeatService:
         session_id = str(normalized.get("session_id") or "").strip()
         job_id = str(normalized.get("job_id") or "").strip()
         status = str(normalized.get("status") or "").strip().lower()
-        # survived_restart 是唯一的非终态事件：进程挺过重启、还活着，同样要主动激活。
+        # survived_restart 是唯一的非终态事件：进程挺过重启、还活着。它只被动并入
+        # 下一次已有回合，不主动激活会话（新版本不再为它写 outbox 行，这里兜存量行）。
         survived_process = (
             str(normalized.get("kind") or "") == "process" and status == "survived_restart"
         )
@@ -412,7 +413,7 @@ class WebSessionHeartbeatService:
         )
         if event is None:
             return False
-        if self._started:
+        if self._started and not survived_process:
             self._wake.request(session_id, delay_s=0.25)
         return True
 

@@ -4414,6 +4414,35 @@ class ReActToolLoop:
             # 落盘失败只影响"重启后是否重复投一条同样内容的提示"，不影响本跳能发出去。
             pass
 
+    def _node_survived_process_notices(self, *, node) -> list[dict[str, Any]]:
+        """重启后仍存活的本节点后台进程凭证：被动并入下一跳，不唤醒节点。
+
+        凭证就是盘上的 `survived_restart` `.notice`；进程已退出/身份不符的凭证由
+        `owned_processes.list_survived_notices` 静默清掉（死亡走主动告知车道）。
+        """
+        task_id = str(getattr(node, 'task_id', '') or '').strip()
+        node_id = str(getattr(node, 'node_id', '') or '').strip()
+        if not task_id or not node_id:
+            return []
+        try:
+            from g3ku.runtime import owned_processes
+
+            return owned_processes.list_survived_notices(
+                owned_processes.scope_key(session_key='', task_id=task_id),
+                node_id=node_id,
+            )
+        except Exception:
+            return []
+
+    @staticmethod
+    def _drop_survived_process_notices(notices: list[dict[str, Any]] | None) -> None:
+        from g3ku.runtime import owned_processes
+
+        for entry in list(notices or []):
+            notice_path = str(entry.get('_notice_path') or '').strip()
+            if notice_path:
+                owned_processes.drop_notice(notice_path)
+
     def _apply_node_skill_roster_notice(
         self,
         messages: list[dict[str, Any]],
@@ -4441,6 +4470,7 @@ class ReActToolLoop:
         if not scope:
             return base_messages
         self._hydrate_node_skill_roster_notice(node=node)
+        survived_notices = self._node_survived_process_notices(node=node)
         message, _delivered = _skill_roster_notice.deliver_for_scope(
             scope,
             list(skill_roster_items or []),
@@ -4452,9 +4482,11 @@ class ReActToolLoop:
             operator_actions_provider=operator_actions_provider,
             memory_provider=memory_notice_provider,
             group_memory_provider=group_memory_notice_provider,
+            survived_process_notices=survived_notices,
         )
         if message is None:
             return base_messages
+        self._drop_survived_process_notices(survived_notices)
         self._persist_node_skill_roster_notice(node=node)
         if isinstance(message_history, list):
             message_history.append(dict(message))

@@ -7,7 +7,8 @@
 这里补上"归属"这一格，登记是**持久**的（每个进程一个 json，落在数据根下），
 不是进程内内存：运行时崩溃/被强杀之后，条目仍在盘上，下次启动按 `owner_pid`
 是否存活判定接管——活进程由新运行时认领（`readopt_orphans`），死进程转
-`.notice` 交消费口主动激活模型。
+`.notice` 交消费口主动激活模型；活进程的存活告知落成 `survived_restart`
+`.notice`，只随目标下一回合被动并入（`list_survived_notices`），不主动激活。
 
 三条硬规矩：
 
@@ -36,8 +37,10 @@ from loguru import logger
 from g3ku.utils.process_tree import kill_process_tree_pid_checked
 
 _ENTRY_SUFFIX = ".json"
+_NOTICE_SUFFIX = ".notice"
 _LOG_SUFFIX = ".log"
 _LOG_TAIL_CHARS = 2000
+_SURVIVED_RESTART_REASON = "survived_restart"
 
 
 def _owned_root() -> Path:
@@ -442,6 +445,39 @@ def drop_notice(notice_path: str) -> None:
         Path(str(notice_path or "")).unlink(missing_ok=True)
     except OSError:
         pass
+
+
+def list_survived_notices(
+    scope: str,
+    *,
+    node_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """该 scope 下待被动注入的 `survived_restart` 凭证。
+
+    存活告知不主动激活目标：凭证留在盘上，由目标下一回合的 `[RUNTIME_NOTICE]`
+    并入后删除（调用方负责 `drop_notice`）。身份已不符（进程退出 / PID 复用）
+    的凭证在这里静默清掉——死亡由常驻观察道主动告知，这里既不重复也不冒充存活。
+    """
+    directory = _scope_dir(scope, create=False)
+    if not directory.exists():
+        return []
+    normalized_node = str(node_id or "").strip()
+    notices: list[dict[str, Any]] = []
+    for path in sorted(directory.glob(f"*{_NOTICE_SUFFIX}")):
+        entry = _load_entry(path)
+        if entry is None:
+            path.unlink(missing_ok=True)
+            continue
+        if str(entry.get("exit_reason") or "").strip() != _SURVIVED_RESTART_REASON:
+            continue
+        if normalized_node and str(entry.get("node_id") or "").strip() != normalized_node:
+            continue
+        if not _identity_matches(entry):
+            path.unlink(missing_ok=True)
+            continue
+        entry["_notice_path"] = str(path)
+        notices.append(entry)
+    return notices
 
 
 def read_log_tail(entry: dict[str, Any], *, limit: int = _LOG_TAIL_CHARS) -> str:

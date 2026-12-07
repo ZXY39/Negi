@@ -1247,7 +1247,8 @@ class MainRuntimeService:
         if self.execution_mode in {'embedded', 'worker'}:
             # 启动先恢复后台作业账（遗留 running 收成 interrupted + 补投节点信箱）、
             # 再消费 `.notice` 进程凭证，最后才把任务树恢复/续跑起来——被恢复的
-            # 节点第一回合就能在信箱里看到"后台作业/进程已经不在了"。
+            # 节点第一回合就能在信箱里看到"后台作业/进程已经不在了"；存活告知
+            # 不写信箱，随同一回合的被动通知（`[RUNTIME_NOTICE]`）并入。
             try:
                 recovery = await self._node_background_jobs.recover_after_restart()
                 if recovery.get('recovered'):
@@ -1656,13 +1657,8 @@ class MainRuntimeService:
         exit_reason: str,
         exit_code: int | None,
         stopped_by: str = "",
-        keep_entry: bool = False,
     ) -> bool:
-        """把一条退出结果投给启动它的节点；暂停只落箱，节点/任务终态直接收场。
-
-        `keep_entry=True` 用于非终态告知（survived_restart）：进程还活着，
-        投递成功也不摘条目，所有权与观察继续。
-        """
+        """把一条退出结果投给启动它的节点；暂停只落箱，节点/任务终态直接收场。"""
         from g3ku.runtime import owned_processes
 
         task_id = str(entry.get("task_id") or "").strip()
@@ -1677,14 +1673,12 @@ class MainRuntimeService:
         task = self.store.get_task(task_id)
         node = self.store.get_node(node_id)
         if task is None or node is None:
-            if not keep_entry:
-                owned_processes.drop(scope, pid)
+            owned_processes.drop(scope, pid)
             return False
         node_status = str(node.status or "").strip().lower()
         task_status = str(task.status or "").strip().lower()
         if node_status in {"success", "failed"} or task_status in {"success", "failed", "canceled"}:
-            if not keep_entry:
-                owned_processes.drop(scope, pid)
+            owned_processes.drop(scope, pid)
             return False
         paused = (
             bool(getattr(task, "is_paused", False))
@@ -1717,8 +1711,7 @@ class MainRuntimeService:
                         node_id,
                         str(receipt.get("reason") or ""),
                     )
-                if not keep_entry:
-                    owned_processes.drop(scope, pid)
+                owned_processes.drop(scope, pid)
                 return True
             except Exception as exc:  # noqa: BLE001 - 重试有界，兜底交给启动消费口
                 last_error = exc
@@ -1732,14 +1725,13 @@ class MainRuntimeService:
             last_error,
         )
         # 活条目转成 `.notice`，交给下次启动的消费口；条目已经不在（例如操作员
-        # 停止已经摘走）时这里什么也不做。非终态告知保留条目，进程还活着。
+        # 停止已经摘走）时这里什么也不做。
         owned_processes.mark_notice(
             scope,
             pid,
             exit_reason=exit_reason,
             exit_code=exit_code,
             extra={"stopped_by": str(stopped_by or "")} if stopped_by else None,
-            keep_entry=keep_entry,
         )
         return False
 
@@ -1765,8 +1757,6 @@ class MainRuntimeService:
             headline = f"Background process stopped by the operator: pid {pid}"
         elif exit_reason == "reaped_after_restart":
             headline = f"Background process was terminated when the project restarted: pid {pid}"
-        elif exit_reason == "survived_restart":
-            headline = f"Background process survived the project restart: pid {pid}"
         elif exit_reason in {"process_gone", "identity_mismatch"}:
             headline = f"Background process is no longer running: pid {pid}"
         else:
@@ -1775,13 +1765,6 @@ class MainRuntimeService:
             headline += f" ({purpose})"
         headline += "."
         lines = [headline]
-        if exit_reason == "survived_restart":
-            lines.append(
-                "It is still running; pid, log file and process_kill ownership are unchanged."
-            )
-            lines.append(
-                f"Restart generation marker: {float(entry.get('owner_create_time') or 0.0):.0f}."
-            )
         if exit_code is not None:
             lines.append(f"Exit code: {exit_code}.")
         if cmd:
@@ -2014,7 +1997,8 @@ class MainRuntimeService:
 
         后台进程脱离运行时生命周期轴：重启不杀它们。owner 已死但身份匹配的
         条目由 `readopt_orphans` 改写 owner 接管；这里给节点条目挂无句柄观察器，
-        再落 `survived_restart` notice（保留条目），交同一启动消费口主动激活模型。
+        再落 `survived_restart` notice（保留条目）。存活告知不主动激活目标：
+        凭证留在盘上，随目标下一回合的 `[RUNTIME_NOTICE]` 被动并入。
         任务/节点已终态的条目所有权已结束：认领改为回收，不投存活告知。
         """
         from g3ku.runtime import owned_processes
@@ -2066,6 +2050,8 @@ class MainRuntimeService:
 
         `.notice` 由启动回收在服务起来之前写入；条目本身是凭证，投递成功才删。
         失败保留到下一次启动，节点信箱 fingerprint 与 outbox dedupe_key 负责去重。
+        `survived_restart` 是例外：它不主动激活目标，凭证原地留给下一回合的
+        被动通知车道（`[RUNTIME_NOTICE]`），只有目标已不可能再跑时才在这里删除。
         """
         from g3ku.runtime import owned_processes
 
@@ -2096,6 +2082,11 @@ class MainRuntimeService:
         """一条 `.notice` 的投递；返回 True 表示可以删凭证。"""
         if bool(entry.get("swept")):
             return await self._consume_swept_exec_notice(entry)
+        exit_reason = str(entry.get("exit_reason") or "process_gone")
+        if exit_reason == "survived_restart":
+            # 存活告知走被动车道：凭证留在盘上，由目标下一回合的 `[RUNTIME_NOTICE]`
+            # 并入后删除，这里不投信箱、不写 outbox、不唤醒。
+            return self._survived_notice_target_closed(entry)
         exit_code = entry.get("exit_code")
         try:
             exit_code = int(exit_code) if exit_code is not None else None
@@ -2114,13 +2105,11 @@ class MainRuntimeService:
                 return True
             if str(task.status or "").strip().lower() in {"success", "failed", "canceled"}:
                 return True
-            exit_reason = str(entry.get("exit_reason") or "process_gone")
             return await self._deliver_node_owned_process_exit(
                 entry,
                 exit_reason=exit_reason,
                 exit_code=exit_code,
                 stopped_by=str(entry.get("stopped_by") or ""),
-                keep_entry=exit_reason == "survived_restart",
             )
         if task_id:
             # legacy 任务条目没有 node_id：归属不到具体节点，不能冒充会话进程写心跳。
@@ -2132,24 +2121,16 @@ class MainRuntimeService:
         try:
             from g3ku.runtime.tool_jobs import build_owned_process_event_payload
 
-            survived = str(entry.get("exit_reason") or "") == "survived_restart"
             payload = build_owned_process_event_payload(
                 entry,
                 session_id=session_key,
                 finished_at=now_iso(),
-                status="survived_restart" if survived else "interrupted",
+                status="interrupted",
                 result_preview=(
-                    "The project process restarted; this background process survived "
-                    "and is still running."
-                    if survived
-                    else "The project process restarted while this background process was "
+                    "The project process restarted while this background process was "
                     "running; it is no longer running."
                 ),
             )
-            if survived:
-                # 每个重启世代只报一次：dedupe 带新 owner 的出生时间，跨世代不互吞。
-                generation = float(entry.get("owner_create_time") or 0.0)
-                payload["dedupe_key"] = f"{payload.get('dedupe_key')}:g{generation:.0f}"
             dedupe_key = str(payload.get("dedupe_key") or "").strip()
             if not dedupe_key:
                 return True
@@ -2168,6 +2149,25 @@ class MainRuntimeService:
             )
             return False
         return True
+
+    def _survived_notice_target_closed(self, entry: dict[str, Any]) -> bool:
+        """存活凭证的目标是否已不可能再消费它；只有此时才允许丢弃凭证。"""
+        node_id = str(entry.get("node_id") or "").strip()
+        task_id = str(entry.get("task_id") or "").strip()
+        if node_id:
+            if not task_id:
+                return True
+            task = self.store.get_task(task_id)
+            node = self.store.get_node(node_id)
+            if task is None or node is None:
+                return True
+            if str(node.status or "").strip().lower() in {"success", "failed"}:
+                return True
+            return str(task.status or "").strip().lower() in {"success", "failed", "canceled"}
+        if task_id:
+            # legacy 任务条目没有 node_id：归属不到具体节点，不能冒充会话进程。
+            return True
+        return not str(entry.get("session_key") or "").strip()
 
     async def _consume_swept_exec_notice(self, entry: dict[str, Any]) -> bool:
         """投递"前台调用取消时整树被扫"的聚合凭证：节点投信箱，会话写心跳 outbox。

@@ -427,6 +427,55 @@ def test_mark_notice_keep_entry_preserves_a_live_process(isolated_root: Path) ->
         process.wait(timeout=10)
 
 
+def test_list_survived_notices_returns_live_entries_and_clears_stale(
+    isolated_root: Path,
+) -> None:
+    scope = owned_processes.scope_key(session_key="", task_id="task:survive")
+    live = _spawn_sleeper()
+    dead = subprocess.Popen([sys.executable, "-c", "print('done')"])
+    dead.wait(timeout=30)
+    other_node = _spawn_sleeper()
+    try:
+        for pid, node_id in (
+            (live.pid, "node:a"),
+            (dead.pid, "node:a"),
+            (other_node.pid, "node:b"),
+        ):
+            owned_processes.register(
+                scope=scope,
+                pid=pid,
+                cmd="sleep",
+                log_path="",
+                session_key="web:survive",
+                task_id="task:survive",
+                node_id=node_id,
+                owner_pid=999_999_999,
+            )
+            assert owned_processes.mark_notice(
+                scope, pid, exit_reason="survived_restart", keep_entry=True
+            )
+
+        notices = owned_processes.list_survived_notices(scope, node_id="node:a")
+
+        # 只回本节点的活凭证；已退出进程的凭证在读面清掉，别节点的凭证留着。
+        assert [int(item["pid"]) for item in notices] == [live.pid]
+        assert owned_processes.list_survived_notices(scope, node_id="node:b")
+        remaining = owned_processes.list_notices()
+        assert sorted(int(item["pid"]) for item in remaining) == sorted(
+            [live.pid, other_node.pid]
+        )
+    finally:
+        owned_processes.drop(scope, live.pid)
+        owned_processes.drop(scope, dead.pid)
+        owned_processes.drop(scope, other_node.pid)
+        for notice in owned_processes.list_notices():
+            owned_processes.drop_notice(notice["_notice_path"])
+        live.kill()
+        live.wait(timeout=10)
+        other_node.kill()
+        other_node.wait(timeout=10)
+
+
 @pytest.mark.asyncio
 async def test_process_kill_tool_stops_owned_pid(isolated_root: Path) -> None:
     session_key = "web:ceo-1"

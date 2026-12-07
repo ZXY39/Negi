@@ -4845,6 +4845,33 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         normalized = str(session_key or "").strip()
         return f"session:{normalized}" if normalized else ""
 
+    def _frontdoor_survived_process_notices(self, session_key: Any) -> list[dict[str, Any]]:
+        """重启后仍存活的后台进程凭证：被动并入下一跳，不激活会话。
+
+        凭证就是盘上的 `survived_restart` `.notice`；本会话进程已不在的凭证由
+        `owned_processes.list_survived_notices` 静默清掉（死亡走主动告知车道）。
+        """
+        normalized = str(session_key or "").strip()
+        if not normalized:
+            return []
+        try:
+            from g3ku.runtime import owned_processes
+
+            return owned_processes.list_survived_notices(
+                owned_processes.scope_key(session_key=normalized)
+            )
+        except Exception:
+            return []
+
+    @staticmethod
+    def _drop_survived_process_notices(notices: list[dict[str, Any]] | None) -> None:
+        from g3ku.runtime import owned_processes
+
+        for entry in list(notices or []):
+            notice_path = str(entry.get("_notice_path") or "").strip()
+            if notice_path:
+                owned_processes.drop_notice(notice_path)
+
     def _readable_frontdoor_skill_ids(self, session_key: Any) -> list[str]:
         readable: list[str] = []
         for record in list(
@@ -4881,6 +4908,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         covered_sections = pinned_contract_section_values(
             pinned_contract_state(None, session_key=normalized_session_key)[0]
         )
+        survived_notices = self._frontdoor_survived_process_notices(normalized_session_key)
         message, _ = _skill_roster_notice.deliver_for_scope(
             scope,
             self._frontdoor_live_visible_skills(session_key),
@@ -4925,9 +4953,11 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             covered_session_ids=reachable_session_ids_from_text(
                 pinned_contract_state(None, session_key=normalized_session_key)[0]
             ),
+            survived_process_notices=survived_notices,
         )
         if message is None:
             return base_messages
+        self._drop_survived_process_notices(survived_notices)
         # 现有顺序是"当轮 user → 通知 → turn-only"：通知排在 live 请求尾部，
         # 网关只做去重与位置安全，不把它前移到 user 之前。
         return _mid_insert.insert_mid_messages(
