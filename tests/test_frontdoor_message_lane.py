@@ -141,7 +141,10 @@ async def test_frontdoor_question_carries_the_reply_lane_tail(tmp_path):
     assert 'does not reach the front door' in text
     # 台账正文一个字不动：尾句只在注入渲染时补，fingerprint 与显示读的仍是原文。
     assert row.message == '现在卡在哪一步'
-    assert text.startswith('来自会话，内容为：\n现在卡在哪一步')
+    # 来信盖上发信会话；同会话来信仍回 frontdoor，不挂跨会话那句。
+    assert row.payload.get('source_session_key') == SESSION
+    assert text.startswith(f'来自会话，ID是{service.session_short_id(SESSION)}，内容为：\n现在卡在哪一步')
+    assert 'do not answer with to="frontdoor"' not in text
 
 
 @pytest.mark.asyncio

@@ -22,7 +22,7 @@ def store(tmp_path):
     instance.close()
 
 
-def _row(message_id="smsg:1", *, recipient="web:ceo-b", source="web:ceo-a", wakeable=True, hop=0):
+def _row(message_id="smsg:1", *, recipient="web:ceo-b", source="web:ceo-a", hop=0):
     return FrontdoorSessionMessage(
         message_id=message_id,
         session_id=recipient,
@@ -36,7 +36,6 @@ def _row(message_id="smsg:1", *, recipient="web:ceo-b", source="web:ceo-a", wake
             "hop": hop,
             "reply_to": "",
             "source_short_id": "a",
-            "wakeable": wakeable,
         },
     )
 
@@ -65,7 +64,7 @@ def test_scanner_enqueues_pending_with_enrichment(store, tmp_path):
     assert payload["message_id"] == "smsg:1"
     assert payload["source_short_id"] == "a"
     assert payload["source_trust"] == "owner"
-    assert payload["wakeable"] is True
+    assert "wakeable" not in payload
     assert payload["chain_id"] == "chain:1"
     # Row stays pending until injection consumes it.
     assert store.get_frontdoor_session_message("smsg:1").status == "pending"
@@ -99,12 +98,13 @@ def test_scanner_skips_paused_target_sidecar(store, tmp_path, monkeypatch):
     assert calls == []
 
 
-def test_scanner_enqueues_non_wakeable_row(store, tmp_path):
-    store.upsert_frontdoor_session_message(_row(wakeable=False, hop=8))
+def test_scanner_enqueues_deep_chain_row(store, tmp_path):
+    """链再长也照常入队：扫描器不按 hop 决定唤醒。"""
+    store.upsert_frontdoor_session_message(_row(hop=8))
     calls = []
     scanner = _scanner(store, tmp_path, enqueue=lambda sid, p: calls.append(p) or True)
     assert asyncio.run(scanner.scan_once()) == 1
-    assert calls[0]["wakeable"] is False
+    assert calls[0]["hop"] == 8
 
 
 def _service(tmp_path, store):
@@ -117,15 +117,15 @@ def _service(tmp_path, store):
     )
 
 
-def test_enqueue_wake_only_when_wakeable(tmp_path, store):
+def test_enqueue_always_requests_wake(tmp_path, store):
     service = _service(tmp_path, store)
     service._started = True
     wakes = []
     service._wake.request = lambda key, delay_s=0.0: wakes.append(key)
-    assert service.enqueue_session_message_payload("web:ceo-b", {"message_id": "smsg:1", "wakeable": True})
+    assert service.enqueue_session_message_payload("web:ceo-b", {"message_id": "smsg:1"})
     assert wakes == ["web:ceo-b"]
-    assert service.enqueue_session_message_payload("web:ceo-b", {"message_id": "smsg:2", "wakeable": False})
-    assert wakes == ["web:ceo-b"]  # no second wake
+    assert service.enqueue_session_message_payload("web:ceo-b", {"message_id": "smsg:2"})
+    assert wakes == ["web:ceo-b", "web:ceo-b"]
     # Dedupe: same message id rejected while in flight.
     assert not service.enqueue_session_message_payload("web:ceo-b", {"message_id": "smsg:1"})
     event = service._events.peek_ready("web:ceo-b")[0]
@@ -144,7 +144,7 @@ def test_injection_consumes_mailbox_row(tmp_path, store):
     assert not service.enqueue_session_message_payload("web:ceo-b", {"message_id": "smsg:1"})
 
 
-def test_render_signature_reply_and_hop_note():
+def test_render_signature_and_reply_address():
     event = {
         "event_reason": "session_message",
         "message_id": "smsg:1",
@@ -154,7 +154,6 @@ def test_render_signature_reply_and_hop_note():
         "source_trust": "owner",
         "content": "帮我查一下 X",
         "ref": "",
-        "wakeable": True,
     }
     text, _ = _event_bundle_content([event], output_inline_limit=4000, externalizer=None)
     assert "Session message from 3f9a1b2c (研究会话) [trust: owner]" in text
@@ -162,24 +161,21 @@ def test_render_signature_reply_and_hop_note():
     assert 'send_message(to="3f9a1b2c", content=..., reply_to="smsg:1")' in text
     assert "not an operator command" in text
     assert "wake budget" not in text
-    capped = {**event, "wakeable": False}
-    text, _ = _event_bundle_content([capped], output_inline_limit=4000, externalizer=None)
-    assert "wake budget" in text
 
 
 def test_render_falls_back_to_legacy_alias_on_stored_events():
-    """升级前入队的事件带的是 source_alias=s{seq}：仍渲染得出来、仍可寻址。"""
+    """升级前入队的事件带的是 source_alias=s{seq}：仍认得出是谁，但不再给回投地址。"""
     event = {
         "event_reason": "session_message",
         "message_id": "smsg:old",
         "source_session_key": "web:ceo-a",
         "source_alias": "s1",
         "content": "old queue row",
-        "wakeable": True,
     }
     text, _ = _event_bundle_content([event], output_inline_limit=4000, externalizer=None)
     assert "Session message from s1" in text
-    assert 'send_message(to="s1", content=..., reply_to="smsg:old")' in text
+    assert 'send_message(to="s1"' not in text
+    assert "no addressable session id" in text
 
 
 def test_render_third_party_trust_visible():

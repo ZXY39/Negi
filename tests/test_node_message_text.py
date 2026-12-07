@@ -50,6 +50,60 @@ class TestPrefix:
         assert strip_node_message_prefix('来自父节点，但没有正文头') == '来自父节点，但没有正文头'
 
 
+class TestSourceSession:
+    def test_header_carries_the_sending_session_id(self):
+        rendered = render_node_message_text(
+            kind='frontdoor_notice',
+            message='进度如何',
+            source_session_short_id='3f9a1b2c',
+        )
+        assert rendered.startswith('来自会话，ID是3f9a1b2c，内容为：')
+        # 形状不变：尾块去重与剥前缀仍认得这一行。
+        assert strip_node_message_prefix(rendered) == '进度如何'
+
+    def test_cross_session_tail_replaces_the_frontdoor_tail(self):
+        rendered = render_node_message_text(
+            kind='frontdoor_notice',
+            message='进度如何',
+            expects_reply=True,
+            source_session_short_id='3f9a1b2c',
+            reply_session_short_id='3f9a1b2c',
+        )
+        assert 'send_message(to="session:3f9a1b2c", content=...)' in rendered
+        assert 'do not answer with to="frontdoor"' in rendered
+        assert 'This message came from the front door' not in rendered
+
+    def test_same_session_notice_keeps_the_frontdoor_tail(self):
+        rendered = render_node_message_text(
+            kind='frontdoor_notice',
+            message='进度如何',
+            expects_reply=True,
+            source_session_short_id='3f9a1b2c',
+        )
+        assert 'This message came from the front door' in rendered
+        assert 'session:3f9a1b2c' not in rendered
+
+    def test_chatbox_lane_still_wins(self):
+        rendered = render_node_message_text(
+            kind='chatbox_direct',
+            message='停一下',
+            reply_via='chatbox',
+            source_session_short_id='3f9a1b2c',
+            reply_session_short_id='3f9a1b2c',
+        )
+        assert "Master's chat box" in rendered
+        assert 'session:3f9a1b2c' not in rendered
+
+    def test_mirrored_row_keeps_the_mirror_tail_only(self):
+        rendered = render_node_message_text(
+            kind='frontdoor_notice',
+            message='把范围收窄',
+            mirrored_from='notif:1',
+        )
+        assert 'runtime mirrored it into your mailbox' in rendered
+        assert 'session:' not in rendered
+
+
 def test_tail_window_does_not_duplicate_a_prefixed_visible_message():
     context = {
         'notice_records': [

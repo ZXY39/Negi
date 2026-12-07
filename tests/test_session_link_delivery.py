@@ -130,13 +130,19 @@ def test_self_send_rejected(service):
     assert service.list_session_links(A) == [B, C]
 
 
-def test_legacy_alias_still_addresses(service):
-    """存量记忆/来信里的 s{seq} 仍可寻址（只读解析，不再新分配）。"""
+def test_legacy_alias_no_longer_addresses(service):
+    """存量 s{seq} 只读：新写的地址不接受它，一个会话在模型面只有一个短 id。"""
     legacy_a = service.store.get_session_alias(A)
     assert legacy_a.startswith('s')
+    # 读侧仍解析得动（存量信箱行、钉住头部、名册台账靠它归一）。
+    assert service.resolve_session_address(legacy_a) == A
+    assert service.resolve_session_target(legacy_a) == ''
     result = _send(service, B, legacy_a, content='legacy address')
-    assert result['results'][0]['status'] == 'delivered'
-    assert result['results'][0]['resolved_session_key'] == A
+    assert result['results'][0]['status'] == 'rejected'
+    assert result['results'][0]['reason'] == 'session_missing'
+    # 短 id 照常可达。
+    ok = _send(service, B, service.session_short_id(A), content='short id')
+    assert ok['results'][0]['resolved_session_key'] == A
 
 
 def test_reply_to_inherits_chain_and_hop(service):
@@ -151,7 +157,7 @@ def test_reply_to_inherits_chain_and_hop(service):
     assert reply['chain_id'] == first['chain_id']
     stored = service.store.get_frontdoor_session_message(reply['message_id'])
     assert stored.payload['reply_to'] == first['message_id']
-    assert stored.payload['wakeable'] is True
+    assert stored.payload['hop'] == 1
 
 
 def test_reply_to_must_be_own_incoming_message(service):
@@ -163,7 +169,8 @@ def test_reply_to_must_be_own_incoming_message(service):
     assert result['results'][0]['reason'] == 'reply_to_unknown'
 
 
-def test_hop_cap_lands_without_wake(service):
+def test_long_chain_still_wakes(service):
+    """链长不是闸：续到第 9 跳照样唤醒，hop 只是回执与台账上的读数。"""
     service.store.upsert_frontdoor_session_message(
         FrontdoorSessionMessage(
             message_id='smsg:deep',
@@ -175,14 +182,14 @@ def test_hop_cap_lands_without_wake(service):
         )
     )
     reply = _send(
-        service, B, service.session_short_id(A), content='cap', reply_to='smsg:deep'
+        service, B, service.session_short_id(A), content='ninth', reply_to='smsg:deep'
     )['results'][0]
     assert reply['status'] == 'delivered'
     assert reply['hop'] == 8
-    assert reply['wake'] == 'session_inbox_no_wake'
-    assert 'wake budget' in reply['notice']
+    assert reply['wake'] == 'session_inbox'
+    assert 'notice' not in reply
     stored = service.store.get_frontdoor_session_message(reply['message_id'])
-    assert stored.payload['wakeable'] is False
+    assert 'wakeable' not in stored.payload
     # A fresh message without reply_to starts a new chain at hop 0.
     fresh = _send(service, B, service.session_short_id(A), content='new topic')['results'][0]
     assert fresh['hop'] == 0
