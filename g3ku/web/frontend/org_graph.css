@@ -21648,3 +21648,63 @@ a.artifact-item-link:focus-visible {
         min-inline-size: 44px !important;
     }
 }
+
+/* 查看记忆窗口的域工具条：全局/私有切换 + 选择会话或任务 + 归并/整理入口。 */
+.memory-browser-domain-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+}
+
+.memory-domain-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.memory-domain-toggle [data-memory-domain-mode].is-active {
+    background: var(--ui-bg-subtle);
+    color: var(--ui-brand);
+}
+
+.memory-browser-domain-label {
+    color: var(--ui-text-secondary);
+    font-size: 13px;
+}
+
+.memory-browser-domain-spacer {
+    flex: 1 1 auto;
+}
+
+.memory-detail-domain-chip {
+    display: inline-flex;
+    align-items: center;
+    margin-left: 8px;
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: var(--ui-bg-subtle);
+    color: var(--ui-text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.memory-domain-pick-row {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.memory-domain-pick-row:hover {
+    background: var(--ui-bg-subtle);
+}

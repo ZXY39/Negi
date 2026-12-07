@@ -74,8 +74,21 @@ def scope_keys_for_frontdoor(session_key: Any, *, scope_key: str = "") -> tuple[
     return tuple(ordered)
 
 
-def scope_keys_for_node() -> tuple[str, ...]:
-    return (SCOPE_GLOBAL,)
+def scope_keys_for_node(session_key: Any = "") -> tuple[str, ...]:
+    """Scopes a node can see: global actions plus its originating session's actions.
+
+    Session-scoped actions (memory isolation switches, tier changes) reach the nodes
+    that session spawned; a node without a session key keeps the global-only view.
+    """
+    keys = [SCOPE_GLOBAL]
+    normalized = str(session_key or "").strip()
+    if normalized:
+        keys.append(session_scope(normalized))
+    ordered: list[str] = []
+    for key in keys:
+        if key not in ordered:
+            ordered.append(key)
+    return tuple(ordered)
 
 
 __all__ = [

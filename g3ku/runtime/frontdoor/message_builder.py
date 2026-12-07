@@ -94,6 +94,7 @@ MEMORY_SCOPE_SIGNATURE_ATTR = "_frontdoor_memory_scope_signature"
 MEMORY_SCOPE_KIND_ATTR = "_frontdoor_memory_scope_kind"
 MEMORY_SCOPE_INCLUDES_LOCAL_ATTR = "_frontdoor_memory_scope_includes_local"
 MEMORY_SCOPE_KEY_ATTR = "_frontdoor_memory_scope_key"
+MEMORY_SCOPE_PRIVATE_KIND_ATTR = "_frontdoor_memory_scope_private_kind"
 
 # 人设块紧跟长期记忆块；两者都在 system 之后、整段历史之前。人设块同样冻结，
 # 中途变化走 `[RUNTIME_NOTICE]`，只在压缩边界重印。
@@ -132,6 +133,11 @@ def _set_memory_scope_attrs(session: Any, memory_view: Any | None) -> None:
         bool(getattr(memory_view, "include_local_memory", True)),
     )
     setattr(session, MEMORY_SCOPE_KEY_ATTR, str(getattr(memory_view, "scope_key", "") or "").strip())
+    setattr(
+        session,
+        MEMORY_SCOPE_PRIVATE_KIND_ATTR,
+        str(getattr(memory_view, "private_kind", "") or "").strip(),
+    )
 
 
 def memory_scope_provenance(session: Any) -> dict[str, Any]:
@@ -143,6 +149,7 @@ def memory_scope_provenance(session: Any) -> dict[str, Any]:
         "kind": str(getattr(session, MEMORY_SCOPE_KIND_ATTR, "") or "").strip(),
         "includes_local": bool(getattr(session, MEMORY_SCOPE_INCLUDES_LOCAL_ATTR, True)),
         "scope_key": str(getattr(session, MEMORY_SCOPE_KEY_ATTR, "") or "").strip(),
+        "private_kind": str(getattr(session, MEMORY_SCOPE_PRIVATE_KIND_ATTR, "") or "").strip(),
     }
 
 
@@ -1573,6 +1580,19 @@ class CeoMessageBuilder:
             system_prompt = self._prompt_builder.build(skills=[])
         if pinned_catalog_message:
             system_prompt = f"{system_prompt}\n\n{pinned_catalog_message}".strip()
+        memory_domain_builder = getattr(self._prompt_builder, 'memory_domain_block', None)
+        if callable(memory_domain_builder):
+            try:
+                from g3ku.runtime.memory_sync_settings import is_global_memory_isolated
+
+                memory_isolated = bool(is_global_memory_isolated(session_key)) if session_key else False
+            except Exception:
+                memory_isolated = False
+            memory_domain_text = str(
+                memory_domain_builder(isolated_from_global=memory_isolated) or ''
+            ).strip()
+            if memory_domain_text:
+                system_prompt = f"{system_prompt}\n\n{memory_domain_text}".strip()
         if channel_session:
             channel_block = getattr(self._prompt_builder, 'channel_identity_block', None)
             channel_text = str(
@@ -2078,6 +2098,7 @@ class CeoMessageBuilder:
                 stable_messages,
                 include_local=bool(scope_meta.get('includes_local', True)),
                 isolated_kind=str(scope_meta.get('kind') or ''),
+                private_kind=str(scope_meta.get('private_kind') or ''),
             )
         current_user_in_history = self._history_has_current_user(
             history_messages=stable_messages,
@@ -2428,6 +2449,7 @@ class CeoMessageBuilder:
                 raw_history_messages,
                 include_local=bool(scope_meta.get('includes_local', True)),
                 isolated_kind=str(scope_meta.get('kind') or ''),
+                private_kind=str(scope_meta.get('private_kind') or ''),
             )
         # 去重必须在 `_request_body_seed_records` 剥掉 metadata 之前做：身份依赖
         # `internal_prompt_kind`，只对比正文会把普通用户消息误当成内部提示词。

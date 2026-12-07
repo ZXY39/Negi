@@ -52,12 +52,14 @@ async def test_a_forget_request_enters_through_the_same_write_lane_as_a_remember
         remember = json.loads(
             await tool.execute(
                 content="以后回复先给结论",
+                scope="global",
                 __g3ku_runtime={"session_key": "web:test"},
             )
         )
         forget = json.loads(
             await tool.execute(
                 content="忘掉我喜欢简洁回答这条偏好",
+                scope="global",
                 __g3ku_runtime={"session_key": "web:test"},
             )
         )
@@ -67,6 +69,7 @@ async def test_a_forget_request_enters_through_the_same_write_lane_as_a_remember
         rows = manager._read_queue_requests()
         assert [row.op for row in rows] == ["write", "write"]
         assert [row.trigger_source for row in rows] == ["memory_update_tool"] * 2
+        assert [row.memory_domain for row in rows] == ["global", "global"]
         assert rows[1].payload_text == "忘掉我喜欢简洁回答这条偏好"
     finally:
         manager.close()

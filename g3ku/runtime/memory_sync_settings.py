@@ -204,6 +204,14 @@ def effective_local_sync(session_key: Any, *, entry: Any = None) -> bool:
     return default_local_sync(key, entry=entry)
 
 
+def is_global_memory_isolated(session_key: Any, *, entry: Any = None) -> bool:
+    """True 表示该会话被隔离全局记忆：既读不到也写不进全局库。
+
+    写侧与读侧共用这一份判据，工具的 `global` 入参在隔离会话上因此作废。
+    """
+    return not effective_local_sync(session_key, entry=entry)
+
+
 def list_overrides() -> dict[str, str]:
     with _LOCK:
         return dict(_load_locked())
@@ -229,6 +237,7 @@ __all__ = [
     "default_local_sync",
     "effective_local_sync",
     "get_session_mode",
+    "is_global_memory_isolated",
     "list_overrides",
     "normalize_mode",
     "reset_memory_sync_settings",

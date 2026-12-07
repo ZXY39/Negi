@@ -5281,17 +5281,17 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         initialized: bool = False,
         session_key: str = "",
     ) -> dict[str, Any] | None:
-        """隔离域记忆块的增量：群与第三方私聊共用隔离游标，本地域返回 None。"""
+        """私有域记忆块的增量：会话自己的私有域（本地会话/群/DM）共用这一条游标。"""
         view = _memory_view_for_session(self._loop, session_key)
-        manager = getattr(view, "isolated_manager", None) if view is not None else None
+        manager = view.session_domain_manager() if view is not None else None
         delta = self._frontdoor_memory_delta_from(
             manager, since_rev=since_rev, initialized=initialized
         )
-        if isinstance(delta, dict) and str(getattr(view, "kind", "") or "") == "dm":
-            delta = {
-                **delta,
-                "heading": _skill_roster_notice.DM_MEMORY_NOTICE_HEADING,
-            }
+        heading = _skill_roster_notice.private_memory_notice_heading(
+            str(getattr(view, "private_kind", "") or "") if view is not None else ""
+        )
+        if isinstance(delta, dict) and heading:
+            delta = {**delta, "heading": heading}
         return delta
 
     @staticmethod

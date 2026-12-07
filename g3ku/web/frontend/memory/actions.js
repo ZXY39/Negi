@@ -24,7 +24,7 @@ async function runMemoryLocalSyncSave() {
             kind: "success",
             durationMs: 4200,
         });
-        await loadMemoryScopes({ force: true });
+        await loadMemoryDomains({ force: true });
     } catch (error) {
         state.busy = false;
         state.error = String(error?.message || "保存失败，请稍后重试").trim() || "保存失败，请稍后重试";
@@ -44,7 +44,7 @@ async function runMemoryNoteSave(ref, body) {
     preview.saving = true;
     renderMemoryNotePreview();
     try {
-        await ApiClient.updateMemoryNote(ref, body, "manual-ui", memoryScopeQuery());
+        await ApiClient.updateMemoryNote(ref, body, "manual-ui", "", memoryBrowserDomainQuery());
         preview.editMode = false;
         preview.body = body;
         preview.editBody = "";
@@ -62,7 +62,7 @@ async function runMemoryBrowserUncompress(memoryId) {
     S.memoryBrowser.actionBusy = `uncompress:${id}`;
     renderMemoryBrowserList();
     try {
-        const result = await ApiClient.uncompressCurrentMemory(id, "manual-ui", memoryScopeQuery());
+        const result = await ApiClient.uncompressCurrentMemory(id, "manual-ui", "", memoryBrowserDomainQuery());
         const item = result?.item || {};
         showToast({
             title: item.changed ? "已回暖" : "这条本来就是全文",
@@ -92,7 +92,7 @@ async function runMemoryBrowserDelete(memoryIds) {
     S.memoryBrowser.actionBusy = `delete:${ids.length}`;
     renderMemoryBrowserList();
     try {
-        const result = await ApiClient.deleteCurrentMemories(ids, "manual-ui", memoryScopeQuery());
+        const result = await ApiClient.deleteCurrentMemories(ids, "manual-ui", "", memoryBrowserDomainQuery());
         const status = String(result?.item?.status || "").trim();
         showToast({
             title: status === "queued" ? "已提交删除" : "删除请求未被受理",
@@ -132,7 +132,7 @@ async function runMemoryBrowserEditSave(memoryId, body, minimal) {
             memoryBody: body.trim(),
             minimalMemory: minimalChanged ? minimal.trim() : null,
             reason: "manual-ui",
-            scope: memoryScopeQuery(),
+            domain: memoryBrowserDomainQuery(),
         });
         showToast({ title: "已提交修改", text: "修改请求已交给记忆 agent 处理，落库结果以「已处理批次」的台账为准。", kind: "success" });
         S.memoryBrowser.editDialog = { open: false, memoryId: "", body: "", minimal: "", busy: false };
@@ -162,9 +162,9 @@ async function runMemoryFailedAction(action, failedId) {
     });
     try {
         if (isRetry) {
-            await ApiClient.retryMemoryFailed(target, "manual-ui", memoryScopeQuery());
+            await ApiClient.retryMemoryFailed(target, "manual-ui", "", memoryRowDomainKey("failed", target));
         } else {
-            await ApiClient.discardMemoryFailed(target, "manual-ui", memoryScopeQuery());
+            await ApiClient.discardMemoryFailed(target, "manual-ui", "", memoryRowDomainKey("failed", target));
         }
         closeMemoryDetailPreview();
         if (isRetry) {
@@ -188,11 +188,15 @@ async function runMemoryFailedAction(action, failedId) {
 
 async function runMemoryDreamTrigger() {
     if (S.memoryDreamBusy) return;
+    if (!memoryBrowserDomainQuery()) {
+        showToast({ title: "请先选择会话或任务", text: "整理记忆作用在「查看记忆」当前选中的域上。", kind: "warn" });
+        return;
+    }
     S.memoryDreamBusy = true;
     renderMemoryView();
     showToast({ title: "正在触发整理", text: "", kind: "info", durationMs: 0, persistent: true, spin: true });
     try {
-        const result = await ApiClient.triggerMemoryDream(memoryScopeQuery());
+        const result = await ApiClient.triggerMemoryDream("", memoryBrowserDomainQuery());
         const status = String(result?.item?.status || "").trim();
         showToast({
             title: status === "already_queued" ? "整理已在队列中" : "已触发整理",
@@ -217,7 +221,7 @@ async function runMemoryQueueCancel(requestId) {
     S.memoryQueueCancelBusy = target;
     renderMemoryView();
     try {
-        await ApiClient.cancelMemoryQueue(target, "manual-ui", memoryScopeQuery());
+        await ApiClient.cancelMemoryQueue(target, "manual-ui", "", memoryRowDomainKey("queue", target));
         if (String(S.memoryDetailPreview?.key || "").trim() === target) closeMemoryDetailPreview();
         await loadMemoryView({ force: true, quiet: true });
     } catch (error) {

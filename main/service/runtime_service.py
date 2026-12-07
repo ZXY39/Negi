@@ -14175,19 +14175,22 @@ class MainRuntimeService:
     def _node_operator_action_supplier(
         self,
         *,
+        task=None,
         after_id: int = 0,
         initialized: bool = False,
     ) -> dict[str, Any]:
-        """Node lane supplier: tool/skill actions only, global scope.
+        """Node lane supplier: global actions plus the originating session's actions.
 
-        Nodes render ``sticker_max_per_reply`` but not the sticker catalog, and
-        memory/persona are session-scoped, so those actions are front-door only.
+        Nodes render ``sticker_max_per_reply`` but not the sticker catalog, so sticker
+        actions stay front-door only; session-scoped actions such as a memory isolation
+        switch must reach the nodes that session spawned.
         """
         _ = initialized
+        session_key = str(getattr(task, 'session_id', '') or '').strip()
         return self.list_operator_actions(
             after_id=int(after_id or 0),
             audiences=(AUDIENCE_NODE, AUDIENCE_ALL),
-            scopes=scope_keys_for_node(),
+            scopes=scope_keys_for_node(session_key),
         )
 
     @staticmethod
@@ -15299,7 +15302,13 @@ class MainRuntimeService:
         try:
             router = active_memory_scope_router()
             if router is not None:
-                return str(router.view_for_session(session_key).snapshot_text() or '').strip()
+                return str(
+                    router.view_for_session(
+                        session_key,
+                        task_id=str(getattr(task, 'task_id', '') or '').strip(),
+                    ).snapshot_text()
+                    or ''
+                ).strip()
             manager = self.memory_manager
             reader = getattr(manager, 'snapshot_text', None)
             if callable(reader):
@@ -15794,6 +15803,7 @@ class MainRuntimeService:
         if not self._node_memory_sync_allowed(node):
             return {}
         session_key = str(getattr(task, 'session_id', '') or '').strip()
+        task_id = str(getattr(task, 'task_id', '') or '').strip()
         if not session_key:
             return {}
         from g3ku.runtime.memory_scope_router import active_memory_scope_router
@@ -15802,13 +15812,15 @@ class MainRuntimeService:
             router = active_memory_scope_router()
             if router is None:
                 return {}
-            view = router.view_for_session(session_key)
+            view = router.view_for_session(session_key, task_id=task_id)
         except Exception:
             return {}
         return {
             'signature': str(getattr(view, 'context_signature', '') or '').strip(),
             'kind': str(getattr(view, 'kind', '') or '').strip(),
             'includes_local': bool(getattr(view, 'include_local_memory', True)),
+            'private_kind': str(getattr(view, 'private_kind', '') or '').strip(),
+            'private_key': str(getattr(view, 'private_key', '') or '').strip(),
         }
 
     def _node_memory_notice_provider(
@@ -15817,49 +15829,65 @@ class MainRuntimeService:
         task,
         node: NodeRecord,
         group: bool = False,
+        task_domain: bool = False,
         since_rev: int = 0,
         base_rev: int = 0,
         initialized: bool = False,
     ) -> dict[str, Any] | None:
-        """continuous 根节点的记忆增量：本地与群各一条游标，判据与会话道共用同一份。
+        """continuous 根节点的记忆增量：全局、发起会话私有域、任务私有域各一条游标。
 
         节点头部基座在两次重印之间冻结，中途变化只能由这条一次性通知纠正；没有它，
-        节点会带着旧记忆一直跑到下一次压缩。群源节点只投群增量：它的读侧不含本地记忆。
+        节点会带着旧记忆一直跑到下一次压缩。被隔离全局记忆的会话源只投私有域增量：
+        它的读侧不含全局记忆。
         """
         _ = base_rev
         if not self._node_memory_sync_allowed(node):
             return None
         session_key = str(getattr(task, 'session_id', '') or '').strip()
+        task_id = str(getattr(task, 'task_id', '') or '').strip()
         if not session_key:
             return None
         from g3ku.runtime.memory_scope_router import (
+            DOMAIN_GLOBAL,
             active_memory_scope_router,
             view_reads_local_memory,
         )
-        from g3ku.runtime.skill_roster_notice import memory_notice_delta_from
+        from g3ku.runtime.skill_roster_notice import (
+            memory_notice_delta_from,
+            private_memory_notice_heading,
+        )
 
         try:
             router = active_memory_scope_router()
-            view = router.view_for_session(session_key) if router is not None else None
+            view = (
+                router.view_for_session(session_key, task_id=task_id)
+                if router is not None
+                else None
+            )
         except Exception:
             view = None
-        if group:
-            manager = getattr(view, 'isolated_manager', None) if view is not None else None
+        heading = ''
+        if task_domain:
+            manager = view.task_domain_manager() if view is not None else None
+            heading = private_memory_notice_heading('task')
+        elif group:
+            manager = view.session_domain_manager() if view is not None else None
+            heading = private_memory_notice_heading(
+                str(getattr(view, 'private_kind', '') or '') if view is not None else ''
+            )
         else:
             if not view_reads_local_memory(view):
                 return None
-            manager = getattr(view, 'local_manager', None) if view is not None else self.memory_manager
+            manager = (
+                view.manager_for_domain(DOMAIN_GLOBAL)
+                if view is not None
+                else self.memory_manager
+            )
         delta = memory_notice_delta_from(
             manager, since_rev=int(since_rev or 0), initialized=bool(initialized)
         )
-        if (
-            group
-            and isinstance(delta, dict)
-            and str(getattr(view, 'kind', '') or '') == 'dm'
-        ):
-            from g3ku.runtime.skill_roster_notice import DM_MEMORY_NOTICE_HEADING
-
-            delta = {**delta, 'heading': DM_MEMORY_NOTICE_HEADING}
+        if isinstance(delta, dict) and heading:
+            delta = {**delta, 'heading': heading}
         return delta
 
     def _node_context_selection_inputs(self, *, task, node: NodeRecord) -> dict[str, Any]:

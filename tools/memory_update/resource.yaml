@@ -1,7 +1,7 @@
 schema_version: 1
 kind: tool
 name: memory_update
-description: Queue a long-term memory change; do not edit `memory/` files. One call covers many needs. This only submits it—never say it is saved, revised or removed.
+description: Queue a long-term memory change; do not edit `memory/` files. One call covers many needs. `scope` picks the memory domain - `private` when only this session or task can use it, `global` when any session or task may reuse it. This only submits it—never say it is saved, revised or removed.
 tool_result_delivery_contract: runtime_managed
 source:
   type: ''
@@ -27,8 +27,15 @@ parameters:
     content:
       type: string
       description: Natural-language memory request to queue for the memory agent - what to remember, revise, or forget.
+    scope:
+      type: string
+      enum:
+        - global
+        - private
+      description: Memory domain this change belongs to. Use `private` when the memory is only usable by this session or task and has no general applicability; use `global` when any session or task may reuse it. In a session isolated from global memory this argument has no effect - the change always lands in the private domain.
   required:
     - content
+    - scope
 exposure:
   agent: true
   main_runtime: true

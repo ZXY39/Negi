@@ -428,40 +428,106 @@ class _FakeWritableManager:
         return {"ok": True, "status": "queued", "request_id": "req-1"}
 
 
-def test_memory_update_tool_routes_to_the_group_manager() -> None:
+def _domain_view(*, private, kind: str, isolated: bool = False, domain_key: str = ""):
+    return SimpleNamespace(
+        kind=kind,
+        private_domain_key=domain_key or f"{kind}:scope",
+        manager_for_domain=lambda domain, create=False: private if domain == "private" else None,
+    )
+
+
+def test_memory_update_tool_routes_a_private_write_to_the_group_manager() -> None:
     from g3ku.agent.tools.memory_update import MemoryUpdateTool
 
     local = _FakeWritableManager()
     group = _FakeWritableManager()
-    view = SimpleNamespace(writable_manager=group, review_manager=group, kind="group")
+    view = _domain_view(private=group, kind="group")
     tool = MemoryUpdateTool(manager=local)
     payload = asyncio.run(
         tool.execute(
             content="记住这个群只讨论发布计划",
+            scope="private",
             __g3ku_runtime={"session_key": "ext:qq-official-1:group-a", "memory_view": view},
         )
     )
     assert json.loads(payload)["status"] == "queued"
     assert group.calls and not local.calls
     assert group.calls[0]["session_key"] == "ext:qq-official-1:group-a"
+    assert group.calls[0]["memory_domain"] == "private"
 
 
-def test_memory_update_tool_routes_to_the_isolated_dm_manager() -> None:
+def test_memory_update_tool_routes_a_private_write_to_the_isolated_dm_manager() -> None:
     from g3ku.agent.tools.memory_update import MemoryUpdateTool
 
     local = _FakeWritableManager()
     dm = _FakeWritableManager()
-    view = SimpleNamespace(writable_manager=dm, review_manager=dm, kind="dm")
+    view = _domain_view(private=dm, kind="dm")
     tool = MemoryUpdateTool(manager=local)
     payload = asyncio.run(
         tool.execute(
             content="记住这段私聊约定",
+            scope="private",
             __g3ku_runtime={"session_key": "ext:qq-official-1:dm-a", "memory_view": view},
         )
     )
     assert json.loads(payload)["status"] == "queued"
     assert dm.calls and not local.calls
     assert dm.calls[0]["session_key"] == "ext:qq-official-1:dm-a"
+
+
+def test_memory_update_tool_writes_global_memory_through_its_own_manager() -> None:
+    from g3ku.agent.tools.memory_update import MemoryUpdateTool
+
+    local = _FakeWritableManager()
+    private = _FakeWritableManager()
+    view = _domain_view(private=private, kind="session")
+    tool = MemoryUpdateTool(manager=local)
+    payload = asyncio.run(
+        tool.execute(
+            content="以后所有会话回复先给结论",
+            scope="global",
+            __g3ku_runtime={"session_key": "web:test", "memory_view": view},
+        )
+    )
+    result = json.loads(payload)
+    assert result["status"] == "queued"
+    assert result["memory_domain"] == "global"
+    assert local.calls and not private.calls
+    assert local.calls[0]["domain_key"] == "global"
+
+
+def test_memory_update_tool_downgrades_global_to_private_for_an_isolated_session() -> None:
+    from g3ku.agent.tools.memory_update import MemoryUpdateTool
+
+    memory_sync_settings.set_session_mode("ext:qq-official-1:group-a", memory_sync_settings.MODE_DISABLED)
+    local = _FakeWritableManager()
+    group = _FakeWritableManager()
+    view = _domain_view(private=group, kind="group")
+    tool = MemoryUpdateTool(manager=local)
+    payload = asyncio.run(
+        tool.execute(
+            content="记住这个群只讨论发布计划",
+            scope="global",
+            __g3ku_runtime={"session_key": "ext:qq-official-1:group-a", "memory_view": view},
+        )
+    )
+    result = json.loads(payload)
+    assert result["status"] == "queued"
+    assert result["memory_domain"] == "private"
+    assert result["scope_void"] is True
+    assert "isolated from global memory" in result["scope_note"]
+    assert group.calls and not local.calls
+
+
+def test_memory_update_tool_rejects_a_call_without_scope() -> None:
+    from g3ku.agent.tools.memory_update import MemoryUpdateTool
+
+    tool = MemoryUpdateTool(manager=_FakeWritableManager())
+    payload = asyncio.run(tool.execute(content="记住甲", __g3ku_runtime={"session_key": "web:test"}))
+    result = json.loads(payload)
+    assert result["status"] == "rejected"
+    assert result["reason"] == "scope_required"
+    assert "missing required scope" in tool.validate_params({"content": "记住甲"})
 
 
 def test_memory_note_tool_reads_through_the_scope_view() -> None:

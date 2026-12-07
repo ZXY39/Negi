@@ -383,9 +383,9 @@ MCP 网关以固定身份 `negi-mcp` 出现在每条入站消息里，所以「�
 
 | 会话 | 默认本地同步 | 读 | 写 |
 |---|---:|---|---|
-| 本地 / owner 私聊（含当操作员 MCP） | 开 | 本地记忆 + 人设 | 本地 manager |
-| 群聊 | 关 | 本群块 + 人设（可选只读本地记忆/notes） | 仅本群 manager（`memory/groups/<scope>/`） |
-| 第三方私聊 | 关 | 本 DM 块 + 人设（可选只读本地记忆/notes） | 仅本 DM manager（`memory/dms/<scope>/`） |
+| 本地 / owner 私聊（含当操作员 MCP） | 开 | 全局记忆 + 人设 | 工具按 `scope` 选全局或会话私有域；复核仍写全局 |
+| 群聊 | 关 | 本群块 + 人设（可选只读全局记忆/notes） | 仅本群 manager（`memory/groups/<scope>/`）；隔离时 `memory_update` 的 `scope` 参数作废 |
+| 第三方私聊 | 关 | 本 DM 块 + 人设（可选只读全局记忆/notes） | 仅本 DM manager（`memory/dms/<scope>/`）；隔离时 `memory_update` 的 `scope` 参数作废 |
 
 - 同步设置只控制读侧；三态覆盖（`inherit / enabled / disabled`）存于数据根
   `memory/local-sync.json`。`inherit` 随当前身份变化，显式覆盖在身份变化后保留。

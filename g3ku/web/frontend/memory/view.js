@@ -111,7 +111,7 @@ async function loadMoreMemoryPayloadBlock(button) {
                 key,
                 requestId: String(item.dataset.requestId || "").trim(),
                 startChar,
-                scope: memoryScopeQuery(),
+                domain: memoryRowDomainKey(kind, key),
             })
             : null;
         const chunk = payload?.item || {};
@@ -992,12 +992,19 @@ async function openMemoryNoteBrowser() {
 
 async function loadMemoryIndexNotes() {
     const preview = S.memoryNotePreview;
+    if (!memoryBrowserDomainQuery()) {
+        preview.indexItems = [];
+        preview.indexError = "请先选择会话或任务。";
+        preview.indexBusy = false;
+        renderMemoryNotePreview();
+        return;
+    }
     preview.indexBusy = true;
     preview.indexToken += 1;
     const requestToken = preview.indexToken;
     renderMemoryNotePreview();
     try {
-        const data = await ApiClient.listMemoryIndexNotes(memoryScopeQuery());
+        const data = await ApiClient.listMemoryIndexNotes("", memoryBrowserDomainQuery());
         if (requestToken !== preview.indexToken) return;
         preview.indexItems = Array.isArray(data?.items) ? data.items : [];
         preview.indexError = "";
@@ -1069,7 +1076,7 @@ async function openMemoryNotePreview(noteRef, options = {}) {
     const requestToken = S.memoryNotePreview.requestToken;
     renderMemoryNotePreview();
     try {
-        const item = await ApiClient.getMemoryNote(noteRef, memoryScopeQuery());
+        const item = await ApiClient.getMemoryNote(noteRef, "", memoryBrowserDomainQuery());
         if (requestToken !== S.memoryNotePreview.requestToken) return;
         S.memoryNotePreview.ref = String(item?.ref || normalizedRef).trim() || normalizedRef;
         S.memoryNotePreview.body = String(item?.body || "");
@@ -1356,6 +1363,14 @@ function memorySessionJumpable(sessionKey) {
     return key.startsWith("web:") || key.startsWith("ext:") || key.startsWith("china:");
 }
 
+// 行所属的记忆域：全局 / 私有。聚合读面每行自带，域标记只出现在基础信息里。
+function memoryRowDomainText(source) {
+    const domain = String(source?.domain || source?.memory_domain || "").trim().toLowerCase();
+    if (domain === "global") return "全局";
+    if (domain === "private") return "私有";
+    return "";
+}
+
 // 「来源」字段：节点道写入指回节点（带任务 id 才能打开任务树），会话写入指回会话；
 // 内部调度（整理/归并等）没有可跳转目标，退回卡片同款来源文案。
 function memorySourceField(kind, source) {
@@ -1382,7 +1397,12 @@ function memorySourceField(kind, source) {
             const sessionKey = String(sessionKeys[index] || "").trim();
             if (memorySessionJumpable(sessionKey)) pushLink("session", sessionKey);
         }
-        return { label: "来源", value: links.map((link) => link.id).join("、"), links };
+        return {
+            label: "来源",
+            value: links.map((link) => link.id).join("、"),
+            links,
+            domainText: memoryRowDomainText(source),
+        };
     }
     const nodeId = String(source?.node_id || "").trim();
     if (nodeId) pushLink("node", nodeId, source?.task_id);
@@ -1393,12 +1413,19 @@ function memorySourceField(kind, source) {
         label: "来源",
         value: links.length ? links.map((link) => link.id).join("、") : fallback,
         links,
+        domainText: memoryRowDomainText(source),
     };
 }
 
 function renderMemoryDetailFieldValue(item) {
     const links = Array.isArray(item?.links) ? item.links.filter((link) => String(link?.id || "").trim()) : [];
-    if (!links.length) return esc(String(item?.value || "").trim() || "-");
+    const domainText = String(item?.domainText || "").trim();
+    const domainChip = domainText
+        ? `<span class="memory-detail-domain-chip" data-memory-domain="${esc(domainText === "全局" ? "global" : "private")}">${esc(domainText)}</span>`
+        : "";
+    if (!links.length) {
+        return `${esc(String(item?.value || "").trim() || "-")}${domainChip}`;
+    }
     return `<span class="memory-detail-preview-source-links">${links.map((link) => {
         const linkKind = String(link.kind || "").trim() === "node" ? "node" : "session";
         const id = String(link.id || "").trim();
@@ -1406,7 +1433,7 @@ function renderMemoryDetailFieldValue(item) {
         return `<button type="button" class="memory-source-link" data-memory-source-jump="${linkKind}"
             data-memory-source-id="${esc(id)}" data-memory-source-task="${esc(String(link.taskId || "").trim())}"
             title="${esc(title)}">${esc(id)}</button>`;
-    }).join("")}</span>`;
+    }).join("")}</span>${domainChip}`;
 }
 
 function openMemoryDetailPreview(kind, key) {
@@ -1536,6 +1563,17 @@ function ensureMemoryBrowserUi() {
             </div>
         </div>
         <div class="detail-modal-body">
+            <div class="memory-browser-domain-bar" id="memory-browser-domain-bar">
+                <div class="memory-domain-toggle" role="tablist" aria-label="记忆范围">
+                    <button type="button" class="toolbar-btn ghost" data-memory-domain-mode="global" role="tab">全局记忆</button>
+                    <button type="button" class="toolbar-btn ghost" data-memory-domain-mode="private" role="tab">私有记忆</button>
+                </div>
+                <button type="button" class="toolbar-btn ghost" id="memory-browser-domain-pick" hidden>选择会话或任务</button>
+                <span id="memory-browser-domain-label" class="memory-browser-domain-label"></span>
+                <span class="memory-browser-domain-spacer"></span>
+                <button type="button" class="toolbar-btn ghost" id="memory-browser-index-notes">已归并记忆</button>
+                <button type="button" class="toolbar-btn ghost" id="memory-browser-dream">整理记忆</button>
+            </div>
             <div class="memory-browser-toolbar">
                 <input id="memory-browser-search" class="resource-search memory-browser-search-input" type="search" placeholder="搜索关键词（内容 / ID / 来源）" aria-label="搜索当前记忆" />
             </div>
@@ -1624,6 +1662,11 @@ function ensureMemoryBrowserUi() {
     host.appendChild(drawer);
     U.memoryBrowserBackdrop = backdrop;
     U.memoryBrowserDrawer = drawer;
+    U.memoryBrowserDomainBar = drawer.querySelector("#memory-browser-domain-bar");
+    U.memoryBrowserDomainPick = drawer.querySelector("#memory-browser-domain-pick");
+    U.memoryBrowserDomainLabel = drawer.querySelector("#memory-browser-domain-label");
+    U.memoryBrowserIndexNotes = drawer.querySelector("#memory-browser-index-notes");
+    U.memoryBrowserDream = drawer.querySelector("#memory-browser-dream");
     U.memoryBrowserTitle = drawer.querySelector("#memory-browser-title");
     U.memoryBrowserSubtitle = drawer.querySelector("#memory-browser-subtitle");
     U.memoryBrowserSearch = drawer.querySelector("#memory-browser-search");
@@ -1644,6 +1687,12 @@ function ensureMemoryBrowserUi() {
     U.memoryBrowserEditMinimal = drawer.querySelector("#memory-browser-edit-minimal");
     U.memoryBrowserEditSave = drawer.querySelector("[data-memory-browser-edit-save]");
     U.memoryBrowserClose?.addEventListener("click", () => closeMemoryBrowser());
+    U.memoryBrowserDomainBar?.querySelectorAll("[data-memory-domain-mode]").forEach((button) => {
+        button.addEventListener("click", () => setMemoryBrowserDomainMode(button.dataset.memoryDomainMode || ""));
+    });
+    U.memoryBrowserDomainPick?.addEventListener("click", () => void openMemoryDomainPicker());
+    U.memoryBrowserIndexNotes?.addEventListener("click", () => void openMemoryNoteBrowser());
+    U.memoryBrowserDream?.addEventListener("click", () => void runMemoryDreamTrigger());
     U.memoryBrowserBackdrop?.addEventListener("click", () => closeMemoryBrowser());
     U.memoryBrowserEditToggle?.addEventListener("click", () => toggleMemoryBrowserEditMode());
     U.memoryBrowserSelectAll?.addEventListener("change", () => {
@@ -2033,7 +2082,7 @@ async function toggleDeleteNoteExpand(ref) {
         note.loading = true;
         renderMemoryDeleteDialog();
         try {
-            const item = await ApiClient.getMemoryNote(ref, memoryScopeQuery());
+            const item = await ApiClient.getMemoryNote(ref, "", memoryBrowserDomainQuery());
             note.body = String(item?.body || "");
             note.loaded = true;
         } catch (error) {
@@ -2127,8 +2176,93 @@ function toggleMemoryBrowserSort(key) {
     renderMemoryBrowserList();
 }
 
+function renderMemoryBrowserDomainBar() {
+    ensureMemoryDomainState();
+    const state = S.memoryBrowserDomain;
+    U.memoryBrowserDomainBar?.querySelectorAll("[data-memory-domain-mode]").forEach((button) => {
+        const active = String(button.dataset.memoryDomainMode || "") === state.mode;
+        button.classList.toggle("is-active", active);
+        button.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    if (U.memoryBrowserDomainPick) U.memoryBrowserDomainPick.hidden = state.mode !== "private";
+    if (U.memoryBrowserDomainLabel) {
+        U.memoryBrowserDomainLabel.textContent = state.mode === "private"
+            ? (state.domainKey ? state.label : "请选择会话或任务")
+            : "全局记忆";
+    }
+}
+
+function memoryDomainPickerTabs() {
+    return [
+        { kind: "dm", title: "外部私聊" },
+        { kind: "session", title: "本地会话" },
+        { kind: "group", title: "群会话" },
+        { kind: "task", title: "任务" },
+    ];
+}
+
+function renderMemoryDomainPickerBody() {
+    ensureMemoryDomainState();
+    const state = S.memoryDomainPicker;
+    if (state.loading) return '<div class="empty-state compact">正在加载会话与任务...</div>';
+    if (state.error) {
+        return `<div class="memory-local-sync-error" role="alert"><p>${esc(state.error)}</p></div>`;
+    }
+    const domains = (S.memoryDomains || []).filter((item) => String(item?.domain || "") === "private");
+    const tabs = memoryDomainPickerTabs().map((tab) => ({
+        ...tab,
+        count: domains.filter((item) => String(item?.kind || "") === tab.kind).length,
+    }));
+    const activeTab = tabs.some((tab) => tab.kind === state.tab) ? state.tab : tabs[0].kind;
+    const activeItems = domains
+        .filter((item) => String(item?.kind || "") === activeTab)
+        .sort((left, right) => String(right?.updated_at || "").localeCompare(String(left?.updated_at || "")));
+    const tabHtml = tabs.map((tab) => `
+        <button type="button" class="memory-local-sync-tab ${tab.kind === activeTab ? "is-active" : ""}"
+            data-memory-domain-tab="${esc(tab.kind)}" role="tab"
+            aria-selected="${tab.kind === activeTab ? "true" : "false"}">
+            ${esc(tab.title)}<span>${tab.count}</span>
+        </button>
+    `).join("");
+    const listHtml = activeItems.length
+        ? `<div class="memory-local-sync-list" role="tabpanel">${activeItems.map((item) => {
+            const key = String(item?.domain_key || "").trim();
+            const title = String(item?.title || key);
+            const preview = String(item?.preview_text || "").trim() || (item?.exists ? "已有私有记忆" : "还没有私有记忆");
+            return `
+                <div class="memory-local-sync-row">
+                    <button type="button" class="memory-domain-pick-row" data-memory-domain-pick="${esc(key)}"
+                        data-memory-domain-label="${esc(title)}">
+                        <span class="memory-local-sync-row-title">${esc(title)}</span>
+                        <span class="memory-local-sync-row-preview">${esc(preview)}</span>
+                    </button>
+                </div>
+            `;
+        }).join("")}</div>`
+        : '<div class="empty-state compact">这个分类下没有可选的会话或任务。</div>';
+    return `
+        <p class="memory-local-sync-intro">选择要查看的私有记忆域：外部私聊、本地会话、群会话与任务各自独立。</p>
+        <div class="memory-local-sync-tabs" role="tablist">${tabHtml}</div>
+        ${listHtml}
+    `;
+}
+
+function renderMemoryDomainPicker() {
+    ensureMemoryDomainState();
+    const state = S.memoryDomainPicker;
+    if (U.memoryDomainPickerBackdrop) {
+        U.memoryDomainPickerBackdrop.hidden = !state.open;
+        U.memoryDomainPickerBackdrop.classList.toggle("is-open", state.open);
+        U.memoryDomainPickerBackdrop.setAttribute("aria-hidden", state.open ? "false" : "true");
+    }
+    if (U.memoryDomainPickerBody) {
+        setInnerHtmlPreservingScroll(U.memoryDomainPickerBody, renderMemoryDomainPickerBody());
+    }
+}
+
 function renderMemoryBrowser() {
     ensureMemoryBrowserUi();
+    renderMemoryBrowserDomainBar();
     renderMemoryBrowserList();
     setDrawerOpen(U.memoryBrowserBackdrop, U.memoryBrowserDrawer, !!S.memoryBrowser.open);
 }
@@ -2143,13 +2277,21 @@ function closeMemoryBrowser() {
 
 async function loadMemoryBrowser() {
     ensureMemoryBrowserUi();
+    if (!memoryBrowserDomainQuery()) {
+        S.memoryBrowser.items = [];
+        S.memoryBrowser.total = 0;
+        S.memoryBrowser.error = "";
+        S.memoryBrowser.busy = false;
+        renderMemoryBrowser();
+        return;
+    }
     S.memoryBrowser.busy = true;
     S.memoryBrowser.error = "";
     S.memoryBrowser.requestToken += 1;
     const requestToken = S.memoryBrowser.requestToken;
     renderMemoryBrowser();
     try {
-        const payload = await ApiClient.getCurrentMemories(memoryScopeQuery());
+        const payload = await ApiClient.getCurrentMemories("", memoryBrowserDomainQuery());
         if (requestToken !== S.memoryBrowser.requestToken) return;
         S.memoryBrowser.items = Array.isArray(payload?.items) ? payload.items : [];
         S.memoryBrowser.total = normalizeInt(payload?.total, S.memoryBrowser.items.length);
@@ -2332,7 +2474,7 @@ function renderMemoryView() {
     if (U.memoryQueueMore) U.memoryQueueMore.disabled = S.memoryBusy || !S.memoryQueueHasMore;
     if (U.memoryProcessedMore) U.memoryProcessedMore.disabled = S.memoryBusy || !S.memoryProcessedHasMore;
     if (U.memoryFailedMore) U.memoryFailedMore.disabled = S.memoryBusy || !S.memoryFailedHasMore;
-    if (U.memoryDream) U.memoryDream.disabled = !!S.memoryDreamBusy;
+    if (U.memoryBrowserDream) U.memoryBrowserDream.disabled = !!S.memoryDreamBusy;
     renderMemoryDetailPreview();
     icons();
 }
@@ -2431,7 +2573,6 @@ function renderMemoryProcessedCard(item) {
     const statusSlot = opKinds.length
         ? renderMemoryOpChips(opKinds)
         : `<span class="memory-op-chip" data-op="nochange"><i data-lucide="minus" aria-hidden="true"></i>${esc(statusLabel)}</span>`;
-    const scopeKindLabel = memoryScopeKindLabel();
     return `
         <article class="memory-card memory-card-compact" data-memory-card="processed" data-memory-detail-open="processed" data-memory-detail-key="${esc(batchId)}" role="button" tabindex="0" aria-label="打开已处理批次详情">
             <div class="memory-card-summary">
@@ -2441,7 +2582,6 @@ function renderMemoryProcessedCard(item) {
                         ${String(item?.status || "").trim().toLowerCase() === "partially_applied"
                             ? '<span class="memory-op-chip" data-op="partial"><i data-lucide="rotate-ccw" aria-hidden="true"></i>部分应用</span>'
                             : ""}
-                        <span class="memory-scope-chip" data-memory-scope-kind="${esc(scopeKindLabel)}">${esc(scopeKindLabel)}</span>
                         ${renderMemoryMergedChip(item)}
                         ${renderMemoryDreamPlanChip(item)}
                     </div>

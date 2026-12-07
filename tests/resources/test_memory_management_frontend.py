@@ -1755,52 +1755,42 @@ def test_memory_edit_send_clear_only_when_the_field_actually_changed() -> None:
     assert "最小记忆（minimal_memory，留空即清空）" in app_js
 
 
-def test_memory_scope_selector_is_a_session_labelled_custom_select() -> None:
-    """作用域选择器的可见标签是「会话」，且走自绘外壳而不是原生 select。"""
+def test_memory_page_shows_every_source_without_a_scope_selector() -> None:
+    """记忆页不再按会话切换：三列读全来源，域标记只出现在详情的基础信息里。"""
     html_source = (REPO_ROOT / "g3ku/web/frontend/org_graph.html").read_text(encoding="utf-8")
     memory_html = _memory_view_fragment(html_source)
     store_js = (REPO_ROOT / "g3ku/web/frontend/memory/store.js").read_text(encoding="utf-8")
-    css = (REPO_ROOT / "g3ku/web/frontend/org_graph.css").read_text(encoding="utf-8")
 
-    assert 'id="memory-scope-select" class="resource-select"' in memory_html
-    assert '<span class="task-depth-label">会话</span>' in memory_html
-    assert "作用域" not in memory_html
-    assert "syncResourceSelectUI(select)" in store_js
-    assert ".memory-scope-setting .resource-select-trigger {" in css
-    # 长群名在面板宽度内换行：不按文字最大宽度撑开面板，也不出横向滚动条
-    menu = _fragment(css, ".memory-scope-setting .resource-select-menu {", ".memory-scope-setting .resource-select-option {")
-    assert "grid-template-columns: minmax(0, 1fr);" in menu
-    assert "overflow-x: hidden;" in menu
-    label_css = _fragment(css, ".memory-scope-setting .resource-select-option-label {", "}")
-    assert "white-space: normal;" in label_css
-    assert "overflow-wrap: anywhere;" in label_css
+    assert "memory-scope-select" not in memory_html
+    assert '<span class="task-depth-label">会话</span>' not in memory_html
+    assert "switchMemoryScope" not in store_js
+    assert "memoryScopeKindLabel" not in store_js
+    # 三列一律不带域键：带上就退化成单域视图。
+    assert 'function memoryScopeQuery() {\n    return "";\n}' in store_js
 
 
-def test_memory_processed_card_marks_the_selected_scope() -> None:
-    """已处理记录旁要能看出这批记忆落在本地域还是群域。"""
+def test_memory_detail_marks_the_domain_of_each_row() -> None:
+    """基础信息的「来源」带会话/任务 id 与全局/私有；卡片上不再挂「本地」这类图标。"""
     result = _run_app_script(
         """
         const __ex = context.__testExports;
-        __out.localKind = __ex.memoryScopeKindLabel();
-        __ex.S.memoryScopes = [
-          { scope: "", kind: "local", title: "本地记忆" },
-          { scope: "grp-1", kind: "group", title: "家庭群" },
-        ];
-        __ex.S.memoryScope = "grp-1";
-        __out.groupKind = __ex.memoryScopeKindLabel();
-        __out.groupCard = __ex.renderMemoryProcessedCard({ batch_id: "b1", status: "applied", source_op: "write" });
-        __ex.S.memoryScope = "";
-        __out.localCard = __ex.renderMemoryProcessedCard({ batch_id: "b2", status: "applied", source_op: "write" });
+        __out.globalField = __ex.memorySourceField("processed", {
+          session_keys: ["web:s1"], domain: "global",
+        });
+        __out.privateField = __ex.memorySourceField("queue", {
+          session_key: "ext:qq:group-a", domain: "private", request_id: "r1",
+        });
+        __out.card = __ex.renderMemoryProcessedCard({ batch_id: "b1", status: "applied", source_op: "write", domain: "private" });
+        __out.chip = __ex.renderMemoryDetailFieldValue(__out.privateField);
         """,
-        ["memoryScopeKindLabel", "renderMemoryProcessedCard", "S"],
+        ["memorySourceField", "renderMemoryProcessedCard", "renderMemoryDetailFieldValue", "S"],
     )
 
-    assert result["localKind"] == "本地"
-    assert result["groupKind"] == "群"
-    assert 'data-memory-scope-kind="群"' in str(result["groupCard"])
-    assert ">群</span>" in str(result["groupCard"])
-    assert 'data-memory-scope-kind="本地"' in str(result["localCard"])
-    assert ">本地</span>" in str(result["localCard"])
+    assert result["globalField"]["domainText"] == "全局"
+    assert result["privateField"]["domainText"] == "私有"
+    assert "memory-scope-chip" not in str(result["card"])
+    assert "data-memory-domain=\"private\"" in str(result["chip"])
+    assert ">私有</span>" in str(result["chip"])
 
 
 def test_memory_processed_surfaces_mark_merged_batches_separately_from_round_count() -> None:
@@ -1964,13 +1954,17 @@ def test_dream_phase_progress_and_partial_plan_summary_are_visible() -> None:
     assert "整理组 1/2" in processed_html
 
 
-def test_memory_queue_cards_carry_cancel_cross_and_toolbar_has_dream_button() -> None:
+def test_memory_queue_cards_carry_cancel_cross_and_browser_owns_dream_button() -> None:
     html_source = (REPO_ROOT / "g3ku/web/frontend/org_graph.html").read_text(encoding="utf-8")
     memory_html = _memory_view_fragment(html_source)
-    assert 'id="memory-dream-btn"' in memory_html
-    assert ">整理记忆</button>" in memory_html
-    assert ">已归并记忆</button>" in memory_html
-    assert ">归并记忆</button>" not in memory_html
+    view_js = (REPO_ROOT / "g3ku/web/frontend/memory/view.js").read_text(encoding="utf-8")
+    # 整理/归并入口搬进「查看记忆」窗口，作用范围跟随窗口里选中的域。
+    assert 'id="memory-dream-btn"' not in memory_html
+    assert 'id="memory-index-notes-btn"' not in memory_html
+    assert 'id="memory-browser-dream"' in view_js
+    assert 'id="memory-browser-index-notes"' in view_js
+    assert ">整理记忆</button>" in view_js
+    assert ">已归并记忆</button>" in view_js
 
     result = _run_app_script(
         """
@@ -2015,7 +2009,7 @@ def test_memory_queue_cards_carry_cancel_cross_and_toolbar_has_dream_button() ->
     assert "function runMemoryDreamTrigger()" in app_js
     assert "function runMemoryQueueCancel(" in app_js
     assert "function requestMemoryQueueCancel(" in app_js
-    assert "U.memoryDream?.addEventListener" in app_js
+    assert "U.memoryBrowserDream?.addEventListener" in app_js
     assert "data-memory-queue-cancel" in app_js
 
 

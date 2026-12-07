@@ -1,15 +1,118 @@
 // 记忆页状态层：三列加载与分页、轮询、失败提示。渲染在 org_graph_app.js。
 
-// 作用域："" = 本地；其余是群/私聊隔离作用域键（/api/memory/scopes 返回）。
-function ensureMemoryScopeState() {
-    if (typeof S.memoryScope !== "string") S.memoryScope = "";
-    if (!Array.isArray(S.memoryScopes)) S.memoryScopes = [];
-    if (typeof S.memoryScopesLoaded !== "boolean") S.memoryScopesLoaded = false;
+// 三列是全来源聚合读：不再按会话切换，带上域键反而会退化成单域视图。
+function memoryScopeQuery() {
+    return "";
 }
 
-function memoryScopeQuery() {
-    ensureMemoryScopeState();
-    return S.memoryScope;
+// 「查看记忆」窗口的域：默认全局；切到私有后由「选择会话或任务」定到具体域。
+function ensureMemoryDomainState() {
+    if (!Array.isArray(S.memoryDomains)) S.memoryDomains = [];
+    if (typeof S.memoryDomainsLoaded !== "boolean") S.memoryDomainsLoaded = false;
+    if (!S.memoryBrowserDomain || typeof S.memoryBrowserDomain !== "object") {
+        S.memoryBrowserDomain = { mode: "global", domainKey: "global", label: "全局记忆" };
+    }
+    if (!S.memoryDomainPicker || typeof S.memoryDomainPicker !== "object") {
+        S.memoryDomainPicker = { open: false, loading: false, error: "", tab: "dm" };
+    }
+}
+
+function memoryBrowserDomainQuery() {
+    ensureMemoryDomainState();
+    // 私有模式还没选域时返回空串：调用方必须先让操作员选，绝不能静默回落到全局。
+    return String(S.memoryBrowserDomain.domainKey || "").trim();
+}
+
+function memoryBrowserDomainLabel() {
+    ensureMemoryDomainState();
+    return String(S.memoryBrowserDomain.label || "全局记忆");
+}
+
+async function loadMemoryDomains({ force = false } = {}) {
+    ensureMemoryDomainState();
+    if (S.memoryDomainsLoaded && !force) return;
+    try {
+        const payload = await ApiClient.getMemoryDomains();
+        S.memoryDomains = Array.isArray(payload?.items) ? payload.items : [];
+    } catch (error) {
+        void error;
+        S.memoryDomains = [];
+    }
+    S.memoryDomainsLoaded = true;
+}
+
+function setMemoryBrowserDomainMode(mode) {
+    ensureMemoryDomainState();
+    const next = String(mode || "").trim();
+    if (next !== "global" && next !== "private") return;
+    if (S.memoryBrowserDomain.mode === next) return;
+    S.memoryBrowserDomain = next === "global"
+        ? { mode: "global", domainKey: "global", label: "全局记忆" }
+        : { mode: "private", domainKey: "", label: "" };
+    renderMemoryBrowserDomainBar();
+    void reloadMemoryBrowserForDomain();
+}
+
+function selectMemoryBrowserDomain(domainKey, label) {
+    ensureMemoryDomainState();
+    const key = String(domainKey || "").trim();
+    if (!key) return;
+    S.memoryBrowserDomain = { mode: "private", domainKey: key, label: String(label || key) };
+    closeMemoryDomainPicker();
+    renderMemoryBrowserDomainBar();
+    void reloadMemoryBrowserForDomain();
+}
+
+async function reloadMemoryBrowserForDomain() {
+    if (!S.memoryBrowser || !S.memoryBrowser.open) return;
+    await loadMemoryBrowser();
+    if (S.memoryNotePreview?.open && S.memoryNotePreview.mode === "index") await loadMemoryIndexNotes();
+}
+
+async function openMemoryDomainPicker() {
+    ensureMemoryDomainState();
+    const state = S.memoryDomainPicker;
+    if (state.open) return;
+    state.open = true;
+    state.loading = true;
+    state.error = "";
+    renderMemoryDomainPicker();
+    await loadMemoryDomains({ force: true });
+    state.loading = false;
+    renderMemoryDomainPicker();
+}
+
+function closeMemoryDomainPicker() {
+    ensureMemoryDomainState();
+    S.memoryDomainPicker.open = false;
+    S.memoryDomainPicker.loading = false;
+    S.memoryDomainPicker.error = "";
+    renderMemoryDomainPicker();
+}
+
+function setMemoryDomainPickerTab(kind) {
+    ensureMemoryDomainState();
+    const next = String(kind || "").trim();
+    if (!["dm", "session", "group", "task"].includes(next)) return;
+    S.memoryDomainPicker.tab = next;
+    renderMemoryDomainPicker();
+}
+
+// 行级写操作（取消 / 重试 / 放弃 / 取全文）按行自己的域走，聚合读面每行都带域键。
+function memoryRowDomainKey(kind, key) {
+    const normalizedKind = String(kind || "").trim();
+    const normalizedKey = String(key || "").trim();
+    const rows = normalizedKind === "processed"
+        ? S.memoryProcessedItems
+        : normalizedKind === "failed"
+            ? S.memoryFailedItems
+            : S.memoryQueueItems;
+    const match = (Array.isArray(rows) ? rows : []).find((item) => {
+        if (normalizedKind === "processed") return String(item?.batch_id || "").trim() === normalizedKey;
+        if (normalizedKind === "failed") return String(item?.failed_id || "").trim() === normalizedKey;
+        return String(item?.request_id || "").trim() === normalizedKey;
+    });
+    return String(match?.domain_key || "").trim();
 }
 
 function ensureMemoryLocalSyncState() {
@@ -129,78 +232,6 @@ function closeMemoryLocalSyncSettings() {
     renderMemoryLocalSyncSettings();
 }
 
-function memoryScopeKindLabel() {
-    ensureMemoryScopeState();
-    const current = S.memoryScope;
-    const item = (S.memoryScopes || [])
-        .find((entry) => String(entry?.scope || "") === current) || null;
-    const kind = String(item?.kind || "").trim().toLowerCase();
-    if (kind === "local") return "本地";
-    if (kind === "group") return "群";
-    if (kind === "dm") return "私聊";
-    return current ? "隔离" : "本地";
-}
-
-function renderMemoryScopeOptions() {
-    ensureMemoryScopeState();
-    const select = document.getElementById("memory-scope-select");
-    if (!select) return;
-    const current = S.memoryScope;
-    select.replaceChildren();
-    for (const item of S.memoryScopes) {
-        const option = document.createElement("option");
-        option.value = String(item?.scope || "");
-        option.textContent = String(item?.title || item?.scope || "本地记忆");
-        select.append(option);
-    }
-    select.value = S.memoryScopes.some((item) => String(item?.scope || "") === current) ? current : "";
-    if (!select.value && S.memoryScope) S.memoryScope = "";
-    // 原生 select 被自绘外壳接管后，换选项必须同步一次菜单与触发器，否则展开仍是旧清单。
-    if (typeof syncResourceSelectUI === "function") syncResourceSelectUI(select);
-}
-
-async function loadMemoryScopes({ force = false } = {}) {
-    ensureMemoryScopeState();
-    if (S.memoryScopesLoaded && !force) {
-        renderMemoryScopeOptions();
-        return;
-    }
-    try {
-        const payload = await ApiClient.getMemoryScopes();
-        S.memoryScopes = Array.isArray(payload?.items) ? payload.items : [];
-    } catch (error) {
-        void error;
-        S.memoryScopes = [{ scope: "", kind: "local", title: "本地记忆", session_key: "" }];
-    }
-    S.memoryScopesLoaded = true;
-    renderMemoryScopeOptions();
-}
-
-async function switchMemoryScope(scope) {
-    ensureMemoryScopeState();
-    const next = String(scope || "").trim();
-    if (next === S.memoryScope) return;
-    S.memoryScope = next;
-    S.memoryQueueItems = [];
-    S.memoryQueueTotal = 0;
-    S.memoryQueueHasMore = false;
-    S.memoryProcessedItems = [];
-    S.memoryProcessedTotal = 0;
-    S.memoryProcessedHasMore = false;
-    S.memoryFailedItems = [];
-    S.memoryFailedTotal = 0;
-    S.memoryFailedHasMore = false;
-    S.memoryError = "";
-    S.memoryLoadedOnce = false;
-    renderMemoryScopeOptions();
-    await loadMemoryView({ force: true });
-}
-
-document.addEventListener("DOMContentLoaded", () => {
-    const select = document.getElementById("memory-scope-select");
-    if (select) select.addEventListener("change", () => void switchMemoryScope(select.value));
-});
-
 function stopMemoryViewAutoRefresh() {
     if (S.memoryPollIntervalId) {
         window.clearInterval(S.memoryPollIntervalId);
@@ -288,8 +319,6 @@ function maybeToastMemoryAlerts({ quiet = false } = {}) {
 
 async function loadMemoryView({ force = false, quiet = false } = {}) {
     if (S.memoryBusy) return;
-    ensureMemoryScopeState();
-    if (!S.memoryScopesLoaded) void loadMemoryScopes();
     S.memoryBusy = true;
     if (force) S.memoryError = "";
     renderMemoryView();

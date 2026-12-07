@@ -150,7 +150,7 @@ def test_snapshot_supplier_returns_empty_for_other_nodes(tmp_path: Path) -> None
 
 def test_group_origin_node_reads_and_notifies_only_the_group_scope(tmp_path: Path, monkeypatch) -> None:
     service = _service(tmp_path)
-    task = SimpleNamespace(session_id="ext:qq-official-1:group-a")
+    task = SimpleNamespace(session_id="ext:qq-official-1:group-a", task_id="task-1")
     local_manager = SimpleNamespace(
         latest_memory_revision=lambda: 2,
         memory_notice_delta=lambda since_rev: {"rev": 2, "text": "本地增量", "rebase": False},
@@ -161,13 +161,17 @@ def test_group_origin_node_reads_and_notifies_only_the_group_scope(tmp_path: Pat
     )
     view = SimpleNamespace(
         kind="group",
+        private_kind="group",
         local_manager=local_manager,
         isolated_manager=group_manager,
+        session_domain_manager=lambda **kwargs: group_manager,
+        task_domain_manager=lambda **kwargs: None,
+        manager_for_domain=lambda domain, **kwargs: None if domain == "global" else group_manager,
         snapshot_text=lambda: "## 群聊长期记忆\n群记忆",
     )
     monkeypatch.setattr(
         "g3ku.runtime.memory_scope_router.active_memory_scope_router",
-        lambda: SimpleNamespace(view_for_session=lambda key: view),
+        lambda: SimpleNamespace(view_for_session=lambda key, task_id="": view),
     )
     assert service._node_memory_snapshot_supplier(task=task, node=_node()) == "## 群聊长期记忆\n群记忆"
     assert (
@@ -182,11 +186,54 @@ def test_group_origin_node_reads_and_notifies_only_the_group_scope(tmp_path: Pat
     assert group_delta is not None and group_delta["text"] == "群增量"
 
 
+def test_node_reads_its_own_task_domain_alongside_the_session_domain(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from g3ku.runtime.skill_roster_notice import TASK_MEMORY_NOTICE_HEADING
+
+    service = _service(tmp_path)
+    task = SimpleNamespace(session_id="web:x", task_id="task-9")
+    task_manager = SimpleNamespace(
+        latest_memory_revision=lambda: 7,
+        memory_notice_delta=lambda since_rev: {"rev": 7, "text": "任务增量", "rebase": False},
+    )
+    view = SimpleNamespace(
+        kind="local",
+        private_kind="session",
+        private_key="session-web_x-1234abcd",
+        task_domain_key="task-task_9-1234abcd",
+        context_signature="local:-:local=1:private=session:session-web_x-1234abcd:task=task-task_9-1234abcd",
+        include_local_memory=True,
+        local_manager=SimpleNamespace(
+            latest_memory_revision=lambda: 1,
+            memory_notice_delta=lambda since_rev: {"rev": 1, "text": "全局增量", "rebase": False},
+        ),
+        session_domain_manager=lambda **kwargs: None,
+        task_domain_manager=lambda **kwargs: task_manager,
+        manager_for_domain=lambda domain, **kwargs: task_manager,
+        snapshot_text=lambda: "## 任务私有记忆\n任务记忆",
+    )
+    monkeypatch.setattr(
+        "g3ku.runtime.memory_scope_router.active_memory_scope_router",
+        lambda: SimpleNamespace(view_for_session=lambda key, task_id="": view),
+    )
+    assert service._node_memory_snapshot_supplier(task=task, node=_node()) == "## 任务私有记忆\n任务记忆"
+    scope_meta = service._node_memory_scope_supplier(task=task, node=_node())
+    assert scope_meta["private_kind"] == "session"
+    assert scope_meta["private_key"] == "session-web_x-1234abcd"
+    task_delta = service._node_memory_notice_provider(
+        task=task, node=_node(), task_domain=True, since_rev=0, initialized=True
+    )
+    assert task_delta is not None
+    assert task_delta["text"] == "任务增量"
+    assert task_delta["heading"] == TASK_MEMORY_NOTICE_HEADING
+
+
 def test_dm_origin_node_reads_and_notifies_its_isolated_scope(tmp_path: Path, monkeypatch) -> None:
     from g3ku.runtime.skill_roster_notice import DM_MEMORY_NOTICE_HEADING
 
     service = _service(tmp_path)
-    task = SimpleNamespace(session_id="ext:qq-official-1:dm-a")
+    task = SimpleNamespace(session_id="ext:qq-official-1:dm-a", task_id="task-2")
     local_manager = SimpleNamespace(
         latest_memory_revision=lambda: 2,
         memory_notice_delta=lambda since_rev: {"rev": 2, "text": "本地增量", "rebase": False},
@@ -198,21 +245,28 @@ def test_dm_origin_node_reads_and_notifies_its_isolated_scope(tmp_path: Path, mo
     view = SimpleNamespace(
         kind="dm",
         scope_key="dm-a",
+        private_kind="dm",
+        private_key="dm-a",
         include_local_memory=False,
-        context_signature="dm:dm-a:local=0",
+        context_signature="dm:dm-a:local=0:private=dm:dm-a:task=-",
         local_manager=local_manager,
         isolated_manager=dm_manager,
+        session_domain_manager=lambda **kwargs: dm_manager,
+        task_domain_manager=lambda **kwargs: None,
+        manager_for_domain=lambda domain, **kwargs: None if domain == "global" else dm_manager,
         snapshot_text=lambda: "## 私聊长期记忆\n私聊记忆",
     )
     monkeypatch.setattr(
         "g3ku.runtime.memory_scope_router.active_memory_scope_router",
-        lambda: SimpleNamespace(view_for_session=lambda key: view),
+        lambda: SimpleNamespace(view_for_session=lambda key, task_id="": view),
     )
     assert service._node_memory_snapshot_supplier(task=task, node=_node()) == "## 私聊长期记忆\n私聊记忆"
     assert service._node_memory_scope_supplier(task=task, node=_node()) == {
-        "signature": "dm:dm-a:local=0",
+        "signature": "dm:dm-a:local=0:private=dm:dm-a:task=-",
         "kind": "dm",
         "includes_local": False,
+        "private_kind": "dm",
+        "private_key": "dm-a",
     }
     assert (
         service._node_memory_notice_provider(
@@ -230,15 +284,15 @@ def test_dm_origin_node_reads_and_notifies_its_isolated_scope(tmp_path: Path, mo
 
 def test_snapshot_supplier_reads_scope_view_and_reports_failure(tmp_path: Path, monkeypatch) -> None:
     service = _service(tmp_path)
-    task = SimpleNamespace(session_id="web:x")
+    task = SimpleNamespace(session_id="web:x", task_id="task-3")
     view = SimpleNamespace(snapshot_text=lambda: "  260101:一条记忆  ")
-    router = SimpleNamespace(view_for_session=lambda key: view)
+    router = SimpleNamespace(view_for_session=lambda key, task_id="": view)
     monkeypatch.setattr(
         "g3ku.runtime.memory_scope_router.active_memory_scope_router", lambda: router
     )
     assert service._node_memory_snapshot_supplier(task=task, node=_node()) == "260101:一条记忆"
 
-    def _explode(key):
+    def _explode(key, task_id=""):
         raise RuntimeError("disk gone")
 
     monkeypatch.setattr(
@@ -290,7 +344,9 @@ def test_memory_head_refreshes_on_scope_signature_change() -> None:
         epoch=1,
         refresh_scope=True,
     )
-    assert changed == "memory-2"
+    assert changed.startswith("memory-2")
+    assert "## 记忆域" in changed
+    assert "`scope` 参数在本会话作废" in changed
     assert len(calls) == 2
 
 

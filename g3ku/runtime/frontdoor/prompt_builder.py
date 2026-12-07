@@ -169,6 +169,19 @@ class CeoPromptBuilder:
         return '\n'.join(lines)
 
     @staticmethod
+    def memory_domain_block(*, isolated_from_global: bool = False) -> str:
+        """记忆域声明：只有被隔离全局记忆的会话才注入。"""
+        if not isolated_from_global:
+            return ''
+        return '\n'.join(
+            [
+                '## 记忆域',
+                '- 本会话已被隔离全局记忆：读不到全局长期记忆，也写不进全局记忆。',
+                '- `memory_update` 的 `scope` 参数在本会话作废：填 `global` 或 `private` 都只会写本会话的私有记忆。',
+            ]
+        )
+
+    @staticmethod
     def _sandbox_declaration_block(tier: str) -> str:
         """What the model is told about the surface it is standing on.
 

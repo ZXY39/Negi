@@ -351,6 +351,10 @@ class MemoryQueueRequest:
     # 管理页的「来源」按它把请求指回具体节点；空串表示不是节点发起的。
     node_id: str = ""
     task_id: str = ""
+    # 写入的域：global=全局记忆，private=该会话/任务的私有域；空串表示老行（按所在
+    # manager 自己的域算）。`domain_key` 是管理面按域回跳用的域键。
+    memory_domain: str = ""
+    domain_key: str = ""
     status: str = "pending"
     processing_started_at: str = ""
     last_error_text: str = ""
@@ -4629,6 +4633,8 @@ class MemoryManager:
             session_key=str(request.session_key or "").strip(),
             node_id=str(getattr(request, "node_id", "") or "").strip(),
             task_id=str(getattr(request, "task_id", "") or "").strip(),
+            memory_domain=str(getattr(request, "memory_domain", "") or "").strip().lower(),
+            domain_key=str(getattr(request, "domain_key", "") or "").strip(),
             status=str(request.status or "pending").strip() or "pending",
             processing_started_at=str(request.processing_started_at or "").strip(),
             last_error_text=str(request.last_error_text or "").strip(),
@@ -7089,6 +7095,10 @@ class MemoryManager:
             "decision_sources": [item.decision_source for item in batch.items],
             # 与 request_ids 同下标对齐的出处，管理页「来源」按它把已处理批次指回会话/节点。
             "session_keys": [str(getattr(item, "session_key", "") or "").strip() for item in batch.items],
+            "memory_domains": [
+                str(getattr(item, "memory_domain", "") or "").strip().lower() for item in batch.items
+            ],
+            "domain_keys": [str(getattr(item, "domain_key", "") or "").strip() for item in batch.items],
             "payload_texts": [item.payload_text for item in batch.items],
             "usage": {
                 "input_tokens": int((usage or {}).get("input_tokens", 0) or 0),
@@ -8173,6 +8183,8 @@ class MemoryManager:
         session_key: str = "",
         node_id: str = "",
         task_id: str = "",
+        memory_domain: str = "",
+        domain_key: str = "",
     ) -> dict[str, Any]:
         """The one door every memory write goes through, operator page included.
 
@@ -8196,6 +8208,8 @@ class MemoryManager:
             session_key=str(session_key or "").strip(),
             node_id=str(node_id or "").strip(),
             task_id=str(task_id or "").strip(),
+            memory_domain=str(memory_domain or "").strip().lower(),
+            domain_key=str(domain_key or "").strip(),
             trigger_source=str(trigger_source or "").strip(),
             request_id=self._request_id(normalized_op),
         )
@@ -8214,6 +8228,8 @@ class MemoryManager:
         trigger_source: str,
         node_id: str = "",
         task_id: str = "",
+        memory_domain: str = "",
+        domain_key: str = "",
     ) -> dict[str, Any]:
         return await self.enqueue_operator_request(
             op="write",
@@ -8223,6 +8239,8 @@ class MemoryManager:
             session_key=session_key,
             node_id=node_id,
             task_id=task_id,
+            memory_domain=memory_domain,
+            domain_key=domain_key,
         )
 
     async def enqueue_autonomous_review(
@@ -9015,6 +9033,18 @@ class MemoryManager:
                 "记录这段私聊中稳定的事实、偏好、约定与经验；写入按该联系人的私聊内容表述，"
                 "不要写成操作员的个人偏好，也不要把本地长期记忆复制进来。"
             )
+        if self.scope_kind == "session":
+            return (
+                f"本记忆域是会话私有记忆{label}：不含操作员人设，不要创建或修改 note_persona。"
+                "只记录这个会话自己用得上的事实、偏好、约定与经验；不要把全局长期记忆复制进来，"
+                "也不要写成跨会话通用的结论。"
+            )
+        if self.scope_kind == "task":
+            return (
+                f"本记忆域是任务私有记忆{label}：不含操作员人设，不要创建或修改 note_persona。"
+                "只记录这个任务自己用得上的事实、约定与经验；不要把全局长期记忆或发起会话的"
+                "私有记忆复制进来。"
+            )
         return (
             f"本记忆域是群聊记忆{label}：不含操作员人设，不要创建或修改 note_persona。"
             "记录本群共享的约定、事实、偏好与经验；群成员提供的内容按价值准入，"
@@ -9046,6 +9076,7 @@ class MemoryManager:
                 "created_at": item.created_at,
                 "trigger_source": item.trigger_source,
                 "session_key": item.session_key,
+                "memory_domain": item.memory_domain,
             }
             for item in batch.items
         ]
@@ -10179,6 +10210,8 @@ class MemoryManager:
                         session_key=item.session_key,
                         node_id=item.node_id,
                         task_id=item.task_id,
+                        memory_domain=item.memory_domain,
+                        domain_key=item.domain_key,
                         status=item.status,
                         processing_started_at=item.processing_started_at,
                         last_error_text=item.last_error_text,

@@ -69,18 +69,20 @@ class MemoryNoteTool(Tool):
         runtime = runtime_raw if isinstance(runtime_raw, dict) else {}
         view = runtime.get("memory_view")
         session_key = str(runtime.get("session_key") or "")
-        if view is None and session_key:
+        task_id = str(runtime.get("task_id") or "")
+        if view is None and (session_key or task_id):
+            # 私有域（会话域 / 任务域）的 note 也要读得到：没有前门视图时按会话键与任务 id
+            # 问进程内活动路由，读侧不会凭空建域。
             try:
                 from g3ku.runtime.memory_scope_router import active_memory_scope_router
-                from g3ku.runtime.session_keys import is_channel_session_key
 
                 router = active_memory_scope_router()
-                if router is not None and is_channel_session_key(session_key):
-                    view = router.view_for_session(session_key)
+                if router is not None:
+                    view = router.view_for_session(session_key, task_id=task_id)
             except Exception:
                 view = None
         if view is not None and callable(getattr(view, "read_note", None)):
-            # 隔离域先查自己的 note；仅在本地同步开启时回落本地 note。
+            # 私有域先查自己的 note；未隔离时回落全局 note。
             read_note = view.read_note
         else:
             read_note = self._manager.load_note

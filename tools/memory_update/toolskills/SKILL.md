@@ -9,7 +9,15 @@ Queue a durable long-term memory request in natural language.
 
 ## Input
 
-- Pass a single `content` string holding the raw memory request, for example: `以后回复先给结论` or `忘掉我喜欢简洁回答这条偏好`.
+- `content`: the raw memory request, for example: `以后回复先给结论` or `忘掉我喜欢简洁回答这条偏好`.
+- `scope`: `global` or `private`. Required on every call.
+
+## Choosing `scope`
+
+- `private` — the memory is only usable by this session or this task and has no general applicability.
+- `global` — any session or task may reuse it.
+- Judge by the memory itself, not by who said it: a rule the operator wants every session to follow is `global`; a fact that only makes sense inside this conversation, this group or this task is `private`.
+- In a session that is isolated from global memory, this argument has no effect: whatever you pass, the change lands in that session's private memory. The tool result says so when it happens.
 
 ## Important Rules
 

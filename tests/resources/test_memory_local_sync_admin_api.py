@@ -192,6 +192,55 @@ def test_local_sync_batch_save_persists_audits_and_returns_effective_state(tmp_p
     assert "content" not in json.dumps(record)
 
 
+def test_isolation_switch_records_one_passive_notice_per_real_change(monkeypatch) -> None:
+    recorded: list[dict] = []
+
+    def _record(**kwargs):
+        recorded.append(dict(kwargs))
+
+    monkeypatch.setattr(admin_rest, "_record_console_action", _record)
+
+    asyncio.run(
+        admin_rest.update_memory_local_sync_sessions(
+            payload={
+                "items": [
+                    # owner DM 默认不隔离 -> 隔离：真切换，发一条。
+                    {"session_key": "ext:bridge:dm-owner", "mode": "disabled"},
+                    # 群默认已隔离 -> inherit：生效结果没变，不发通知。
+                    {"session_key": "ext:bridge:group", "mode": "inherit"},
+                ]
+            }
+        )
+    )
+
+    assert len(recorded) == 1
+    entry = recorded[0]
+    assert entry["category"] == "memory_scope"
+    assert entry["audience"] == "all"
+    assert entry["scope"] == "session:ext:bridge:dm-owner"
+    assert "isolated this session from global memory" in entry["action"]
+    assert "`scope` argument of `memory_update` has no effect here" in entry["action"]
+
+    # 反方向再切回来：解除隔离也发一条，措辞说回全局可读可写。
+    recorded.clear()
+    asyncio.run(
+        admin_rest.update_memory_local_sync_sessions(
+            payload={"items": [{"session_key": "ext:bridge:dm-owner", "mode": "enabled"}]}
+        )
+    )
+    assert len(recorded) == 1
+    assert "re-enabled global memory for this session" in recorded[0]["action"]
+
+    # 同样的值再存一次：生效结果没变，不重复通知。
+    recorded.clear()
+    asyncio.run(
+        admin_rest.update_memory_local_sync_sessions(
+            payload={"items": [{"session_key": "ext:bridge:dm-owner", "mode": "enabled"}]}
+        )
+    )
+    assert recorded == []
+
+
 def test_local_sync_batch_rejects_unknown_and_invalid_without_partial_write() -> None:
     # 本地会话不在清单里，按未知会话拒绝：非外部会话无法设置隔离。
     with pytest.raises(HTTPException) as unknown:

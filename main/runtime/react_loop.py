@@ -671,6 +671,7 @@ class ReActToolLoop:
                         message_history,
                         include_local=bool(scope_meta.get('includes_local', True)),
                         isolated_kind=str(scope_meta.get('kind') or ''),
+                        private_kind=str(scope_meta.get('private_kind') or ''),
                     )
                     if isinstance(fresh_turn_request_seed_messages, list):
                         fresh_turn_request_seed_messages = (
@@ -678,6 +679,7 @@ class ReActToolLoop:
                                 fresh_turn_request_seed_messages,
                                 include_local=bool(scope_meta.get('includes_local', True)),
                                 isolated_kind=str(scope_meta.get('kind') or ''),
+                                private_kind=str(scope_meta.get('private_kind') or ''),
                             )
                         )
             # 投影先于选择：在场判据要按本轮**真正会发出去**的那份正文判，而选择组 callable、
@@ -801,6 +803,7 @@ class ReActToolLoop:
                 operator_actions_provider=runtime_context.get('operator_action_supplier'),
                 memory_notice_provider=runtime_context.get('memory_notice_provider'),
                 group_memory_notice_provider=runtime_context.get('group_memory_notice_provider'),
+                task_memory_notice_provider=runtime_context.get('task_memory_notice_provider'),
             )
             selected_skill_ids = self._normalized_name_list(
                 [
@@ -4160,6 +4163,7 @@ class ReActToolLoop:
             ):
                 return old_text
         text: str | None = None
+        fresh = False
         if cached is None:
             carrier_text = str(self._node_pinned_head_carrier(key).get('text') or '')
             marker = f'\n\n{NODE_MEMORY_HEAD_HEADING}\n'
@@ -4173,12 +4177,36 @@ class ReActToolLoop:
                 supplied = None
             if isinstance(supplied, str):
                 text = supplied
+                fresh = True
         if text is None:
             return old_text
+        if fresh:
+            declaration = self._node_memory_isolation_declaration(scope_supplier)
+            if declaration:
+                text = f'{text}\n\n{declaration}'.strip() if text else declaration
         if old_signature and scope_signature and old_signature != scope_signature:
             _skill_roster_notice.reset_memory_cursor(key)
         cache[key] = (epoch, scope_signature or old_signature, text)
         return text
+
+    @staticmethod
+    def _node_memory_isolation_declaration(scope_supplier: Any) -> str:
+        """被隔离全局记忆的节点：头部只声明一次，参数作废这件事不必靠试错学。"""
+        if not callable(scope_supplier):
+            return ''
+        try:
+            payload = scope_supplier()
+        except Exception:
+            return ''
+        if not isinstance(payload, dict):
+            return ''
+        if bool(payload.get('includes_local', True)):
+            return ''
+        return (
+            '## 记忆域\n'
+            '- 本会话已被隔离全局记忆：读不到全局长期记忆，也写不进全局记忆。\n'
+            '- `memory_update` 的 `scope` 参数在本会话作废：填 `global` 或 `private` 都只会写私有记忆。'
+        )
 
     @staticmethod
     def _node_memory_scope_meta(runtime_context: dict[str, Any] | None) -> dict[str, Any]:
@@ -4456,6 +4484,7 @@ class ReActToolLoop:
         operator_actions_provider: Any = None,
         memory_notice_provider: Any = None,
         group_memory_notice_provider: Any = None,
+        task_memory_notice_provider: Any = None,
     ) -> list[dict[str, Any]]:
         """一次性提示：落在本轮历史末尾，投过就不再投。skill 与合同增量共用一条。
 
@@ -4483,6 +4512,7 @@ class ReActToolLoop:
             operator_actions_provider=operator_actions_provider,
             memory_provider=memory_notice_provider,
             group_memory_provider=group_memory_notice_provider,
+            task_memory_provider=task_memory_notice_provider,
             survived_process_notices=survived_notices,
         )
         if message is None:

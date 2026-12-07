@@ -604,8 +604,9 @@ const U = {
     memoryLocalSyncSave: document.getElementById("memory-local-sync-save-btn"),
     memoryRefresh: document.getElementById("memory-refresh-btn"),
     memoryViewCurrent: document.getElementById("memory-view-current-btn"),
-    memoryIndexNotes: document.getElementById("memory-index-notes-btn"),
-    memoryDream: document.getElementById("memory-dream-btn"),
+    memoryDomainPickerBackdrop: document.getElementById("memory-domain-picker-backdrop"),
+    memoryDomainPickerBody: document.getElementById("memory-domain-picker-body"),
+    memoryDomainPickerClose: document.getElementById("memory-domain-picker-close-btn"),
     memoryQueueList: document.getElementById("memory-queue-list"),
     memoryQueueInfo: document.getElementById("memory-queue-info"),
     memoryQueueMore: document.getElementById("memory-queue-more-btn"),
@@ -12302,8 +12303,6 @@ function switchView(view) {
     if (view === "tools") void loadTools();
     if (view === "stickers") void loadStickerView();
     if (view === "memory") {
-        // 会话名可被重命名；每次进入都重取一次作用域清单，下拉不会停在旧标题。
-        void loadMemoryScopes({ force: true });
         if (!S.memoryLoadedOnce) void loadMemoryView();
         else void loadMemoryView({ quiet: true });
     }
@@ -12882,8 +12881,21 @@ function bindMemoryAndAudit() {
     });
     U.memoryRefresh?.addEventListener("click", () => void loadMemoryView({ force: true }));
     U.memoryViewCurrent?.addEventListener("click", () => void openMemoryBrowser());
-    U.memoryIndexNotes?.addEventListener("click", () => void openMemoryNoteBrowser());
-    U.memoryDream?.addEventListener("click", () => void runMemoryDreamTrigger());
+    U.memoryDomainPickerClose?.addEventListener("click", () => closeMemoryDomainPicker());
+    U.memoryDomainPickerBackdrop?.addEventListener("click", (event) => {
+        if (event.target === U.memoryDomainPickerBackdrop) closeMemoryDomainPicker();
+    });
+    U.memoryDomainPickerBody?.addEventListener("click", (event) => {
+        if (!(event.target instanceof Element)) return;
+        const tab = event.target.closest("[data-memory-domain-tab]");
+        if (tab) {
+            setMemoryDomainPickerTab(tab.dataset.memoryDomainTab || "");
+            return;
+        }
+        const pick = event.target.closest("[data-memory-domain-pick]");
+        if (!pick) return;
+        selectMemoryBrowserDomain(pick.dataset.memoryDomainPick || "", pick.dataset.memoryDomainLabel || "");
+    });
     U.memoryQueueMore?.addEventListener("click", () => void loadMoreMemoryQueue());
     U.memoryProcessedMore?.addEventListener("click", () => void loadMoreMemoryProcessed());
     U.memoryFailedMore?.addEventListener("click", () => void loadMoreMemoryFailed());

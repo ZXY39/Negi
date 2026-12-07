@@ -642,16 +642,8 @@
                         <p class="subtitle">查看未出队记忆队列与已成功处理批次；队列卡片可取消未处理请求，失败记忆区提供受门控的重试 / 放弃操作。</p>
                     </div>
                     <div class="resource-header-actions compact-resource-header-actions">
-                        <label class="memory-scope-setting" for="memory-scope-select">
-                            <span class="task-depth-label">会话</span>
-                            <select id="memory-scope-select" class="resource-select" aria-label="记忆会话">
-                                <option value="">本地记忆</option>
-                            </select>
-                        </label>
                         <button id="memory-local-sync-btn" class="toolbar-btn ghost" type="button" aria-haspopup="dialog">外部渠道记忆隔离设置</button>
                         <button id="memory-view-current-btn" class="toolbar-btn ghost" type="button">查看记忆</button>
-                        <button id="memory-index-notes-btn" class="toolbar-btn ghost" type="button">已归并记忆</button>
-                        <button id="memory-dream-btn" class="toolbar-btn ghost" type="button">整理记忆</button>
                         <button id="memory-refresh-btn" class="toolbar-btn ghost" type="button">刷新</button>
                     </div>
                 </header>
@@ -701,6 +693,22 @@
                             </div>
                             <button id="memory-processed-more-btn" class="toolbar-btn ghost" type="button">加载更多</button>
                         </div>
+                    </section>
+                </div>
+                <div id="memory-domain-picker-backdrop" class="confirm-backdrop" hidden aria-hidden="true">
+                    <section id="memory-domain-picker-dialog" class="confirm-dialog memory-local-sync-dialog"
+                        role="dialog" aria-modal="true" aria-labelledby="memory-domain-picker-title" tabindex="-1">
+                        <div class="confirm-header">
+                            <div>
+                                <h2 id="memory-domain-picker-title">选择会话或任务</h2>
+                                <p class="subtitle">私有记忆按会话与任务各自独立；选择后「查看记忆」「已归并记忆」「整理记忆」都作用在这个域上。</p>
+                            </div>
+                            <button id="memory-domain-picker-close-btn" class="icon-btn dialog-close-btn" type="button"
+                                aria-label="关闭选择会话或任务">
+                                <i data-lucide="x" aria-hidden="true"></i>
+                            </button>
+                        </div>
+                        <div id="memory-domain-picker-body" class="project-settings-body memory-local-sync-body"></div>
                     </section>
                 </div>
                 <div id="memory-local-sync-backdrop" class="confirm-backdrop" hidden aria-hidden="true">

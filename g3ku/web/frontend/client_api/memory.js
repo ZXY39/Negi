@@ -9,7 +9,21 @@
         return value ? { scope: value } : {};
     };
     const scopeKey = (scope) => String(scope || "").trim() || "local";
+    // 域键（global / session:<key> / group:<scope> / dm:<scope> / task:<id>）与作用域键
+    // 是两套写法：服务端两条都认，前端按域走 `domain` 参数。
+    const domainParams = (domain) => {
+        const value = String(domain || "").trim();
+        return value ? { domain: value } : {};
+    };
+    const domainKey = (domain) => String(domain || "").trim() || "global";
     domains.memory = {
+    async getMemoryDomains() {
+        const data = await this._request("GET", "/api/memory/domains", {
+            requestKey: "memory:domains",
+        });
+        return { items: data.items || [] };
+    },
+
     async getMemoryScopes() {
         const data = await this._request("GET", "/api/memory/scopes", {
             requestKey: "memory:scopes",
@@ -31,10 +45,10 @@
         });
     },
 
-    async getMemoryQueue({ limit = 20, offset = 0, scope = "" } = {}) {
+    async getMemoryQueue({ limit = 20, offset = 0, scope = "", domain = "" } = {}) {
         const data = await this._request("GET", "/api/memory/queue", {
-            params: { limit, offset, ...scopeParams(scope) },
-            requestKey: `memory:queue:${scopeKey(scope)}:${offset}:${limit}`,
+            params: { limit, offset, ...scopeParams(scope), ...domainParams(domain) },
+            requestKey: `memory:queue:${domainKey(domain)}:${scopeKey(scope)}:${offset}:${limit}`,
         });
         return {
             items: data.items || [],
@@ -43,10 +57,10 @@
         };
     },
 
-    async getMemoryProcessed({ limit = 20, offset = 0, scope = "" } = {}) {
+    async getMemoryProcessed({ limit = 20, offset = 0, scope = "", domain = "" } = {}) {
         const data = await this._request("GET", "/api/memory/processed", {
-            params: { limit, offset, ...scopeParams(scope) },
-            requestKey: `memory:processed:${scopeKey(scope)}:${offset}:${limit}`,
+            params: { limit, offset, ...scopeParams(scope), ...domainParams(domain) },
+            requestKey: `memory:processed:${domainKey(domain)}:${scopeKey(scope)}:${offset}:${limit}`,
         });
         return {
             items: data.items || [],
@@ -55,10 +69,10 @@
         };
     },
 
-    async listMemoryIndexNotes(scope = "") {
+    async listMemoryIndexNotes(scope = "", domain = "") {
         const data = await this._request("GET", "/api/memory/index-notes", {
-            params: scopeParams(scope),
-            requestKey: `memory:index-notes:${scopeKey(scope)}`,
+            params: { ...scopeParams(scope), ...domainParams(domain) },
+            requestKey: `memory:index-notes:${domainKey(domain)}:${scopeKey(scope)}`,
         });
         return {
             items: data.items || [],
@@ -66,10 +80,10 @@
         };
     },
 
-    async getMemoryNote(ref, scope = "") {
+    async getMemoryNote(ref, scope = "", domain = "") {
         const data = await this._request("GET", `/api/memory/notes/${encodeURIComponent(ref)}`, {
-            params: scopeParams(scope),
-            requestKey: `memory:note:${scopeKey(scope)}:${String(ref || "").trim()}`,
+            params: { ...scopeParams(scope), ...domainParams(domain) },
+            requestKey: `memory:note:${domainKey(domain)}:${scopeKey(scope)}:${String(ref || "").trim()}`,
         });
         return data.item || null;
     },
@@ -91,10 +105,10 @@
         return data.names && typeof data.names === "object" ? data.names : {};
     },
 
-    async getCurrentMemories(scope = "") {
+    async getCurrentMemories(scope = "", domain = "") {
         const data = await this._request("GET", "/api/memory/current", {
-            params: scopeParams(scope),
-            requestKey: `memory:current:${scopeKey(scope)}`,
+            params: { ...scopeParams(scope), ...domainParams(domain) },
+            requestKey: `memory:current:${domainKey(domain)}:${scopeKey(scope)}`,
         });
         return {
             items: data.items || [],
@@ -103,9 +117,9 @@
         };
     },
 
-    async updateCurrentMemory(memoryId, { memoryBody, minimalMemory = null, reason = "manual-ui", scope = "" } = {}) {
+    async updateCurrentMemory(memoryId, { memoryBody, minimalMemory = null, reason = "manual-ui", scope = "", domain = "" } = {}) {
         return this._request("POST", "/api/memory/current/update", {
-            params: scopeParams(scope),
+            params: { ...scopeParams(scope), ...domainParams(domain) },
             body: {
                 memory_id: memoryId,
                 memory_body: memoryBody,
@@ -115,9 +129,9 @@
         });
     },
 
-    async deleteCurrentMemories(memoryIds, reason = "manual-ui", scope = "") {
+    async deleteCurrentMemories(memoryIds, reason = "manual-ui", scope = "", domain = "") {
         return this._request("POST", "/api/memory/current/delete", {
-            params: scopeParams(scope),
+            params: { ...scopeParams(scope), ...domainParams(domain) },
             body: {
                 memory_ids: Array.isArray(memoryIds) ? memoryIds : [memoryIds],
                 reason,
@@ -125,24 +139,24 @@
         });
     },
 
-    async uncompressCurrentMemory(memoryId, reason = "manual-ui", scope = "") {
+    async uncompressCurrentMemory(memoryId, reason = "manual-ui", scope = "", domain = "") {
         return this._request("POST", "/api/memory/current/uncompress", {
-            params: scopeParams(scope),
+            params: { ...scopeParams(scope), ...domainParams(domain) },
             body: { memory_id: memoryId, reason },
         });
     },
 
-    async updateMemoryNote(ref, body, reason = "manual-ui", scope = "") {
+    async updateMemoryNote(ref, body, reason = "manual-ui", scope = "", domain = "") {
         return this._request("POST", `/api/memory/notes/${encodeURIComponent(ref)}/update`, {
-            params: scopeParams(scope),
+            params: { ...scopeParams(scope), ...domainParams(domain) },
             body: { body, reason },
         });
     },
 
-    async getMemoryFailed({ limit = 20, offset = 0, scope = "" } = {}) {
+    async getMemoryFailed({ limit = 20, offset = 0, scope = "", domain = "" } = {}) {
         const data = await this._request("GET", "/api/memory/failed", {
-            params: { limit, offset, ...scopeParams(scope) },
-            requestKey: `memory:failed:${scopeKey(scope)}:${offset}:${limit}`,
+            params: { limit, offset, ...scopeParams(scope), ...domainParams(domain) },
+            requestKey: `memory:failed:${domainKey(domain)}:${scopeKey(scope)}:${offset}:${limit}`,
         });
         return {
             items: data.items || [],
@@ -154,45 +168,46 @@
 
     // 记忆正文的按需一屏：三面（failed / processed / queue）同一路径形状，服务端共用一个分页实现。
     // 列表口只投首屏，整份载荷不进浏览器。
-    async getMemoryPayload({ kind = "", key = "", requestId = "", startChar = 1, scope = "" } = {}) {
+    async getMemoryPayload({ kind = "", key = "", requestId = "", startChar = 1, scope = "", domain = "" } = {}) {
         return this.get(`/api/memory/${encodeURIComponent(kind)}/${encodeURIComponent(key)}/payload`, {
             request_id: requestId,
             start_char: startChar,
             ...scopeParams(scope),
+            ...domainParams(domain),
         });
     },
 
     // 重试 / 放弃会把整本 ops.jsonl 台账读一遍再全量重写（当前 13.5 MB），
     // 默认 10s 会在服务端其实已经改完时先放弃，界面报「失败」而记录已经没了。
-    async retryMemoryFailed(failedId, reason = "manual", scope = "") {
+    async retryMemoryFailed(failedId, reason = "manual", scope = "", domain = "") {
         return this._request("POST", `/api/memory/failed/${encodeURIComponent(failedId)}/retry`, {
-            params: scopeParams(scope),
+            params: { ...scopeParams(scope), ...domainParams(domain) },
             body: { reason },
             timeoutMs: 30000,
         });
     },
 
-    async discardMemoryFailed(failedId, reason = "manual", scope = "") {
+    async discardMemoryFailed(failedId, reason = "manual", scope = "", domain = "") {
         return this._request("POST", `/api/memory/failed/${encodeURIComponent(failedId)}/discard`, {
-            params: scopeParams(scope),
+            params: { ...scopeParams(scope), ...domainParams(domain) },
             body: { reason },
             timeoutMs: 30000,
         });
     },
 
     // 手动触发一次全量整理：服务端入队一条 dream，由记忆 worker 消费（可能耗时数分钟）。
-    async triggerMemoryDream(scope = "") {
+    async triggerMemoryDream(scope = "", domain = "") {
         return this._request("POST", "/api/memory/dream", {
-            params: scopeParams(scope),
+            params: { ...scopeParams(scope), ...domainParams(domain) },
             body: {},
             timeoutMs: 30000,
         });
     },
 
     // 取消一条尚未处理的队列请求：立即出队、不再处理，写废弃终态记录。
-    async cancelMemoryQueue(requestId, reason = "manual-ui", scope = "") {
+    async cancelMemoryQueue(requestId, reason = "manual-ui", scope = "", domain = "") {
         return this._request("POST", `/api/memory/queue/${encodeURIComponent(requestId)}/cancel`, {
-            params: scopeParams(scope),
+            params: { ...scopeParams(scope), ...domainParams(domain) },
             body: { reason },
             timeoutMs: 30000,
         });

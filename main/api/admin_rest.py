@@ -50,6 +50,7 @@ from main.governance.operator_actions import (
     AUDIENCE_ALL,
     AUDIENCE_FRONTDOOR,
     memory_scope,
+    session_scope,
 )
 from main.governance.review_policy import (
     GOVERNANCE_MODE_META_KEY,
@@ -3482,7 +3483,11 @@ def _memory_normalize_scope(value: Any) -> str:
 
 
 def _memory_scope_from_request(request: Request) -> str:
-    return _memory_normalize_scope((request.query_params or {}).get('scope'))
+    params = request.query_params or {}
+    domain = str(params.get('domain') or '').strip()
+    if domain:
+        return domain
+    return _memory_normalize_scope(params.get('scope'))
 
 
 def _memory_action_label(manager: Any, memory_id: str) -> str:
@@ -3497,6 +3502,11 @@ def _memory_action_label(manager: Any, memory_id: str) -> str:
 
 def _runtime_memory_manager(scope: str = ''):
     agent = get_agent()
+    raw_key = str(scope or '').strip()
+    if raw_key.split(':', 1)[0] in {'session', 'group', 'dm', 'task'} and ':' in raw_key:
+        # 域键（`session:<key>` / `group:<scope>` / `dm:<scope>` / `task:<id>`）与管理面
+        # 新的域目录同一套写法；裸作用域键仍走旧解析。
+        return _runtime_memory_manager_for_domain(raw_key)
     normalized_scope = _memory_normalize_scope(scope)
     if normalized_scope:
         router = getattr(agent, 'memory_scope_router', None)
@@ -3516,6 +3526,208 @@ def _runtime_memory_manager(scope: str = ''):
     if manager is None:
         raise HTTPException(status_code=503, detail='memory_manager_unavailable')
     return manager
+
+
+def _memory_domain_from_request(request: Request) -> str:
+    params = request.query_params or {}
+    return str(params.get('domain') or params.get('scope') or '').strip()
+
+
+def _memory_router():
+    agent = get_agent()
+    router = getattr(agent, 'memory_scope_router', None)
+    if router is None:
+        raise HTTPException(status_code=503, detail='memory_scope_unavailable')
+    return router
+
+
+def _runtime_memory_manager_for_domain(domain_key: str, *, read_only: bool = False):
+    """按域键取管理器；未知域回 404，不回落到全局。"""
+    key = str(domain_key or '').strip()
+    if not key or key.lower() in {'global', 'local', 'default'}:
+        return _runtime_memory_manager('')
+    manager = _memory_router().manager_for_domain(key, read_only=read_only)
+    if manager is None:
+        raise HTTPException(
+            status_code=404,
+            detail={'code': 'memory_domain_not_found', 'message': 'unknown memory domain'},
+        )
+    return manager
+
+
+async def _memory_domain_catalog(*, with_previews: bool = True) -> list[dict[str, Any]]:
+    """记忆域目录：全局 + 外部私聊 / 本地会话 / 群会话 / 任务。
+
+    只读列举：不建 manager、不起 worker。标题与预览复用 CEO 会话目录那一份，
+    任务取任务大厅的标题与更新时间。聚合读面每几秒就要跑一次，它传
+    `with_previews=False` 跳过会话目录与任务大厅那两次重活。
+    """
+    from g3ku.runtime.memory_scope_router import DOMAIN_GLOBAL, DOMAIN_PRIVATE
+
+    agent = get_agent()
+    router = getattr(agent, 'memory_scope_router', None)
+    if router is None:
+        return [
+            {
+                'domain': DOMAIN_GLOBAL,
+                'domain_key': DOMAIN_GLOBAL,
+                'kind': 'global',
+                'title': '全局记忆',
+                'session_key': '',
+                'task_id': '',
+                'preview_text': '',
+                'updated_at': '',
+                'exists': True,
+            }
+        ]
+    session_manager = getattr(agent, 'sessions', None)
+    previews = (
+        await _memory_local_sync_preview_map(session_manager)
+        if with_previews and session_manager is not None
+        else {}
+    )
+    local_session_keys: list[str] = []
+    try:
+        rows = list(session_manager.list_sessions() or []) if session_manager is not None else []
+    except Exception:
+        rows = []
+    for row in rows:
+        key = str((row or {}).get('key') or '').strip()
+        if key.startswith('web:'):
+            local_session_keys.append(key)
+    task_rows: list[dict[str, Any]] = []
+    if with_previews:
+        try:
+            service = _service()
+            tasks = await asyncio.to_thread(service.query_service.get_tasks, None, 'all')
+            for item in list(tasks or []):
+                payload = item.model_dump(mode='json') if hasattr(item, 'model_dump') else dict(item or {})
+                if str(payload.get('task_id') or '').strip():
+                    task_rows.append(payload)
+        except Exception:
+            task_rows = []
+    domains = list(
+        router.list_domains(
+            session_keys=local_session_keys,
+            task_ids=[str(row.get('task_id') or '') for row in task_rows],
+        )
+        or []
+    )
+    task_titles = {
+        str(row.get('task_id') or '').strip(): str(row.get('title') or row.get('goal') or '').strip()
+        for row in task_rows
+    }
+    task_updated = {
+        str(row.get('task_id') or '').strip(): str(row.get('updated_at') or '').strip()
+        for row in task_rows
+    }
+    enriched: list[dict[str, Any]] = []
+    for domain in domains:
+        session_key = str(domain.get('session_key') or '').strip()
+        task_id = str(domain.get('task_id') or '').strip()
+        preview = previews.get(session_key) or {}
+        title = str(domain.get('title') or '').strip()
+        if session_key and preview.get('title'):
+            title = str(preview.get('title') or '').strip() or title
+        if task_id and task_titles.get(task_id):
+            title = task_titles[task_id]
+        enriched.append(
+            {
+                **domain,
+                'domain': str(domain.get('domain') or DOMAIN_PRIVATE),
+                'title': title or str(domain.get('domain_key') or ''),
+                'preview_text': str(preview.get('preview_text') or '').strip(),
+                'updated_at': str(preview.get('updated_at') or task_updated.get(task_id) or '').strip(),
+            }
+        )
+    return enriched
+
+
+@router.get('/memory/domains')
+async def get_memory_domains():
+    """记忆域目录：查看记忆的「选择会话或任务」弹窗与聚合读面共用。"""
+    return {'ok': True, 'items': await _memory_domain_catalog()}
+
+
+def _memory_row_domain_fields(domain: dict[str, Any]) -> dict[str, Any]:
+    return {
+        'domain': str(domain.get('domain') or ''),
+        'domain_key': str(domain.get('domain_key') or ''),
+        'domain_kind': str(domain.get('kind') or ''),
+        'domain_label': str(domain.get('title') or ''),
+        'domain_session_key': str(domain.get('session_key') or ''),
+        'domain_task_id': str(domain.get('task_id') or ''),
+    }
+
+
+async def _memory_aggregate_page(kind: str, *, limit: int, offset: int) -> dict[str, Any]:
+    """跨所有域归并一页：每域只读到本面上界，再按时间归并、切片。
+
+    读侧一律用只读 manager：列举与读投影不建布局、不起 worker，读完即关。
+    """
+    agent = get_agent()
+    if getattr(agent, 'memory_scope_router', None) is None:
+        # 没有记忆路由的装配只有一个全局域：退回单域读，行为与聚合前一致。
+        manager = _runtime_memory_manager('')
+        reader = getattr(manager, {
+            'queue': 'list_queue_page',
+            'processed': 'list_processed_page',
+            'failed': 'list_failed_page',
+        }.get(kind, ''), None)
+        if not callable(reader):
+            raise HTTPException(status_code=503, detail='memory_queue_unavailable')
+        payload = await reader(limit=limit, offset=offset)
+        return {
+            'items': list((payload or {}).get('items') or []),
+            'total': int((payload or {}).get('total', 0) or 0),
+            'has_more': bool((payload or {}).get('has_more', False)),
+        }
+    domains = await _memory_domain_catalog(with_previews=False)
+    window = max(int(limit or 0), 0) + max(int(offset or 0), 0)
+    reader_name = {
+        'queue': 'list_queue_page',
+        'processed': 'list_processed_page',
+        'failed': 'list_failed_page',
+    }.get(kind, '')
+    if not reader_name:
+        raise HTTPException(status_code=400, detail='memory_aggregate_kind_invalid')
+    rows: list[dict[str, Any]] = []
+    for domain in domains:
+        domain_key = str(domain.get('domain_key') or '')
+        try:
+            manager = _memory_router().manager_for_domain(domain_key, read_only=True)
+        except HTTPException:
+            manager = None
+        if manager is None:
+            continue
+        reader = getattr(manager, reader_name, None)
+        if not callable(reader):
+            continue
+        try:
+            payload = await reader(limit=max(window, 1), offset=0)
+        except Exception:
+            continue
+        finally:
+            if domain_key not in {'', 'global'}:
+                close = getattr(manager, 'close', None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:  # noqa: BLE001 - 只读 manager 关闭失败不影响这一页
+                        pass
+        fields = _memory_row_domain_fields(domain)
+        for row in list((payload or {}).get('items') or []):
+            if isinstance(row, dict):
+                rows.append({**row, **fields})
+    if kind == 'queue':
+        rows.sort(key=lambda item: (str(item.get('created_at') or ''), str(item.get('request_id') or '')))
+    elif kind == 'processed':
+        rows.sort(key=lambda item: str(item.get('processed_at') or ''), reverse=True)
+    else:
+        rows.sort(key=lambda item: str(item.get('parked_at') or item.get('failed_at') or ''), reverse=True)
+    total = len(rows)
+    page = rows[offset : offset + limit]
+    return {'items': page, 'total': total, 'has_more': offset + limit < total}
 
 
 @router.get('/memory/scopes')
@@ -3709,6 +3921,20 @@ async def get_memory_local_sync_sessions():
     return {'ok': True, 'items': items}
 
 
+def _memory_isolation_switch_action_text(*, isolated: bool) -> str:
+    """切换通知的正文：读写两侧后果 + `scope` 参数是否作废，一次说清。"""
+    if isolated:
+        return (
+            "isolated this session from global memory: it can no longer read or write global "
+            "long-term memory, and the `scope` argument of `memory_update` has no effect here — "
+            "every memory change lands in this session's private memory"
+        )
+    return (
+        "re-enabled global memory for this session: it can read and write global long-term "
+        "memory again, and `memory_update` with `scope=\"global\"` writes global memory"
+    )
+
+
 @router.put('/memory/local-sync/sessions')
 async def update_memory_local_sync_sessions(payload: dict | None = Body(default=None)):
     from g3ku.runtime import memory_sync_settings
@@ -3760,7 +3986,23 @@ async def update_memory_local_sync_sessions(payload: dict | None = Body(default=
             )
         seen.add(session_key)
         updates.append((session_key, mode))
+    # 切换通知按「实际隔离态」判读：override 改了但生效结果没变（例如 inherit 落回
+    # 同一个默认值）不算切换，模型不需要一条说"什么都没变"的通知。
+    before_isolated = {
+        session_key: memory_sync_settings.is_global_memory_isolated(session_key)
+        for session_key, _mode in updates
+    }
     changed = memory_sync_settings.set_session_modes(updates)
+    for session_key, _mode in updates:
+        after_isolated = memory_sync_settings.is_global_memory_isolated(session_key)
+        if after_isolated == before_isolated.get(session_key):
+            continue
+        _record_console_action(
+            category='memory_scope',
+            audience=AUDIENCE_ALL,
+            scope=session_scope(session_key),
+            action=_memory_isolation_switch_action_text(isolated=after_isolated),
+        )
     agent = get_agent()
     audit_logged = False
     audit_error = ''
@@ -3994,8 +4236,17 @@ async def get_memory_queue(
     limit: int = Query(20, ge=1, le=200),
     offset: int = Query(0, ge=0),
     scope: str = Query(''),
+    domain: str = Query(''),
 ):
-    manager = _runtime_memory_manager(scope)
+    if not str(scope or '').strip() and not str(domain or '').strip():
+        payload = await _memory_aggregate_page('queue', limit=limit, offset=offset)
+        return {
+            'ok': True,
+            'items': list(payload.get('items') or []),
+            'total': int(payload.get('total', 0) or 0),
+            'has_more': bool(payload.get('has_more', False)),
+        }
+    manager = _runtime_memory_manager_for_domain(domain or scope)
     reader = getattr(manager, 'list_queue_page', None)
     if not callable(reader):
         raise HTTPException(status_code=503, detail='memory_queue_unavailable')
@@ -4019,8 +4270,17 @@ async def get_memory_processed(
     limit: int = Query(20, ge=1, le=200),
     offset: int = Query(0, ge=0),
     scope: str = Query(''),
+    domain: str = Query(''),
 ):
-    manager = _runtime_memory_manager(scope)
+    if not str(scope or '').strip() and not str(domain or '').strip():
+        payload = await _memory_aggregate_page('processed', limit=limit, offset=offset)
+        return {
+            'ok': True,
+            'items': list(payload.get('items') or []),
+            'total': int(payload.get('total', 0) or 0),
+            'has_more': bool(payload.get('has_more', False)),
+        }
+    manager = _runtime_memory_manager_for_domain(domain or scope)
     reader = getattr(manager, 'list_processed_page', None)
     if not callable(reader):
         raise HTTPException(status_code=503, detail='memory_processed_unavailable')
@@ -4040,8 +4300,8 @@ async def get_memory_processed(
 
 
 @router.get('/memory/current')
-async def get_current_memories(scope: str = Query('')):
-    manager = _runtime_memory_manager(scope)
+async def get_current_memories(scope: str = Query(''), domain: str = Query('')):
+    manager = _runtime_memory_manager(domain or scope)
     reader = getattr(manager, 'list_current_memories', None)
     if not callable(reader):
         raise HTTPException(status_code=503, detail='memory_current_unavailable')
@@ -4064,12 +4324,12 @@ async def get_current_memories(scope: str = Query('')):
 
 
 @router.get('/memory/index-notes')
-async def get_memory_index_notes(scope: str = Query('')):
+async def get_memory_index_notes(scope: str = Query(''), domain: str = Query('')):
     """归并区分类 note 的只读列表：每分类一条，带常驻行显示的句柄与被归并的条目数。
 
     断链的分类同样返回（`unusable` 为真），让浏览面把问题显示出来而不是静默少一类。
     """
-    manager = _runtime_memory_manager(scope)
+    manager = _runtime_memory_manager(domain or scope)
     reader = getattr(manager, 'list_consolidation_categories', None)
     if not callable(reader):
         raise HTTPException(status_code=503, detail='memory_index_notes_unavailable')
@@ -4348,8 +4608,8 @@ async def delete_current_memories(request: Request, payload: dict | None = Body(
 
 
 @router.get('/memory/notes/{ref}')
-async def get_memory_note(ref: str, scope: str = Query('')):
-    manager = _runtime_memory_manager(scope)
+async def get_memory_note(ref: str, scope: str = Query(''), domain: str = Query('')):
+    manager = _runtime_memory_manager(domain or scope)
     reader = getattr(manager, 'load_note', None)
     if not callable(reader):
         reader = getattr(manager, 'read_note', None)
@@ -4425,6 +4685,7 @@ async def get_memory_note(ref: str, scope: str = Query('')):
 async def resolve_memory_note_names(
     refs: str = Query(''),
     scope: str = Query(''),
+    domain: str = Query(''),
     session_key: str = Query(''),
 ):
     """批量把 note 句柄换算成实名，供轨迹里的「读取记忆」列表显示。
@@ -4579,8 +4840,18 @@ async def get_memory_failed(
     limit: int = Query(20, ge=1, le=200),
     offset: int = Query(0, ge=0),
     scope: str = Query(''),
+    domain: str = Query(''),
 ):
-    manager = _runtime_memory_manager(scope)
+    if not str(scope or '').strip() and not str(domain or '').strip():
+        payload = await _memory_aggregate_page('failed', limit=limit, offset=offset)
+        return {
+            'ok': True,
+            'items': list(payload.get('items') or []),
+            'total': int(payload.get('total', 0) or 0),
+            'has_more': bool(payload.get('has_more', False)),
+            'mutations_enabled': True,
+        }
+    manager = _runtime_memory_manager_for_domain(domain or scope)
     reader = getattr(manager, 'list_failed_page', None)
     if not callable(reader):
         raise HTTPException(status_code=503, detail='memory_failed_unavailable')
@@ -4607,6 +4878,7 @@ async def get_memory_failed_payload(
     request_id: str = Query(''),
     start_char: int = Query(1, ge=1),
     scope: str = Query(''),
+    domain: str = Query(''),
 ):
     """失败记忆正文的按需一屏（三面共用 `_memory_payload_window` 的实现）。"""
     return await _memory_payload_window(
@@ -4614,7 +4886,7 @@ async def get_memory_failed_payload(
         key=failed_id,
         request_id=request_id,
         start_char=start_char,
-        scope=scope,
+        scope=domain or scope,
     )
 
 
@@ -4624,6 +4896,7 @@ async def get_memory_processed_payload(
     request_id: str = Query(''),
     start_char: int = Query(1, ge=1),
     scope: str = Query(''),
+    domain: str = Query(''),
 ):
     """已处理批次正文的按需一屏：`request_id` 留空取该批次第一条。"""
     return await _memory_payload_window(
@@ -4631,7 +4904,7 @@ async def get_memory_processed_payload(
         key=batch_id,
         request_id=request_id,
         start_char=start_char,
-        scope=scope,
+        scope=domain or scope,
     )
 
 
@@ -4640,6 +4913,7 @@ async def get_memory_queue_payload(
     request_id: str,
     start_char: int = Query(1, ge=1),
     scope: str = Query(''),
+    domain: str = Query(''),
 ):
     """队列请求正文的按需一屏。"""
     return await _memory_payload_window(
@@ -4647,7 +4921,7 @@ async def get_memory_queue_payload(
         key=request_id,
         request_id='',
         start_char=start_char,
-        scope=scope,
+        scope=domain or scope,
     )
 
 

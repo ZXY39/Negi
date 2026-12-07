@@ -3551,12 +3551,14 @@ async def test_memory_update_queues_remember_and_forget_requests_through_one_ent
     payload = json.loads(
         await tool.execute(
             content='默认创建文件时遵循项目格式要求',
+            scope='global',
             __g3ku_runtime={'session_key': 'cli:demo'},
         )
     )
     forget_payload = json.loads(
         await tool.execute(
             content='删除那条“默认创建文件时遵循项目格式要求”的长期记忆',
+            scope='global',
             __g3ku_runtime={'session_key': 'cli:demo'},
         )
     )
@@ -3564,6 +3566,7 @@ async def test_memory_update_queues_remember_and_forget_requests_through_one_ent
     assert payload['ok'] is True
     assert payload['status'] == 'queued'
     assert forget_payload['status'] == 'queued'
+    assert [call['memory_domain'] for call in manager.calls] == ['global'] * 2
     assert [call['trigger_source'] for call in manager.calls] == ['memory_update_tool'] * 2
     assert [call['decision_source'] for call in manager.calls] == ['user'] * 2
     assert [call['session_key'] for call in manager.calls] == ['cli:demo'] * 2

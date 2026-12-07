@@ -386,7 +386,7 @@ async def test_load_tool_context_returns_requested_tool_toolskill_without_family
         assert toolskill['repair_required'] is True
         assert 'tool_handler_unavailable' in toolskill['errors']
         assert '# memory_update' in toolskill['content']
-        assert toolskill['required_parameters'] == ['content']
+        assert toolskill['required_parameters'] == ['content', 'scope']
         assert toolskill['parameters_schema']['properties']['content']['type'] == 'string'
         assert 'content' in str(toolskill['parameter_contract_markdown'])
         assert dict(toolskill['example_arguments']).get('content')
@@ -413,7 +413,7 @@ async def test_load_tool_context_returns_requested_tool_toolskill_without_family
             session_id='web:shared',
             tool_id='memory_update',
         )
-        assert payload_v2['required_parameters'] == ['content']
+        assert payload_v2['required_parameters'] == ['content', 'scope']
         assert payload_v2['parameters_schema']['properties']['content']['type'] == 'string'
         assert 'content' in str(payload_v2['parameter_contract_markdown'])
         assert dict(payload_v2['example_arguments']).get('content')
