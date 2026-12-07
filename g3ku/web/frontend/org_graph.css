@@ -4486,25 +4486,19 @@ textarea {
     height: 6px;
 }
 
-/* 复制钮同尺寸：结果帧到达后它才出现，24px 圆钮会把这条行撑高 5px，
-   条带高度随完成帧跳动——和箭头一样收到 16px 图标格。 */
-.task-trace-live-steps .interaction-step-copy {
-    width: 16px;
-    height: 16px;
-    border: 0;
-    background: none;
-}
-
 /* 展开态吃满整条工具带：长路径/长命令在框内折行，不把条带撑宽；收起后回到紧凑一行。 */
 .task-trace-live-steps .interaction-step.is-output-expanded {
     flex: 1 1 100%;
     min-width: 0;
 }
 
+/* 展开面板与账本工具卡点开的是同一套「参数 / 工具输出」字段（.task-trace-round-panel
+   自带边框与留白）；外层不再自己封顶滚动、也不铺正文样式，两个代码框各自封顶滚动。 */
 .task-trace-live-steps .interaction-step-detail {
     width: 100%;
     margin-top: 4px;
-    overflow-wrap: anywhere;
+    max-height: none;
+    overflow: visible;
 }
 
 /* 卡里不再印文字状态：状态由前置图标（转圈 / √ / ！）表达。 */

@@ -231,14 +231,25 @@ test("a live output ref is fetched once and served from cache", async () => {
 function ceoStepItem(previewText = "预览片段") {
     const item = new StubHTMLElement();
     item.className = "interaction-step";
-    const detail = new StubHTMLElement();
-    detail.className = "interaction-step-detail";
-    detail.textContent = previewText;
-    item.appendChild(detail);
+    // 实时行展开后是与账本工具卡同形的「参数 / 工具输出」面板；输出文字落在
+    // 输出字段的代码框里，外层只是容器。
+    const panel = new StubHTMLElement();
+    panel.className = "interaction-step-detail task-trace-round-panel";
+    const outputField = new StubHTMLElement();
+    outputField.className = "task-trace-field live-tool-field-output";
+    const outputLabel = new StubHTMLElement();
+    outputLabel.className = "task-trace-label";
+    const outputCode = new StubHTMLElement();
+    outputCode.className = "code-block task-trace-code task-trace-output-value";
+    outputCode.textContent = previewText;
+    outputField.appendChild(outputLabel);
+    outputField.appendChild(outputCode);
+    panel.appendChild(outputField);
+    item.appendChild(panel);
     item.dataset.outputRef = DEAD_REF;
     item.dataset.detailText = previewText;
     item.dataset.previewDetailText = previewText;
-    return { item, detail };
+    return { item, outputCode };
 }
 
 test("the CEO feed shows the cleaned placeholder and refetches once", async () => {
@@ -250,13 +261,13 @@ test("the CEO feed shows the cleaned placeholder and refetches once", async () =
         },
     });
 
-    const { item, detail } = ceoStepItem();
+    const { item, outputCode } = ceoStepItem();
     const returned = await ensureCeoToolStepFullOutput(item);
 
     assert.equal(item.dataset.outputHydrated, "cleaned");
     assert.match(item.dataset.detailText, new RegExp(CLEANED_TEXT));
     assert.doesNotMatch(item.dataset.detailText, /加载完整输出失败/);
-    assert.match(detail.textContent, new RegExp(CLEANED_TEXT));
+    assert.match(outputCode.textContent, new RegExp(CLEANED_TEXT));
     // 喂给复制/摘要的是纯预览正文。
     assert.equal(returned, "预览片段");
 

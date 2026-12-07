@@ -7522,25 +7522,48 @@ function ceoToolStepIsPending(status = "") {
         || normalized === "background_running";
 }
 
-// 实时工具行默认只画「图标 + 工具名 + 复制」这一行，结果不常驻在行下：同一批并行
-// 工具挤在一条 nowrap 条带里，预览会把兄弟行推到可视区外，也会让条带高度随帧跳动。
-// 结果只在用户点开这一行后出现；还没交结果的展开态先写「正在等待输出」。
+function compactInteractionTime(value = "") {
+    const text = String(value || "").trim();
+    if (!text) return "";
+    return typeof formatCompactTime === "function" ? formatCompactTime(text) : text;
+}
+
+// 实时工具行默认只画「状态图标 + 工具名」这一行，结果不常驻在行下：同一批并行工具
+// 挤在一条 nowrap 条带里，预览会把兄弟行推出可视区，条带高度也会随帧跳动。点开这一
+// 行得到与账本工具卡同一个「参数 / 工具输出」面板（同样是字段标题 + 各自封顶的代码
+// 框）；工具还没交结果时输出框先写「正在等待输出」，结果帧到达后同一框换成结果正文。
+function fillLiveToolField(fieldEl, labelText, codeText) {
+    if (!(fieldEl instanceof HTMLElement)) return;
+    const labelEl = fieldEl.querySelector(".task-trace-label");
+    if (labelEl instanceof HTMLElement && labelEl.textContent !== labelText) labelEl.textContent = labelText;
+    const codeEl = fieldEl.querySelector(".task-trace-code");
+    if (codeEl instanceof HTMLElement) setTextContentPreservingScroll(codeEl, codeText);
+}
+
 function syncCeoToolStepOutput(item) {
     if (!(item instanceof HTMLElement)) return;
-    const detailEl = item.querySelector(".interaction-step-detail");
+    const panelEl = item.querySelector(".interaction-step-detail");
     const disclosureEl = item.querySelector(".interaction-step-disclosure");
-    const copyEl = item.querySelector(".interaction-step-copy");
-    const detailText = normalizeInteractionDetailText(item.dataset.detailText || "");
     const expanded = item.dataset.outputExpanded === "true";
-    const displayText = detailText || (ceoToolStepIsPending(item.dataset.stepState) ? CEO_TOOL_OUTPUT_PENDING_TEXT : "");
-    if (copyEl instanceof HTMLButtonElement) {
-        copyEl.hidden = !detailText;
-    }
-    if (detailEl instanceof HTMLElement) {
-        setTextContentPreservingScroll(detailEl, displayText);
-        const hideDetail = !expanded;
+    const detailText = normalizeInteractionDetailText(item.dataset.detailText || "");
+    const argumentsText = normalizeInteractionDetailText(item.dataset.argumentsText || "");
+    const pending = ceoToolStepIsPending(item.dataset.stepState);
+    const startedText = compactInteractionTime(item.dataset.startedAt);
+    const finishedText = compactInteractionTime(item.dataset.finishedAt);
+    if (panelEl instanceof HTMLElement) {
+        fillLiveToolField(
+            panelEl.querySelector(".live-tool-field-arguments"),
+            startedText ? `参数 · 开始 ${startedText}` : "参数",
+            argumentsText || "无参数",
+        );
+        fillLiveToolField(
+            panelEl.querySelector(".live-tool-field-output"),
+            finishedText ? `工具输出 · 结束 ${finishedText}` : "工具输出",
+            detailText || (pending ? CEO_TOOL_OUTPUT_PENDING_TEXT : "暂无工具输出"),
+        );
+        const hidePanel = !expanded;
         // hidden 的往返赋值同样会触发浏览器回收滚动位置,状态没变就不写。
-        if (detailEl.hidden !== hideDetail) detailEl.hidden = hideDetail;
+        if (panelEl.hidden !== hidePanel) panelEl.hidden = hidePanel;
     }
     item.classList.toggle("is-output-expanded", expanded);
     if (disclosureEl instanceof HTMLButtonElement) {
@@ -7563,32 +7586,6 @@ function toggleCeoToolStepOutput(item) {
     if (item.dataset.outputExpanded === "true") {
         void ensureCeoToolStepFullOutput(item);
     }
-}
-
-async function copyCeoToolStepOutput(item) {
-    // 会话工具步骤的复制入口:优先取已展开/水合过的完整结果,
-    // 带 outputRef 且未水合时先拉取全量输出,保证复制的是完整内容。
-    if (!(item instanceof HTMLElement)) return;
-    const button = item.querySelector(".interaction-step-copy");
-    let text = normalizeInteractionDetailText(item.dataset.detailText || "");
-    if (item.dataset.outputRef) {
-        if (typeof ensureCeoToolStepFullOutput === "function") {
-            text = await ensureCeoToolStepFullOutput(item);
-        }
-    }
-    text = String(text || "").trim();
-    if (!text) {
-        if (typeof flashTraceCopyButton === "function" && button instanceof HTMLButtonElement) flashTraceCopyButton(button, false);
-        showToast({ title: "没有可复制的内容", text: "该工具步骤暂无输出内容。", kind: "error" });
-        return;
-    }
-    const copied = await copyTextToClipboard(text);
-    if (typeof flashTraceCopyButton === "function" && button instanceof HTMLButtonElement) flashTraceCopyButton(button, !!copied);
-    showToast({
-        title: copied ? "已复制" : "复制失败",
-        text: copied ? "工具结果已复制到剪贴板。" : "请手动选中文本后复制。",
-        kind: copied ? "success" : "error",
-    });
 }
 
 async function copyCeoBubbleContent(button) {
@@ -7965,14 +7962,28 @@ function applyCeoToolEventToTurn(turn, event = {}) {
                 <span class="interaction-step-lead">
                     <span class="tool-status-icon is-running" data-icon-name="loader"><i data-lucide="loader"></i></span>
                     <span class="interaction-step-title"></span>
-                    <button type="button" class="interaction-step-copy" hidden aria-label="复制工具结果" title="复制工具结果"><i data-lucide="copy"></i></button>
                 </span>
                 <span class="interaction-step-side">
                     <span class="interaction-step-status"></span>
                     <button type="button" class="interaction-step-disclosure" aria-expanded="false" aria-label="Expand tool output" title="展开输出"></button>
                 </span>
             </div>
-            <div class="interaction-step-detail" hidden></div>
+            <div class="interaction-step-detail task-trace-round-panel" hidden>
+                <div class="task-trace-field live-tool-field-arguments">
+                    <div class="task-trace-label-row">
+                        <span class="task-trace-label">参数</span>
+                        <button type="button" class="task-trace-copy" aria-label="复制 参数" title="复制 参数"><i data-lucide="copy"></i></button>
+                    </div>
+                    <div class="code-block task-trace-code" data-empty-text="无参数"></div>
+                </div>
+                <div class="task-trace-field live-tool-field-output">
+                    <div class="task-trace-label-row">
+                        <span class="task-trace-label">工具输出</span>
+                        <button type="button" class="task-trace-copy" aria-label="复制 工具输出" title="复制 工具输出"><i data-lucide="copy"></i></button>
+                    </div>
+                    <div class="code-block task-trace-code task-trace-output-value" data-empty-text="${CEO_TOOL_OUTPUT_PENDING_TEXT}"></div>
+                </div>
+            </div>
         `;
         item.dataset.outputExpanded = "false";
         const toggleFromHeader = () => {
@@ -7981,8 +7992,6 @@ function applyCeoToolEventToTurn(turn, event = {}) {
             }, { scrollMode: "preserve" });
         };
         item.querySelector(".interaction-step-header")?.addEventListener("click", (interactionEvent) => {
-            // 头部的复制钮是独立动作：它自己已 stopPropagation，这里再兜一层。
-            if (interactionEvent.target instanceof Element && interactionEvent.target.closest?.(".interaction-step-copy")) return;
             interactionEvent.preventDefault();
             toggleFromHeader();
         });
@@ -7996,10 +8005,15 @@ function applyCeoToolEventToTurn(turn, event = {}) {
             interactionEvent.stopPropagation();
             toggleFromHeader();
         });
-        item.querySelector(".interaction-step-copy")?.addEventListener("click", (interactionEvent) => {
-            interactionEvent.preventDefault();
-            interactionEvent.stopPropagation();
-            void copyCeoToolStepOutput(item);
+        // 面板里的复制钮与账本工具卡同一条车道：复制各自字段的代码框正文。
+        item.querySelectorAll(".task-trace-copy").forEach((button) => {
+            button.addEventListener("click", (interactionEvent) => {
+                interactionEvent.preventDefault();
+                interactionEvent.stopPropagation();
+                const field = button.closest?.(".task-trace-field");
+                const label = String(field?.querySelector?.(".task-trace-label")?.textContent || "").trim() || "内容";
+                if (typeof copyTraceFieldValue === "function") void copyTraceFieldValue(button, label);
+            });
         });
         host.appendChild(item);
     }
@@ -8016,6 +8030,13 @@ function applyCeoToolEventToTurn(turn, event = {}) {
     } else if (status === "running") {
         delete item.dataset.elapsedSeconds;
     }
+    // 参数取帧上的调用提示（tool_start 的 arguments_text 与 text 同源）；后续帧不带
+    // 参数时沿用开跑那一帧记下的，收尾/后台重贴状态不会把参数框擦空。要写在
+    // applyCeoToolStepState 之前：面板按 dataset 现填，晚一步首帧就只剩「无参数」。
+    const argumentsHint = normalizeInteractionDetailText(
+        String(event.arguments_text || "").trim() || (eventKind === "tool_start" ? rawText : "")
+    );
+    if (argumentsHint) item.dataset.argumentsText = argumentsHint;
     applyCeoToolStepState(item, {
         status,
         toolName,

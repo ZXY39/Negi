@@ -108,18 +108,31 @@ class ScrollBox extends StubHTMLElement {
     }
 }
 
+// 实时行的展开面板：外层 .interaction-step-detail 只做容器，参数/工具输出各是一个
+// 封顶滚动代码框；刷新/新输出时不得把用户正在读的输出框位置清零。
 function makeToolStep({ detailText = "", expanded = true, scrollTop = 0 } = {}) {
     const item = new StubHTMLElement();
-    const detail = new ScrollBox("interaction-step-detail");
+    const panel = new StubHTMLElement();
+    const argumentsField = new StubHTMLElement();
+    const outputField = new StubHTMLElement();
+    const outputCode = new ScrollBox("code-block task-trace-code task-trace-output-value");
     const disclosure = new StubHTMLElement();
-    const copy = new StubHTMLElement();
-    detail.scrollTo(scrollTop);
-    item._qs[".interaction-step-detail"] = detail;
-    item._qs[".interaction-step-disclosure"] = disclosure;
-    item._qs[".interaction-step-copy"] = copy;
+    outputCode.scrollTo(scrollTop);
+    argumentsField.querySelector = () => null;
+    outputField.querySelector = (selector) => (selector === ".task-trace-code" ? outputCode : null);
+    panel.querySelector = (selector) => (
+        selector === ".live-tool-field-arguments" ? argumentsField
+            : selector === ".live-tool-field-output" ? outputField
+                : null
+    );
+    item.querySelector = (selector) => (
+        selector === ".interaction-step-detail" ? panel
+            : selector === ".interaction-step-disclosure" ? disclosure
+                : null
+    );
     item.dataset.detailText = detailText;
     item.dataset.outputExpanded = expanded ? "true" : "false";
-    item.__els = { detail, disclosure, copy };
+    item.__els = { panel, outputCode };
     return item;
 }
 
@@ -193,49 +206,49 @@ function loadApp() {
 test("同一份输出重复同步时不重置滚动位置", () => {
     const api = loadApp();
     const item = makeToolStep({ detailText: LONG_OUTPUT, scrollTop: 40 });
-    const { detail } = item.__els;
+    const { outputCode } = item.__els;
 
     api.setCeoToolStepOutput(item, LONG_OUTPUT);
 
-    assert.equal(detail.scrollTop, 40);
+    assert.equal(outputCode.scrollTop, 40);
 });
 
 test("输出增长时保留用户正在读的位置,不被新输出清零", () => {
     const api = loadApp();
     const item = makeToolStep({ detailText: LONG_OUTPUT, scrollTop: 40 });
-    const { detail } = item.__els;
+    const { outputCode } = item.__els;
 
     api.setCeoToolStepOutput(item, `${LONG_OUTPUT}\nline 6`);
 
-    assert.equal(detail.scrollTop, 40);
-    assert.match(detail.textContent, /line 6/);
+    assert.equal(outputCode.scrollTop, 40);
+    assert.match(outputCode.textContent, /line 6/);
 });
 
 test("内容缩短到不足原滚动量时按新内容上限收敛,而不是归零", () => {
     const api = loadApp();
     const item = makeToolStep({ detailText: LONG_OUTPUT, scrollTop: 40 });
-    const { detail } = item.__els;
-    detail._maxScrollTop = 8;
+    const { outputCode } = item.__els;
+    outputCode._maxScrollTop = 8;
 
     api.setCeoToolStepOutput(item, "只剩两行\n第二行");
 
-    assert.equal(detail.scrollTop, 8);
+    assert.equal(outputCode.scrollTop, 8);
 });
 
-test("文本未变时整体跳过写入，折叠态不放出输出区", () => {
+test("文本未变时整体跳过写入，折叠态不放出面板", () => {
     const api = loadApp();
     const item = makeToolStep({ detailText: LONG_OUTPUT, expanded: false });
-    const { detail } = item.__els;
+    const { panel, outputCode } = item.__els;
 
     api.setCeoToolStepOutput(item, LONG_OUTPUT);
 
-    // 行下不再常驻预览：折叠时输出框整块隐藏，内容仍留在框里等展开。
-    assert.equal(detail.hidden, true);
-    assert.match(detail.textContent, /line 5/);
+    // 行下不再常驻输出：面板整块隐藏，内容仍留在输出框里等展开。
+    assert.equal(panel.hidden, true);
+    assert.match(outputCode.textContent, /line 5/);
 
     item.dataset.outputExpanded = "true";
     api.setCeoToolStepOutput(item, LONG_OUTPUT);
-    assert.equal(detail.hidden, false);
+    assert.equal(panel.hidden, false);
 });
 
 test("整段重建按阶段键还原输出框与阶段代码块的滚动位置", () => {

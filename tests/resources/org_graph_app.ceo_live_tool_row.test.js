@@ -20,7 +20,6 @@ const LIVE_ROW_SELECTORS = [
     ".tool-status-icon",
     ".interaction-step-detail",
     ".interaction-step-disclosure",
-    ".interaction-step-copy",
 ];
 
 class StubElement {}
@@ -131,7 +130,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { ceoFriendlyToolName, applyCeoToolEventToTurn, resolveCeoToolEventStatus, toggleCeoToolStepOutput, HTMLElement };`,
+        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { ceoFriendlyToolName, applyCeoToolEventToTurn, resolveCeoToolEventStatus, toggleCeoToolStepOutput, setCeoToolStepOutput, HTMLElement };`,
         context
     );
     return context.__testExports;
@@ -308,8 +307,54 @@ test("the usage row sits beside the placeholder arc while the turn is loading", 
 });
 
 // 结果不再常驻行下：同批并行工具挤在一条 nowrap 条带里，预览会把兄弟行推出可视区、
-// 还会让条带高度随帧跳动。输出只在用户点开这一行后出现。
-test("the live row keeps no preview line below the chip", () => {
+// 还会让条带高度随帧跳动。输出收进与账本工具卡同形的「参数 / 工具输出」面板。
+function makePanelFixture({
+    detailText = "",
+    argumentsText = "",
+    stepState = "running",
+    expanded = false,
+    startedAt = "",
+    finishedAt = "",
+} = {}) {
+    const item = new StubHTMLElement();
+    const panel = new StubHTMLElement();
+    const argumentsField = new StubHTMLElement();
+    const argumentsLabel = new StubHTMLElement();
+    const argumentsCode = new StubHTMLElement();
+    const outputField = new StubHTMLElement();
+    const outputLabel = new StubHTMLElement();
+    const outputCode = new StubHTMLElement();
+    argumentsField.querySelector = (selector) => (
+        selector === ".task-trace-label" ? argumentsLabel
+            : selector === ".task-trace-code" ? argumentsCode
+                : null
+    );
+    outputField.querySelector = (selector) => (
+        selector === ".task-trace-label" ? outputLabel
+            : selector === ".task-trace-code" ? outputCode
+                : null
+    );
+    panel.querySelector = (selector) => (
+        selector === ".live-tool-field-arguments" ? argumentsField
+            : selector === ".live-tool-field-output" ? outputField
+                : null
+    );
+    const disclosure = new StubHTMLElement();
+    item.querySelector = (selector) => (
+        selector === ".interaction-step-detail" ? panel
+            : selector === ".interaction-step-disclosure" ? disclosure
+                : null
+    );
+    item.dataset.detailText = detailText;
+    item.dataset.argumentsText = argumentsText;
+    item.dataset.stepState = stepState;
+    item.dataset.outputExpanded = expanded ? "true" : "false";
+    if (startedAt) item.dataset.startedAt = startedAt;
+    if (finishedAt) item.dataset.finishedAt = finishedAt;
+    return { item, panel, argumentsLabel, argumentsCode, outputLabel, outputCode };
+}
+
+test("the live row ships the ledger-shaped panel and keeps it closed", () => {
     const { applyCeoToolEventToTurn } = loadApp();
     const turn = makeTurn();
 
@@ -319,56 +364,55 @@ test("the live row keeps no preview line below the chip", () => {
         timestamp: new Date().toISOString(),
         status: "running",
         kind: "tool_start",
+        arguments_text: "exec (command=dir, purpose=list files)",
     });
 
     assert.doesNotMatch(item.innerHTML, /interaction-step-preview/);
+    assert.match(item.innerHTML, /class="interaction-step-detail task-trace-round-panel"/);
+    assert.match(item.innerHTML, /live-tool-field-arguments/);
+    assert.match(item.innerHTML, /live-tool-field-output/);
+    assert.match(item.innerHTML, /data-empty-text="正在等待输出"/);
     assert.equal(item.querySelector(".interaction-step-detail").hidden, true);
     assert.equal(item.dataset.outputExpanded, "false");
+    assert.match(item.dataset.argumentsText, /command=dir/);
 });
 
-test("opening a running live row shows the waiting placeholder", () => {
-    const { applyCeoToolEventToTurn, toggleCeoToolStepOutput } = loadApp();
-    const turn = makeTurn();
-    const item = applyCeoToolEventToTurn(turn, {
-        tool_name: "exec",
-        tool_call_id: "call_live_wait",
-        timestamp: new Date().toISOString(),
-        status: "running",
-        kind: "tool_start",
+test("opening a running row fills the panel with arguments and the waiting output", () => {
+    const { setCeoToolStepOutput, toggleCeoToolStepOutput } = loadApp();
+    const fixture = makePanelFixture({
+        argumentsText: "exec (command=dir, purpose=list files)",
+        stepState: "running",
+        startedAt: "2026-12-07T03:00:25.000Z",
     });
+    setCeoToolStepOutput(fixture.item, "");
 
-    toggleCeoToolStepOutput(item);
+    toggleCeoToolStepOutput(fixture.item);
 
-    const detail = item.querySelector(".interaction-step-detail");
-    assert.equal(item.dataset.outputExpanded, "true");
-    assert.equal(detail.hidden, false);
-    assert.equal(detail.textContent, "正在等待输出");
+    assert.equal(fixture.item.dataset.outputExpanded, "true");
+    assert.equal(fixture.panel.hidden, false);
+    assert.match(fixture.argumentsLabel.textContent, /^参数 · 开始 /);
+    assert.match(fixture.argumentsCode.textContent, /command=dir/);
+    assert.equal(fixture.outputLabel.textContent, "工具输出");
+    assert.equal(fixture.outputCode.textContent, "正在等待输出");
 });
 
-test("a finished live row reveals its result only after opening it", () => {
-    const { applyCeoToolEventToTurn, toggleCeoToolStepOutput } = loadApp();
-    const turn = makeTurn();
-    const base = {
-        tool_name: "filesystem_edit",
-        tool_call_id: "call_live_done",
-        timestamp: new Date().toISOString(),
-    };
-    applyCeoToolEventToTurn(turn, { ...base, status: "running", kind: "tool_start" });
-    const item = applyCeoToolEventToTurn(turn, {
-        ...base,
-        status: "success",
-        kind: "tool_end",
-        text: "Successfully edited C:\\temp\\ceo\\text",
+test("a finished row shows the result and the finish time inside the panel", () => {
+    const { setCeoToolStepOutput, toggleCeoToolStepOutput } = loadApp();
+    const fixture = makePanelFixture({
+        argumentsText: "filesystem_edit (path=C:/temp/ceo/text)",
+        stepState: "success",
+        startedAt: "2026-12-07T03:00:25.000Z",
+        finishedAt: "2026-12-07T03:00:27.000Z",
     });
-    const detail = item.querySelector(".interaction-step-detail");
+    setCeoToolStepOutput(fixture.item, "Successfully edited C:/temp/ceo/text");
 
-    assert.equal(detail.hidden, true);
-    assert.doesNotMatch(item.innerHTML, /interaction-step-preview/);
+    assert.equal(fixture.panel.hidden, true);
 
-    toggleCeoToolStepOutput(item);
+    toggleCeoToolStepOutput(fixture.item);
 
-    assert.equal(detail.hidden, false);
-    assert.match(detail.textContent, /Successfully edited/);
+    assert.equal(fixture.panel.hidden, false);
+    assert.match(fixture.outputLabel.textContent, /^工具输出 · 结束 /);
+    assert.match(fixture.outputCode.textContent, /Successfully edited/);
 });
 
 test("the live row header carries the click-to-expand affordance", () => {
@@ -386,16 +430,20 @@ test("the live row header carries the click-to-expand affordance", () => {
     assert.match(item.innerHTML, /class="interaction-step-disclosure" aria-expanded="false"/);
 });
 
-test("the opened output area spans the strip and wraps long lines", () => {
+test("the opened area spans the strip and is the ledger panel", () => {
     const expandedRule = /\.task-trace-live-steps \.interaction-step\.is-output-expanded\s*\{([\s\S]*?)\n\}/.exec(CSS);
     assert.ok(expandedRule, "expanded live row rule not found");
     assert.match(expandedRule[1], /flex:\s*1 1 100%;/);
 
+    // 面板外层不再自己封顶滚动：参数与工具输出两个代码框各自封顶。
     const detailRule = /\.task-trace-live-steps \.interaction-step-detail\s*\{([\s\S]*?)\n\}/.exec(CSS);
     assert.ok(detailRule, "live detail rule not found");
     assert.match(detailRule[1], /width:\s*100%;/);
-    assert.match(detailRule[1], /overflow-wrap:\s*anywhere;/);
+    assert.match(detailRule[1], /max-height:\s*none;/);
+    assert.match(detailRule[1], /overflow:\s*visible;/);
 
     // 预览规则整体退役：行下不再有第二个文本面。
     assert.doesNotMatch(CSS, /\.interaction-step-preview\s*\{/);
+    // 头部复制钮随行下预览一起退役：复制入口在面板的两个字段里。
+    assert.doesNotMatch(CSS, /\.task-trace-live-steps \.interaction-step-copy\s*\{/);
 });
