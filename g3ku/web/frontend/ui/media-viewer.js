@@ -393,10 +393,12 @@ function renderMediaViewerContent(outputRef, title) {
 function openMediaViewer({ mode = "image", url = "", title = "内容预览", subtitle = "", outputRef = "", downloadName = "" } = {}) {
     ensureMediaViewerSurface();
     // Markdown 档按阅读栏宽收窗（CSS .is-markdown），音频/信息卡按内容收窗（.is-compact），
-    // 不让固定大窗在内容两侧留白；图片档仍由 syncMediaViewerImageSize 逐像素定宽，
+    // 不让固定大窗在内容两侧留白；正文档（.is-content）保持固定窗，正文盒撑满窗口正文区、
+    // 自己滚动，不套详情页那条 260px 封顶；图片档仍由 syncMediaViewerImageSize 逐像素定宽。
     // 这里只负责摘掉旧档位的标记。
     mediaViewerState.drawer.classList.toggle("is-markdown", mode === "markdown");
     mediaViewerState.drawer.classList.toggle("is-compact", mode === "audio" || mode === "file");
+    mediaViewerState.drawer.classList.toggle("is-content", mode === "content");
     // 上一条关闭动画还没走完就重新打开：先撤掉延迟拆除，别把新内容一起清掉。
     if (mediaViewerState.closeTimer) {
         window.clearTimeout(mediaViewerState.closeTimer);

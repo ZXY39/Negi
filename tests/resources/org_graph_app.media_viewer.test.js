@@ -1,5 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const vm = require("node:vm");
 const { readFrontendSources } = require("./support/frontend_sources.js");
 const { StubElement, StubHTMLElement: BaseStubHTMLElement, StubDocument } = require("./support/frontend_stub.js");
@@ -204,14 +205,37 @@ test("Markdown 附件取回正文后按渲染结果打开，而不是 iframe 原
     assert.equal(mediaViewerState.open, true);
 });
 
-test("Markdown 档把窗宽收到正文栏宽，其他档位不挂该标记", () => {
+test("Markdown 档把窗宽收到正文栏宽，正文档挂撑满标记，档位互不残留", () => {
     const { openMediaViewer, mediaViewerState } = loadApp();
 
     openMediaViewer({ mode: "markdown", url: "/notes.md", title: "笔记" });
     assert.equal(mediaViewerState.drawer.classList.contains("is-markdown"), true);
+    assert.equal(mediaViewerState.drawer.classList.contains("is-content"), false);
 
     openMediaViewer({ mode: "content", title: "完整内容", outputRef: "artifact:x" });
     assert.equal(mediaViewerState.drawer.classList.contains("is-markdown"), false);
+    assert.equal(mediaViewerState.drawer.classList.contains("is-content"), true);
+});
+
+test("正文档的正文盒撑满查看器正文区，不再套详情页那条 260px 封顶", () => {
+    const css = fs.readFileSync("g3ku/web/frontend/org_graph.css", "utf8").replace(/\r\n/g, "\n");
+    const blocks = [...css.matchAll(/^([^{}]+)\{([^{}]*)\}/gm)]
+        .filter((match) => match[1].includes(".is-content"))
+        .map((match) => ({ selector: match[1], body: match[2] }));
+
+    const shell = blocks.filter((block) => block.selector.includes(".media-viewer-body"));
+    assert.ok(shell.length, "查看器正文档缺少正文外壳规则");
+    assert.match(shell.map((block) => block.body).join("\n"), /flex:\s*1 1 auto/, "正文外壳没撑满窗口正文区");
+
+    const field = blocks.filter((block) => block.selector.includes(".task-trace-field"));
+    assert.ok(field.length, "查看器正文档缺少字段盒规则");
+    const fieldBody = field.map((block) => block.body).join("\n");
+    assert.match(fieldBody, /grid-template-rows:\s*auto minmax\(0, 1fr\)/, "正文盒没有接管剩余的网格行");
+    assert.match(fieldBody, /min-height:\s*0/);
+
+    const code = blocks.filter((block) => block.selector.includes(".task-trace-code"));
+    assert.ok(code.length, "查看器正文档缺少正文盒规则");
+    assert.match(code.map((block) => block.body).join("\n"), /max-height:\s*none/, "查看器里的正文盒还套着详情页封顶");
 });
 
 test("Markdown 取数失败时退回 iframe 原文", async () => {

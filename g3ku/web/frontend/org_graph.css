@@ -1731,6 +1731,25 @@ textarea {
     height: auto;
 }
 
+/* 正文档（节点详情「查看完整」）保持固定窗，但正文盒接管整个正文区、由盒子自己滚动：
+   同一条 .task-trace-code 在详情页里是"一段字段"，封在 260px 是防刷屏；到查看器里
+   它就是全部内容，再封顶会让 86vh 的窗下半截空着。标签行（复制/继续加载）留在
+   滚动盒上方不跟着滚走。 */
+#media-viewer-drawer.media-viewer-drawer.is-content .media-viewer-body,
+#media-viewer-drawer.media-viewer-drawer.is-content .task-trace-field {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+#media-viewer-drawer.media-viewer-drawer.is-content .task-trace-field {
+    grid-template-rows: auto minmax(0, 1fr);
+}
+
+#media-viewer-drawer.media-viewer-drawer.is-content .task-trace-code {
+    max-height: none;
+    min-height: 0;
+}
+
 #media-viewer-backdrop.detail-backdrop {
     z-index: 1350;
     backdrop-filter: none;
