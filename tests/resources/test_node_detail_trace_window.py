@@ -325,7 +325,14 @@ def test_messages_lane_only_ships_the_two_lists(monkeypatch) -> None:
     service, _log, calls = _service(monkeypatch, turn_count=5, window=3)
     payload = service.get_node_messages(TASK_ID, NODE_ID)
 
-    assert set(payload) == {'node_id', 'task_id', 'message_list', 'sent_message_list'}
+    assert set(payload) == {
+        'node_id',
+        'task_id',
+        'message_list',
+        'message_list_total',
+        'sent_message_list',
+        'sent_message_list_total',
+    }
     assert payload['message_list'] == [{'message': 'in'}]
     assert payload['sent_message_list'] == [{'message': 'out'}]
     assert calls == [], 'settle 窄口不解析轨迹：每 2.5s 一拍的轮询不该付全轨迹解析'

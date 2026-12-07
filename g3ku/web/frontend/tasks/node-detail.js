@@ -890,12 +890,12 @@ function bindTaskTraceListInteractions(traceList) {
             void loadEarlierTraceTurns(earlierBtn.dataset.traceEarlier || "");
             return;
         }
-        // 「加载更多消息」：把消息窗口再放一页（500 条），走既有重绘道。
+        // 「加载更多消息」：向 /message-page 取更早的一页，接在已铺开的后面。
         const messageMoreBtn = target.closest("[data-message-more]");
         if (messageMoreBtn instanceof HTMLElement) {
             event.preventDefault();
             event.stopPropagation();
-            loadMoreTaskMessages();
+            void loadMoreTaskMessages();
             return;
         }
         // 「查看树」：把本轮派生节点画进节点树（派生记录视图）。
@@ -1384,20 +1384,35 @@ function buildNodeSentMessageListSteps(node = {}) {
     });
 }
 
-// 消息列表默认只铺前 500 条：长驻节点的信箱会线性增长，整表一次铺进 DOM 就是
-// 每次刷新重建成千上万行。列表按 新→旧 排序，所以这 500 条就是最新的 500 条；
-// 更旧的消息由列表底部按钮按 500 条一页放出。窗口读数按 任务/节点/收发方向
-// 各自记账，切 tab、重绘与 settle 轮询都保留，离开任务详情视图时清空。
-const TASK_MESSAGE_LIST_PAGE_SIZE = 500;
+// 消息列表按 新→旧 排序，详情随包只带最近一窗（服务端 `NODE_DETAIL_MESSAGE_WINDOW`
+// 与这里的页宽同档）；更旧的消息由列表底部按钮按页向 `/message-page` 现取。长驻
+// 节点的信箱会线性增长（实盘根节点 908 条收 + 242 条发、正文 2.47 MB），整表随包下发
+// 再一次性铺进 DOM 就是每次刷新重建成千上万行。已翻出来的页按 任务/节点/收发方向
+// 各自记账，切 tab 与重绘都保留，离开任务详情视图时清空。
+const TASK_MESSAGE_LIST_PAGE_SIZE = 200;
 
 function taskMessageWindowKey(nodeId, mode) {
     return `${String(S.currentTaskId || "").trim()}:${String(nodeId || "").trim()}:${mode}`;
 }
 
-function taskMessageWindowCount(node, mode, total) {
-    const extraPages = Math.floor(Number(S.taskMessageWindows?.[taskMessageWindowKey(node?.node_id, mode)]) || 0);
-    const windowSize = TASK_MESSAGE_LIST_PAGE_SIZE * (1 + Math.max(0, extraPages));
-    return Math.min(Math.max(0, Number(total) || 0), windowSize);
+function taskMessagePageState(nodeId, mode) {
+    const key = taskMessageWindowKey(nodeId, mode);
+    const pages = S.taskMessagePages || {};
+    return pages[key] || { entries: [], done: false, loading: false };
+}
+
+function taskMessageSourceEntries(node, mode) {
+    const base = mode === "outbox"
+        ? (Array.isArray(node?.sent_message_list) ? node.sent_message_list : [])
+        : (Array.isArray(node?.message_list) ? node.message_list : []);
+    const extra = taskMessagePageState(node?.node_id, mode).entries;
+    return [...base, ...extra];
+}
+
+function taskMessageServerTotal(node, mode) {
+    const raw = mode === "outbox" ? node?.sent_message_list_total : node?.message_list_total;
+    const total = Number(raw);
+    return Number.isFinite(total) ? total : 0;
 }
 
 // 后台工具作业终态与进程退出通知只服务运行时唤醒与落账，不占收件箱：
@@ -1411,40 +1426,80 @@ function isHiddenTaskMessageEntry(entry) {
 
 function activeTaskMessageListSteps(node) {
     const mode = S.taskMessageViewMode === "outbox" ? "outbox" : "inbox";
-    const sourceEntries = mode === "outbox"
-        ? (Array.isArray(node?.sent_message_list) ? node.sent_message_list : [])
-        : (Array.isArray(node?.message_list) ? node.message_list : []);
+    const sourceEntries = taskMessageSourceEntries(node, mode);
     const entries = mode === "inbox"
         ? sourceEntries.filter((entry) => !isHiddenTaskMessageEntry(entry))
         : sourceEntries;
-    const shown = taskMessageWindowCount(node, mode, entries.length);
-    const windowEntries = entries.slice(0, shown);
     const steps = mode === "outbox"
-        ? buildNodeSentMessageListSteps({ sent_message_list: windowEntries })
-        : buildNodeMessageListSteps({ message_list: windowEntries });
-    return { mode, total: entries.length, shown, steps };
+        ? buildNodeSentMessageListSteps({ sent_message_list: entries })
+        : buildNodeMessageListSteps({ message_list: entries });
+    // 标题计数读服务端全量条数，不数已铺开的：窗口只是随包预算，不是消息总数。
+    const serverTotal = taskMessageServerTotal(node, mode);
+    const total = Math.max(serverTotal, entries.length);
+    const pageState = taskMessagePageState(node?.node_id, mode);
+    const hasMore = !pageState.done && (pageState.loading || entries.length < total);
+    return { mode, total, shown: entries.length, hasMore, loading: pageState.loading, steps };
 }
 
-function renderMessageListMoreRow(node, { mode = "inbox", total = 0, shown = 0 } = {}) {
+function renderMessageListMoreRow(node, { mode = "inbox", total = 0, shown = 0, hasMore = false, loading = false } = {}) {
     const remaining = Math.max(0, (Number(total) || 0) - (Number(shown) || 0));
-    if (!(remaining > 0) || !String(node?.node_id || "").trim()) return "";
+    if (!hasMore || !String(node?.node_id || "").trim()) return "";
+    const label = loading ? "正在加载更早消息…" : `加载更多消息（还剩 ${remaining} 条）`;
     return `
         <div class="task-trace-earlier task-trace-more-messages">
-            <button type="button" class="task-trace-earlier-btn" data-message-more="${esc(mode)}" data-remaining-messages="${remaining}">加载更多消息（还剩 ${remaining} 条）</button>
+            <button type="button" class="task-trace-earlier-btn" data-message-more="${esc(mode)}" data-remaining-messages="${remaining}"${loading ? " disabled" : ""}>${esc(label)}</button>
         </div>
     `;
 }
 
-function loadMoreTaskMessages() {
+async function loadMoreTaskMessages() {
     const node = S.currentNodeDetail;
     const nodeId = String(node?.node_id || "").trim();
-    if (!nodeId) return false;
+    const taskId = String(S.currentTaskId || "").trim();
+    if (!nodeId || !taskId) return false;
     const mode = S.taskMessageViewMode === "outbox" ? "outbox" : "inbox";
     const key = taskMessageWindowKey(nodeId, mode);
-    const windows = { ...(S.taskMessageWindows || {}) };
-    windows[key] = (Number(windows[key]) || 0) + 1;
-    S.taskMessageWindows = windows;
-    return renderMessageList(node);
+    const pages = { ...(S.taskMessagePages || {}) };
+    const state = pages[key] || { entries: [], done: false, loading: false };
+    if (state.loading || state.done) return false;
+    const loaded = taskMessageSourceEntries(node, mode);
+    const lastEntry = loaded[loaded.length - 1];
+    const before = String(lastEntry?.notification_id || "").trim();
+    if (!before) return false;
+    pages[key] = { ...state, loading: true };
+    S.taskMessagePages = pages;
+    renderMessageList(node);
+    try {
+        const payload = await ApiClient.getTaskNodeMessagePage(taskId, nodeId, {
+            direction: mode,
+            before,
+            limit: TASK_MESSAGE_LIST_PAGE_SIZE,
+        });
+        if (String(S.currentTaskId || "").trim() !== taskId) return false;
+        if (String(S.selectedNodeId || "").trim() !== nodeId) return false;
+        const incoming = (Array.isArray(payload?.entries) ? payload.entries : [])
+            .filter((entry) => entry && typeof entry === "object");
+        const known = new Set(loaded.map((entry) => String(entry?.notification_id || "").trim()));
+        const fresh = incoming.filter((entry) => !known.has(String(entry?.notification_id || "").trim()));
+        const next = { ...(S.taskMessagePages || {}) };
+        next[key] = {
+            entries: [...(next[key]?.entries || []), ...fresh],
+            done: payload?.has_more !== true,
+            loading: false,
+        };
+        S.taskMessagePages = next;
+        renderMessageList(S.currentNodeDetail);
+        return true;
+    } catch (error) {
+        if (!isAbortLike(error)) {
+            showToast({ title: "更早消息加载失败", text: error?.message || "Unknown error", kind: "error" });
+        }
+        const next = { ...(S.taskMessagePages || {}) };
+        next[key] = { ...(next[key] || state), loading: false };
+        S.taskMessagePages = next;
+        renderMessageList(S.currentNodeDetail);
+        return false;
+    }
 }
 
 function spawnReviewRoundStatus(round = {}) {
@@ -1716,7 +1771,7 @@ function renderMessageList(node, { viewState = null } = {}) {
     if (typeof syncChatboxReplyState === "function") syncChatboxReplyState();
     const effectiveViewState = normalizeTaskDetailViewState(viewState || captureTaskDetailViewState());
     const preservedScrollTop = Number(effectiveViewState?.messageScrollTop || 0);
-    const { mode: messageMode, total: totalMessages, shown: shownMessages, steps: stepDescriptors } = activeTaskMessageListSteps(node);
+    const { mode: messageMode, total: totalMessages, shown: shownMessages, hasMore: hasMoreMessages, loading: loadingMoreMessages, steps: stepDescriptors } = activeTaskMessageListSteps(node);
     const isOutbox = messageMode === "outbox";
     const emptyText = isOutbox ? "当前节点暂无发出消息。" : "当前节点暂无消息。";
     const steps = stepDescriptors.map((step, index) => renderTraceStep({
@@ -1731,7 +1786,13 @@ function renderMessageList(node, { viewState = null } = {}) {
     }));
     // 「加载更多消息」行跟在已铺开的窗口之后（列表新→旧，更旧的在底部）。
     // 它进渲染签名：窗口读数变化会换掉这一行的剩余数，不重绘就会停在旧值上。
-    const moreRowHtml = renderMessageListMoreRow(node, { mode: messageMode, total: totalMessages, shown: shownMessages });
+    const moreRowHtml = renderMessageListMoreRow(node, {
+        mode: messageMode,
+        total: totalMessages,
+        shown: shownMessages,
+        hasMore: hasMoreMessages,
+        loading: loadingMoreMessages,
+    });
     let traceList = U.adMessages.querySelector(".task-trace-list");
     if (!(traceList instanceof HTMLElement)) {
         traceList = document.createElement("div");

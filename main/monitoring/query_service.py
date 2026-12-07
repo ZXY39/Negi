@@ -91,6 +91,13 @@ _TAIL_READ_MIN_TURNS = 200
 # 任务快照 root_node 带的轨迹尾巴轮数:看门狗只读最后 3 条工具行,带上最近这几轮
 # 就够它那一档,不必为它把整份摘要(实盘 10.29 MB)随快照下发。
 _SNAPSHOT_ROOT_TRACE_TAIL_TURNS = 5
+# 节点详情随包下发的消息条数(收/发各一份)。消息正文是详情载荷里最大的一块——实盘
+# 根节点 908 条收 + 242 条发共 2.47 MB,占 full 档 4.58 MB 的 54%,而前端只铺前
+# `TASK_MESSAGE_LIST_PAGE_SIZE` 条。更早的消息由 `/message-page` 按 notification_id
+# 游标现取。窗口与前端首屏页同宽,「加载更多消息」每拍取的就是这一档大小。
+NODE_DETAIL_MESSAGE_WINDOW = 200
+# `/message-page` 单页条数上限。
+_NODE_DETAIL_MESSAGE_PAGE_MAX = 500
 
 
 def _optional_int(value: Any) -> int | None:
@@ -1270,21 +1277,12 @@ class TaskQueryService:
             task_id=task_id,
             node_id=node_id,
         )
-        append_notice_messages = [
-            {
-                'notification_id': str(item.get('notification_id') or '').strip(),
-                'epoch_id': str(item.get('epoch_id') or '').strip(),
-                'source_node_id': str(item.get('source_node_id') or '').strip(),
-                'message': str(item.get('message') or '').strip(),
-                'consumed_at': str(item.get('consumed_at') or '').strip(),
-                'compression_stage_id': str(item.get('compression_stage_id') or '').strip(),
-            }
-            for item in list(message_list or [])
-            # consumed=回合已处理待并入；merged=已并入上下文。两者都已进入
-            # append_notice_context 语义域（消费侧读取），一并纳入。
-            if str(item.get('status') or '').strip() in {'consumed', 'merged'}
-            and str(item.get('message') or '').strip()
-        ]
+        # 两份列表都是新→旧；随包只带最近 `NODE_DETAIL_MESSAGE_WINDOW` 条，全量条数
+        # 另走 `*_total`，更早的由 `/message-page` 按 notification_id 游标现取。
+        message_list_total = len(message_list)
+        sent_message_list_total = len(sent_message_list)
+        message_list = list(message_list[:NODE_DETAIL_MESSAGE_WINDOW])
+        sent_message_list = list(sent_message_list[:NODE_DETAIL_MESSAGE_WINDOW])
         # 节点正文只存 `nodes.input`，明细行不再抄一份；旧行里仍有，所以按
         # payload → 平铺 → 运行节点依次取，避免同一任务内两种来源打架。
         node_input_text = str(
@@ -1341,9 +1339,10 @@ class TaskQueryService:
             execution_trace_total_turns=int(trace_window.get('total_turns') or 0),
             execution_trace_window=dict(trace_window),
             latest_spawn_round_id=str(payload.get('latest_spawn_round_id') or ''),
-            append_notice_messages=append_notice_messages,
             message_list=message_list,
+            message_list_total=message_list_total,
             sent_message_list=sent_message_list,
+            sent_message_list_total=sent_message_list_total,
             direct_child_results=[
                 dict(item)
                 for item in list(payload.get('direct_child_results') or [])
@@ -1493,6 +1492,10 @@ class TaskQueryService:
         读者是前端发消息后的 settle 轮询（2.5s 一拍，最长 90s）：它只判「那条消息落账没」,
         过去重拉 full 详情意味着每拍一次全轨迹解析 + 逐步出参水合，多轮节点上把轮询
         变成最重的请求。节点归属校验与 get_node_detail 同口径。
+
+        两份列表与详情同窗口（新→旧的前 `NODE_DETAIL_MESSAGE_WINDOW` 条）并带全量条数：
+        settle 判的是刚发的那条，永远落在最新一端；更早的消息由 `/message-page` 现取，
+        轮询不该每拍把 2.47 MB 的历史正文重新推一遍。
         """
         task = self._store.get_task(task_id)
         if task is None:
@@ -1518,8 +1521,73 @@ class TaskQueryService:
         return {
             'node_id': node_id,
             'task_id': task.task_id,
-            'message_list': message_list,
-            'sent_message_list': sent_message_list,
+            'message_list': list(message_list[:NODE_DETAIL_MESSAGE_WINDOW]),
+            'message_list_total': len(message_list),
+            'sent_message_list': list(sent_message_list[:NODE_DETAIL_MESSAGE_WINDOW]),
+            'sent_message_list_total': len(sent_message_list),
+        }
+
+    def get_node_message_page(
+        self,
+        task_id: str,
+        node_id: str,
+        *,
+        direction: str = 'inbox',
+        before: str = '',
+        limit: int = NODE_DETAIL_MESSAGE_WINDOW,
+    ) -> dict[str, Any] | None:
+        """「加载更多消息」的分页口：返回 `before` 之后（更旧）的最多 `limit` 条。
+
+        两份列表都按新→旧排，`before` 是已铺开最旧一条的 `notification_id`；空游标
+        退化为从头取。`has_more=false` 表示更旧再无消息，`next_before` 是本页最旧一条
+        的 id（下一拍用它续翻）。按 id 游标而不是偏移翻页：轮询期间新消息会插到列表
+        头部，偏移会把同一条读两遍。
+        """
+        normalized_direction = 'outbox' if str(direction or '').strip().lower() == 'outbox' else 'inbox'
+        normalized_limit = min(max(1, int(limit or NODE_DETAIL_MESSAGE_WINDOW)), _NODE_DETAIL_MESSAGE_PAGE_MAX)
+        anchor = str(before or '').strip()
+        task = self._store.get_task(task_id)
+        if task is None:
+            return None
+        runtime_node = self._store.get_node(node_id)
+        node_record = self._store.get_task_node(node_id)
+        if runtime_node is None and node_record is None:
+            return None
+        if node_record is not None and str(node_record.task_id or '').strip() != task.task_id:
+            return None
+        if runtime_node is not None and str(runtime_node.task_id or '').strip() != task.task_id:
+            runtime_node = None
+        if normalized_direction == 'outbox':
+            entries = self._node_sent_message_list(task_id=task.task_id, node_id=node_id)
+        else:
+            entries = self._node_message_list(
+                task_id=task.task_id,
+                node_id=node_id,
+                runtime_node=runtime_node,
+                session_id=str(getattr(task, 'session_id', '') or '').strip(),
+            )
+        total = len(entries)
+        start = 0
+        if anchor:
+            for index, entry in enumerate(entries):
+                if str(entry.get('notification_id') or '').strip() == anchor:
+                    start = index + 1
+                    break
+            else:
+                # 游标不在这一档里（被清理或换了节点）：从列表头部重新起页，不猜位置。
+                start = 0
+        page = list(entries[start: start + normalized_limit])
+        return {
+            'node_id': node_id,
+            'task_id': task.task_id,
+            'direction': normalized_direction,
+            'before': anchor,
+            'limit': normalized_limit,
+            'total': total,
+            'entries': page,
+            'returned': len(page),
+            'has_more': (start + len(page)) < total,
+            'next_before': str(page[-1].get('notification_id') or '').strip() if page else '',
         }
 
     def get_tree_snapshot(

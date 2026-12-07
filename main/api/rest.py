@@ -296,7 +296,6 @@ def _slim_node_detail_http_payload(payload: dict) -> None:
 
     - `input_preview`（5.63 MB，与 `input` 是同一个字符串的第二份；前端只读树节点的
       `node.input`，不读 `detail.input`）
-    - `append_notice_messages`（1.42 MB，是 `message_list` 里 consumed/merged 行的投影）
     - `latest_tool_calls_full`（agent 面排查用，网页时间线不读）
 
     加上把 `input` 收成头段，这一档从 23.3 MB 降到 ~1 MB 量级。裁剪只发生在 HTTP
@@ -305,7 +304,6 @@ def _slim_node_detail_http_payload(payload: dict) -> None:
     item = payload.get('item')
     if not isinstance(item, dict):
         return
-    item.pop('append_notice_messages', None)
     item.pop('input_preview', None)
     text = item.get('input')
     if isinstance(text, str) and len(text) > _NODE_DETAIL_HTTP_INPUT_CHARS:
@@ -328,6 +326,37 @@ async def get_task_node_messages(task_id: str, node_id: str):
     await service.startup()
     task_id = service.normalize_task_id(task_id)
     payload = await asyncio.to_thread(service.get_node_messages_payload, task_id, node_id)
+    if payload is None:
+        raise HTTPException(status_code=404, detail='node_not_found')
+    return payload
+
+
+@router.get('/tasks/{task_id}/nodes/{node_id}/message-page')
+async def get_task_node_message_page(
+    task_id: str,
+    node_id: str,
+    direction: str = Query('inbox'),
+    before: str = Query(''),
+    limit: int = Query(200, ge=1, le=500),
+):
+    """「加载更多消息」的分页口：返回 `before` 之后（更旧）的最多 `limit` 条。
+
+    详情随包只带最近一窗消息（正文是载荷里最大的一块），更早的按 notification_id
+    游标在这里现取；契约见 docs/architecture/web-and-admin.md「Node Detail Trace
+    Turn Window And Narrow Lanes Contract」。
+    """
+    task_id = _ensure_task_route_id(task_id)
+    service = _service()
+    await service.startup()
+    task_id = service.normalize_task_id(task_id)
+    payload = await asyncio.to_thread(
+        service.get_node_message_page_payload,
+        task_id,
+        node_id,
+        direction=direction,
+        before=before,
+        limit=limit,
+    )
     if payload is None:
         raise HTTPException(status_code=404, detail='node_not_found')
     return payload

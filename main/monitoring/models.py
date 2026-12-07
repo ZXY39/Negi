@@ -272,10 +272,13 @@ class TaskNodeDetail(Model):
     execution_trace_total_turns: int = 0
     execution_trace_window: dict[str, Any] = Field(default_factory=dict)
     latest_spawn_round_id: str = ''
-    append_notice_messages: list[dict[str, Any]] = Field(default_factory=list)
     message_list: list[dict[str, Any]] = Field(default_factory=list)
+    # 两份消息列表按 `NODE_DETAIL_MESSAGE_WINDOW` 开窗后的全量条数：窗口只是随包
+    # 预算，更早的消息由 `/message-page` 按 notification_id 游标现取。
+    message_list_total: int = 0
     # 节点发出的消息（通知台账里 source_node_id=本节点的行），供「发出」分栏。
     sent_message_list: list[dict[str, Any]] = Field(default_factory=list)
+    sent_message_list_total: int = 0
     direct_child_results: list[dict[str, Any]] = Field(default_factory=list)
     spawn_review_rounds: list[dict[str, Any]] = Field(default_factory=list)
     artifacts_preview: list[dict[str, Any]] = Field(default_factory=list)

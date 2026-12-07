@@ -104,6 +104,20 @@
         });
     },
 
+    // 「加载更多消息」的分页口：详情随包只带最近一窗消息，更早的按 notification_id
+    // 游标现取。has_more=false 表示更旧再无消息。
+    async getTaskNodeMessagePage(taskId, nodeId, { direction = "inbox", before = "", limit = 200 } = {}) {
+        return this._request("GET", `/api/tasks/${taskId}/nodes/${nodeId}/message-page`, {
+            params: {
+                direction: direction === "outbox" ? "outbox" : "inbox",
+                before: String(before || "").trim() || undefined,
+                limit: Math.max(1, Number(limit) || 200),
+            },
+            requestKey: `tasks:node-message-page:${taskId}:${nodeId}:${direction}:${String(before || "").trim()}`,
+            timeoutMs: 30000,
+        });
+    },
+
     // full 档轮次窗口的分页口：取 before_seq 之前的更早轮次（老→新），
     // 「加载更早轮次」每拍 limit 轮，has_more=false 表示再往前没有了。
     async getTaskNodeTraceTurns(taskId, nodeId, { beforeSeq = 0, limit = 200 } = {}) {

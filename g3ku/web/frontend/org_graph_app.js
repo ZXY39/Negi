@@ -227,7 +227,7 @@ const S = {
     taskNodePatchSummaries: {},
     taskNodeDetailRequests: {},
     taskTraceEarlierRequests: {},
-    taskMessageWindows: {},
+    taskMessagePages: {},
     taskNodeLatestContexts: {},
     taskNodeLatestContextRequests: {},
     treeRootNodeId: "",

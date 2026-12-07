@@ -13,17 +13,19 @@ const {
     StubHTMLSelectElement,
 } = require("./support/frontend_stub.js");
 
-// 节点详情消息列表的渲染窗口合同：
-// ① 默认只铺前 500 条（列表新→旧，即最新 500 条），标题计数仍是全量条数；
-// ② 窗口之外更旧的消息由列表底部「加载更多消息（还剩 N 条）」按 500 条一页放出；
-// ③ 窗口读数按 任务/节点/收发方向 各自记账，切 tab 互不传染；
+// 节点详情消息列表的合同：
+// ① 详情随包只带最近一窗（服务端 NODE_DETAIL_MESSAGE_WINDOW，列表新→旧），前端把
+//    已加载的整段铺开，标题计数读服务端全量条数；
+// ② 窗口之外更旧的消息由列表底部「加载更多消息（还剩 N 条）」向 /message-page 现取，
+//    按 notification_id 游标续翻，服务端回 has_more=false 时入口消失；
+// ③ 翻出来的页按 任务/节点/收发方向 各自记账，切 tab 互不传染；
 // ④ 任务暂停时抽屉状态胶囊用 data-paused 换灰，运行令牌本身不动。
 
 const TASK_VIEW_CODE = readFrontendSources(["task_view"]).join("\n");
 const APP_CODE = readFrontendSources(["app"]).join("\n");
 const TASKS_CODE = readFrontendSources(["tasks"]).join("\n");
 
-const PAGE_SIZE = 500;
+const PAGE_SIZE = 200;
 
 class MessageHost extends StubHTMLElement {
     querySelector(selector) {
@@ -53,7 +55,7 @@ afterEach(() => {
     activeApi = null;
 });
 
-function loadApp() {
+function loadApp({ messagePage } = {}) {
     const context = {
         console,
         setTimeout,
@@ -86,7 +88,11 @@ function loadApp() {
         WebSocket: function WebSocket() {},
         addEventListener() {},
         removeEventListener() {},
-        ApiClient: new Proxy({}, { get: () => async () => null }),
+        ApiClient: new Proxy({}, {
+            get: (_target, name) => (name === "getTaskNodeMessagePage" && messagePage)
+                ? messagePage
+                : async () => null,
+        }),
     };
     context.window = context;
     vm.createContext(context);
@@ -124,13 +130,15 @@ function buildSentMessages(count) {
     }));
 }
 
-function renderInbox(api, { inbox = 0, outbox = 0 } = {}) {
+function renderInbox(api, { inbox = 0, outbox = 0, inboxTotal = null, outboxTotal = null } = {}) {
     const node = {
         node_id: "node:msg",
         state: "in_progress",
         message_list: buildMessages(inbox),
         sent_message_list: buildSentMessages(outbox),
     };
+    if (inboxTotal !== null) node.message_list_total = inboxTotal;
+    if (outboxTotal !== null) node.sent_message_list_total = outboxTotal;
     api.S.currentNodeDetail = node;
     api.renderMessageList(node, { viewState: { messageScrollTop: 0, messageItems: [] } });
     return node;
@@ -146,49 +154,50 @@ function countRows(html, keyPrefix) {
     return (html.match(new RegExp(`data-trace-key="${keyPrefix}`, "g")) || []).length;
 }
 
-function clickLoadMore(api) {
-    const list = api.U.adMessages.querySelector(".task-trace-list");
-    const target = new ClickTarget("BUTTON");
-    target.dataset.messageMore = "inbox";
-    list.dispatchEvent({
-        type: "click",
-        target,
-        preventDefault() {},
-        stopPropagation() {},
-    });
-}
 
-test("超过 500 条时默认只铺最新 500 条，底部给出加载更多入口", () => {
+test("随包窗口整段铺开，全量条数进标题，底部给出加载更多入口", () => {
     const api = loadApp();
-    renderInbox(api, { inbox: 600 });
+    renderInbox(api, { inbox: PAGE_SIZE, inboxTotal: 600 });
 
     const html = listHTML(api);
-    assert.equal(countRows(html, "message:"), PAGE_SIZE);
+    assert.equal(countRows(html, "message:"), PAGE_SIZE, "随包那一窗全部铺开，不再在前端二次截断");
     assert.match(html, /data-message-more="inbox"/);
-    assert.match(html, /还剩 100 条/);
+    assert.match(html, /还剩 400 条/);
     // 入口在已铺开的窗口之后（列表新→旧，更旧的在底部）。
     assert.ok(html.indexOf("data-message-more") > html.lastIndexOf("data-trace-key=\"message:"));
-    // 标题计数是这条方向的全量条数，不是窗口条数。
+    // 标题计数读服务端全量条数，不数随包窗口。
     assert.match(api.U.adMessagesHeading.innerHTML, />600</);
 });
 
-test("点「加载更多消息」放出一整页，翻到头后入口消失", () => {
-    const api = loadApp();
-    renderInbox(api, { inbox: 600 });
+test("点「加载更多消息」向分页口取一页并接在后面，翻到头后入口消失", async () => {
+    const calls = [];
+    const api = loadApp({
+        messagePage: async (taskId, nodeId, { direction, before, limit }) => {
+            calls.push({ taskId, nodeId, direction, before, limit });
+            return {
+                entries: buildMessages(PAGE_SIZE, { prefix: "older" }),
+                has_more: false,
+                total: 400,
+            };
+        },
+    });
+    renderInbox(api, { inbox: PAGE_SIZE, inboxTotal: 600 });
 
-    clickLoadMore(api);
+    await api.loadMoreTaskMessages();
 
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].direction, "inbox");
+    assert.equal(calls[0].before, `notif:${PAGE_SIZE - 1}`, "游标是已铺开最旧一条的 notification_id");
+    assert.equal(calls[0].limit, PAGE_SIZE);
     const html = listHTML(api);
-    assert.equal(countRows(html, "message:"), 600);
-    assert.ok(!html.includes("data-message-more"));
-    // 窗口账本在 vm realm 里造：按键取值再比，别跨 realm 比原型。
-    assert.equal(api.S.taskMessageWindows["task:window:node:msg:inbox"], 1);
+    assert.equal(countRows(html, "message:"), PAGE_SIZE * 2);
+    assert.ok(!html.includes("data-message-more"), "服务端回 has_more=false 后入口消失");
     assert.match(api.U.adMessagesHeading.innerHTML, />600</);
 });
 
 test("不足一页时不画入口", () => {
     const api = loadApp();
-    renderInbox(api, { inbox: 12 });
+    renderInbox(api, { inbox: 12, inboxTotal: 12 });
 
     const html = listHTML(api);
     assert.equal(countRows(html, "message:"), 12);
@@ -196,22 +205,30 @@ test("不足一页时不画入口", () => {
     assert.match(api.U.adMessagesHeading.innerHTML, />12</);
 });
 
-test("收发两个方向的窗口各自记账，切 tab 互不传染", () => {
-    const api = loadApp();
-    renderInbox(api, { inbox: 600, outbox: 510 });
+test("收发两个方向的翻页各自记账，切 tab 互不传染", async () => {
+    const api = loadApp({
+        messagePage: async (_taskId, _nodeId, { direction }) => ({
+            entries: direction === "outbox"
+                ? buildSentMessages(10)
+                : buildMessages(PAGE_SIZE, { prefix: "older" }),
+            has_more: false,
+            total: 0,
+        }),
+    });
+    renderInbox(api, { inbox: PAGE_SIZE, outbox: PAGE_SIZE, inboxTotal: 400, outboxTotal: 210 });
 
-    clickLoadMore(api);
-    assert.equal(countRows(listHTML(api), "message:"), 600);
+    await api.loadMoreTaskMessages();
+    assert.equal(countRows(listHTML(api), "message:"), PAGE_SIZE * 2);
 
     api.setTaskMessageViewMode("outbox");
     const outboxHtml = listHTML(api);
-    assert.equal(countRows(outboxHtml, "sent-message:"), PAGE_SIZE);
+    assert.equal(countRows(outboxHtml, "sent-message:"), PAGE_SIZE, "切到发出方向时收件箱翻出来的页不跟着过来");
     assert.match(outboxHtml, /data-message-more="outbox"/);
     assert.match(outboxHtml, /还剩 10 条/);
 
     api.setTaskMessageViewMode("inbox");
     const inboxHtml = listHTML(api);
-    assert.equal(countRows(inboxHtml, "message:"), 600);
+    assert.equal(countRows(inboxHtml, "message:"), PAGE_SIZE * 2);
     assert.ok(!inboxHtml.includes("data-message-more"));
 });
 
