@@ -68,6 +68,24 @@ $UvZipMirrors = @(
 # suppress the automatic retry (they are an explicit choice already).
 $PyPiMirror = 'https://pypi.tuna.tsinghua.edu.cn/simple'
 $PythonMirror = 'https://mirror.sjtu.edu.cn/github-release/astral-sh/python-build-standalone/releases/download'
+# ripgrep: the optional accelerator behind content_search's streaming lane for large
+# targets. A missing binary is not an install failure - the tool falls back to the
+# read-based implementation - so every download error here is a warning, never a throw.
+$RgVersion = '16.0.0'
+$RgBaseUrl = "https://github.com/BurntSushi/ripgrep/releases/download/$RgVersion"
+$RgMirrorUrl = "https://mirror.sjtu.edu.cn/github-release/BurntSushi/ripgrep/releases/download/$RgVersion"
+$RgAssets = @{
+    'x86_64'  = @{
+        Asset  = "ripgrep-$RgVersion-x86_64-pc-windows-msvc.zip"
+        Sha256 = 'f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931'
+        Sub    = "ripgrep-$RgVersion-x86_64-pc-windows-msvc"
+    }
+    'aarch64' = @{
+        Asset  = "ripgrep-$RgVersion-aarch64-pc-windows-msvc.zip"
+        Sha256 = '3302ede09745d33ca2b287bf3c6434c54cb35c3b408a7d3a265939961add5a1a'
+        Sub    = "ripgrep-$RgVersion-aarch64-pc-windows-msvc"
+    }
+}
 # Kept across upgrades: the environment and everything the operator created.
 $ProtectedEntries = @('.venv', '.runtime', '.g3ku', '.git')
 # Per-user install surface outside the project root: the command stub, the icon
@@ -226,6 +244,24 @@ function Resolve-OfflineKit {
     if (-not $reqName) { Write-Error '[install] this kit has no requirements list; rebuild it from a newer tag' }
     $requirements = Join-Path $root $reqName
     if (-not (Test-Path -LiteralPath $requirements)) { Write-Error "[install] kit requirement list is missing: $requirements" }
+    # ripgrep rides in the kit as an optional extra: older kits carry no field, and a kit
+    # without it still installs (content_search just keeps the read-based search).
+    $rgPath = $null
+    if ($manifest.PSObject.Properties.Name -contains 'rg_binary') {
+        $rgName = [string]$manifest.rg_binary
+        if ($rgName) {
+            $candidate = Join-Path $root $rgName
+            if (Test-Path -LiteralPath $candidate) {
+                if (($manifest.PSObject.Properties.Name -contains 'rg_sha256') -and $manifest.rg_sha256) {
+                    $rgActual = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
+                    if ($rgActual -ne $manifest.rg_sha256) {
+                        Write-Error '[install] kit ripgrep does not match its recorded sha256'
+                    }
+                }
+                $rgPath = $candidate
+            }
+        }
+    }
     Write-Step ("kit v$sourceVersion verified: $checked wheels ({0:N1} MB)" -f ($bytes / 1MB))
     return [pscustomobject]@{
         Root = $root
@@ -233,8 +269,74 @@ function Resolve-OfflineKit {
         Wheels = (Join-Path $root 'wheels')
         Python = $python
         Uv = $uvPath
+        Rg = $rgPath
         Requirements = $requirements
         Version = $sourceVersion
+    }
+}
+
+function Install-Ripgrep {
+    param($Kit)
+    # content_search's streaming lane for large targets uses it; absence only costs
+    # acceleration. Never throws: the whole function is a best-effort provisioning step.
+    $bin = Get-UserBinDir
+    New-Item -ItemType Directory -Force -Path $bin | Out-Null
+    $target = Join-Path $bin 'rg.exe'
+    if ($Kit -and $null -ne $Kit.Rg) {
+        Copy-Item -LiteralPath $Kit.Rg -Destination $target -Force
+        Write-Step "ripgrep copied from the kit to $target"
+        return
+    }
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64' } else { 'x86_64' }
+    $entry = $RgAssets[$arch]
+    if (-not $entry) {
+        Write-Warning "ripgrep: no build for $arch; content_search keeps the read-based search"
+        return
+    }
+    if (Test-Path -LiteralPath $target) {
+        $existing = & $target --version 2>$null | Select-Object -First 1
+        if ($existing -match ('ripgrep ' + [regex]::Escape($RgVersion))) {
+            Write-Step "ripgrep $RgVersion already installed"
+            return
+        }
+    }
+    $tmp = Join-Path $env:TEMP ('negi-rg-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+    $zip = Join-Path $tmp $entry.Asset
+    $ok = $false
+    foreach ($base in @($RgBaseUrl, $RgMirrorUrl)) {
+        try {
+            Write-Step "downloading ripgrep $RgVersion from $base"
+            Invoke-WebRequest -Uri "$base/$($entry.Asset)" -OutFile $zip -UseBasicParsing
+            $ok = $true
+            break
+        }
+        catch {
+            Write-Step ("ripgrep download failed from " + $base + ": " + $_)
+        }
+    }
+    if (-not $ok) {
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Warning 'ripgrep could not be downloaded; content_search keeps the read-based search'
+        return
+    }
+    try {
+        $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -ne $entry.Sha256) {
+            Write-Warning 'ripgrep archive failed its sha256 check; keeping the current binary'
+            return
+        }
+        Expand-Archive -LiteralPath $zip -DestinationPath $tmp -Force
+        $src = Join-Path $tmp (Join-Path $entry.Sub 'rg.exe')
+        if (-not (Test-Path -LiteralPath $src)) { throw "archive layout had no rg.exe under $($entry.Sub)" }
+        Copy-Item -LiteralPath $src -Destination $target -Force
+        Write-Step "ripgrep $RgVersion installed to $target"
+    }
+    catch {
+        Write-Warning ("ripgrep install failed: " + $_ + '; content_search keeps the read-based search')
+    }
+    finally {
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -1559,6 +1661,7 @@ else {
     Install-Environment -uv $uv -Root $Dir -Kit $resolvedKit
     Test-ProjectEnvironment -Root $Dir -Uv $uv
 }
+Install-Ripgrep -Kit $resolvedKit
 Invoke-LocalEdits -From $Dir -Root $Dir -Arguments @('record', '--root', $Dir, '--ref', $Ref, '--data-root', (Join-Path $Dir '.g3ku'))
 Clear-LongPathTree -Path $kitStage
 

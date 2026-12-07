@@ -281,6 +281,64 @@ $uvName = if ($onWindows) { 'uv.exe' } else { 'uv' }
 Copy-Item -LiteralPath $uv -Destination (Join-Path $kitDir $uvName) -Force
 Invoke-Step "interpreter: $pythonRel ($probeVersion); uv: $uvName"
 
+# ---------------------------------------------------------------- ripgrep (optional engine)
+# content_search streams large targets through ripgrep. On a kit device there is no
+# network to fetch it later, so the kit carries the pinned binary next to uv; the
+# installer treats it as optional, and the tool itself falls back to the read-based
+# search when the binary is absent.
+$rgVersion = '16.0.0'
+$rgAssets = @{
+    'win-x64'     = @{
+        Asset  = "ripgrep-$rgVersion-x86_64-pc-windows-msvc.zip"
+        Sha256 = 'f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931'
+        Entry  = "ripgrep-$rgVersion-x86_64-pc-windows-msvc/rg.exe"
+        Name   = 'rg.exe'
+    }
+    'linux-x64'   = @{
+        Asset  = "ripgrep-$rgVersion-x86_64-unknown-linux-musl.tar.gz"
+        Sha256 = '54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0'
+        Entry  = "ripgrep-$rgVersion-x86_64-unknown-linux-musl/rg"
+        Name   = 'rg'
+    }
+    'macos-arm64' = @{
+        Asset  = "ripgrep-$rgVersion-aarch64-apple-darwin.tar.gz"
+        Sha256 = '5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1'
+        Entry  = "ripgrep-$rgVersion-aarch64-apple-darwin/rg"
+        Name   = 'rg'
+    }
+}
+$rgEntry = $rgAssets[$Platform]
+if (-not $rgEntry) { throw "[kit] no ripgrep asset mapping for platform $Platform" }
+$rgAssetPath = Join-Path $work $rgEntry.Asset
+Invoke-Step "downloading ripgrep $rgVersion for $Platform"
+Invoke-WebRequest -Uri "https://github.com/BurntSushi/ripgrep/releases/download/$rgVersion/$($rgEntry.Asset)" `
+    -OutFile $rgAssetPath -UseBasicParsing
+$rgActual = Get-Sha256 -Path $rgAssetPath
+if ($rgActual -ne $rgEntry.Sha256) {
+    throw "[kit] ripgrep archive digest mismatch: $rgActual"
+}
+$rgExtract = Join-Path $work 'rg-extract'
+New-Item -ItemType Directory -Force -Path $rgExtract | Out-Null
+if ($rgEntry.Asset.EndsWith('.tar.gz')) {
+    Invoke-Checked @($tarExe, '-xzf', $rgAssetPath, '-C', $rgExtract) -Where $work
+} else {
+    Expand-Archive -LiteralPath $rgAssetPath -DestinationPath $rgExtract -Force
+}
+$rgParts = $rgEntry.Entry -split '/'
+$rgSource = Join-Path (Join-Path $rgExtract $rgParts[0]) $rgParts[1]
+if (-not (Test-Path -LiteralPath $rgSource)) { throw "[kit] ripgrep archive layout lacked $($rgEntry.Entry)" }
+$rgTarget = Join-Path $kitDir $rgEntry.Name
+Copy-Item -LiteralPath $rgSource -Destination $rgTarget -Force
+if (-not $onWindows) {
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & chmod '+x' $rgTarget | Out-Null
+    $ErrorActionPreference = $saved
+}
+$rgName = $rgEntry.Name
+$rgSha256 = Get-Sha256 -Path $rgTarget
+Invoke-Step "ripgrep: $rgName ($rgVersion)"
+
 $planJson = Join-Path $work 'plan.json'
 # Forward slashes inside a joined child: on a Linux runner Join-Path keeps a backslash
 # as part of the file name, so 'packaging\offline_kit_plan.py' would be one strange file.
@@ -415,6 +473,8 @@ $manifest = [ordered]@{
     python_version    = $pin
     python_executable = $pythonRel
     uv_binary         = $uvName
+    rg_binary         = $rgName
+    rg_sha256         = $rgSha256
     requirements      = 'requirements.kit.txt'
     lock_sha256       = $plan.lock_sha256
     source_mode       = 'archive'

@@ -30,6 +30,10 @@ REPO_ZIP="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/${REF}.zip"
 UV_INSTALLER='https://astral.sh/uv/install.sh'
 PYPI_MIRROR='https://pypi.tuna.tsinghua.edu.cn/simple'
 PYTHON_MIRROR='https://mirror.sjtu.edu.cn/github-release/astral-sh/python-build-standalone/releases/download'
+# ripgrep: content_search 的大目标流式搜索用它。缺失只损失加速，不算安装失败。
+RG_VERSION='16.0.0'
+RG_BASE_URL="https://github.com/BurntSushi/ripgrep/releases/download/$RG_VERSION"
+RG_MIRROR_URL="https://mirror.sjtu.edu.cn/github-release/BurntSushi/ripgrep/releases/download/$RG_VERSION"
 MIRROR=0
 NO_MIRROR=0
 KIT=''
@@ -41,6 +45,7 @@ KIT_PYTHON=''
 KIT_UV=''
 KIT_REQUIREMENTS=''
 KIT_VERSION=''
+KIT_RG=''
 # Kept across upgrades: the environment and everything the operator created.
 PROTECTED_ENTRIES='.venv .g3ku .git'
 STAGE_DIR=''
@@ -321,6 +326,20 @@ EOF
   KIT_PYTHON="$KIT_ROOT/$KIT_PYTHON"
   KIT_UV="$KIT_ROOT/$KIT_UV"
   KIT_REQUIREMENTS="$KIT_ROOT/$KIT_REQUIREMENTS"
+  # ripgrep is an optional kit extra: older kits carry no field and still install.
+  local rg_name rg_digest rg_path rg_actual
+  rg_name=$(sed -n 's/.*"rg_binary"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)
+  if [ -n "$rg_name" ]; then
+    rg_path="$KIT_ROOT/$rg_name"
+    if [ -f "$rg_path" ]; then
+      rg_digest=$(sed -n 's/.*"rg_sha256"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)
+      if [ -n "$rg_digest" ]; then
+        rg_actual=$(sha256_of "$rg_path" || true)
+        [ "$rg_actual" = "$rg_digest" ] || fail 'kit ripgrep does not match its recorded sha256'
+      fi
+      KIT_RG="$rg_path"
+    fi
+  fi
   [ -f "$KIT_PYTHON" ] || fail "kit interpreter missing: $KIT_PYTHON"
   [ -f "$KIT_UV" ] || fail "kit uv missing: $KIT_UV"
   [ -s "$KIT_REQUIREMENTS" ] || fail "kit requirement list missing: $KIT_REQUIREMENTS"
@@ -697,6 +716,68 @@ install_offline_environment() {
     || fail 'recording the installed environment failed; the next negi run would reach for the network'
 }
 
+install_ripgrep() {
+  # content_search 的大目标流式搜索用它；缺失/下载失败只损失加速，绝不 fail 安装。
+  local target="$BIN_DIR/rg"
+  local os arch asset digest tmp base ok actual
+  mkdir -p "$BIN_DIR"
+  if [ -n "$KIT_RG" ] && [ -f "$KIT_RG" ]; then
+    cp "$KIT_RG" "$target" && chmod +x "$target" \
+      && log "ripgrep installed from the kit: $target"
+    return 0
+  fi
+  if [ -x "$target" ] && "$target" --version 2>/dev/null | head -n 1 | grep -q "ripgrep $RG_VERSION"; then
+    log "ripgrep $RG_VERSION already installed"
+    return 0
+  fi
+  os=$(uname -s)
+  arch=$(uname -m)
+  case "$os/$arch" in
+    Linux/x86_64|Linux/amd64)
+      asset="ripgrep-$RG_VERSION-x86_64-unknown-linux-musl.tar.gz"
+      digest='54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0' ;;
+    Linux/aarch64|Linux/arm64)
+      asset="ripgrep-$RG_VERSION-aarch64-unknown-linux-gnu.tar.gz"
+      digest='0b0bddcfaf42be1f3c56bf929d70defd1a2d96f2577aecbd7029a3734ddb4740' ;;
+    Darwin/arm64)
+      asset="ripgrep-$RG_VERSION-aarch64-apple-darwin.tar.gz"
+      digest='5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1' ;;
+    Darwin/x86_64)
+      asset="ripgrep-$RG_VERSION-x86_64-apple-darwin.tar.gz"
+      digest='aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa' ;;
+    *)
+      log "warning: no ripgrep build for $os/$arch; content_search keeps the read-based search"
+      return 0 ;;
+  esac
+  tmp=$(mktemp -d)
+  ok=0
+  for base in "$RG_BASE_URL" "$RG_MIRROR_URL"; do
+    if command -v curl >/dev/null 2>&1; then
+      curl -LsSf "$base/$asset" -o "$tmp/$asset" && ok=1 && break
+    else
+      wget -qO "$tmp/$asset" "$base/$asset" && ok=1 && break
+    fi
+    log "ripgrep download failed from $base"
+  done
+  if [ "$ok" -eq 0 ]; then
+    rm -rf "$tmp"
+    log 'warning: ripgrep could not be downloaded; content_search keeps the read-based search'
+    return 0
+  fi
+  actual=$(sha256_of "$tmp/$asset" || true)
+  if [ "$actual" != "$digest" ]; then
+    rm -rf "$tmp"
+    log 'warning: ripgrep archive failed its sha256 check; keeping the current binary'
+    return 0
+  fi
+  if tar -xzf "$tmp/$asset" -C "$tmp" && cp "$tmp/${asset%.tar.gz}/rg" "$target" && chmod +x "$target"; then
+    log "ripgrep $RG_VERSION installed: $target"
+  else
+    log 'warning: ripgrep archive layout was unexpected; keeping the read-based search'
+  fi
+  rm -rf "$tmp"
+}
+
 install_environment() {
   if [ -n "$KIT_ROOT" ]; then
     install_offline_environment
@@ -831,6 +912,7 @@ fi
 ensure_uv
 update_code
 install_environment
+install_ripgrep
 record_installed_tree
 clear_kit_stage
 
