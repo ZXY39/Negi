@@ -319,3 +319,41 @@ def test_run_worker_runtime_uses_env_auto_unlock(monkeypatch, tmp_path: Path) ->
             os.environ.pop("G3KU_TASK_RUNTIME_ROLE", None)
         else:
             os.environ["G3KU_TASK_RUNTIME_ROLE"] = original_runtime_role
+
+
+def _bind_config(host: str, port: int = 18790):
+    class _Web:
+        def __init__(self) -> None:
+            self.host = host
+            self.port = port
+
+    class _Config:
+        def __init__(self) -> None:
+            self.web = _Web()
+
+    return _Config()
+
+
+def test_wildcard_config_host_does_not_expose_without_the_flag(monkeypatch) -> None:
+    monkeypatch.setattr(launcher, "load_config", lambda: _bind_config("0.0.0.0"))
+    assert launcher._resolve_web_bind(None, None) == ("127.0.0.1", 18790)
+
+
+def test_wildcard_config_host_is_honored_when_passed_explicitly(monkeypatch) -> None:
+    monkeypatch.setattr(launcher, "load_config", lambda: _bind_config("0.0.0.0"))
+    assert launcher._resolve_web_bind("0.0.0.0", None) == ("0.0.0.0", 18790)
+
+
+def test_specific_config_host_still_wins_over_loopback(monkeypatch) -> None:
+    monkeypatch.setattr(launcher, "load_config", lambda: _bind_config("192.168.1.5"))
+    assert launcher._resolve_web_bind(None, None) == ("192.168.1.5", 18790)
+
+
+def test_empty_config_host_falls_back_to_loopback(monkeypatch) -> None:
+    monkeypatch.setattr(launcher, "load_config", lambda: _bind_config(""))
+    assert launcher._resolve_web_bind(None, None) == ("127.0.0.1", 18790)
+
+
+def test_explicit_host_beats_config(monkeypatch) -> None:
+    monkeypatch.setattr(launcher, "load_config", lambda: _bind_config("192.168.1.5", 19999))
+    assert launcher._resolve_web_bind("127.0.0.1", None) == ("127.0.0.1", 19999)

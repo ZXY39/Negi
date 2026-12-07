@@ -46,9 +46,26 @@ def _ensure_frontend_ready() -> None:
         raise typer.BadParameter(f"Missing frontend entry file: {FRONTEND_ENTRY}")
 
 
+_LOOPBACK_BIND_HOST = "127.0.0.1"
+# 管理面没有鉴权，所以通配地址不能靠配置自动生效：只有命令行显式 `--host` 才外露。
+_WILDCARD_BIND_HOSTS = frozenset({"0.0.0.0", "::", "[::]", "*"})
+
+
 def _resolve_web_bind(host: str | None, port: int | None) -> tuple[str, int]:
     cfg = load_config()
-    resolved_host = str(host or cfg.web.host or "127.0.0.1").strip() or "127.0.0.1"
+    explicit = str(host or "").strip()
+    configured = str(getattr(cfg.web, "host", "") or "").strip()
+    if explicit:
+        resolved_host = explicit
+    elif configured and configured not in _WILDCARD_BIND_HOSTS:
+        resolved_host = configured
+    else:
+        resolved_host = _LOOPBACK_BIND_HOST
+        if configured:
+            typer.echo(
+                f"[negi] web.host={configured} would expose the unauthenticated admin surface; "
+                f"binding {_LOOPBACK_BIND_HOST} instead. Pass --host {configured} to expose it on purpose."
+            )
     resolved_port = int(port if port is not None else getattr(cfg.web, "port", 18790) or 18790)
     return resolved_host, resolved_port
 
