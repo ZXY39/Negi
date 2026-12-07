@@ -741,6 +741,15 @@ def _frontdoor_node_message_lines(
         )
     if ref:
         lines.append(f"  Ref: {ref}")
+    owner_short_id = _non_empty_text(event.get("owner_short_id"))
+    if owner_short_id:
+        # 跨会话落箱：不教它回投——那个节点不在本会话的任务里，回投会被拒。
+        lines.append(
+            f"  This task belongs to another session ({owner_short_id}); it is not a task of "
+            "yours. Read it as a report, do not treat it as your own task's progress, and "
+            "reply through that session rather than messaging this node from here."
+        )
+        return lines
     lines.append(
         f"  Reply with send_message(to=\"{node_id}\", content=...); the message is signed, "
         'so use the node id rather than guessing.'

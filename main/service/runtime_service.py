@@ -346,6 +346,7 @@ _WORKER_NODE_MESSAGE_FIELDS = (
     'expects_reply',
     'reply_via',
     'external_event_id',
+    'source_session_key',
 )
 _WORKER_LEASE_ROLE = 'task_worker'
 _WORKER_LEASE_TTL_SECONDS = 20.0
@@ -6635,6 +6636,7 @@ class MainRuntimeService:
         reply_via: str = '',
         external_event_id: str = '',
         mirror_of: str = '',
+        source_session_key: str = '',
     ) -> dict[str, Any]:
         """一条定向投递：判定矩阵 → 机械推导 → 指纹去重 → 落箱 → 唤醒。
 
@@ -6647,6 +6649,8 @@ class MainRuntimeService:
         `mirror_of` 只由本方法自己递归传入：它标记这一行是投给等验收执行节点的
         消息在验收节点信箱里的镜像（值=被验节点上的原行 id），渲染时据此补定位
         说明，I2 复核与尾块未读段据此识别镜像行。
+        `source_session_key` 同样只有运行时能传：它记下发信会话，渲染时给收件节点
+        一个可回投的会话 id；镜像行不写回投键。
 
         `wake=False` 用于「必须留痕、但不得叫醒收件人」的系统消息：pass 裁决的
         收件人即将终局，reject_no_progress 裁决的收件人刚被判暂停（唤醒会立刻清掉
@@ -6807,6 +6811,19 @@ class MainRuntimeService:
                 sender_node_id=str(source_node_id or '').strip(),
             )
         )
+        # 来源会话标记：前门来信盖上发信会话，节点据此知道"是谁问的"。三个键都由运行时
+        # 写，模型传不了；`reply_session_short_id` 只在来源会话不是本任务归属会话时写——
+        # 同会话来信仍然回 frontdoor，跨会话才需要精确地址。镜像行不写回投键：验收节点
+        # 本就不能发消息，教它回投是噪声。
+        normalized_source_session = str(source_session_key or '').strip()
+        source_session_short_id = ''
+        reply_session_short_id = ''
+        if normalized_source_session:
+            source_session_short_id = self.session_short_id(normalized_source_session)
+            owner_task = self.store.get_task(normalized_task_id)
+            owner_session = str(getattr(owner_task, 'session_id', '') or '').strip()
+            if not normalized_mirror_of and normalized_source_session != owner_session:
+                reply_session_short_id = source_session_short_id
         notification = self.store.upsert_task_node_notification(
             TaskNodeNotification(
                 notification_id=new_command_id().replace('command:', 'notif:', 1),
@@ -6842,6 +6859,9 @@ class MainRuntimeService:
                         if normalized_external_event_id
                         else {}
                     ),
+                    **({'source_session_key': normalized_source_session} if normalized_source_session else {}),
+                    **({'source_session_short_id': source_session_short_id} if source_session_short_id else {}),
+                    **({'reply_session_short_id': reply_session_short_id} if reply_session_short_id else {}),
                 },
             )
         )
@@ -7182,6 +7202,37 @@ class MainRuntimeService:
                     )
                 )
                 continue
+            elif namespace == 'session':
+                # 节点回投会话：只认显式 `session:` 前缀（裸 id 仍然是节点）。目标是
+                # "问过这个任务的会话"——关联边是会话侧的 ACL，节点不能凭一个 id 闯进
+                # 陌生会话并唤醒它。
+                session_key = self.resolve_session_target(value)
+                if not session_key:
+                    results.append(
+                        {'target': requested_target, 'status': 'rejected', 'reason': 'session_missing'}
+                    )
+                    continue
+                problem = session_link_policy.session_link_problem(session_key, self_key='')
+                if problem:
+                    results.append(
+                        {'target': requested_target, 'status': 'rejected', 'reason': problem}
+                    )
+                    continue
+                if session_key not in self._node_replyable_session_keys(normalized_task_id):
+                    results.append(
+                        {'target': requested_target, 'status': 'rejected', 'reason': 'session_not_reachable'}
+                    )
+                    continue
+                results.append(
+                    await self.deliver_node_session_message(
+                        task_id=normalized_task_id,
+                        source_node_id=str(sender.node_id or '').strip(),
+                        target_session_key=session_key,
+                        content=content,
+                        ref=ref,
+                    )
+                )
+                continue
             elif namespace == 'node':
                 target_id = f'node:{value}'
             elif namespace == '':
@@ -7281,10 +7332,102 @@ class MainRuntimeService:
         sender: Any,
         node_map: dict[str, Any],
     ) -> tuple[list[str], bool]:
-        return node_messageable_target_ids(
+        targets, truncated = node_messageable_target_ids(
             sender=sender,
             node_map=node_map,
         )
+        task_id = str(getattr(sender, 'task_id', '') or '').strip()
+        for key in self._node_replyable_session_keys(task_id):
+            token = f'session:{self.session_short_id(key)}'
+            if not token.endswith(':') and token not in targets:
+                targets.append(token)
+        if len(targets) > 50:
+            return targets[:50], True
+        return targets, truncated
+
+    def _node_replyable_session_keys(self, task_id: str) -> list[str]:
+        """节点可以回投的会话：任务归属会话 + 该任务收到过的前门来信来源会话。
+
+        读不到来源集合时退化成只剩归属会话——这是安全的一侧（少发而不是多发）。
+        """
+        normalized_task_id = self.normalize_task_id(task_id)
+        task = self.store.get_task(normalized_task_id)
+        keys: list[str] = []
+        owner = str(getattr(task, 'session_id', '') or '').strip()
+        if owner:
+            keys.append(owner)
+        reader = getattr(self.store, 'list_task_source_session_keys', None)
+        if not callable(reader):
+            return keys
+        try:
+            for key in list(reader(normalized_task_id) or []):
+                normalized = str(key or '').strip()
+                if normalized and normalized not in keys:
+                    keys.append(normalized)
+        except Exception:  # noqa: BLE001 - 白名单退化成归属会话，不拦投递
+            pass
+        return keys
+
+    async def deliver_node_session_message(
+        self,
+        *,
+        task_id: str,
+        source_node_id: str,
+        target_session_key: str,
+        content: str,
+        ref: str = '',
+    ) -> dict[str, Any]:
+        """节点 → 指定会话信箱（落 `frontdoor_node_messages`，行上 session_id 是目标会话）。
+
+        与 `deliver_frontdoor_message` 同一张表、同一个扫描器：会话侧照常按行上的
+        `session_id` 入队唤醒。区别只在落点——`frontdoor` 回任务归属会话，这条回
+        来信签名里的那个会话。授权（白名单）在寻址层判，这里只负责投递。
+        """
+        normalized_task_id = self.normalize_task_id(task_id)
+        task = self.store.get_task(normalized_task_id)
+        node = self.store.get_node(str(source_node_id or '').strip())
+        target_session = str(target_session_key or '').strip()
+        if task is None or node is None:
+            return {'target': target_session, 'status': 'rejected', 'reason': 'source_missing'}
+        if str(getattr(node, 'node_kind', '') or '').strip().lower() == 'acceptance':
+            return {
+                'target': target_session,
+                'status': 'rejected',
+                'reason': 'acceptance_node_not_messageable',
+            }
+        body = str(content or '').strip()
+        if not body:
+            return {'target': target_session, 'status': 'rejected', 'reason': 'content_required'}
+        normalized_node_id = str(node.node_id or '').strip()
+        message_id = new_command_id().replace('command:', 'fdmsg:', 1)
+        record = FrontdoorNodeMessage(
+            message_id=message_id,
+            session_id=target_session,
+            task_id=normalized_task_id,
+            source_node_id=normalized_node_id,
+            content=body,
+            ref=str(ref or '').strip(),
+            status='pending',
+            created_at=now_iso(),
+            payload=(
+                {'source_awaits_inspection': True}
+                if self._sender_awaits_inspection(
+                    task_id=normalized_task_id,
+                    sender_node_id=normalized_node_id,
+                )
+                else {}
+            ),
+        )
+        self.store.upsert_frontdoor_node_message(record)
+        return {
+            'target': target_session,
+            'status': 'delivered',
+            'message_id': message_id,
+            'kind': 'frontdoor_notice',
+            'priority': PRIORITY_HIGH,
+            'wake': 'session_inbox',
+            'reason': '',
+        }
 
     async def deliver_frontdoor_message(
         self,
@@ -7506,7 +7649,7 @@ class MainRuntimeService:
             if task is None:
                 return self._frontdoor_target_rejection(target, unresolved_target_reason(target))
             return await self._deliver_frontdoor_task_target(
-                target=target, task=task, content=content, ref=ref
+                session_id=session_id, target=target, task=task, content=content, ref=ref
             )
         if namespace == 'node':
             node = self.store.get_node(f'node:{value}')
@@ -7531,7 +7674,7 @@ class MainRuntimeService:
         task = self.get_task(value) if value else None
         if task is not None:
             return await self._deliver_frontdoor_task_target(
-                target=target, task=task, content=content, ref=ref
+                session_id=session_id, target=target, task=task, content=content, ref=ref
             )
         if value and self.resolve_session_target(value):
             return await self._deliver_frontdoor_session_target(
@@ -7685,6 +7828,7 @@ class MainRuntimeService:
                 origin='frontdoor',
                 ref=ref,
                 expects_reply=True,
+                source_session_key=session_id,
             )
             or {}
         )
@@ -7696,6 +7840,7 @@ class MainRuntimeService:
     async def _deliver_frontdoor_task_target(
         self,
         *,
+        session_id: str,
         target: str,
         task: Any,
         content: str,
@@ -7715,6 +7860,7 @@ class MainRuntimeService:
                 origin='frontdoor',
                 ref=ref,
                 expects_reply=True,
+                source_session_key=session_id,
             )
             or {}
         )
@@ -14754,6 +14900,29 @@ class MainRuntimeService:
         normalized_task_id = self.normalize_task_id(task_id)
         normalized_node_id = self.normalize_node_id(node_id)
         payload = self.query_service.get_node_messages(normalized_task_id, normalized_node_id)
+        if payload is None:
+            return None
+        return {'ok': True, **payload}
+
+    def get_node_message_page_payload(
+        self,
+        task_id: str,
+        node_id: str,
+        *,
+        direction: str = 'inbox',
+        before: str = '',
+        limit: int = 200,
+    ) -> dict[str, Any] | None:
+        """「加载更多消息」的分页口：按 notification_id 游标取更旧的一页。"""
+        normalized_task_id = self.normalize_task_id(task_id)
+        normalized_node_id = self.normalize_node_id(node_id)
+        payload = self.query_service.get_node_message_page(
+            normalized_task_id,
+            normalized_node_id,
+            direction=direction,
+            before=before,
+            limit=limit,
+        )
         if payload is None:
             return None
         return {'ok': True, **payload}

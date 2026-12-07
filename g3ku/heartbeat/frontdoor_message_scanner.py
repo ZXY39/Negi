@@ -74,6 +74,9 @@ class FrontdoorMessageScanner:
                     if isinstance(getattr(row, 'payload', None), dict)
                     else False
                 ),
+                # 节点回投别的会话时，行上的 session_id 是收件会话，而任务归属会话是
+                # 另一个：收件会话照常被唤醒，但它必须知道这不是自己发起的任务。
+                'owner_short_id': self._owner_short_id(task, session_id),
             }
             try:
                 accepted = bool(enqueue(session_id, payload))
@@ -86,3 +89,16 @@ class FrontdoorMessageScanner:
             # 队列的 in-flight dedupe 防止同一 message 在两次扫描间重复入队。
             delivered += 1
         return delivered
+
+    def _owner_short_id(self, task: Any, recipient_session_id: str) -> str:
+        """任务归属会话的短标识；收件会话就是归属会话时返回空串（不是跨会话投递）。"""
+        owner = str(getattr(task, 'session_id', '') or '').strip()
+        if not owner or owner == str(recipient_session_id or '').strip():
+            return ''
+        getter = getattr(self._main_task_service, 'session_short_id', None)
+        if not callable(getter):
+            return ''
+        try:
+            return str(getter(owner) or '')
+        except Exception:
+            return ''

@@ -73,6 +73,16 @@ FRONTDOOR_REPLY_TAIL = (
     'reach the front door.'
 )
 
+# 同一机制的第三条车道：来信来自**别的会话**（不是本任务的归属会话）时，回投必须
+# 用来信签名里的会话 id，`frontdoor` 只会回到任务归属会话、发信方收不到。与上面两条
+# 尾句同机制：标记由运行时在投递时写进 `payload.reply_session_short_id`（模型传不了），
+# 渲染时每跳重算，台账正文与 fingerprint 一字不动。
+SESSION_REPLY_TAIL = (
+    'This message came from session {short_id}, not from the session that owns this task. '
+    'Answer it with `send_message(to="session:{short_id}", content=...)`; do not answer with '
+    'to="frontdoor" — that reaches the task\'s owning session, not the sender.'
+)
+
 # 同一机制的第二条车道：chatbox（节点详情页输入框）来的消息要求回投到操作员
 # 专属线程，而不是 frontdoor 会话。与 FRONTDOOR_REPLY_TAIL 一样按行上的 payload
 # 标记每跳重算，台账正文与 fingerprint 一字不动。
@@ -129,6 +139,22 @@ def notification_reply_via(record: Any) -> str:
     return value if value == 'chatbox' else ''
 
 
+def notification_source_session_id(record: Any) -> str:
+    """来信的发信会话短标识；只读 payload，存量行没有这个键读作空串。"""
+    payload = record.get('payload') if isinstance(record, dict) else getattr(record, 'payload', None)
+    if not isinstance(payload, dict):
+        return ''
+    return str(payload.get('source_session_short_id') or '').strip()
+
+
+def notification_reply_session_id(record: Any) -> str:
+    """来信要求的回投会话短标识；只在发信会话不是本任务归属会话时由运行时写。"""
+    payload = record.get('payload') if isinstance(record, dict) else getattr(record, 'payload', None)
+    if not isinstance(payload, dict):
+        return ''
+    return str(payload.get('reply_session_short_id') or '').strip()
+
+
 def notification_source_awaits_inspection(record: Any) -> bool:
     """发送方是否「自己还挂着检验节点」：只读 payload，正文一个字都不参与判定。
 
@@ -149,16 +175,22 @@ def render_node_message_text(
     reply_via: str = '',
     mirrored_from: str = '',
     source_awaits_inspection: bool = False,
+    source_session_short_id: str = '',
+    reply_session_short_id: str = '',
 ) -> str:
     body = str(message or '').strip()
     label = message_label(kind, system_relay=system_relay)
-    source = str(source_node_id or '').strip()
+    # 前门来信没有发信节点，ID 位填发信会话的短标识（形状不变，`_PREFIX_RE` 照认）。
+    source = str(source_node_id or '').strip() or str(source_session_short_id or '').strip()
     header = f'{label}，ID是{source}，内容为：' if source else f'{label}，内容为：'
     if not body:
         return header
     text = f'{header}\n{body}'
+    reply_session = str(reply_session_short_id or '').strip()
     if reply_via == 'chatbox':
         text = f'{text}\n{CHATBOX_REPLY_TAIL}'
+    elif reply_session:
+        text = f'{text}\n{SESSION_REPLY_TAIL.format(short_id=reply_session)}'
     elif expects_reply:
         text = f'{text}\n{FRONTDOOR_REPLY_TAIL}'
     elif str(mirrored_from or '').strip():
@@ -187,7 +219,9 @@ def strip_node_message_prefix(text: Any) -> str:
 
 __all__ = [
     'message_label',
+    'notification_reply_session_id',
     'notification_source_awaits_inspection',
+    'notification_source_session_id',
     'render_node_message_text',
     'strip_node_message_prefix',
 ]

@@ -502,7 +502,9 @@ class SendMessageTool(Tool):
     def description(self) -> str:
         return (
             'Send a message to your parent node, to execution nodes below you, to a sibling, to a '
-            'descendant acceptance node, (root or any execution node) to the front-door agent, or '
+            'descendant acceptance node, (root or any execution node) to the front-door agent, to '
+            'the session that asked you (`session:<short id>`, only for a session that signed an '
+            'incoming message on this task), or '
             'to the Master\'s chat box (`chatbox`: the web input box on your node detail page — use '
             'it when a chat-box message asks you to answer there). Each target is '
             'judged on its own: a terminal target rejects and says so, a paused target still accepts '
@@ -510,7 +512,8 @@ class SendMessageTool(Tool):
             'parent message without waking it (it is consumed only if the submission is rejected and '
             'the node is reactivated; the receipt says so), and an out-of-scope target is rejected '
             'with the addresses you may use. Node ids may be written bare or with the `node:` prefix; '
-            'spacing and full-width colons are normalized. A `task:` id is not a node address here. '
+            'spacing and full-width colons are normalized. A `task:` id is not a node address here, '
+            'and a bare id is always a node — a session needs the `session:` prefix. '
             'Sending does not make you wait; call `enter_wait` when you need a reply. Large bodies '
             'belong in `ref`; the message itself should stay a summary.'
         )
@@ -519,8 +522,8 @@ class SendMessageTool(Tool):
     def model_description(self) -> str:
         return (
             'Message your parent, execution descendants, a sibling, a descendant verifier, the '
-            'front door, or the Master\'s chat box. A target awaiting acceptance queues parent '
-            'messages without waking it.'
+            'front door, the session that asked you, or the Master\'s chat box. A target awaiting '
+            'acceptance queues parent messages without waking it.'
         )
 
     @property
@@ -532,8 +535,10 @@ class SendMessageTool(Tool):
                     'type': ['string', 'array'],
                     'items': {'type': 'string'},
                     'description': (
-                        "`parent`, `frontdoor`, `chatbox`, a node id you may message, or a list of "
-                        "them. Node ids may be bare or `node:`-prefixed; stray spaces are accepted."
+                        "`parent`, `frontdoor`, `chatbox`, `session:<short id>` (only a session that "
+                        "signed an incoming message on this task), a node id you may message, or a "
+                        "list of them. Node ids may be bare or `node:`-prefixed; a bare id is never "
+                        "a session. Stray spaces are accepted."
                     ),
                     'minLength': 1,
                 },

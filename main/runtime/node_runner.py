@@ -96,8 +96,10 @@ from main.runtime.node_message_text import (
     message_label,
     notification_expects_reply,
     notification_mirrored_from,
+    notification_reply_session_id,
     notification_reply_via,
     notification_source_awaits_inspection,
+    notification_source_session_id,
     render_node_message_text,
 )
 from main.runtime.node_prompt_contract import extract_node_dynamic_contract_payload
@@ -304,6 +306,8 @@ def _notification_rendered_text(notice: Any) -> str:
         reply_via=notification_reply_via(notice),
         mirrored_from=notification_mirrored_from(notice),
         source_awaits_inspection=notification_source_awaits_inspection(notice),
+        source_session_short_id=notification_source_session_id(notice),
+        reply_session_short_id=notification_reply_session_id(notice),
     )
 
 

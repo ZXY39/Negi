@@ -3564,6 +3564,35 @@ class SQLiteTaskStore:
         )
         return [self._parse(row['payload_json'], TaskNodeNotification) for row in rows]
 
+    def list_task_source_session_keys(self, task_id: str, *, limit: int = 500) -> list[str]:
+        """该任务收到过的前门来信盖的发信会话（去重，按最近优先）。
+
+        节点回投会话的白名单取数口：只有问过这个任务的会话才收得到回信。读不到或
+        行解析失败一律跳过——白名单退化成只剩归属会话是安全的一侧。
+        """
+        normalized = str(task_id or '').strip()
+        if not normalized:
+            return []
+        rows = self._fetchall(
+            'SELECT payload_json FROM task_node_notifications WHERE task_id = ? '
+            'ORDER BY created_at DESC, notification_id DESC LIMIT ?',
+            (normalized, max(1, int(limit or 500))),
+        )
+        keys: list[str] = []
+        seen: set[str] = set()
+        for row in rows:
+            try:
+                record = self._parse(row['payload_json'], TaskNodeNotification)
+            except Exception:
+                continue
+            payload = record.payload if isinstance(record.payload, dict) else {}
+            source = str(payload.get('source_session_key') or '').strip()
+            if not source or source in seen:
+                continue
+            seen.add(source)
+            keys.append(source)
+        return keys
+
     def list_task_epoch_notifications(
         self,
         task_id: str,
