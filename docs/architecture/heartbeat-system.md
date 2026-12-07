@@ -244,9 +244,10 @@ credential, storage and target contract are owned by `external-agent-api.md`「A
 
 - `reason=session_message`（source=`session_link`）是会话间点对点来信车道：
   `SessionMessageScanner` 扫 `frontdoor_session_messages` 的 pending 行入队，
-  dedupe key `session-message:{message_id}`，注入后才销账。两道闸只在本车道：
-  暂停目标不入队（行留 pending），续链到顶（`wakeable=False`）入队但不请求唤醒。
-  渲染带运行时签名（短标识/标题/信任档）、不可信注记与 `reply_to` 回投指引。
+  dedupe key `session-message:{message_id}`，注入后才销账。暂停闸只在本车道：
+  暂停目标不入队（行留 pending），恢复后下一拍入队；其余每条 pending 行都入队
+  并请求唤醒。渲染带运行时签名（短标识/标题/信任档）、不可信注记与 `reply_to`
+  回投指引；事件只带 `source_alias`（存量 `s{seq}`）而没有短标识时不给回投地址。
   车道本体（寻址、ACL、chain/hop、名册 delta、生命周期）见
   `session-messaging.md`「唤醒矩阵与心跳车道」。
 

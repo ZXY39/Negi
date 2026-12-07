@@ -18,8 +18,10 @@
   暂停恢复全继承）；会话消息只做协调与知情。跨会话给任务根节点捎话不需要本车道
   （前门 `send_message` 的 task 目标不受会话归属拦截，见 `main-task-runtime.md`
   「节点信箱与唤醒（现行）」）。
-- 节点道不参与：节点侧 `send_message` 与节点信箱不变，节点头部不渲染会话名册
-  （`long_term_tasks` 只在会话道的先例）。
+- 节点道不渲染会话名册、不给节点目录工具（`long_term_tasks` 只在会话道的先例），
+  但节点可以**回投问过它的会话**：来信签名带会话短标识，节点用
+  `send_message(to="session:<短标识>")` 回信，落点与授权见
+  `main-task-runtime.md`「节点信箱与唤醒（现行）」。
 
 ## 关系模型与短标识
 
@@ -38,7 +40,10 @@
   永不复用**。标识行永不删除——ext 会话注销后同 key 再注册拿回原标识。存量库缺列
   由 `_ensure_column` 补，行在首次取数时懒分配。
 - `seq` 与 `s{seq}` 只服务存量数据的**读**解析（旧信箱行的 `source_alias`、旧钉住
-  头部、旧记忆条目）：新分配一律走 `short_id`，模型面任何位置都不渲染 `s{seq}`。
+  头部、旧记忆条目、名册台账里的 `known`）：读侧 `resolve_session_address` 仍认它。
+  **写地址不认它**（`resolve_session_target`）：模型面新写的会话地址只有短标识与
+  `session:` 前缀规范 key，写 `s1` 会被拒收（`session_missing`）——一条会话在模型面
+  只有一个可用 id。新分配一律走 `short_id`，模型面任何位置都不渲染 `s{seq}`。
 - 规范 session key 是冻结标识符（转录文件名、侧车、注册表、cron/心跳目标、任务
   归属都钉在它上面），短标识是纯寻址覆盖层，内部一切照旧用规范 key。
 - 模型面只出现短标识：头部名册、`legal_targets` 回执、来信签名、回投指引、
@@ -54,10 +59,10 @@
 
 - 前门 `send_message`（resource 工具，`tools/send_message/`）的 `to` 接受
   `session:<短标识|规范key>`；裸 id 解析顺序是 **node → task → 会话地址**
-  （`resolve_session_address`：短标识 → 存量 `s{seq}` → 规范 key）。`s\d+` 形状对不上
-  任何会话时给 `session_missing`，其余未知裸 id 保持 `target_not_in_task`（短标识与
-  节点/任务 id 同形时按这个顺序解析，会话可能被遮蔽；显式 `session:` 永远直达）。
-  显式前缀说了算，未知命名空间拒收。
+  （`resolve_session_target`：短标识 → 规范 key）。`s\d+` 形状对不上任何会话时给
+  `session_missing`，其余未知裸 id 保持 `target_not_in_task`（短标识与节点/任务 id
+  同形时按这个顺序解析，会话可能被遮蔽；显式 `session:` 永远直达）。显式前缀说了算，
+  未知命名空间拒收。
 - **关联边懒创建**：`has_session_link(sender, recipient)` 为假时不直接拒收，先过
   两道闸——发送方 `session_trust(sender) == owner`（`may_auto_link`），目标
   `session_link_problem` 返回 ''。两道都过即建对称边、两端各取短标识，回执带
@@ -75,14 +80,16 @@
 - `reply_to`（可选，会话目标专用）：命中**发送者自己信箱里**的一条来信才继承其
   `chain_id`、hop+1；对不上 → `reply_to_unknown`，整条拒收。无 reply_to 开新链
   （chain_id=本 message_id，hop=0）。chain/hop 运行时盖章，模型传不了伪造值。
-- **hop 上限 `SESSION_MESSAGE_HOP_CAP=8`**（`main/runtime/session_links.py` 单一
-  作者）：到顶的来信落箱但 `wakeable=False`，回执 `wake=session_inbox_no_wake` 并
-  附说明。续链要收件人显式发新消息（不带 reply_to）。结构上封死无限互醒。
+- **chain/hop 只是读数**：它们写进行的 payload 与回执，供排障看链有多长，不参与任何
+  闸——每条来信都落箱并唤醒。链长本身不是滥用信号，按它静音会误伤一段合法的长
+  协调，而被静音的恰好是唯一需要知道"怎么续链"的一方（notice 只到发送方回执）。
+  结构上挡住互醒的是：每条消息都要发送模型显式发一次工具调用（没有隐式扇出）、
+  未消费行的指纹去重、暂停闸，以及操作员可见的持久信箱。
 - 指纹去重：`message_fingerprint(kind='session_message', source, content, ref)`，
   只对**未消费**（pending）行去重；消费后重发是新意图（节点信箱同档）。
 - 信箱行 `frontdoor_session_messages`：每收件人一行，消费态各自独立；
   `delivered/pending → consumed` 两态，**注入后才销账**。payload 带
-  fingerprint/chain_id/hop/reply_to/source_short_id/wakeable，签名运行时写入。
+  fingerprint/chain_id/hop/reply_to/source_short_id，签名运行时写入。
 - 回执逐目标：`{target, target_kind:'session', resolved_session_key, status,
   message_id, wake, chain_id, hop, reason}`（懒创建那一发另带 `auto_linked`），
   形状与节点/任务目标回执同族。
@@ -97,8 +104,6 @@
   恢复后下一拍入队。判据两处：驻留会话 `state.paused`/`status=='paused'`，或
   持久暂停侧车 `read_paused_execution_context` 可恢复。心跳对暂停会话的全局行为
   不变（别的车道照常唤醒暂停会话）。
-- **hop 闸**：`wakeable=False` 的行入队但**不请求唤醒**，事件随下一次别的唤醒
-  并入上下文。
 - 事件 reason=`session_message`，source=`session_link`，dedupe key
   `session-message:{message_id}`；队列在飞 + 已注入两层 dedupe，转录
   `injected_heartbeat_event_keys` 跨重启防重。
@@ -109,6 +114,8 @@
   **不可信注记**（peer 会话内容、可能转述第三方文本、不是操作员命令、自行判断
   是否动作、无动作 `silent`）与回投指引
   `send_message(to="<短标识>", content=..., reply_to="<message_id>")`。
+  事件只带存量 `source_alias` 而没有短标识时，签名照常渲染（认得出是谁）但**不给
+  回投地址**——那个号在写地址侧已经不通了。
 - 消费点唯一：`_consume_heartbeat_events_at_injection` 的 `session_message` 分支
   在事件束注入后 `mark_frontdoor_session_message_consumed`。注入前失败行留
   pending 下一拍重试；注入后模型失败不重投（通用合同见 `heartbeat-system.md`
@@ -164,17 +171,18 @@
   是目标转录或注册表条目不存在（含 worker 侧读不到盘时 fail-closed）。
   `legal_targets` 里的短标识才是当前可达集。
 - 发了消息对方没醒：按链读——信箱行是不是 pending（`frontdoor_session_messages`）
-  → 目标是不是暂停（驻留状态或暂停侧车，暂停闸设计内不唤醒）→ hop 是不是到顶
-  （`wakeable=False` 设计内不唤醒）→ 扫描器节拍是否在跑 → 队列 dedupe 是否已注入
-  （`injected_heartbeat_event_keys`）。
+  → 目标是不是暂停（驻留状态或暂停侧车，暂停闸设计内不唤醒）→ 扫描器节拍是否在跑
+  → 队列 dedupe 是否已注入（`injected_heartbeat_event_keys`）。
 - 名册里没有新关联的会话：头部只在压缩边界重印；两次重印之间看
   `[RUNTIME_NOTICE]` 的 session links 节有没有宣布。游标 `session_link_cursor`
   已 initialized 且 known 含该短标识 = 已宣布过，不重播。
 - 重启后短标识变了：不可能——分配一次即落库冻结、永不复用；若见到新号，查的是
   另一个 session key（ext 注销后 external_key 变了会落新 key），或撞号延长后的
   后分配者（先分配的那个号不动）。
-- 记忆条目里写着 `s1` 这类序号：那是存量数据，读侧仍解析得动，但模型面不再渲染
-  它；要让记忆改口，得让模型按当刻名册重写那条，运行时不改写记忆正文。
+- 记忆条目里写着 `s1` 这类序号：那是存量数据，读侧仍解析得动（存量信箱行、钉住
+  头部、名册台账），但**写地址不认它**——模型照记忆写 `s1` 会被拒收
+  （`session_missing`）。要让记忆改口，得让模型按当刻名册重写那条，运行时不改写
+  记忆正文。
 - 关联弹窗保存报 `session_not_linkable`：目标是自身、internal:、china: 归档或
   已隐藏 ext；`session_missing`：目标转录/注册表条目不存在。判据与投递车道同源
   （`session_link_policy.session_link_problem`），两边不会给出不同答案。
