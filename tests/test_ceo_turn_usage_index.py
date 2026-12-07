@@ -1,8 +1,8 @@
 """请求工件用量聚合的进程内索引：重复调用不再重读，新增只解析增量。
 
-`read_session_turn_token_usage` 在每次 CEO 快照构建时执行；大会话的请求目录有
-300+ 个 ~1MB 工件，逐文件 json.loads 实测约 2s。索引按「目录文件集 + 已聚合
-turns」缓存，本文件钉住四条失效与增量判据，以及结果与无缓存路径逐项相等。
+`read_session_turn_token_usage` 要扫的是大会话的请求目录（300+ 个 ~1MB 工件，逐文件
+json.loads 实测约 2s）。索引按「目录文件集 + 每个文件自己的贡献」缓存，本文件钉住
+增量判据——新增与同名改写才读盘，删除只丢那份贡献——以及结果与无缓存路径逐项相等。
 """
 
 from __future__ import annotations
@@ -92,7 +92,7 @@ def test_new_artifact_only_parses_the_delta(monkeypatch) -> None:
         assert updated["t1"]["call_count"] == 2
 
 
-def test_deleted_artifact_triggers_a_full_recompute(monkeypatch) -> None:
+def test_deleted_artifact_drops_only_its_own_contribution(monkeypatch) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         first_path = _write_artifact(directory, "000001.json", {"turn_id": "t1", "usage": {"input_tokens": 10}})
@@ -107,8 +107,29 @@ def test_deleted_artifact_triggers_a_full_recompute(monkeypatch) -> None:
         rebuilt = web_ceo_sessions.read_session_turn_token_usage("web:index")
 
         assert set(rebuilt) == {"t1"}
-        assert len(parses) == 3, "删除文件后剩余文件要全量重算"
+        assert len(parses) == 2, "剪枝删掉的文件不得让存活文件重读"
         assert first_path.exists()
+
+
+def test_rewritten_artifact_reparses_only_that_file(monkeypatch) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        _write_artifact(directory, "000001.json", {"turn_id": "t1", "usage": {"input_tokens": 10}})
+        _write_artifact(directory, "000002.json", {"turn_id": "t1", "usage": {"input_tokens": 5}})
+        _use_directory(monkeypatch, {"web:index": directory})
+        parses = _count_parses(monkeypatch)
+
+        first = web_ceo_sessions.read_session_turn_token_usage("web:index")
+        assert first["t1"]["input_tokens"] == 15
+        assert len(parses) == 2
+
+        _write_artifact(directory, "000002.json", {"turn_id": "t1", "usage": {"input_tokens": 100}})
+        updated = web_ceo_sessions.read_session_turn_token_usage("web:index")
+
+        assert updated["t1"]["input_tokens"] == 110, "旧贡献不能残留"
+        assert updated["t1"]["call_count"] == 2
+        assert len(parses) == 3
+        assert parses[2] == "000002.json"
 
 
 def test_directory_change_triggers_a_full_recompute(monkeypatch) -> None:

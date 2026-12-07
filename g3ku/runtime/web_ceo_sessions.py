@@ -54,14 +54,15 @@ TURN_BOUNDARY_SNAPSHOT_KEEP = 12
 FRONTDOOR_REQUEST_ARTIFACT_PRUNE_INTERVAL = 25
 # Per-session counter used only to throttle how often pruning runs.
 _frontdoor_artifact_persist_count: dict[str, int] = {}
-# 请求工件按 turn_id 聚合的进程内索引。每次 CEO 快照构建都会走
-# `read_session_turn_token_usage`，而大会话的请求目录有 300+ 个 ~1MB 工件
-# （实测逐文件 json.loads 约 2s）。工件写一次不再改，所以索引只记目录文件集
-# （name → size/mtime_ns）与已聚合的 turns：首次全量解析，之后每次只 scandir
-# 对账并解析新增文件；同名改写、删除或换目录触发该会话全量重算。
+# 请求工件按 turn_id 聚合的进程内索引。`read_session_turn_token_usage` 要扫的是
+# 大会话的请求目录（300+ 个 ~1MB 工件，实测逐文件 json.loads 约 2s）。索引记目录
+# 文件集（name → size/mtime_ns）与每个文件自己的那份贡献（name → (turn_id, entry)
+# 或 None），读取时现求和：首次全量解析，之后每次只 scandir 对账——只有新增与同名
+# 改写的文件才读盘，被剪掉的文件直接丢贡献。工件剪枝每 25 次落盘就删一批，按"删一个
+# 就全量重算"处理会把几秒到十几秒的解析反复压回下一次会话打开；换目录仍然整份重建。
 _USAGE_INDEX_CAP = 64
 _USAGE_INDEX_LOCK = threading.Lock()
-# session_id -> {"dir": str, "files": {name: (size, mtime_ns)}, "turns": {turn_id: usage}}
+# session_id -> {"dir": str, "files": {name: (size, mtime_ns)}, "records": {name: (turn_id, entry) | None}}
 _USAGE_INDEX: dict[str, dict[str, Any]] = {}
 _USAGE_SESSION_LOCKS: dict[str, threading.Lock] = {}
 _USAGE_ACCUM_FIELDS = ("input_tokens", "output_tokens", "cache_hit_tokens")
@@ -1466,11 +1467,11 @@ def _usage_index_store(
     session_id: str,
     directory: str,
     files: dict[str, tuple[int, int]],
-    turns: dict[str, dict[str, int]],
+    records: dict[str, Any],
 ) -> None:
     with _USAGE_INDEX_LOCK:
         _USAGE_INDEX.pop(session_id, None)
-        _USAGE_INDEX[session_id] = {"dir": directory, "files": files, "turns": turns}
+        _USAGE_INDEX[session_id] = {"dir": directory, "files": files, "records": records}
         while len(_USAGE_INDEX) > _USAGE_INDEX_CAP:
             _USAGE_INDEX.pop(next(iter(_USAGE_INDEX)), None)
 
@@ -1552,6 +1553,34 @@ def _merge_artifact_usage(
     return True
 
 
+def _artifact_usage_record(path: Path) -> tuple[str, dict[str, int]] | None:
+    """单个工件自己的那份贡献；解析不出或并不进用量表时返回 None。"""
+    record = _load_request_artifact_usage(path)
+    if record is None:
+        return None
+    single: dict[str, dict[str, int]] = {}
+    if not _merge_artifact_usage(single, *record):
+        return None
+    turn_id, entry = next(iter(single.items()))
+    return turn_id, entry
+
+
+def _sum_artifact_usage_records(records: dict[str, Any]) -> dict[str, dict[str, int]]:
+    """按存活文件现求和；`thinking_tokens` 的缺键与 0 仍然由各文件自己带出来。"""
+    turns: dict[str, dict[str, int]] = {}
+    for record in records.values():
+        if not record:
+            continue
+        turn_id, entry = record
+        target = turns.get(turn_id)
+        if target is None:
+            turns[turn_id] = dict(entry)
+            continue
+        for field, value in entry.items():
+            target[field] = int(target.get(field) or 0) + int(value or 0)
+    return turns
+
+
 def _visible_turn_usage(turns: dict[str, dict[str, int]]) -> dict[str, dict[str, int]]:
     # 逐条复制值对象：调用方（快照、续跑认领）可能把条目挂进自己的结构，
     # 不能让它和进程内索引共享同一个 dict。
@@ -1567,8 +1596,8 @@ def read_session_turn_token_usage(session_id: str) -> dict[str, dict[str, int]]:
 
     每个可见 frontdoor 模型调用会落一条请求快照（含 ``usage``），同一轮次可能多次调用，
     这里按 ``turn_id`` 求和。结果按请求目录的文件集缓存在进程内：首次全量解析，之后
-    每次只对账新增文件；同名改写、删除或目录变化触发全量重算。解析在会话锁外完成，
-    回写前确认没有别的线程写入更新的索引。
+    每次只对账新增与同名改写的文件；被剪掉的文件只丢它自己那份贡献，不读盘。解析在
+    会话锁外完成，回写前确认没有别的线程写入更新的索引。
     """
     key = str(session_id or "").strip()
     if not key:
@@ -1587,35 +1616,32 @@ def read_session_turn_token_usage(session_id: str) -> dict[str, dict[str, int]]:
         cached = _usage_index_get(key)
         same_dir = cached is not None and str(cached.get("dir") or "") == directory
         cached_files = dict(cached.get("files") or {}) if same_dir else {}
+        cached_records = dict(cached.get("records") or {}) if same_dir else {}
+        base_records: dict[str, Any] = {}
+        parse_names: list[str] = sorted(files)
         if same_dir:
-            stale = any(
-                name not in files or files[name] != state
+            rewritten = {
+                name
                 for name, state in cached_files.items()
-            )
-            new_names = sorted(set(files) - set(cached_files))
-            if not stale and not new_names:
-                return _visible_turn_usage(cached.get("turns") or {})
-        else:
-            stale = True
-            new_names = []
-        if stale:
-            base_turns: dict[str, dict[str, int]] = {}
-            parse_names = sorted(files)
-        else:
-            base_turns = {
-                turn_id: dict(entry)
-                for turn_id, entry in (cached.get("turns") or {}).items()
+                if name in files and files[name] != state
             }
-            parse_names = new_names
+            kept_names = [
+                name
+                for name in cached_files
+                if name in files and name not in rewritten
+            ]
+            # 记录与文件集必须一一对应；对不上（缓存是别的形状写的）就整份重建。
+            if all(name in cached_records for name in kept_names):
+                base_records = {name: cached_records[name] for name in kept_names}
+                parse_names = sorted((set(files) - set(cached_files)) | rewritten)
 
-    turns = base_turns
+    records = base_records
     parsed = 0
     started = time.monotonic()
     for name in parse_names:
-        record = _load_request_artifact_usage(request_dir / name)
-        if record is None:
-            continue
-        if _merge_artifact_usage(turns, *record):
+        record = _artifact_usage_record(request_dir / name)
+        records[name] = record
+        if record is not None:
             parsed += 1
 
     with session_lock:
@@ -1625,17 +1651,17 @@ def read_session_turn_token_usage(session_id: str) -> dict[str, dict[str, int]]:
         # 别的线程在解析期间写入过不同文件集时放弃回写：它的索引更新，
         # 下一次调用会按各自文件集重新对账。
         if not current_same_dir or current_files == cached_files:
-            _usage_index_store(key, directory, dict(files), turns)
+            _usage_index_store(key, directory, dict(files), records)
         if parsed:
             logger.debug(
                 "turn usage index: session={} files={} parsed={} indexed={} ms={:.1f}",
                 key,
                 len(files),
                 parsed,
-                len(turns),
+                len(_sum_artifact_usage_records(records)),
                 (time.monotonic() - started) * 1000.0,
             )
-    return _visible_turn_usage(turns)
+    return _visible_turn_usage(_sum_artifact_usage_records(records))
 
 
 
