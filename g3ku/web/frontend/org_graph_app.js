@@ -5990,6 +5990,8 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false } 
     pruneCeoStickerSheetStreamTexts(turn, descriptors);
     syncCeoTurnLoadingOnlyState(turn, false);
     const turnViewState = captureCeoTurnTraceViewState(turn);
+    // 实时行此刻还挂在（旧）DOM 上：先把用户点开的面板记下来，行被摘掉后由账本 chip 接手。
+    syncPendingLedgerPanelKeys(turn);
     resetCeoToolFlow(turn);
     turn.el?.classList?.add?.("ceo-timeline");
     let lastGroupIndex = -1;
@@ -6026,6 +6028,8 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false } 
     // 还在跑的挂回新的组体内——同一件事不再因为换帧而改变位置。
     pruneCeoLiveToolSteps(turn, turn.lastExecutionTraceSummary);
     if (turn?.liveToolStepsEl?.children?.length) ceoLiveToolStepHost(turn);
+    // 实时行已退场的调用：账本里同一次调用的面板按用户先前点开的状态激活，不再折叠。
+    activatePendingLedgerToolPanels(turn);
     updateCeoTurnMeta(turn, turn.railMetaLabel);
     if (typeof bindTraceOutputAutoLoad === "function") bindTraceOutputAutoLoad(turn.listEl);
     if (typeof hydrateTraceOutputBlocks === "function") {
@@ -6085,6 +6089,9 @@ function patchCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = "i
         turn.usage = null;
         turn.completedAt = "";
         turn.requestedAt = "";
+        // 上一轮没收尾的实时行不能跟着回合对象带到新轮次里；跨轮复用时用户点开的
+        // 面板不能继承到新回合的工具上（call id 也不相同）。
+        turn.pendingLedgerPanelKeys = new Set();
         // 上一轮没收尾的实时行不能跟着回合对象带到新轮次里
         clearCeoLiveToolSteps(turn);
     }
@@ -7968,6 +7975,41 @@ function clearCeoLiveToolSteps(turn) {
     if (host?.parentElement && typeof host.remove === "function") host.remove();
 }
 
+// 实时行被账本接手时，用户点开的面板要跟着这次调用留在账本里：行会随补丁帧被摘掉，
+// DOM 上的展开态随行消失（看起来就是"工具成功后自动折叠"）。按 tool_call_id（`|`
+// 前缀口径）把展开的实时调用记在回合上，等账本同一次调用的 chip 出现时激活它的面板；
+// 仍在飞的行被用户收回时同步撤销，行被摘掉后保留到有 chip 消费它。
+function syncPendingLedgerPanelKeys(turn) {
+    if (!(turn?.pendingLedgerPanelKeys instanceof Set)) turn.pendingLedgerPanelKeys = new Set();
+    Array.from(turn?.liveToolStepsEl?.children || []).forEach((item) => {
+        if (!(item instanceof HTMLElement)) return;
+        const key = ceoToolCallKey(item.dataset?.toolCallId || "");
+        if (!key) return;
+        if (item.dataset?.outputExpanded === "true") turn.pendingLedgerPanelKeys.add(key);
+        else turn.pendingLedgerPanelKeys.delete(key);
+    });
+    return turn.pendingLedgerPanelKeys;
+}
+
+function activatePendingLedgerToolPanels(turn) {
+    const pending = turn?.pendingLedgerPanelKeys;
+    if (!(pending instanceof Set) || !pending.size) return;
+    if (!(turn?.listEl instanceof HTMLElement) || typeof setTraceRoundActiveTool !== "function") return;
+    const consumed = new Set();
+    Array.from(turn.listEl.querySelectorAll(".task-trace-round-tools") || []).forEach((host) => {
+        if (!(host instanceof HTMLElement)) return;
+        const chip = Array.from(host.querySelectorAll(".task-trace-round-chip") || []).find((candidate) => {
+            const key = ceoToolCallKey(candidate?.dataset?.toolCallId || "");
+            return key && pending.has(key) && !consumed.has(key);
+        });
+        const toolKey = String(chip?.dataset?.toolKey || "").trim();
+        if (!chip || !toolKey) return;
+        setTraceRoundActiveTool(host, toolKey);
+        consumed.add(ceoToolCallKey(chip.dataset?.toolCallId || ""));
+    });
+    consumed.forEach((key) => pending.delete(key));
+}
+
 function applyCeoToolEventToTurn(turn, event = {}) {
     if (!turn?.listEl || !turn?.flowEl) return null;
     const status = resolveCeoToolEventStatus(event);
@@ -8267,7 +8309,9 @@ function finalizeCeoTurn(text, meta = {}) {
                 }
             }
             if (finalTurns.length) {
-                // 收尾帧先摘掉实时行：正式工具这时已经在这组里，留着一份就是同一件事画两遍
+                // 收尾帧先摘掉实时行：正式工具这时已经在这组里，留着一份就是同一件事画两遍。
+                // 摘之前把用户点开的面板记进回合，账本 chip 落地后照原样激活。
+                syncPendingLedgerPanelKeys(turn);
                 clearCeoLiveToolSteps(turn);
                 renderCeoTurnsIntoTurn(turn, finalTurns);
             }
@@ -8355,7 +8399,9 @@ function finalizeCeoTurn(text, meta = {}) {
                 }
             }
             if (finalTurns.length) {
-                // 收尾帧先摘掉实时行：正式工具这时已经在这组里，留着一份就是同一件事画两遍
+                // 收尾帧先摘掉实时行：正式工具这时已经在这组里，留着一份就是同一件事画两遍。
+                // 摘之前把用户点开的面板记进回合，账本 chip 落地后照原样激活。
+                syncPendingLedgerPanelKeys(turn);
                 clearCeoLiveToolSteps(turn);
                 renderCeoTurnsIntoTurn(turn, finalTurns);
             }

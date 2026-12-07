@@ -129,7 +129,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { ceoFriendlyToolName, applyCeoToolEventToTurn, resolveCeoToolEventStatus, toggleCeoToolStepOutput, setCeoToolStepOutput, HTMLElement };`,
+        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { ceoFriendlyToolName, applyCeoToolEventToTurn, resolveCeoToolEventStatus, toggleCeoToolStepOutput, setCeoToolStepOutput, syncPendingLedgerPanelKeys, activatePendingLedgerToolPanels, HTMLElement };`,
         context
     );
     return context.__testExports;
@@ -443,4 +443,61 @@ test("the opened area spans the strip and is the ledger panel", () => {
     assert.doesNotMatch(CSS, /\.interaction-step-preview\s*\{/);
     // 头部复制钮随行下预览一起退役：复制入口在面板的两个字段里。
     assert.doesNotMatch(CSS, /\.task-trace-live-steps \.interaction-step-copy\s*\{/);
+});
+
+// 用户点开的实时行面板在「行退场、账本接手」这一跳不能折回去：行被补丁帧摘掉后，
+// 账本里同一次调用的 chip 要按先前点开的状态激活面板。
+function ledgerHandoffTurn(callId = "call_patch", expanded = "true") {
+    const row = new StubHTMLElement();
+    row.dataset.toolCallId = callId;
+    row.dataset.outputExpanded = expanded;
+    const liveHost = { children: [row] };
+    const chip = new StubHTMLElement();
+    chip.dataset.toolCallId = `${callId}|fc_1`;
+    chip.dataset.toolKey = `round:tool:${callId}|fc_1`;
+    const panel = new StubHTMLElement();
+    panel.dataset.toolKey = chip.dataset.toolKey;
+    panel.hidden = true;
+    const roundHost = new StubHTMLElement();
+    roundHost.querySelectorAll = (selector) => (
+        selector === ".task-trace-round-chip" ? [chip]
+            : selector === ".task-trace-round-panel" ? [panel]
+                : []
+    );
+    const listEl = new StubHTMLElement();
+    listEl.querySelectorAll = (selector) => (selector === ".task-trace-round-tools" ? [roundHost] : []);
+    return { turn: { liveToolStepsEl: liveHost, listEl }, liveHost, row, chip, panel };
+}
+
+test("an expanded live row hands its panel over to the ledger chip", () => {
+    const { syncPendingLedgerPanelKeys, activatePendingLedgerToolPanels } = loadApp();
+    const { turn, liveHost, panel } = ledgerHandoffTurn();
+
+    const pending = syncPendingLedgerPanelKeys(turn);
+    assert.deepEqual([...pending], ["call_patch"]);
+
+    // 账本帧：实时行被摘掉之后才渲染 chip 面板。
+    liveHost.children.length = 0;
+
+    activatePendingLedgerToolPanels(turn);
+
+    assert.equal(panel.hidden, false);
+    assert.equal(pending.size, 0);
+});
+
+test("collapsing the live row before the ledger frame keeps the ledger panel closed", () => {
+    const { syncPendingLedgerPanelKeys, activatePendingLedgerToolPanels } = loadApp();
+    const { turn, liveHost, row, panel } = ledgerHandoffTurn();
+
+    const pending = syncPendingLedgerPanelKeys(turn);
+    assert.deepEqual([...pending], ["call_patch"]);
+
+    row.dataset.outputExpanded = "false";
+    syncPendingLedgerPanelKeys(turn);
+    liveHost.children.length = 0;
+
+    activatePendingLedgerToolPanels(turn);
+
+    assert.equal(panel.hidden, true);
+    assert.equal(pending.size, 0);
 });
