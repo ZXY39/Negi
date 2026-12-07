@@ -1957,7 +1957,7 @@ class TaskQueryService:
         )
         if rows is None:
             return None
-        frame = self._log_service.read_runtime_frame(task_id, node.node_id)
+        frame = self._log_service.read_runtime_frame_payload(task_id, node.node_id)
         live_tool_calls = [
             dict(item)
             for item in list((frame or {}).get('tool_calls') or [])
@@ -3219,7 +3219,7 @@ class TaskQueryService:
         }
 
     def _execution_trace(self, node: NodeRecord) -> dict[str, object]:
-        frame = self._log_service.read_runtime_frame(node.task_id, node.node_id)
+        frame = self._log_service.read_runtime_frame_payload(node.task_id, node.node_id)
         live_tool_calls = [dict(item) for item in list((frame or {}).get('tool_calls') or []) if isinstance(item, dict)]
         tool_results = list(self._store.list_task_node_tool_results(node.task_id, node.node_id) or [])
         return build_execution_trace(node, tool_results=tool_results, live_tool_calls=live_tool_calls)

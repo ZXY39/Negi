@@ -138,6 +138,9 @@ class _LogService:
     def read_runtime_frame(self, task_id, node_id):
         return {}
 
+    def read_runtime_frame_payload(self, task_id, node_id):
+        return {}
+
     def sync_node_read_model(self, task_id, node_id, *, externalize_execution_trace: bool = True):
         return None
 
