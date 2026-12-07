@@ -5328,8 +5328,18 @@ def test_subtree_chip_and_focus_view_anchor_the_clicked_node() -> None:
         const vm = require("vm");
         global.window = global;
 
-        // 整棵树重绘后的布局位移：模拟树变宽变高后重新居中，节点在屏幕上被挪走。
-        const layoutShift = { x: 0, y: 0 };
+        // 布局随渲染出来的节点数变宽变高（整棵树重新居中），节点在屏幕上的位置跟着变——
+        // 与真机一致：位移是重绘的**结果**，钉子必须在重绘之后量。
+        const countNodes = (el) => {
+          let total = 0;
+          const walkEl = (node) => {
+            if (!node) return;
+            if (node.dataset && node.dataset.id) total += 1;
+            (node.children || []).forEach(walkEl);
+          };
+          walkEl(el);
+          return total;
+        };
         let treeHost = null;
 
         class StubElement {
@@ -5372,9 +5382,10 @@ def test_subtree_chip_and_focus_view_anchor_the_clicked_node() -> None:
           getBoundingClientRect() {
             if (this === treeHost) return { left: 0, top: 0, width: 1200, height: 800 };
             if (this.dataset && this.dataset.id) {
+              const count = countNodes(treeHost);
               return {
-                left: 400 + layoutShift.x + S.treePan.offsetX,
-                top: 60 + layoutShift.y + S.treePan.offsetY,
+                left: 400 - count * 30 + S.treePan.offsetX,
+                top: 60 + count * 12 + S.treePan.offsetY,
                 width: 220,
                 height: 78,
               };
@@ -5461,14 +5472,6 @@ def test_subtree_chip_and_focus_view_anchor_the_clicked_node() -> None:
           walkEl(treeHost);
           return out.sort();
         };
-        const realRenderTree = renderTree;
-        global.renderTree = () => {
-          realRenderTree();
-          const count = collectIds().length;
-          layoutShift.x = -count * 30;
-          layoutShift.y = count * 12;
-        };
-
         applyTaskTreeSnapshotPayload({
           task_id: "task:test",
           root_node_id: "root",
@@ -5521,6 +5524,10 @@ def test_subtree_chip_and_focus_view_anchor_the_clicked_node() -> None:
         // 子节点默认保持默认过滤：它自己的钮是「展开子树」，点了要有反应。
         out.childChipLabel = String(buttonOf("a").innerHTML).includes("展开子树");
         out.childChipCount = chipCount("a");
+
+        // 点击之后的整树重绘（实时补丁 / 分支同步）同样要把节点拉回原位。
+        renderTree();
+        out.rootAfterFollowupRender = rectOf("root");
 
         const aBefore = rectOf("a");
         out.childExpanded = click("a", "[data-node-subtree-action]");
@@ -5583,6 +5590,7 @@ def test_subtree_chip_and_focus_view_anchor_the_clicked_node() -> None:
     assert result["recollapsedIds"] == ["a", "b", "root"]
     # 展开/折叠以被点节点为锚：树重新居中后它仍停在原处，缩放与滚动不动。
     assert result["rootAfterExpand"] == result["rootBeforeExpand"]
+    assert result["rootAfterFollowupRender"] == result["rootBeforeExpand"]
     assert result["aAfterExpand"] == result["aBeforeExpand"]
     assert result["aAfterCollapse"] == result["aBeforeExpand"]
     assert result["viewportAfterExpand"] == {"scale": 1, "scrollTop": 120, "scrollLeft": 40}

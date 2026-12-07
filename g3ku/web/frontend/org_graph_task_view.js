@@ -23,6 +23,7 @@ function resetTaskTreeSnapshotState({ clearDirty = true } = {}) {
     S.treeShowTerminal = null;
     S.treeExpandedNodeIds = new Set();
     S.treeFocusView = null;
+    S.treeAnchorNode = null;
     S.treeBranchSyncTokenById = {};
     S.treeBranchSyncInFlightById = {};
     S.treeBranchSyncQueuedById = {};
@@ -622,7 +623,11 @@ function bindTreePan() {
         if (!state.active) return;
         const dx = e.clientX - state.startX;
         const dy = e.clientY - state.startY;
-        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) state.moved = true;
+        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+            state.moved = true;
+            // 用户自己拖动了画面：钉住的节点作废，否则下一次重绘会把画面拽回去。
+            clearTaskTreeNodePin();
+        }
         state.offsetX = state.baseOffsetX + dx;
         state.offsetY = state.baseOffsetY + dy;
         applyPan();
@@ -662,6 +667,8 @@ function bindTreePan() {
             TREE_SCALE_MAX,
         );
         if (Math.abs(nextScale - state.scale) < 0.001) return;
+        // 用户自己缩放了：钉住的节点作废。
+        clearTaskTreeNodePin();
         const contentX = (pointerX - state.offsetX) / state.scale;
         const contentY = (pointerY - state.offsetY) / state.scale;
         state.scale = nextScale;
@@ -673,6 +680,14 @@ function bindTreePan() {
         applyPan();
     }, { passive: false });
     U.tree.__applyPan = applyPan;
+    // 详情抽屉开合、窗口缩放都会改树容器的尺寸与位置，钉住的节点得跟着补一次平移，
+    // 否则"节点相对屏幕不动"只在点击那一帧成立。
+    if (typeof ResizeObserver === "function") {
+        const observer = new ResizeObserver(() => {
+            if (S.treeAnchorNode) restoreTreeNodeAnchor(S.treeAnchorNode);
+        });
+        observer.observe(U.tree);
+    }
 }
 
 function nodeOutputText(node) {
@@ -1319,6 +1334,8 @@ function fitTaskTreeToView({ marginPx = 40 } = {}) {
     if (!U.tree) return false;
     const wrapper = U.tree.querySelector(".execution-tree");
     if (!wrapper) return false;
+    // 适配视图自己说了算：之前钉住的节点作废。
+    clearTaskTreeNodePin();
     // 内容容器可能是块级元素,宽度默认为容器宽度;必须测量树的真实内容盒
     const content = wrapper.firstElementChild instanceof Element ? wrapper.firstElementChild : wrapper;
     const state = S.treePan;
@@ -1443,17 +1460,53 @@ function captureTreeNodeAnchor(nodeId) {
 function restoreTreeNodeAnchor(anchor) {
     if (!anchor?.nodeId || !U.tree) return false;
     const button = U.tree.querySelector(executionTreeNodeSelector(anchor.nodeId));
-    if (!(button instanceof HTMLElement)) return false;
-    const rect = button.getBoundingClientRect();
-    const dx = anchor.left - rect.left;
-    const dy = anchor.top - rect.top;
-    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return false;
-    S.treePan.offsetX += dx;
-    S.treePan.offsetY += dy;
-    S.treePan.baseOffsetX = S.treePan.offsetX;
-    S.treePan.baseOffsetY = S.treePan.offsetY;
-    applyTaskTreePanTransform();
+    if (!(button instanceof HTMLElement)) {
+        // 锚点已经不在树上（节点被裁掉、换了任务）：钉子作废，别让下一次重绘去追一个不存在的节点。
+        if (S.treeAnchorNode === anchor) S.treeAnchorNode = null;
+        return false;
+    }
+    // 改平移会改写滚动容器的可滚动范围，浏览器可能随即把 scrollLeft/scrollTop 夹回去，
+    // 画面就又偏了：量一次、补一次，直到不动为止（最多三趟）。
+    for (let pass = 0; pass < 3; pass += 1) {
+        const rect = button.getBoundingClientRect();
+        const dx = anchor.left - rect.left;
+        const dy = anchor.top - rect.top;
+        if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return true;
+        S.treePan.offsetX += dx;
+        S.treePan.offsetY += dy;
+        S.treePan.baseOffsetX = S.treePan.offsetX;
+        S.treePan.baseOffsetY = S.treePan.offsetY;
+        applyTaskTreePanTransform();
+    }
     return true;
+}
+
+// 钉住一个节点：之后**每一次**整树重绘（不止点击那一次）都把它拉回这个屏幕位置。
+// 实时补丁、分支同步、详情抽屉开合都会重绘整棵树，只保护点击那一帧的话节点照样被挪走。
+function pinTaskTreeNode(nodeId) {
+    const anchor = captureTreeNodeAnchor(nodeId);
+    S.treeAnchorNode = anchor || null;
+    settleTaskTreeNodePin();
+    return anchor;
+}
+
+// 钉住后的头几帧再补几趟：改平移会改写可滚动范围，浏览器夹回 scrollLeft/scrollTop 的
+// 时机不一定落在重绘那一帧里。用户自己拖动/缩放会清掉钉子，这条循环随即停下。
+function settleTaskTreeNodePin(frames = 12) {
+    const pinned = S.treeAnchorNode;
+    if (!pinned || typeof window.requestAnimationFrame !== "function") return;
+    let remaining = frames;
+    const step = () => {
+        if (S.treeAnchorNode !== pinned || remaining <= 0) return;
+        remaining -= 1;
+        restoreTreeNodeAnchor(pinned);
+        window.requestAnimationFrame(step);
+    };
+    window.requestAnimationFrame(step);
+}
+
+function clearTaskTreeNodePin() {
+    S.treeAnchorNode = null;
 }
 
 
@@ -1462,6 +1515,8 @@ function centerTaskNodeInView(targetId) {
     if (!normalizedTargetId || !U.tree) return false;
     const button = U.tree.querySelector(executionTreeNodeSelector(normalizedTargetId));
     if (!(button instanceof HTMLElement)) return false;
+    // 显式定位自己说了算：居中优先于之前钉住的节点。
+    clearTaskTreeNodePin();
     U.tree.scrollTop = 0;
     const containerRect = U.tree.getBoundingClientRect();
     const nodeRect = button.getBoundingClientRect();

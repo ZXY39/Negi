@@ -367,6 +367,7 @@ const S = {
     taskRuntimeSummary: null,
     treeSelectedRoundByNodeId: {},
     treeFocusView: null,
+    treeAnchorNode: null,
     treePan: {
         active: false,
         originNodeId: null,

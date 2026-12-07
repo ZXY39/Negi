@@ -120,15 +120,14 @@ function renderTree() {
             if (event.target instanceof Element && event.target.closest("[data-node-subtree-action]")) return;
             handleTreeNodeClick(node, event);
         });
-        // 展开/折叠以被点节点为锚：重绘前记下它的屏幕位置，重绘后把差值补进平移，
-        // 整棵树重新居中、变宽变高都不会把这个节点挪走。
+        // 展开/折叠钉住被点节点：这一次重绘和之后的每一次整树重绘（实时补丁、分支同步）
+        // 都把它拉回点击前的屏幕位置。
         const subtreeEl = button.querySelector("[data-node-subtree-action]");
         const toggleSubtree = (event) => {
             event.stopPropagation();
-            const anchor = captureTreeNodeAnchor(node.node_id);
+            pinTaskTreeNode(node.node_id);
             toggleTreeNodeExpanded(node.node_id);
             renderTree();
-            restoreTreeNodeAnchor(anchor);
         };
         subtreeEl?.addEventListener("click", toggleSubtree);
         subtreeEl?.addEventListener("keydown", (event) => {
@@ -177,6 +176,16 @@ function renderTree() {
     if (typeof restoreOpenResourceSelect === "function") restoreOpenResourceSelect(U.tree);
     maybeReapplyTaskTreeLocateHighlight();
     restoreTreeScroll();
+    if (S.treeAnchorNode) {
+        const pinned = S.treeAnchorNode;
+        restoreTreeNodeAnchor(pinned);
+        // 抽屉开合、字体落地这类同帧之后的布局变化会再挪一次画面，下一帧补一次。
+        if (typeof window.requestAnimationFrame === "function") {
+            window.requestAnimationFrame(() => {
+                if (S.treeAnchorNode === pinned) restoreTreeNodeAnchor(pinned);
+            });
+        }
+    }
     if (S.selectedNodeId) {
         const selected = findTreeNode(S.treeView, S.selectedNodeId);
         if (selected) {
