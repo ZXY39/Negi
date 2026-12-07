@@ -29,8 +29,9 @@ class MemoryUpdateTool(Tool):
     def description(self) -> str:
         return (
             "Queue a long-term memory change; do not edit `memory/` files. One call covers many needs. "
-            "`scope` picks the memory domain: `private` when only this session or task can use it, "
-            "`global` when any session or task may reuse it. "
+            "`scope` picks the memory domain: `global`, the shared default, for content any session "
+            "or task can reuse; `private` for content only the current session or task can use — "
+            "temporary ids, addresses or workarounds that mean nothing once shared or once the task ends. "
             "This only submits it—never say it is saved, revised or removed."
         )
 
@@ -50,9 +51,11 @@ class MemoryUpdateTool(Tool):
                     "type": "string",
                     "enum": list(SCOPES),
                     "description": (
-                        "Memory domain this change belongs to. Use `private` when the memory is only "
-                        "usable by this session or task and has no general applicability; use `global` "
-                        "when any session or task may reuse it. In a session isolated from global "
+                        "Memory domain this change belongs to. Use `global` for content any session "
+                        "or task can reuse — it is shared by default. Use `private` for content only "
+                        "the current session or task can use, where sharing it or keeping it after "
+                        "the task ends makes no sense, such as a temporary id, an address, or a "
+                        "workaround that only helps this task. In a session isolated from global "
                         "memory this argument has no effect: the change always lands in the private domain."
                     ),
                 },
@@ -87,8 +90,9 @@ class MemoryUpdateTool(Tool):
                     "reason": "scope_required",
                     "message": (
                         "Nothing was queued: `scope` must be `global` or `private`. "
-                        "Use `private` for memory only this session or task can use, "
-                        "`global` for memory any session may reuse."
+                        "Use `global` for content any session or task can reuse; use `private` "
+                        "for content only the current session or task can use, such as a "
+                        "temporary id, an address, or a workaround that only helps this task."
                     ),
                 },
                 ensure_ascii=False,

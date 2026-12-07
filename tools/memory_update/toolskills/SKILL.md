@@ -14,8 +14,8 @@ Queue a durable long-term memory request in natural language.
 
 ## Choosing `scope`
 
-- `private` — the memory is only usable by this session or this task and has no general applicability.
-- `global` — any session or task may reuse it.
+- `global` — content any session or task can reuse; this is the shared default.
+- `private` — content only the current session or task can use: once shared, or once the task ends, it means nothing. Typical cases: a temporary id or address, or a workaround that only helps the current task.
 - Judge by the memory itself, not by who said it: a rule the operator wants every session to follow is `global`; a fact that only makes sense inside this conversation, this group or this task is `private`.
 - In a session that is isolated from global memory, this argument has no effect: whatever you pass, the change lands in that session's private memory. The tool result says so when it happens.
 
