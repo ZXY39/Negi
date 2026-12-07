@@ -52,3 +52,15 @@ def test_pause_hands_off_queued_follow_ups_instead_of_orphaning_them():
     assert "QUEUED_FOLLOW_UP_MANUAL_PAUSE_SOURCE" in branch, "暂停后必须按 manual_pause 来源请接棒"
     assert "request_queued_follow_up_dispatch" in branch, "暂停没有请求接棒"
     assert "has_queued_follow_up_messages" in branch, "队列空时不该起接棒任务"
+
+
+def test_handshake_first_frame_does_not_wait_for_artifact_usage():
+    # 请求工件聚合（3–17s）只为补历史行的 token 读数，不能挡在第一帧之前。
+    compose = _block(
+        "def _compose_ceo_snapshot() -> list[dict[str, Any]]:",
+        "persisted_messages = await run_off_event_loop(_compose_ceo_snapshot)",
+    )
+    assert "defer_artifact_usage=True" in compose, "握手投影仍在扫请求工件目录"
+    handshake = SOURCE[SOURCE.index("async def ceo_websocket("):]
+    assert "_deliver_snapshot_artifact_usage(" in handshake, "补发没有挂在握手车道上"
+    assert "artifact_usage_task.cancel()" in handshake, "socket 关闭时必须取消补发任务"

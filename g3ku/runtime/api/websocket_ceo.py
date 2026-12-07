@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime
 from inspect import isawaitable
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from fastapi import (
     APIRouter,
@@ -1165,6 +1165,7 @@ def _build_ceo_snapshot(
     reply_fork_turn_ids: set[str] | None = None,
     frontdoor_turns: list[dict[str, Any]] | None = None,
     queued_follow_up_turn_ids: set[str] | None = None,
+    defer_artifact_usage: bool = False,
 ) -> list[dict[str, Any]]:
     turns_by_turn_id: dict[str, list[dict[str, Any]]] = {}
     for turn in list(frontdoor_turns or []):
@@ -1194,7 +1195,10 @@ def _build_ceo_snapshot(
     # （大会话实测 300+ 文件 / 70MB ≈ 1s+）。transcript 级 usage 自收尾起随每轮
     # 持久化：只有当存在"带 turn_id 却无 usage"的 assistant 行（旧转录）时才付
     # 这笔扫描。复合 follow-up id 与 runtime_error 行永远匹配不到工件，不触发。
-    needs_artifact_usage = any(
+    # 握手期一律传 defer_artifact_usage=True：这笔扫描只为补历史行的展示读数，
+    # 却挡在第一帧之前（实测 3–17s）。缺的那部分由 _deliver_snapshot_artifact_usage
+    # 在后台算完后按 turn_id 补发。
+    needs_artifact_usage = not defer_artifact_usage and any(
         _artifact_usage_can_cover_row(raw) for raw in list(messages or [])
     )
     usage_by_turn = (
@@ -1317,6 +1321,45 @@ def _build_ceo_snapshot(
             item['compression_marker'] = marker
         items.append(item)
     return _order_follow_up_interrupt_rows(items)
+
+
+async def _deliver_snapshot_artifact_usage(
+    session_id: str,
+    messages: list[dict[str, Any]] | None,
+    push: Callable[[dict[str, Any]], Awaitable[None]],
+) -> dict[str, dict[str, Any]]:
+    """把请求工件聚合出的历史用量补成一帧独立载荷，不挡首帧。
+
+    握手期不再为历史行的 token 用量扫整个请求工件目录：那笔扫描在大会话上实测
+    3–17 秒，而它只为给缺 transcript 级 usage 的旧行补一个展示读数。首帧先不带这份
+    读数，扫描放后台线程（不进 CEO 单线程 IO 执行器，否则会把下一次切换的目录/转录
+    工作一起排队）完成后按 turn_id 补发。只带本次快照里真正缺 usage 的 assistant 行
+    用到的 turn_id，全空则不发帧。
+    """
+    pending_turn_ids = {
+        str(item.get("turn_id") or "").strip()
+        for item in list(messages or [])
+        if isinstance(item, dict)
+        and str(item.get("role") or "").strip().lower() == "assistant"
+        and str(item.get("turn_id") or "").strip()
+        and not isinstance(item.get("usage"), dict)
+    }
+    if not pending_turn_ids:
+        return {}
+    try:
+        usage_by_turn = await asyncio.to_thread(read_session_turn_token_usage, session_id)
+    except Exception:
+        logger.exception("CEO snapshot artifact usage aggregation failed for {}", session_id)
+        return {}
+    payload = {
+        turn_id: usage_by_turn[turn_id]
+        for turn_id in sorted(pending_turn_ids)
+        if isinstance((usage_by_turn or {}).get(turn_id), dict)
+    }
+    if not payload:
+        return {}
+    await push({"usage": payload})
+    return payload
 
 
 def _order_follow_up_interrupt_rows(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1613,11 +1656,13 @@ async def ceo_websocket(websocket: WebSocket):
             reply_fork_turn_ids=_reply_fork_turn_id_set(raw_messages, fork_gates),
             frontdoor_turns=list(getattr(session, "_frontdoor_turns", []) or []),
             queued_follow_up_turn_ids=queued_follow_up_turn_ids,
+            defer_artifact_usage=True,
         )
 
     persisted_messages = await run_off_event_loop(_compose_ceo_snapshot)
     tail_messages = persisted_messages[-_CEO_SNAPSHOT_TAIL_VISIBLE_LIMIT:]
     current_turn_task: asyncio.Task[Any] | None = None
+    artifact_usage_task: asyncio.Task[Any] | None = None
     closed = asyncio.Event()
     _send_lock = asyncio.Lock()
     turn_patch_gate: dict[str, Any] = {"last_sent_at": 0.0, "pending": None}
@@ -2188,6 +2233,15 @@ async def ceo_websocket(websocket: WebSocket):
                 data={'messages': persisted_messages, **turn_payload},
             )
         )
+        # 历史行的 token 用量不占首帧：扫描放后台线程，算完按 turn_id 补一帧
+        # `ceo.snapshot.usage`。首帧因此不再等那笔 3–17 秒的工件解析。
+        artifact_usage_task = asyncio.create_task(
+            _deliver_snapshot_artifact_usage(
+                session_id,
+                persisted_messages,
+                lambda data: _push_stream_event('ceo.snapshot.usage', data),
+            )
+        )
         # 建连时主动推一次后台作业摘要：作业可能在页面初始化/重连的窗口里已提升，
         # 只靠变化帧会漏掉那一次。之后的变化仍由 `tool_jobs_changed` 推送。
         list_tool_jobs = getattr(session, 'list_tool_jobs', None)
@@ -2358,6 +2412,8 @@ async def ceo_websocket(websocket: WebSocket):
     finally:
         unsubscribe()
         _drop_pending_turn_patch()
+        if artifact_usage_task is not None and not artifact_usage_task.done():
+            artifact_usage_task.cancel()
         sender_task.cancel()
         global_sender_task.cancel()
         stream_task.cancel()

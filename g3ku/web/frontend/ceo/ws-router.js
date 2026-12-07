@@ -166,6 +166,11 @@ function handleCeoEditForkGatesFrame(payload, effectiveSessionId) {
     applyCeoEditForkGates(payload.data || {}, effectiveSessionId);
 }
 
+// 历史行的 token 用量是握手后补发的一帧：首帧不带它（请求工件聚合要 3–17 秒）。
+function handleCeoSnapshotUsageFrame(payload, effectiveSessionId) {
+    applyCeoSnapshotUsage(payload.data || {}, effectiveSessionId);
+}
+
 function handleCeoControlAckFrame(payload) {
     handleCeoControlAck(payload.data || {});
 }
@@ -208,6 +213,7 @@ const CEO_WS_HANDLERS = {
     "ceo.edit_fork.gates": (payload, effectiveSessionId) => {
         if (effectiveSessionId === activeSessionId()) handleCeoEditForkGatesFrame(payload, effectiveSessionId);
     },
+    "ceo.snapshot.usage": handleCeoSnapshotUsageFrame,
     "ceo.agent.tool": (payload, effectiveSessionId) => {
         if (effectiveSessionId === activeSessionId()) handleCeoAgentToolFrame(payload);
     },

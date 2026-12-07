@@ -13,6 +13,7 @@ const APP_CODE = readFrontendSources(["app"]).join("\n");
 const VISIBLE_TURN_FRAMES = [
     "ceo.turn.interrupt",
     "ceo.edit_fork.gates",
+    "ceo.snapshot.usage",
     "ceo.agent.tool",
     "ceo.error",
     "ceo.internal.ack",

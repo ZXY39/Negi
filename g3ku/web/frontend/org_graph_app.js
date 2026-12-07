@@ -4357,6 +4357,49 @@ function applyCeoEditForkGates(payload = {}, sessionId = "") {
     );
 }
 
+function applyCeoSnapshotUsage(payload = {}, sessionId = "") {
+    // 历史行的 token 用量是握手后补发的一帧：首帧不带它，因为那笔请求工件聚合在大会话
+    // 上要 3–17 秒。落到缓存与当前窗口源上，再走 renderCeoSnapshot 的签名重建（签名覆盖
+    // per-message usage），token 行随后出现。
+    const key = String(sessionId || activeSessionId() || "").trim();
+    const usageByTurn = payload?.usage && typeof payload.usage === "object" ? payload.usage : null;
+    if (!key || !usageByTurn) return;
+    const windowSource = S.ceoFeedWindowSource;
+    const windowMessages = (
+        windowSource
+        && String(windowSource.sessionId || "") === key
+        && Array.isArray(windowSource.messages)
+    ) ? windowSource.messages : null;
+    // 重建必须走整份窗口源：快照缓存只留最后 CEO_SESSION_SNAPSHOT_MESSAGE_LIMIT 行，
+    // 拿它重建会把更早的历史从会话面上截掉。
+    const baseMessages = windowMessages || (getCeoSessionSnapshotCache(key)?.messages || []);
+    if (!baseMessages.length) return;
+    let changed = false;
+    const nextMessages = baseMessages.map((item) => {
+        if (!item || typeof item !== "object") return item;
+        if (String(item.role || "").trim().toLowerCase() !== "assistant") return item;
+        const turnId = String(item.turn_id || "").trim();
+        const usage = turnId ? usageByTurn[turnId] : null;
+        if (!usage || typeof usage !== "object") return item;
+        // 只补缺失：transcript 级 usage 是权威读数，不能被工件聚合盖掉。
+        if (item.usage && typeof item.usage === "object") return item;
+        changed = true;
+        return { ...item, usage };
+    });
+    if (!changed) return;
+    patchCeoSessionSnapshotCache(key, (current) => ({
+        ...(current || {}),
+        messages: nextMessages,
+    }));
+    if (key !== String(activeSessionId() || "").trim()) return;
+    const renderEntry = getCeoSessionSnapshotCache(key);
+    renderCeoSnapshot(
+        nextMessages,
+        renderEntry?.inflight_turn || null,
+        { sessionId: key, preservedTurn: renderEntry?.preserved_turn || null }
+    );
+}
+
 function ceoHistoryEditBusyReason() {
     // 现算而不是读 S.ceoTurnActive：那个布尔量是逐帧写的，被心跳帧抹掉时这里会
     // 放行一次必然被服务端 409 拒掉的点击；反过来它卡住时又会挡住已经停稳的会话。
