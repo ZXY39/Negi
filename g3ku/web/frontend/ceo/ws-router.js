@@ -20,7 +20,7 @@ function handleCeoSnapshotFrame(payload, effectiveSessionId) {
     const snapshotEntry = {
         session_id: effectiveSessionId,
         messages,
-        inflight_turn: payload.data?.inflight_turn || null,
+        inflight_turn: stampCeoInflightCompressionSeenAt(payload.data?.inflight_turn || null),
         preserved_turn: payload.data?.preserved_turn || null,
         compression: payload.data?.compression || null,
     };
@@ -111,15 +111,15 @@ function handleCeoTurnPatchFrame(payload, effectiveSessionId) {
     }
     const patchEntry = {
         session_id: effectiveSessionId,
-        inflight_turn: payload.data?.inflight_turn || null,
+        inflight_turn: stampCeoInflightCompressionSeenAt(payload.data?.inflight_turn || null),
         preserved_turn: payload.data?.preserved_turn || null,
     };
     if (effectiveSessionId === activeSessionId()) {
-        patchCeoInflightTurn(payload.data?.preserved_turn || null, {
+        patchCeoInflightTurn(patchEntry.preserved_turn, {
             sessionId: effectiveSessionId,
             cacheField: "preserved_turn",
         });
-        patchCeoInflightTurn(payload.data?.inflight_turn || null, {
+        patchCeoInflightTurn(patchEntry.inflight_turn, {
             sessionId: effectiveSessionId,
             cacheField: "inflight_turn",
         });

@@ -292,6 +292,25 @@ function removeCeoCompressionLiveDivider() {
     return true;
 }
 
+function clearCeoCachedRunningCompression(sessionId) {
+    const key = String(sessionId || "").trim();
+    if (!key) return false;
+    const entry = getCeoSessionSnapshotCache(key);
+    if (!entry) return false;
+    const sessionRunning = String(entry?.compression?.status || "").trim().toLowerCase() === "running";
+    const inflightRunning = String(entry?.inflight_turn?.compression?.status || "").trim().toLowerCase() === "running";
+    if (!sessionRunning && !inflightRunning) return false;
+    patchCeoSessionSnapshotCache(key, (current) => {
+        const next = { ...(current || {}) };
+        if (sessionRunning) next.compression = null;
+        if (inflightRunning) {
+            next.inflight_turn = { ...(current?.inflight_turn || {}), compression: null };
+        }
+        return next;
+    });
+    return true;
+}
+
 function syncCeoCompressionDivider() {
     if (!U.ceoFeed || typeof U.ceoFeed.querySelector !== "function") return;
     // 整页重建/回合收尾会在批次中间写缓存并触发这里；若当场 append，线会落在
@@ -494,8 +513,17 @@ function applyCeoCompressionMarker(sessionId = "", marker = null) {
     const state = String((marker || {}).state || "").trim().toLowerCase();
     if (state !== "completed" && state !== "paused" && state !== "failed") return false;
     const key = String(sessionId || "").trim();
-    if (!key || key !== String(activeSessionId() || "").trim()) return false;
+    if (!key) return false;
+    // 缓存是合并语义：这里只摘 DOM 上那条线的话，下一次缓存写触发的 sync 会把缓存里
+    // 那份 running 重新挂回 feed 尾部——压缩完了下面还转着一条，就是这么来的。
+    clearCeoCachedRunningCompression(key);
+    if (key !== String(activeSessionId() || "").trim()) return false;
     if (!U.ceoFeed) return false;
+    if (state === "completed") {
+        // 摘要已写回 durable 基线：空闲车道的读数（脑图标/模型面板）必须按新基线重估一次。
+        // 自动压缩的终局只走这一帧，不经过手动压缩那条轮询状态道。
+        scheduleCeoComposerUsageRefresh({ immediate: true });
+    }
     removeCeoCompressionLiveDivider();
     const stats = (marker || {}).stats || {};
     const turnId = String((marker || {}).turn_id || stats.turn_id || "").trim();

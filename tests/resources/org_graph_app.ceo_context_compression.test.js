@@ -1243,3 +1243,113 @@ test("P1-b 批次内 sync 延迟到批次结束，running 线在 feed 尾部", (
     assert.equal(String(feed.children[2].className).includes("is-running"), true);
     assert.equal(feed.children[2].dataset.ceoCompressionState, "running");
 });
+
+test("终态标记帧清掉缓存里的进行中载体：之后的缓存写不会把线挂回尾部", () => {
+    const api = loadApp();
+    api.setCeoSessionSnapshotCache("web:test", {
+        messages: [{ role: "user", content: "跑一个长任务" }],
+        compression: AUTO_RUNNING,
+        inflight_turn: {
+            turn_id: "t1",
+            source: "heartbeat",
+            status: "running",
+            compression: AUTO_RUNNING,
+        },
+    });
+    api.syncCeoCompressionDivider();
+    assert.equal(dividers(api.U.ceoFeed).length, 1);
+
+    assert.equal(api.applyCeoCompressionMarker("web:test", { state: "completed", source: "auto" }), true);
+    const cached = api.getCeoSessionSnapshotCache("web:test");
+    assert.equal(cached?.compression, undefined);
+    assert.equal(cached?.inflight_turn?.compression, undefined);
+    assert.equal(api.activeCeoSessionCompressionState(), null);
+
+    // 标记帧只摘 DOM 上的线；缓存里还留着 running 的话，下一次缓存写的 sync 会把它挂回来。
+    api.setCeoSessionSnapshotCache("web:test", {
+        messages: [{ role: "user", content: "跑一个长任务" }],
+    });
+    assert.deepEqual(
+        dividers(api.U.ceoFeed).map((item) => item.dataset.ceoCompressionState),
+        ["completed"]
+    );
+});
+
+test("state 帧报告不在压缩时清掉缓存里的进行中载体", () => {
+    const api = loadApp();
+    api.setCeoSessionSnapshotCache("web:test", {
+        messages: [{ role: "user", content: "跑一个长任务" }],
+        compression: AUTO_RUNNING,
+    });
+    api.syncCeoCompressionDivider();
+    assert.equal(dividers(api.U.ceoFeed).length, 1);
+
+    api.context.applyCeoState({ status: "running", is_running: true });
+    assert.equal(api.getCeoSessionSnapshotCache("web:test")?.compression, undefined);
+    assert.equal(api.activeCeoSessionCompressionState(), null);
+    assert.equal(dividers(api.U.ceoFeed).length, 0);
+});
+
+test("被闸门丢掉的内部轮帧照样写缓存：压缩状态与用量读数不再停在上一条放行帧", () => {
+    const api = loadApp();
+    api.setCeoSessionSnapshotCache("web:test", {
+        messages: [{ role: "user", content: "上一轮" }],
+        inflight_turn: {
+            turn_id: "old",
+            source: "user",
+            status: "running",
+            assistant_text: "上一轮的正文",
+            frontdoor_token_preflight_diagnostics: {
+                final_request_tokens: 180000,
+                max_context_tokens: 200000,
+                provider_model: "gpt",
+            },
+        },
+    });
+
+    // 通知/心跳轮：没有正文也没有轨道，闸门判"不需要建回合"——但缓存是后端帧的镜像。
+    const dropped = api.context.patchCeoInflightTurn({
+        turn_id: "hb1",
+        source: "heartbeat",
+        status: "running",
+        compression: AUTO_RUNNING,
+        frontdoor_token_preflight_diagnostics: {
+            final_request_tokens: 40000,
+            max_context_tokens: 200000,
+            provider_model: "gpt",
+        },
+    }, { sessionId: "web:test", cacheField: "inflight_turn" });
+    assert.equal(dropped, false);
+
+    const cached = api.getCeoSessionSnapshotCache("web:test");
+    assert.equal(cached?.inflight_turn?.turn_id, "hb1");
+    assert.equal(cached?.inflight_turn?.compression?.status, "running");
+    assert.equal(cached?.inflight_turn?.frontdoor_token_preflight_diagnostics?.final_request_tokens, 40000);
+    assert.equal(api.activeCeoSessionCompressionState()?.status, "running");
+});
+
+test("在飞帧里的进行中压缩带 seen_at：帧断了之后幽灵线会过期", () => {
+    const api = loadApp();
+    api.context.handleCeoTurnPatchFrame({
+        data: {
+            inflight_turn: {
+                turn_id: "hb1",
+                source: "heartbeat",
+                status: "running",
+                compression: AUTO_RUNNING,
+            },
+        },
+    }, "web:test");
+    const cached = api.getCeoSessionSnapshotCache("web:test");
+    assert.equal(typeof cached?.inflight_turn?.compression?.seen_at, "number");
+    assert.equal(api.activeCeoSessionCompressionState()?.status, "running");
+
+    // 帧不再来：seen_at 过期后幽灵线必须自己撤掉（缓存写会刷新 cached_at，不能拿它当判据）。
+    api.setCeoSessionSnapshotCache("web:test", {
+        inflight_turn: {
+            ...cached.inflight_turn,
+            compression: { ...cached.inflight_turn.compression, seen_at: -999999999 },
+        },
+    });
+    assert.equal(api.activeCeoSessionCompressionState(), null);
+});

@@ -3980,6 +3980,10 @@ function applyCeoState(state = {}, meta = {}) {
     const stateCompression = normalizeCeoSnapshotCompression(state?.compression);
     if (String(stateCompression?.status || "").trim().toLowerCase() === "running") {
         mirrorCeoContextCompression(activeSessionId(), stateCompression);
+    } else {
+        // 终局也必须落在这条道上：回合内的自动压缩没有手动轮询状态道，缓存里那份
+        // running 不清掉的话，下一次缓存写触发的 sync 会把线重新挂回 feed 尾部。
+        clearCeoCachedRunningCompression(activeSessionId());
     }
     // 候选条以 runtime 的队列为真相：换标签页/重启后 sessionStorage 里没有的东西，
     // 也要在输入框上方看得见（它已经落在转录里，只是还没成回合）。
@@ -6141,7 +6145,13 @@ function patchCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = "i
         || source === "approval"
         || existingTurnSource === "approval"
     );
-    if (!shouldReuseExistingTurn && !ceoNeedsAssistantTurn(snapshot)) return false;
+    if (!shouldReuseExistingTurn && !ceoNeedsAssistantTurn(snapshot)) {
+        // 闸门只管"要不要建气泡"：缓存是后端在飞帧的镜像，被闸门丢掉的帧照样要写一份。
+        // 不写的话，通知/心跳轮就永远停在上一条被放行的帧上——压缩进行中状态与 runtime
+        // 用量读数都停在压缩前，区分线与脑图标只有整页刷新才纠正。
+        if (targetSessionId) setCeoSessionSnapshotCache(targetSessionId, { [cacheField]: snapshot });
+        return false;
+    }
     let turn = shouldReuseExistingTurn ? existingTurn : null;
     if (!turn) {
         // 续跑轮的 turn patch 与被截断那一跳同 turn_id：先摘掉那条已渲染的暂停气泡，
@@ -6151,7 +6161,10 @@ function patchCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = "i
         if (turnId && turn) turn.turnId = turnId;
         if (turn) S.ceoPendingTurns.push(turn);
     }
-    if (!turn?.textEl || !turn?.flowEl) return false;
+    if (!turn?.textEl || !turn?.flowEl) {
+        if (targetSessionId) setCeoSessionSnapshotCache(targetSessionId, { [cacheField]: snapshot });
+        return false;
+    }
     if (turnId && turn.turnId && turnId !== turn.turnId) {
         turn.lastExecutionTraceSummary = null;
         turn.turns = [];

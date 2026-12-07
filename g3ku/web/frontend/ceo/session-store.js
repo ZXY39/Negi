@@ -301,6 +301,17 @@ function ceoInflightTurnReportingRunning(inflightTurn = null) {
     return !status || ["running", "in_progress", "active"].includes(status);
 }
 
+// 在飞快照内嵌的进行中压缩没有 seen_at（后端不发这个字段），幽灵线判据只能回退到
+// cached_at，而每次缓存写都会把 cached_at 刷成现在——那条线就永远不会过期。写入前在这里
+// 盖时间戳，让"帧断了多久"重新变成可判定的量。
+function stampCeoInflightCompressionSeenAt(inflightTurn = null) {
+    if (!inflightTurn || typeof inflightTurn !== "object") return inflightTurn;
+    const compression = inflightTurn.compression;
+    if (!compression || typeof compression !== "object") return inflightTurn;
+    if (String(compression.status || "").trim().toLowerCase() !== "running") return inflightTurn;
+    return { ...inflightTurn, compression: { ...compression, seen_at: Date.now() } };
+}
+
 function setCeoSessionSnapshotCache(sessionId, entry = {}) {
     const key = String(sessionId || entry?.session_id || "").trim();
     if (!key) return null;
