@@ -801,11 +801,6 @@ def _session_message_lines(
         )
     else:
         lines.append(f"  To answer, send_message(to=\"{short_id}\", content=...); the id is signed.")
-    if not bool(event.get("wakeable", True)):
-        lines.append(
-            "  This reply chain reached its wake budget and was delivered without a wake-up; "
-            "continue with a new message (no reply_to) only if the exchange still needs it."
-        )
     return lines
 
 

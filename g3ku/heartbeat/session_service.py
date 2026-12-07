@@ -612,9 +612,9 @@ class WebSessionHeartbeatService:
         session_id: str,
         item: dict[str, Any] | None,
     ) -> bool:
-        """Peer-session inbox lane. wakeable=False（续链到顶）只入队不请求唤醒，
+        """Peer-session inbox lane. 每条 pending 行都入队并请求唤醒。
 
-        事件随下一次别的唤醒并入上下文；暂停闸在扫描器侧（行留 pending）。
+        暂停闸在扫描器侧（行留 pending）。
         """
         key = str(session_id or '').strip()
         raw = dict(item or {})
@@ -622,11 +622,9 @@ class WebSessionHeartbeatService:
         if not key or not message_id:
             return False
         dedupe_key = str(raw.get('dedupe_key') or f'session-message:{message_id}').strip()
-        wakeable = bool(raw.get('wakeable', True))
         payload = {
             **raw,
             'message_id': message_id,
-            'wakeable': wakeable,
             'event_reason': 'session_message',
             'dedupe_key': dedupe_key,
         }
@@ -640,7 +638,7 @@ class WebSessionHeartbeatService:
         )
         if event is None:
             return False
-        if self._started and wakeable:
+        if self._started:
             self._wake.request(key, delay_s=0.25)
         return True
 

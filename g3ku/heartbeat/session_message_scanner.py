@@ -11,11 +11,8 @@ class SessionMessageScanner:
     成功注入上下文后才 mark_frontdoor_session_message_consumed；这里保持
     pending，注入失败下一轮重试，队列 in-flight dedupe 防重复入队。
 
-    两道闸只在本车道：
-    - 暂停闸（A5=A 同档）：目标会话暂停（驻留状态或持久暂停侧车）时不入队，
-      行留 pending，恢复后下一拍入队。不改心跳对暂停会话的全局行为。
-    - hop 闸：wakeable=False（续链到顶）的行入队但不请求唤醒，随下一次
-      别的唤醒并入上下文。
+    暂停闸（A5=A 同档）只在本车道：目标会话暂停（驻留状态或持久暂停侧车）时
+    不入队，行留 pending，恢复后下一拍入队。不改心跳对暂停会话的全局行为。
     """
 
     def __init__(
@@ -143,7 +140,6 @@ class SessionMessageScanner:
                 'chain_id': str(payload_extra.get('chain_id') or ''),
                 'hop': int(payload_extra.get('hop') or 0),
                 'reply_to': str(payload_extra.get('reply_to') or ''),
-                'wakeable': bool(payload_extra.get('wakeable', True)),
             }
             try:
                 accepted = bool(enqueue(session_id, payload))

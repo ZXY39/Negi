@@ -228,7 +228,6 @@ from main.runtime.node_wake import (
 )
 from main.runtime.node_watchdog import NodeWatchdog
 from main.runtime.react_loop import ReActToolLoop
-from main.runtime.session_links import SESSION_MESSAGE_HOP_CAP
 from main.runtime.task_actor_service import TaskActorService
 from main.runtime.tool_pressure_monitor import WorkerPressureMonitor
 from main.runtime.wait_graph import NODE_WAIT_TARGETS_KEY
@@ -7582,8 +7581,8 @@ class MainRuntimeService:
         （对称，两端各分配短标识），回执带 `auto_linked`。第三方发送方仍要操作员
         先勾（`session_not_linked`）——关联边是 ACL，那道批准门只对第三方保留。
         链信息运行时盖章：reply_to 命中发送者信箱里的一条来信才继承 chain/hop，
-        模型传不了伪造的 hop。到顶（SESSION_MESSAGE_HOP_CAP）的来信落箱不唤醒，
-        由扫描器侧闸执行；回执先告诉发送者这一档。
+        模型传不了伪造的 hop。chain/hop 只是读数——每条来信都落箱并唤醒，不再有
+        按链长静音的闸（长链本身不是滥用，静音的又恰好是唯一该知道续链办法的一方）。
         """
         sender = str(session_id or '').strip()
         recipient = str(target_session_key or '').strip()
@@ -7632,7 +7631,6 @@ class MainRuntimeService:
         message_id = new_command_id().replace('command:', 'smsg:', 1)
         if not chain_id:
             chain_id = message_id
-        wakeable = hop < SESSION_MESSAGE_HOP_CAP
         record = FrontdoorSessionMessage(
             message_id=message_id,
             session_id=recipient,
@@ -7647,7 +7645,6 @@ class MainRuntimeService:
                 'hop': hop,
                 'reply_to': reply_token,
                 'source_short_id': self.session_short_id(sender),
-                'wakeable': wakeable,
             },
         )
         self.store.upsert_frontdoor_session_message(record)
@@ -7657,18 +7654,13 @@ class MainRuntimeService:
             'resolved_session_key': recipient,
             'status': 'delivered',
             'message_id': message_id,
-            'wake': 'session_inbox' if wakeable else 'session_inbox_no_wake',
+            'wake': 'session_inbox',
             'chain_id': chain_id,
             'hop': hop,
             'reason': '',
         }
         if auto_linked:
             receipt['auto_linked'] = True
-        if not wakeable:
-            receipt['notice'] = (
-                'Reply chain reached its wake budget; this message landed without waking the '
-                'recipient. Send a new message without reply_to to continue explicitly.'
-            )
         return receipt
 
     async def _deliver_frontdoor_node_target(
