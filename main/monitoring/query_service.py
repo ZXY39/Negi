@@ -1288,9 +1288,16 @@ class TaskQueryService:
         sent_message_list = list(sent_message_list[:NODE_DETAIL_MESSAGE_WINDOW])
         # 节点正文只存 `nodes.input`，明细行不再抄一份；旧行里仍有，所以按
         # payload → 平铺 → 运行节点依次取，避免同一任务内两种来源打架。
+        #
+        # 这里**不解析 `input_ref` 指向的 artifact**：`detail.input` 在 Python 侧只有
+        # HTTP 裁剪与 `_preview_text` 两个读者，前端零引用，而实盘根节点那一份是 3.8 MB
+        # ——整次 artifact 读 + gunzip + 解析只为了留下 400 字。行内那份信封摘要本来就
+        # 带着 ref 与读法（`Use content_search/content_open with ref=…`），verbatim 正文
+        # 由内容车道按 `input_ref` 取。需要全文的读点（`capture_retry_resume_snapshot`）
+        # 照旧走 `resolve_node_input_text`，不受这里影响。
         node_input_text = str(
             payload.get('input_text') or detail_record.input_text
-            or (self._log_service.resolve_node_input_text(runtime_node) if runtime_node is not None else '') or ''
+            or (str(runtime_node.input or '') if runtime_node is not None else '') or ''
         )
         node_input_ref = str(
             payload.get('input_ref') or detail_record.input_ref

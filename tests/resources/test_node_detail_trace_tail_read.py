@@ -61,6 +61,7 @@ class _Node:
     check_result = ''
     check_result_ref = ''
     input_ref = ''
+    input = ''
     updated_at = '2026-12-07T10:00:00+08:00'
     is_paused = False
     pause_reason = ''

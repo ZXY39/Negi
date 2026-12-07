@@ -293,6 +293,21 @@ from main.storage.sqlite_store import SQLiteTaskStore
 from main.types import KIND_ACCEPTANCE
 
 _UNSET = object()
+# 展示层乱码修复的两张表。锚点与全部替换源都是非 ASCII 的乱码序列（UTF-8 被按 GBK
+# 读过的历史文案），所以纯 ASCII 串一个都碰不到，非 ASCII 串也只要一次交替正则确认
+# 没有命中就能整体跳过——`_repair_legacy_display_text` 按这个顺序判。
+_LEGACY_DISPLAY_ANCHOR = re.compile(r'^鏈€缁堥獙鏀(?:讹細|:|：|\?)?')
+_LEGACY_DISPLAY_REPLACEMENTS = (
+    ('鏍稿\ue1ee鏈€缁堢粨鏋滄槸鍚︽弧瓒宠\ue6e6姹傘€?', '核对最终结果是否满足要求。'),
+    ('妫€鏌ユ渶缁堢粨鏋滄槸鍚︽弧瓒宠\ue6e6姹傘€?', '检查最终结果是否满足要求。'),
+    ('妫€鏌?child 杈撳嚭銆?', '检查 child 输出。'),
+    ('妫€鏌ュ叕鍛婅崏绋挎槸鍚︽弧瓒充氦浠樿\ue6e6姹傘€?', '检查公告草稿是否满足交付要求。'),
+    ('楠屾敹閫氳繃', '验收通过'),
+    ('鑷\ue043富鎵ц\ue511', '自主执行'),
+    ('杩涜\ue511涓?', '进行中'),
+    ('鏈€鏂伴樁娈电洰鏍?', '最新阶段目标'),
+)
+_LEGACY_DISPLAY_SOURCES = re.compile('|'.join(re.escape(source) for source, _target in _LEGACY_DISPLAY_REPLACEMENTS))
 _WORKER_STATUS_STALE_AFTER_SECONDS = 15.0
 _WORKER_STATUS_ACTIVE_TASK_STALE_AFTER_SECONDS = 60.0
 _WORKER_STATUS_STARTING_GRACE_SECONDS = 10.0
@@ -10406,18 +10421,16 @@ class MainRuntimeService:
         text = str(value or '')
         if not text:
             return text
-        text = re.sub(r'^鏈€缁堥獙鏀(?:讹細|:|：|\?)?', '最终验收:', text)
-        replacements = (
-            ('鏍稿\ue1ee鏈€缁堢粨鏋滄槸鍚︽弧瓒宠\ue6e6姹傘€?', '核对最终结果是否满足要求。'),
-            ('妫€鏌ユ渶缁堢粨鏋滄槸鍚︽弧瓒宠\ue6e6姹傘€?', '检查最终结果是否满足要求。'),
-            ('妫€鏌?child 杈撳嚭銆?', '检查 child 输出。'),
-            ('妫€鏌ュ叕鍛婅崏绋挎槸鍚︽弧瓒充氦浠樿\ue6e6姹傘€?', '检查公告草稿是否满足交付要求。'),
-            ('楠屾敹閫氳繃', '验收通过'),
-            ('鑷\ue043富鎵ц\ue511', '自主执行'),
-            ('杩涜\ue511涓?', '进行中'),
-            ('鏈€鏂伴樁娈电洰鏍?', '最新阶段目标'),
-        )
-        for source, target in replacements:
+        # 先用一次判定挡掉绝大多数字符串：锚点与全部替换源都是非 ASCII 的乱码序列，
+        # 纯 ASCII 串一个都碰不到；非 ASCII 串也只要一次交替正则确认没有命中即可。
+        # 原写法对每个标量做一次锚定 re.sub + 八次 str.replace，实盘载荷 9,533 个字符串
+        # 里 7,930 个是纯 ASCII、其余多数也不含乱码，这一层是纯浪费。
+        if text.isascii():
+            return text
+        if not (_LEGACY_DISPLAY_ANCHOR.match(text) or _LEGACY_DISPLAY_SOURCES.search(text)):
+            return text
+        text = _LEGACY_DISPLAY_ANCHOR.sub('最终验收:', text)
+        for source, target in _LEGACY_DISPLAY_REPLACEMENTS:
             text = text.replace(source, target)
         return text
 
