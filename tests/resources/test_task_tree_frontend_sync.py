@@ -3733,7 +3733,8 @@ def test_build_spawn_review_trace_steps_reports_blocked_counts_and_reasons() -> 
         """
     )
 
-    blocked, legacy, gated, old_error = result
+    # 倒序：最新一轮（old-error 是输入里最后追加的）在最上面。
+    old_error, gated, legacy, blocked = result
     # 全部被拦截的一轮：标题写数量，轮次体写原因与建议，不再是空白记录。
     assert "派生记录" in blocked["title"]
     assert "2026-12-06T12:51:57+08:00" in blocked["title"]
@@ -3759,6 +3760,46 @@ def test_build_spawn_review_trace_steps_reports_blocked_counts_and_reasons() -> 
     assert "1 个节点" in old_error["title"]
     assert "RuntimeError: child pipeline crashed" in old_error["body"]
     assert "spawn-node--rejected" not in old_error["body"]
+
+
+def test_build_spawn_review_steps_order_newest_first_and_number_by_round_index() -> None:
+    result = _run_node_script(
+        """
+        const fs = require("fs");
+        const vm = require("vm");
+        global.window = global;
+        global.S = {};
+        global.U = {};
+        global.ApiClient = {};
+        global.esc = (value) => String(value ?? "");
+        global.readableText = (value, { emptyText = "" } = {}) => String(value ?? "").trim() || emptyText;
+        global.formatCompactTime = (value) => String(value || "");
+        const code = ["g3ku/web/frontend/tasks/tree-store.js", "g3ku/web/frontend/tasks/tree-view.js", "g3ku/web/frontend/tasks/node-detail-store.js", "g3ku/web/frontend/tasks/node-detail.js", "g3ku/web/frontend/org_graph_task_view.js"].map((name) => fs.readFileSync(name, "utf8")).join("\\n");
+        vm.runInThisContext(code);
+
+        const steps = buildSpawnReviewTraceSteps([
+          {
+            round_id: "r1",
+            round_index: 1,
+            requested_specs: [{ index: 0, goal: "first", prompt: "p1", execution_policy: { mode: "focus" } }],
+            entries: [{ index: 0, goal: "first", review_decision: "allowed", child_node_id: "node:c1" }],
+          },
+          {
+            round_id: "r2",
+            round_index: 2,
+            requested_specs: [{ index: 0, goal: "second", prompt: "p2", execution_policy: { mode: "focus" } }],
+            entries: [{ index: 0, goal: "second", review_decision: "allowed", child_node_id: "node:c2" }],
+          },
+        ], []);
+
+        console.log(JSON.stringify(steps.map((step) => ({ key: step.traceKey, title: step.title }))));
+        """
+    )
+
+    assert [item["key"] for item in result] == ["spawn-review:r2", "spawn-review:r1"]
+    # 没有 reviewed_at 时「第N轮」读 round_index，倒序后不会把最新一轮标成第1轮。
+    assert "第2轮" in result[0]["title"]
+    assert "第1轮" in result[1]["title"]
 
 
 def test_build_execution_tree_from_snapshot_keeps_undispatched_acceptance_visible_as_waiting() -> None:
@@ -5717,15 +5758,18 @@ def test_spawn_review_steps_offer_view_tree_for_rounds_with_children() -> None:
           },
         ];
         const steps = buildSpawnReviewTraceSteps(rounds, []);
-        const rendered = renderTraceStep({ ...steps[0], open: false });
+        const createdStep = steps.find((step) => step.traceKey === "spawn-review:call:spawn-1");
+        const blockedStep = steps.find((step) => step.traceKey === "spawn-review:call:spawn-2");
+        const rendered = renderTraceStep({ ...createdStep, open: false });
         S.currentNodeDetail = { node_id: "node:parent", spawn_review_rounds: rounds };
         const opened = openSpawnReviewRoundTree("call:spawn-1");
         const missing = openSpawnReviewRoundTree("call:spawn-9");
         const blockedOnly = openSpawnReviewRoundTree("call:spawn-2");
 
         console.log(JSON.stringify({
-          sideHtml: steps[0].sideHtml,
-          blockedSideHtml: steps[1].sideHtml,
+          order: steps.map((step) => step.traceKey),
+          sideHtml: createdStep.sideHtml,
+          blockedSideHtml: blockedStep.sideHtml,
           renderedHasButton: rendered.includes('data-spawn-view-tree="call:spawn-1"'),
           renderedLabel: rendered.includes("查看树"),
           opened,
@@ -5736,6 +5780,8 @@ def test_spawn_review_steps_offer_view_tree_for_rounds_with_children() -> None:
         """
     )
 
+    # 派生记录与消息列表同向：最新一轮在最上面（输入是正序下发）。
+    assert result["order"] == ["spawn-review:call:spawn-2", "spawn-review:call:spawn-1"]
     assert 'data-spawn-view-tree="call:spawn-1"' in result["sideHtml"]
     assert "查看树" in result["sideHtml"]
     # 整轮候选都被拦下、没有派生节点的轮次不挂「查看树」：点了也没有树可看。

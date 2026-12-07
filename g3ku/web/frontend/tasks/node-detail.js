@@ -1355,11 +1355,23 @@ function taskMessageWindowCount(node, mode, total) {
     return Math.min(Math.max(0, Number(total) || 0), windowSize);
 }
 
+// 后台工具作业终态与进程退出通知只服务运行时唤醒与落账，不占收件箱：
+// 这两档 kind 由后端派生，过滤只发生在列表展示层（存储、模型上下文、
+// 发出列表与 append_notice_messages 均不动）。
+const TASK_MESSAGE_HIDDEN_KINDS = new Set(["process_exit", "tool_job_finished"]);
+
+function isHiddenTaskMessageEntry(entry) {
+    return TASK_MESSAGE_HIDDEN_KINDS.has(String(entry?.kind || "").trim().toLowerCase());
+}
+
 function activeTaskMessageListSteps(node) {
     const mode = S.taskMessageViewMode === "outbox" ? "outbox" : "inbox";
-    const entries = mode === "outbox"
+    const sourceEntries = mode === "outbox"
         ? (Array.isArray(node?.sent_message_list) ? node.sent_message_list : [])
         : (Array.isArray(node?.message_list) ? node.message_list : []);
+    const entries = mode === "inbox"
+        ? sourceEntries.filter((entry) => !isHiddenTaskMessageEntry(entry))
+        : sourceEntries;
     const shown = taskMessageWindowCount(node, mode, entries.length);
     const windowEntries = entries.slice(0, shown);
     const steps = mode === "outbox"
@@ -1504,12 +1516,18 @@ function openSpawnReviewRoundTree(roundId) {
 
 function buildSpawnReviewTraceSteps(rounds = [], childResults = []) {
     const results = Array.isArray(childResults) ? childResults : [];
-    return (Array.isArray(rounds) ? rounds : []).map((round, index) => {
+    // 派生记录与消息列表同向：最新一轮在最上面。后端按创建顺序正序下发，
+    // 倒序在这里收口；「第N轮」兜底文案读 round_index，不随展示顺序位移。
+    return (Array.isArray(rounds) ? rounds : []).slice().reverse().map((round, index) => {
         const reviewedAt = String(round?.reviewed_at || "").trim();
         const formattedReviewedAt = reviewedAt
             ? (typeof formatCompactTime === "function" ? formatCompactTime(reviewedAt) : reviewedAt)
             : "";
-        const titleSuffix = formattedReviewedAt ? ` · ${formattedReviewedAt}` : ` · 第${index + 1}轮`;
+        const parsedRoundIndex = Number(round?.round_index);
+        const roundOrdinal = Number.isFinite(parsedRoundIndex) && parsedRoundIndex > 0
+            ? parsedRoundIndex
+            : index + 1;
+        const titleSuffix = formattedReviewedAt ? ` · ${formattedReviewedAt}` : ` · 第${roundOrdinal}轮`;
         const specs = Array.isArray(round?.requested_specs) ? round.requested_specs : [];
         const specByIndex = new Map(
             specs.map((spec, specIndex) => [

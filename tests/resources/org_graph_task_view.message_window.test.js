@@ -215,6 +215,69 @@ test("收发两个方向的窗口各自记账，切 tab 互不传染", () => {
     assert.ok(!inboxHtml.includes("data-message-more"));
 });
 
+test("收件箱不显示后台工具作业终态与进程退出通知", () => {
+    const api = loadApp();
+    const node = {
+        node_id: "node:msg",
+        state: "in_progress",
+        message_list: [
+            {
+                notification_id: "notif:user",
+                source_node_id: "node:parent",
+                kind: "parent_notice",
+                message: "正常消息",
+                received_at: "2026-11-20T10:00:03+08:00",
+                status: "pending",
+            },
+            {
+                notification_id: "notif:job",
+                source_node_id: "node:msg",
+                kind: "tool_job_finished",
+                message: "Background tool job finished: exec",
+                received_at: "2026-11-20T10:00:02+08:00",
+                status: "pending",
+            },
+            {
+                notification_id: "notif:proc",
+                source_node_id: "node:msg",
+                kind: "process_exit",
+                message: "Background process is no longer running",
+                received_at: "2026-11-20T10:00:01+08:00",
+                status: "pending",
+            },
+            {
+                notification_id: "notif:legacy",
+                source_node_id: "node:parent",
+                message: "无 kind 旧行",
+                received_at: "2026-11-20T10:00:00+08:00",
+                status: "pending",
+            },
+            {
+                notification_id: "notif:wake",
+                source_node_id: "node:msg",
+                kind: "wake_timer",
+                message: "Scheduled wake",
+                received_at: "2026-11-20T09:59:59+08:00",
+                status: "pending",
+            },
+        ],
+        sent_message_list: [],
+    };
+    api.S.currentNodeDetail = node;
+    api.renderMessageList(node, { viewState: { messageScrollTop: 0, messageItems: [] } });
+
+    const html = listHTML(api);
+    assert.equal(countRows(html, "message:"), 3);
+    assert.match(html, /data-trace-key="message:notif:user"/);
+    assert.match(html, /data-trace-key="message:notif:legacy"/);
+    // 定时唤醒不是后台工具/进程通知，仍留在收件箱。
+    assert.match(html, /data-trace-key="message:notif:wake"/);
+    assert.ok(!html.includes("notif:job"));
+    assert.ok(!html.includes("notif:proc"));
+    // 标题计数读过滤后的可见条数：被隐藏的通知不再计入收件箱。
+    assert.match(api.U.adMessagesHeading.innerHTML, />3</);
+});
+
 test("任务暂停时抽屉胶囊靠 data-paused 换灰，运行令牌本身不动", () => {
     const api = loadApp();
     api.S.currentTask = { task_id: "task:window", status: "in_progress", is_paused: true };
