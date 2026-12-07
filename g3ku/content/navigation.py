@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -100,6 +101,9 @@ def _numbered_gutter_budget(last_line_number: int) -> int:
 # 流式扫描避免把大文件整份读进内存；overlap 保证跨块边界的签名（如 PDF 尾部标记）不被漏掉。
 _BINARY_SEARCH_CHUNK_BYTES = 4 * 1024 * 1024
 _BINARY_SEARCH_CONTEXT_BYTES = 48
+# canonical wrapper 探测的窥视窗口：信封是带 ≤800 字符预览的小 JSON，256 KiB 足够。
+# 超过窗口且不是 gzip 的 artifact 不可能是 wrapper（信封由运行时外置逻辑生成，尺寸有界）。
+_WRAPPER_PEEK_BYTES = 256 * 1024
 # Internal runtime tools that are intentionally inlined even when their payloads
 # exceed INLINE_CHAR_LIMIT. Keys are `tool_result:<model-facing tool name>` — the
 # exact string both delivery sites build (_ceo_support.py, react_loop.py), not the
@@ -668,6 +672,36 @@ def content_summary_and_ref(value: Any) -> tuple[str, str]:
 
 def content_ref(value: Any) -> str:
     return content_summary_and_ref(value)[1]
+
+
+@dataclass
+class ResolvedTarget:
+    """`ref`/`path` 的定位结果——只回答"目标是谁"，不含正文。
+
+    定位阶段唯一的读取是 canonical wrapper 的窥视/解包（信封是小 JSON）。
+    正文由 `_load_target_text` 单独加载，两条出口（整读 / 流式搜索）才能分开。
+    """
+
+    ref: str
+    artifact_id: str
+    uri: str
+    source_kind: str
+    display_name: str
+    mime_type: str
+    origin_ref: str
+    invocation_text: str
+    requested_ref: str
+    resolved_ref: str
+    wrapper_ref: str
+    wrapper_depth: int
+    is_gzip: bool = False
+    artifact: Any = None
+    # artifact 记录里的原始字节数（gzip 守卫按它判，不按磁盘压缩体积）。
+    record_size_bytes: int | None = None
+    # path 目标的磁盘字节数（handle.size_bytes 口径）；artifact 为 None。
+    file_size_bytes: int | None = None
+    # gzip wrapper 解包时已经读过正文，避免 `_load_target_text` 重复解压。
+    preloaded_text: str | None = None
 
 
 class ContentNavigationService:
@@ -1606,6 +1640,49 @@ class ContentNavigationService:
         _wrapper_depth: int = 0,
         _visited_refs: tuple[str, ...] = (),
     ) -> tuple[str, ContentHandle]:
+        target = self._resolve_target(
+            ref=ref,
+            path=path,
+            view=view,
+            _requested_ref=_requested_ref,
+            _wrapper_ref=_wrapper_ref,
+            _wrapper_depth=_wrapper_depth,
+            _visited_refs=_visited_refs,
+        )
+        text, mime_type, display_replaced, file_size_bytes = self._load_target_text(target)
+        handle = self._build_handle(
+            ref=target.ref,
+            artifact_id=target.artifact_id,
+            uri=target.uri,
+            source_kind=target.source_kind,
+            display_name=target.display_name,
+            mime_type=mime_type,
+            origin_ref=target.origin_ref,
+            invocation_text=target.invocation_text,
+            text=text,
+            file_size_bytes=file_size_bytes,
+            content_display_replaced=display_replaced,
+        )
+        return text, self._apply_handle_refs(
+            handle,
+            requested_ref=target.requested_ref,
+            resolved_ref=target.resolved_ref,
+            wrapper_ref=target.wrapper_ref,
+            wrapper_depth=target.wrapper_depth,
+        )
+
+    def _resolve_target(
+        self,
+        *,
+        ref: str | None = None,
+        path: str | None = None,
+        view: str = "canonical",
+        _requested_ref: str = "",
+        _wrapper_ref: str = "",
+        _wrapper_depth: int = 0,
+        _visited_refs: tuple[str, ...] = (),
+    ) -> ResolvedTarget:
+        """定位目标，不读正文；canonical wrapper 只读小信封。"""
         resolved_view = self._normalize_view(view)
         if path:
             file_path = self._resolve_workspace_path(path)
@@ -1613,33 +1690,26 @@ class ContentNavigationService:
                 raise FileNotFoundError(f"path not found: {path}")
             if not file_path.is_file():
                 raise ValueError(DIRECTORY_PATH_ERROR_HINT.format(target=path))
-            self._enforce_read_size_limit(file_path)
-            text, mime_type, display_replaced = self._read_text_for_content_display(file_path)
             try:
                 ref_path = str(file_path.relative_to(self._workspace)).replace("\\", "/")
             except ValueError:
                 ref_path = str(file_path)
-            handle = self._build_handle(
-                ref=f"path:{ref_path}",
+            target_ref = f"path:{ref_path}"
+            return ResolvedTarget(
+                ref=target_ref,
                 artifact_id="",
                 uri=str(file_path),
                 source_kind="file_path",
                 display_name=file_path.name,
-                mime_type=mime_type,
+                mime_type=self._guess_path_mime_type(file_path),
                 origin_ref="",
                 invocation_text="",
-                text=text,
+                requested_ref=_requested_ref or target_ref,
+                resolved_ref=target_ref,
+                wrapper_ref=str(_wrapper_ref or "").strip(),
+                wrapper_depth=max(0, int(_wrapper_depth or 0)),
                 file_size_bytes=self._path_file_size(file_path),
-                content_display_replaced=display_replaced,
             )
-            handle = self._apply_handle_refs(
-                handle,
-                requested_ref=_requested_ref or handle.ref,
-                resolved_ref=handle.ref,
-                wrapper_ref=_wrapper_ref,
-                wrapper_depth=_wrapper_depth,
-            )
-            return text, handle
 
         normalized_ref = self._normalize_ref(ref)
         if normalized_ref.startswith("path:"):
@@ -1648,33 +1718,26 @@ class ContentNavigationService:
                 raise FileNotFoundError(f"path not found: {normalized_ref[5:]}")
             if not file_path.is_file():
                 raise ValueError(DIRECTORY_PATH_ERROR_HINT.format(target=normalized_ref[5:]))
-            self._enforce_read_size_limit(file_path)
-            text, mime_type, display_replaced = self._read_text_for_content_display(file_path)
             try:
                 ref_path = str(file_path.relative_to(self._workspace)).replace("\\", "/")
             except ValueError:
                 ref_path = str(file_path)
-            handle = self._build_handle(
-                ref=f"path:{ref_path}",
+            target_ref = f"path:{ref_path}"
+            return ResolvedTarget(
+                ref=target_ref,
                 artifact_id="",
                 uri=str(file_path),
                 source_kind="file_path",
                 display_name=file_path.name,
-                mime_type=mime_type,
+                mime_type=self._guess_path_mime_type(file_path),
                 origin_ref="",
                 invocation_text="",
-                text=text,
-                file_size_bytes=self._path_file_size(file_path),
-                content_display_replaced=display_replaced,
-            )
-            handle = self._apply_handle_refs(
-                handle,
                 requested_ref=_requested_ref or normalized_ref,
-                resolved_ref=handle.ref,
-                wrapper_ref=_wrapper_ref,
-                wrapper_depth=_wrapper_depth,
+                resolved_ref=target_ref,
+                wrapper_ref=str(_wrapper_ref or "").strip(),
+                wrapper_depth=max(0, int(_wrapper_depth or 0)),
+                file_size_bytes=self._path_file_size(file_path),
             )
-            return text, handle
         if not normalized_ref.startswith("artifact:"):
             raise ValueError(
                 f"unsupported content ref: {normalized_ref or '<empty>'}. "
@@ -1696,25 +1759,12 @@ class ContentNavigationService:
         if artifact is None or not getattr(artifact, "path", None):
             raise FileNotFoundError(_artifact_not_found_message(artifact_id))
         artifact_path = Path(str(artifact.path))
-        self._enforce_read_size_limit(
-            artifact_path, size_bytes=int(getattr(artifact, "size_bytes", 0) or 0),
+        is_gzip = (
+            artifact_path.suffix == ".gz"
+            or str(getattr(artifact, "content_encoding", "") or "").strip().lower() == "gzip"
         )
-        # 磁盘治理（P0）：gzip artifact 必须解压读取，否则会显示为 "[二进制文件]"；
-        # 延迟导入避免 g3ku↔main 模块级循环。plain 路径保持原行为（含二进制占位符）。
-        if artifact_path.suffix == ".gz" or str(getattr(artifact, "content_encoding", "") or "").strip().lower() == "gzip":
-            from main.storage.artifact_store import read_artifact_text
-
-            text = read_artifact_text(artifact)
-            display_replaced = False
-            file_size_bytes: int | None = None
-        else:
-            if artifact_path.exists():
-                text, _artifact_mime, display_replaced = self._read_text_for_content_display(artifact_path)
-            else:
-                text, display_replaced = "", False
-            # 文本产物沿用「内容字节数」语义；只有展示被占位串替换（plain 存二进制）时才改用磁盘真实大小。
-            file_size_bytes = self._path_file_size(artifact_path) if display_replaced else None
-        handle = self._build_handle(
+        requested_ref = _requested_ref or normalized_ref
+        target = ResolvedTarget(
             ref=normalized_ref,
             artifact_id=artifact_id,
             uri=str(artifact_path),
@@ -1723,17 +1773,20 @@ class ContentNavigationService:
             mime_type=str(getattr(artifact, "mime_type", "") or "text/plain"),
             origin_ref="",
             invocation_text="",
-            text=text,
-            file_size_bytes=file_size_bytes,
-            content_display_replaced=display_replaced,
+            requested_ref=requested_ref,
+            resolved_ref=normalized_ref,
+            wrapper_ref=str(_wrapper_ref or "").strip(),
+            wrapper_depth=max(0, int(_wrapper_depth or 0)),
+            is_gzip=is_gzip,
+            artifact=artifact,
+            record_size_bytes=int(getattr(artifact, "size_bytes", 0) or 0),
         )
-        requested_ref = _requested_ref or normalized_ref
         if resolved_view == "canonical":
-            next_ref = self._next_wrapper_ref_from_value(text)
+            next_ref = self._wrapper_ref_for_target(target)
             if next_ref:
                 if next_ref == normalized_ref:
                     raise ValueError("content ref cycle detected")
-                return self._resolve(
+                return self._resolve_target(
                     ref=next_ref,
                     view=resolved_view,
                     _requested_ref=requested_ref,
@@ -1741,14 +1794,52 @@ class ContentNavigationService:
                     _wrapper_depth=_wrapper_depth + 1,
                     _visited_refs=(*_visited_refs, normalized_ref),
                 )
-        handle = self._apply_handle_refs(
-            handle,
-            requested_ref=requested_ref,
-            resolved_ref=normalized_ref,
-            wrapper_ref=_wrapper_ref,
-            wrapper_depth=_wrapper_depth,
-        )
-        return text, handle
+        return target
+
+    def _wrapper_ref_for_target(self, target: ResolvedTarget) -> str:
+        """canonical 视图下探测目标正文是否是外置信封；只读有界窗口。"""
+        path = Path(target.uri)
+        if target.is_gzip:
+            # gzip 必须解压才能判断；守卫与整读口径一致（按记录里的原始字节数）。
+            self._enforce_read_size_limit(path, size_bytes=int(target.record_size_bytes or 0))
+            from main.storage.artifact_store import read_artifact_text
+
+            text = read_artifact_text(target.artifact)
+            target.preloaded_text = text
+            return self._next_wrapper_ref_from_value(text)
+        if not path.exists() or not path.is_file():
+            return ""
+        try:
+            size = path.stat().st_size
+            with path.open("rb") as raw_handle:
+                peek = raw_handle.read(min(int(size), _WRAPPER_PEEK_BYTES)).decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            return ""
+        return self._next_wrapper_ref_from_value(peek)
+
+    def _load_target_text(self, target: ResolvedTarget) -> tuple[str, str, bool, int | None]:
+        """整读口径的正文加载：(text, mime_type, display_replaced, file_size_bytes)。"""
+        if target.preloaded_text is not None:
+            return target.preloaded_text, target.mime_type, False, None
+        path = Path(target.uri)
+        if target.source_kind == "file_path":
+            self._enforce_read_size_limit(path)
+            text, mime_type, display_replaced = self._read_text_for_content_display(path)
+            return text, mime_type, display_replaced, self._path_file_size(path)
+        self._enforce_read_size_limit(path, size_bytes=int(target.record_size_bytes or 0))
+        # 磁盘治理（P0）：gzip artifact 必须解压读取，否则会显示为 "[二进制文件]"；
+        # 延迟导入避免 g3ku↔main 模块级循环。plain 路径保持原行为（含二进制占位符）。
+        if target.is_gzip:
+            from main.storage.artifact_store import read_artifact_text
+
+            return read_artifact_text(target.artifact), target.mime_type, False, None
+        if path.exists():
+            text, _artifact_mime, display_replaced = self._read_text_for_content_display(path)
+        else:
+            text, display_replaced = "", False
+        # 文本产物沿用「内容字节数」语义；只有展示被占位串替换（plain 存二进制）时才改用磁盘真实大小。
+        file_size_bytes = self._path_file_size(path) if display_replaced else None
+        return text, target.mime_type, display_replaced, file_size_bytes
 
     def _normalize_ref(self, ref: str | None) -> str:
         envelope = parse_content_envelope(ref)
@@ -1933,6 +2024,8 @@ class ContentNavigationService:
         text: str,
         file_size_bytes: int | None = None,
         content_display_replaced: bool = False,
+        line_count: int | None = None,
+        char_count: int | None = None,
     ) -> ContentHandle:
         encoded = text.encode("utf-8")
         return ContentHandle(
@@ -1946,8 +2039,8 @@ class ContentNavigationService:
             # 文件路径目标以磁盘真实字节数为准（file_size_bytes）；文本产物回落到文本编码长度。
             # 二进制文件的 text 是占位串，绝不能拿它的长度当体积。
             size_bytes=int(file_size_bytes) if file_size_bytes else len(encoded),
-            line_count=_line_count(text),
-            char_count=len(text),
+            line_count=_line_count(text) if line_count is None else max(0, int(line_count)),
+            char_count=len(text) if char_count is None else max(0, int(char_count)),
             content_display_replaced=bool(content_display_replaced),
             head_preview=_preview_text(text, lines=_HEAD_PREVIEW_LINES),
             tail_preview=_tail_preview_text(text, lines=_TAIL_PREVIEW_LINES),
