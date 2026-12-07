@@ -30,14 +30,14 @@ function ensureMemoryLocalSyncState() {
     if (typeof state.error !== "string") state.error = "";
     if (!Array.isArray(state.items)) state.items = [];
     if (!state.draft || typeof state.draft !== "object") state.draft = {};
-    if (!["dm", "local", "group"].includes(String(state.tab || ""))) state.tab = "dm";
+    if (!["dm", "group"].includes(String(state.tab || ""))) state.tab = "dm";
     return state;
 }
 
 function setMemoryLocalSyncTab(kind) {
     const state = ensureMemoryLocalSyncState();
     const next = String(kind || "").trim();
-    if (!["dm", "local", "group"].includes(next) || state.tab === next) return;
+    if (!["dm", "group"].includes(next) || state.tab === next) return;
     state.tab = next;
     renderMemoryLocalSyncSettings();
 }
@@ -56,11 +56,12 @@ function memoryLocalSyncMode(item) {
         : memoryLocalSyncInitialMode(item);
 }
 
+// 勾选框语义是「隔离」：勾上＝该会话不读本地记忆（后端 mode=disabled）。
 function memoryLocalSyncChecked(item) {
     const mode = memoryLocalSyncMode(item);
-    if (mode === "enabled") return true;
-    if (mode === "disabled") return false;
-    return Boolean(item?.default_enabled);
+    if (mode === "enabled") return false;
+    if (mode === "disabled") return true;
+    return !Boolean(item?.default_enabled);
 }
 
 function memoryLocalSyncDirty() {
@@ -68,15 +69,15 @@ function memoryLocalSyncDirty() {
     return Object.keys(state.draft || {}).length > 0;
 }
 
-function setMemoryLocalSyncSession(sessionKey, checked) {
+function setMemoryLocalSyncSession(sessionKey, isolated) {
     const state = ensureMemoryLocalSyncState();
     const key = String(sessionKey || "").trim();
     const item = state.items.find((entry) => String(entry?.session_key || "") === key);
     if (!item || state.busy) return;
     const initial = memoryLocalSyncInitialMode(item);
     let next = "inherit";
-    if (checked) next = item.default_enabled ? "inherit" : "enabled";
-    else next = item.default_enabled ? "disabled" : "inherit";
+    if (isolated) next = item.default_enabled ? "disabled" : "inherit";
+    else next = item.default_enabled ? "inherit" : "enabled";
     if (next === initial) delete state.draft[key];
     else state.draft[key] = next;
     renderMemoryLocalSyncSettings();
@@ -99,7 +100,7 @@ async function loadMemoryLocalSyncSessions() {
         state.items = Array.isArray(payload?.items) ? payload.items : [];
         state.draft = {};
     } catch (error) {
-        state.error = String(error?.message || "同步设置加载失败").trim() || "同步设置加载失败";
+        state.error = String(error?.message || "隔离设置加载失败").trim() || "隔离设置加载失败";
     } finally {
         state.loading = false;
         renderMemoryLocalSyncSettings();

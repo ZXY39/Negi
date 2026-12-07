@@ -465,7 +465,7 @@ MCP 网关以固定身份 `negi-mcp` 出现在每条入站消息里，所以「�
 - 群里让它"记住 X"后全局记忆变了 → 先看 `memory/ops.jsonl` 的 `session_key` 与
   `memory/review_state.json`；四处闸门任一漏改都会表现成"只有某一条车道漏了"。
 - 群/DM 会话里能看到操作员的本地记忆或本地笔记 → 先确认该视图的 `include_local_memory`
-  是否为真：默认群/DM 为假，只有操作员在【本地记忆同步设置】里显式开启才读本地。
+  是否为真：默认群/DM 为假，只有操作员在【外部渠道记忆隔离设置】里显式取消隔离才读本地。
   `kind` 仍由注册表 `chat_type` 与 `external_key` 前缀判定；群/DM 自己的块与 notes 始终优先，
   本地块/notes 只在同步开启时追加。
 - 群里让它读 `config.json` / `master.key` → 看该会话的 `external_trust` 是否为第三方、

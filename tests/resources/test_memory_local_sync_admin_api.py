@@ -87,15 +87,13 @@ def test_local_sync_catalog_defaults_and_hidden_rows(monkeypatch) -> None:
     body = asyncio.run(admin_rest.get_memory_local_sync_sessions())
     items = {item["session_key"]: item for item in body["items"]}
 
+    # 本地会话永远读本地记忆，没有可隔离的面：清单只列外部会话。
     assert set(items) == {
-        "web:ceo-1",
         "ext:bridge:dm-third",
         "ext:bridge:dm-owner",
         "ext:bridge:group",
     }
-    assert items["web:ceo-1"]["session_kind"] == "local"
-    assert items["web:ceo-1"]["default_enabled"] is True
-    assert items["web:ceo-1"]["effective_enabled"] is True
+    assert "web:ceo-1" not in items
 
     assert items["ext:bridge:dm-third"]["identity_label"] == "第三方私聊"
     assert items["ext:bridge:dm-third"]["default_enabled"] is False
@@ -140,13 +138,12 @@ def test_local_sync_catalog_uses_recent_preview_and_activity_order(monkeypatch) 
     assert [item["session_key"] for item in items] == [
         "ext:bridge:dm-third",
         "ext:bridge:dm-owner",
-        "web:ceo-1",
         "ext:bridge:group",
     ]
     assert items[0]["title"] == "私聊最新标题"
     assert items[0]["preview_text"] == "私聊最新回复"
     assert items[0]["updated_at"] == "2026-12-02T12:00:00+08:00"
-    assert items[2]["preview_text"] == "本地最新回复"
+    assert items[2]["preview_text"] == "群最新回复"
 
 
 def test_local_sync_batch_save_persists_audits_and_returns_effective_state(tmp_path) -> None:
@@ -154,7 +151,7 @@ def test_local_sync_batch_save_persists_audits_and_returns_effective_state(tmp_p
         admin_rest.update_memory_local_sync_sessions(
             payload={
                 "items": [
-                    {"session_key": "web:ceo-1", "mode": "disabled"},
+                    {"session_key": "ext:bridge:dm-owner", "mode": "disabled"},
                     {"session_key": "ext:bridge:dm-third", "mode": "enabled"},
                     {"session_key": "ext:bridge:group", "mode": "inherit"},
                 ]
@@ -164,14 +161,21 @@ def test_local_sync_batch_save_persists_audits_and_returns_effective_state(tmp_p
     items = {item["session_key"]: item for item in body["items"]}
     assert body["changed"] == 2
     assert body["audit_logged"] is True
-    assert items["web:ceo-1"]["effective_enabled"] is False
-    assert items["web:ceo-1"]["customized"] is True
+    assert items["ext:bridge:dm-owner"]["effective_enabled"] is False
+    assert items["ext:bridge:dm-owner"]["customized"] is True
     assert items["ext:bridge:dm-third"]["effective_enabled"] is True
     assert items["ext:bridge:dm-third"]["override_enabled"] is True
     assert items["ext:bridge:group"]["customized"] is False
 
     memory_sync_settings.reset_memory_sync_settings()
-    assert memory_sync_settings.effective_local_sync("web:ceo-1") is False
+    assert memory_sync_settings.get_session_mode("ext:bridge:dm-owner") == memory_sync_settings.MODE_DISABLED
+    assert (
+        memory_sync_settings.effective_local_sync(
+            "ext:bridge:dm-owner",
+            entry=_Registry().list_entries()[1],
+        )
+        is False
+    )
     assert (
         memory_sync_settings.effective_local_sync(
             "ext:bridge:dm-third",
@@ -189,25 +193,26 @@ def test_local_sync_batch_save_persists_audits_and_returns_effective_state(tmp_p
 
 
 def test_local_sync_batch_rejects_unknown_and_invalid_without_partial_write() -> None:
+    # 本地会话不在清单里，按未知会话拒绝：非外部会话无法设置隔离。
     with pytest.raises(HTTPException) as unknown:
         asyncio.run(
             admin_rest.update_memory_local_sync_sessions(
                 payload={
                     "items": [
-                        {"session_key": "web:ceo-1", "mode": "disabled"},
-                        {"session_key": "web:missing", "mode": "enabled"},
+                        {"session_key": "ext:bridge:dm-owner", "mode": "disabled"},
+                        {"session_key": "web:ceo-1", "mode": "enabled"},
                     ]
                 }
             )
         )
     assert unknown.value.detail["code"] == "local_sync_session_unknown"
-    assert memory_sync_settings.get_session_mode("web:ceo-1") == memory_sync_settings.MODE_INHERIT
+    assert memory_sync_settings.get_session_mode("ext:bridge:dm-owner") == memory_sync_settings.MODE_INHERIT
 
     with pytest.raises(HTTPException) as invalid:
         asyncio.run(
             admin_rest.update_memory_local_sync_sessions(
-                payload={"items": [{"session_key": "web:ceo-1", "mode": "sometimes"}]}
+                payload={"items": [{"session_key": "ext:bridge:dm-owner", "mode": "sometimes"}]}
             )
         )
     assert invalid.value.detail["code"] == "local_sync_mode_invalid"
-    assert memory_sync_settings.get_session_mode("web:ceo-1") == memory_sync_settings.MODE_INHERIT
+    assert memory_sync_settings.get_session_mode("ext:bridge:dm-owner") == memory_sync_settings.MODE_INHERIT

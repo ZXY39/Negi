@@ -1085,6 +1085,38 @@ async function openMemoryNotePreview(noteRef, options = {}) {
     }
 }
 
+// 跳转到来源：会话走 CEO 会话激活（找不到由 activateCeoSession 自己提示），
+// 节点先打开对应任务树再定位；目标已删除时给一条明确提示。
+async function jumpToMemorySource(source) {
+    const kind = String(source?.kind || "").trim();
+    const id = String(source?.id || "").trim();
+    if (!id) return;
+    if (kind === "session") {
+        if (typeof jumpToCeoSession === "function") jumpToCeoSession(id);
+        return;
+    }
+    if (kind !== "node") return;
+    const taskId = String(source?.taskId || "").trim();
+    const findNode = typeof findTreeNode === "function" ? findTreeNode : null;
+    const loadTask = typeof loadTaskDetail === "function" ? loadTaskDetail : null;
+    let node = findNode ? findNode(S.treeView, id) : null;
+    if (!node && taskId && loadTask) {
+        try {
+            await loadTask(taskId);
+        } catch (error) {
+            void error;
+            showToast({ title: "来源已删除", text: `任务 ${taskId} 已不存在，无法打开节点 ${id}。`, kind: "warn" });
+            return;
+        }
+        node = findNode ? findNode(S.treeView, id) : null;
+    }
+    if (!node) {
+        showToast({ title: "来源已删除", text: `节点 ${id} 已不在任务树中。`, kind: "warn" });
+        return;
+    }
+    if (typeof jumpToTaskNodeDetail === "function") jumpToTaskNodeDetail(id);
+}
+
 function ensureMemoryDetailPreviewUi() {
     if (U.memoryDetailBackdrop && U.memoryDetailDrawer) return;
     const host = U.viewMemory || document.body;
@@ -1160,6 +1192,18 @@ function ensureMemoryDetailPreviewUi() {
             void loadMoreMemoryPayloadBlock(payloadMore);
             return;
         }
+        const sourceJump = e.target.closest("[data-memory-source-jump]");
+        if (sourceJump) {
+            e.preventDefault();
+            e.stopPropagation();
+            closeMemoryDetailPreview();
+            void jumpToMemorySource({
+                kind: sourceJump.dataset.memorySourceJump || "",
+                id: sourceJump.dataset.memorySourceId || "",
+                taskId: sourceJump.dataset.memorySourceTask || "",
+            });
+            return;
+        }
         const failedAction = e.target.closest("[data-memory-failed-action]");
         if (failedAction) {
             e.preventDefault();
@@ -1214,7 +1258,7 @@ function renderMemoryDetailPreview() {
                         ${items.map((item) => `
                             <div class="memory-detail-preview-field">
                                 <div class="memory-detail-preview-field-label">${esc(String(item?.label || "").trim() || "-")}</div>
-                                <div class="memory-detail-preview-field-value">${esc(String(item?.value || "").trim() || "-")}</div>
+                                <div class="memory-detail-preview-field-value">${renderMemoryDetailFieldValue(item)}</div>
                             </div>
                         `).join("")}
                     </div>
@@ -1307,6 +1351,64 @@ function closeMemoryDetailPreview() {
     renderMemoryDetailPreview();
 }
 
+function memorySessionJumpable(sessionKey) {
+    const key = String(sessionKey || "").trim();
+    return key.startsWith("web:") || key.startsWith("ext:") || key.startsWith("china:");
+}
+
+// 「来源」字段：节点道写入指回节点（带任务 id 才能打开任务树），会话写入指回会话；
+// 内部调度（整理/归并等）没有可跳转目标，退回卡片同款来源文案。
+function memorySourceField(kind, source) {
+    const links = [];
+    const seen = new Set();
+    const pushLink = (linkKind, id, taskId = "") => {
+        const rawId = String(id || "").trim();
+        const dedupeKey = `${linkKind}:${rawId}`;
+        if (!rawId || seen.has(dedupeKey)) return;
+        seen.add(dedupeKey);
+        links.push({ kind: linkKind, id: rawId, taskId: String(taskId || "").trim() });
+    };
+    if (kind === "processed") {
+        const sessionKeys = Array.isArray(source?.session_keys) ? source.session_keys : [];
+        const nodeIds = Array.isArray(source?.node_ids) ? source.node_ids : [];
+        const taskIds = Array.isArray(source?.task_ids) ? source.task_ids : [];
+        const count = Math.max(sessionKeys.length, nodeIds.length);
+        for (let index = 0; index < count; index += 1) {
+            const nodeId = String(nodeIds[index] || "").trim();
+            if (nodeId) {
+                pushLink("node", nodeId, taskIds[index]);
+                continue;
+            }
+            const sessionKey = String(sessionKeys[index] || "").trim();
+            if (memorySessionJumpable(sessionKey)) pushLink("session", sessionKey);
+        }
+        return { label: "来源", value: links.map((link) => link.id).join("、"), links };
+    }
+    const nodeId = String(source?.node_id || "").trim();
+    if (nodeId) pushLink("node", nodeId, source?.task_id);
+    else if (memorySessionJumpable(source?.session_key)) pushLink("session", source?.session_key);
+    const op = String(source?.op || "").trim().toLowerCase();
+    const fallback = op === "dream" || op === "consolidate" ? "内部调度" : memoryQueueSourceLabel(source);
+    return {
+        label: "来源",
+        value: links.length ? links.map((link) => link.id).join("、") : fallback,
+        links,
+    };
+}
+
+function renderMemoryDetailFieldValue(item) {
+    const links = Array.isArray(item?.links) ? item.links.filter((link) => String(link?.id || "").trim()) : [];
+    if (!links.length) return esc(String(item?.value || "").trim() || "-");
+    return `<span class="memory-detail-preview-source-links">${links.map((link) => {
+        const linkKind = String(link.kind || "").trim() === "node" ? "node" : "session";
+        const id = String(link.id || "").trim();
+        const title = linkKind === "node" ? `打开节点 ${id}` : `打开会话 ${id}`;
+        return `<button type="button" class="memory-source-link" data-memory-source-jump="${linkKind}"
+            data-memory-source-id="${esc(id)}" data-memory-source-task="${esc(String(link.taskId || "").trim())}"
+            title="${esc(title)}">${esc(id)}</button>`;
+    }).join("")}</span>`;
+}
+
 function openMemoryDetailPreview(kind, key) {
     const normalizedKind = String(kind || "").trim();
     const normalizedKey = String(key || "").trim();
@@ -1328,7 +1430,7 @@ function openMemoryDetailPreview(kind, key) {
     const failedUsage = isFailed && source?.usage_total && typeof source.usage_total === "object" ? source.usage_total : {};
     const fields = isProcessed
         ? [
-            { label: "批次", value: normalizedKey },
+            memorySourceField("processed", source),
             { label: "状态", value: memoryProcessedStatusLabel(source) || "-" },
             { label: "操作", value: memoryProcessedOpLabel(source) || "-" },
             { label: "处理时长", value: memoryProcessedDurationText(source) },
@@ -1356,7 +1458,7 @@ function openMemoryDetailPreview(kind, key) {
                 { label: "重试策略", value: memoryFailedAutoRetryHint(source) },
             ]
             : [
-                { label: "请求", value: normalizedKey },
+                memorySourceField("queue", source),
                 { label: "状态", value: memoryStatusLabel(source?.status) || "-" },
                 { label: "入队时间", value: formatCompactTime(source?.created_at) || String(source?.created_at || "-") },
                 { label: "开始处理", value: formatCompactTime(source?.processing_started_at) || String(source?.processing_started_at || "-") },
@@ -2114,9 +2216,9 @@ function renderMemoryLocalSyncRow(item) {
             <label class="ui-checkbox-row">
                 <input class="ui-checkbox-input" type="checkbox" data-memory-local-sync-session="${esc(key)}"
                     ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}
-                    aria-label="${esc(`将 ${item?.title || key} 同步到本地记忆`)}">
+                    aria-label="${esc(`隔离 ${item?.title || key}，禁止其读取本地记忆`)}">
                 <span class="ui-checkbox-box" aria-hidden="true"></span>
-                <span>同步</span>
+                <span>隔离</span>
             </label>
         </div>
     `;
@@ -2125,7 +2227,7 @@ function renderMemoryLocalSyncRow(item) {
 function renderMemoryLocalSyncBody() {
     const state = ensureMemoryLocalSyncState();
     if (state.loading) {
-        return '<div class="empty-state compact">正在加载会话同步设置...</div>';
+        return '<div class="empty-state compact">正在加载记忆隔离设置...</div>';
     }
     if (state.error) {
         return `
@@ -2135,16 +2237,16 @@ function renderMemoryLocalSyncBody() {
             </div>
         `;
     }
+    // 本地会话永远读本地记忆，没有可隔离的面，清单里不出现。
     const tabs = [
         { kind: "dm", title: "外部私聊" },
-        { kind: "local", title: "本地会话" },
         { kind: "group", title: "群会话" },
     ].map((tab) => ({
         ...tab,
         count: state.items.filter((item) => String(item?.session_kind || "") === tab.kind).length,
     })).filter((tab) => tab.kind !== "group" || tab.count > 0);
     if (!tabs.length) {
-        return '<div class="empty-state compact">当前没有可配置的会话。</div>';
+        return '<div class="empty-state compact">当前没有可配置的外部会话。</div>';
     }
     const activeTab = tabs.some((tab) => tab.kind === state.tab) ? state.tab : tabs[0].kind;
     const activeItems = state.items
@@ -2161,7 +2263,7 @@ function renderMemoryLocalSyncBody() {
         ? `<div class="memory-local-sync-list" role="tabpanel">${activeItems.map(renderMemoryLocalSyncRow).join("")}</div>`
         : '<div class="empty-state compact">这个分类下没有会话。</div>';
     return `
-        <p class="memory-local-sync-intro">同步开启后，该会话可以读取本地长期记忆与本地 notes；它自己产生的新记忆仍写入本会话所属的记忆域。群聊和第三方私聊默认关闭，本地会话与操作员私聊默认开启。</p>
+        <p class="memory-local-sync-intro">勾选隔离后，该会话不能读取本地长期记忆与本地 notes；它自己产生的新记忆仍写入本会话所属的记忆域。群聊和第三方私聊默认隔离，操作员私聊默认不隔离；本地会话始终读取本地记忆，不在可隔离范围内。</p>
         <div class="memory-local-sync-tabs" role="tablist">${tabHtml}</div>
         ${listHtml}
     `;

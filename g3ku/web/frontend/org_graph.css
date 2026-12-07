@@ -12407,6 +12407,31 @@ textarea {
     overflow-wrap: anywhere;
 }
 
+.memory-detail-preview-source-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    white-space: normal;
+}
+
+.memory-source-link {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ui-brand);
+    font: inherit;
+    line-height: 1.5;
+    text-align: left;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+}
+
+.memory-source-link:hover {
+    color: color-mix(in srgb, var(--ui-brand) 76%, var(--text-primary) 24%);
+}
+
 .memory-detail-preview-text-section {
     display: grid;
     gap: 8px;

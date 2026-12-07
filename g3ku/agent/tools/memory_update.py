@@ -90,6 +90,9 @@ class MemoryUpdateTool(Tool):
                 )
         result = await manager.enqueue_write_request(
             session_key=session_key,
+            # 节点道调用带上节点出处，管理页「来源」才能把请求指回具体节点。
+            node_id=str(runtime.get("node_id") or ""),
+            task_id=str(runtime.get("task_id") or ""),
             decision_source="user",
             payload_text=str(content or "").strip(),
             trigger_source="memory_update_tool",

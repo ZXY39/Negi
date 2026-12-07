@@ -147,7 +147,8 @@ def test_memory_local_sync_settings_surface_and_row_states() -> None:
     api_js = (REPO_ROOT / "g3ku/web/frontend/client_api/memory.js").read_text(encoding="utf-8")
 
     assert 'id="memory-local-sync-btn"' in memory_html
-    assert "本地记忆同步设置" in memory_html
+    assert "外部渠道记忆隔离设置" in memory_html
+    assert "本地记忆同步设置" not in memory_html
     assert 'id="memory-local-sync-dialog"' in memory_html
     assert 'id="memory-local-sync-body"' in memory_html
     assert 'id="memory-local-sync-save-btn"' in memory_html
@@ -169,8 +170,8 @@ def test_memory_local_sync_settings_surface_and_row_states() -> None:
           busy: false,
           error: "",
           items: [
-            { session_key: "web:a", title: "本地标题", preview_text: "本地最新回复", updated_at: "2026-12-02T10:00:00+08:00", session_kind: "local", identity_label: "本地会话", default_enabled: true, override_enabled: null, effective_enabled: true },
-            { session_key: "ext:b", title: "私聊标题", preview_text: "私聊最新回复", updated_at: "2026-12-02T12:00:00+08:00", session_kind: "dm", identity_label: "第三方私聊", default_enabled: false, override_enabled: true, effective_enabled: true, hidden: false },
+            { session_key: "ext:a", title: "操作员私聊标题", preview_text: "操作员最新回复", updated_at: "2026-12-02T13:00:00+08:00", session_kind: "dm", identity_label: "操作员私聊", default_enabled: true, override_enabled: null, effective_enabled: true, hidden: false },
+            { session_key: "ext:b", title: "第三方私聊标题", preview_text: "私聊最新回复", updated_at: "2026-12-02T12:00:00+08:00", session_kind: "dm", identity_label: "第三方私聊", default_enabled: false, override_enabled: null, effective_enabled: false, hidden: false },
             { session_key: "ext:c", title: "群标题", preview_text: "群最新回复", updated_at: "2026-12-02T11:00:00+08:00", session_kind: "group", identity_label: "群会话", default_enabled: false, override_enabled: null, effective_enabled: false, hidden: true },
           ],
           draft: {},
@@ -178,23 +179,46 @@ def test_memory_local_sync_settings_surface_and_row_states() -> None:
         };
         __out.rows = context.__testExports.S.memoryLocalSync.items.map(context.__testExports.renderMemoryLocalSyncRow).join("");
         __out.body = context.__testExports.renderMemoryLocalSyncBody();
+        // 勾选语义是「隔离」：默认同步的行勾上 → 写入 disabled；默认隔离的行取消勾选 → 写入 enabled。
+        context.__testExports.setMemoryLocalSyncSession("ext:a", true);
+        __out.ownerDraft = context.__testExports.S.memoryLocalSync.draft["ext:a"];
+        __out.ownerChecked = context.__testExports.memoryLocalSyncChecked(context.__testExports.S.memoryLocalSync.items[0]);
+        context.__testExports.setMemoryLocalSyncSession("ext:b", false);
+        __out.thirdDraft = context.__testExports.S.memoryLocalSync.draft["ext:b"];
+        __out.thirdChecked = context.__testExports.memoryLocalSyncChecked(context.__testExports.S.memoryLocalSync.items[1]);
+        __out.groupCheckedDefault = context.__testExports.memoryLocalSyncChecked(context.__testExports.S.memoryLocalSync.items[2]);
         """,
-        ["renderMemoryLocalSyncRow", "renderMemoryLocalSyncBody", "S"],
+        ["renderMemoryLocalSyncRow", "renderMemoryLocalSyncBody", "setMemoryLocalSyncSession", "memoryLocalSyncChecked", "S"],
     )
     rows = str(result["rows"])
     body = str(result["body"])
-    assert "本地最新回复" in rows
+    assert "操作员最新回复" in rows
     assert "私聊最新回复" in rows
     assert "群最新回复" in rows
+    # 勾选框文案从「同步」换成「隔离」
+    assert ">隔离</span>" in rows
+    assert ">同步</span>" not in rows
+    # 操作员私聊默认同步 → 不勾隔离；第三方私聊/群默认隔离 → 勾选
+    assert "checked" not in rows.split('data-memory-local-sync-session="ext:a"')[1].split(">")[0]
+    assert "checked" in rows.split('data-memory-local-sync-session="ext:b"')[1].split(">")[0]
+    assert "checked" in rows.split('data-memory-local-sync-session="ext:c"')[1].split(">")[0]
+    assert result["ownerDraft"] == "disabled"
+    assert result["ownerChecked"] is True
+    assert result["thirdDraft"] == "enabled"
+    assert result["thirdChecked"] is False
+    assert result["groupCheckedDefault"] is True
     assert "默认同步" not in rows
     assert "跟随默认" not in rows
     assert "手动设置" not in rows
     assert 'data-memory-local-sync-tab="dm"' in body
+    assert 'data-memory-local-sync-tab="group"' in body
+    # 本地会话不在可隔离范围内：没有本地面板
+    assert 'data-memory-local-sync-tab="local"' not in body
     assert "is-active" in body
-    assert "私聊标题" in body
-    assert "本地标题" not in body
+    assert "操作员私聊标题" in body
     assert "群标题" not in body
-    assert "本地会话" in body and "外部私聊" in body and "群会话" in body
+    assert "外部私聊" in body and "群会话" in body
+    assert "默认隔离" in body and "不在可隔离范围内" in body
 
 
 def test_memory_management_view_uses_detail_modal_and_toasts_instead_of_page_banners() -> None:
@@ -1993,6 +2017,104 @@ def test_memory_queue_cards_carry_cancel_cross_and_toolbar_has_dream_button() ->
     assert "function requestMemoryQueueCancel(" in app_js
     assert "U.memoryDream?.addEventListener" in app_js
     assert "data-memory-queue-cancel" in app_js
+
+
+def test_memory_detail_source_points_back_to_the_session_or_node() -> None:
+    """基础信息不再重复标题下的请求/批次 ID；原位置给「来源」，值是可点击的会话/节点 ID。
+
+    节点道写入优先指回节点（节点比会话更精确），内部调度（整理/归并）没有可跳转目标，
+    退回卡片同款来源文案。
+    """
+    result = _run_app_script(
+        """
+        vm.runInContext("renderMemoryDetailPreview = () => {};", context);
+        const __ex = context.__testExports;
+        __ex.S.memoryQueueItems = [
+          { request_id: "q_session", op: "write", status: "pending", session_key: "web:s1",
+            decision_source: "user", payload_text: "甲" },
+          { request_id: "q_node", op: "write", status: "pending", session_key: "web:s1",
+            node_id: "node123", task_id: "task9", decision_source: "user", payload_text: "乙" },
+          { request_id: "q_dream", op: "dream", status: "pending", trigger_source: "dream_cli",
+            payload_text: "{}" },
+          { request_id: "q_admin", op: "write", status: "pending", session_key: "internal:memory_admin",
+            decision_source: "user", payload_text: "丙" },
+        ];
+        __ex.S.memoryProcessedItems = [
+          { batch_id: "p_mixed", op: "write", status: "applied",
+            processed_at: "2026-12-02T10:00:00+08:00",
+            request_ids: ["a", "b", "c"],
+            session_keys: ["web:s1", "", "web:s1"],
+            node_ids: ["", "node123", ""],
+            task_ids: ["", "task9", ""],
+            decision_sources: ["user", "user", "self"] },
+        ];
+        const field = (kind, key) => {
+          __ex.openMemoryDetailPreview(kind, key);
+          return __ex.S.memoryDetailPreview.fields[0];
+        };
+        __out.queueSession = field("queue", "q_session");
+        __out.queueNode = field("queue", "q_node");
+        __out.queueDream = field("queue", "q_dream");
+        __out.queueAdmin = field("queue", "q_admin");
+        __out.processed = field("processed", "p_mixed");
+        __ex.openMemoryDetailPreview("queue", "q_node");
+        __out.queueLabels = __ex.S.memoryDetailPreview.fields.map((item) => item.label);
+        __ex.openMemoryDetailPreview("processed", "p_mixed");
+        __out.processedLabels = __ex.S.memoryDetailPreview.fields.map((item) => item.label);
+        __out.nodeFieldHtml = __ex.renderMemoryDetailFieldValue(field("queue", "q_node"));
+        __out.sessionFieldHtml = __ex.renderMemoryDetailFieldValue(field("queue", "q_session"));
+        __out.plainFieldHtml = __ex.renderMemoryDetailFieldValue({ label: "来源", value: "内部调度", links: [] });
+        """,
+        ["openMemoryDetailPreview", "renderMemoryDetailFieldValue", "S"],
+    )
+
+    queue_session = result["queueSession"]
+    assert queue_session["label"] == "来源"
+    assert queue_session["links"] == [{"kind": "session", "id": "web:s1", "taskId": ""}]
+    assert queue_session["value"] == "web:s1"
+
+    queue_node = result["queueNode"]
+    assert queue_node["links"] == [{"kind": "node", "id": "node123", "taskId": "task9"}]
+
+    # 整理/归并没有会话/节点可跳，标注内部调度
+    queue_dream = result["queueDream"]
+    assert queue_dream["links"] == []
+    assert queue_dream["value"] == "内部调度"
+
+    # 内部管理会话不是可跳转的真实会话，按来源文案兜底
+    queue_admin = result["queueAdmin"]
+    assert queue_admin["links"] == []
+    assert queue_admin["value"] == "用户指令"
+
+    processed = result["processed"]
+    assert processed["label"] == "来源"
+    # 同一会话在多条请求里出现只挂一个按钮；顺序跟随 request_ids
+    assert processed["links"] == [
+        {"kind": "session", "id": "web:s1", "taskId": ""},
+        {"kind": "node", "id": "node123", "taskId": "task9"},
+    ]
+
+    queue_labels = list(result["queueLabels"])
+    assert "请求" not in queue_labels
+    assert "状态" in queue_labels
+    processed_labels = list(result["processedLabels"])
+    assert "批次" not in processed_labels
+    assert "状态" in processed_labels
+
+    node_html = str(result["nodeFieldHtml"])
+    assert 'data-memory-source-jump="node"' in node_html
+    assert 'data-memory-source-id="node123"' in node_html
+    assert 'data-memory-source-task="task9"' in node_html
+    assert "打开节点 node123" in node_html
+    session_html = str(result["sessionFieldHtml"])
+    assert 'data-memory-source-jump="session"' in session_html
+    assert 'data-memory-source-id="web:s1"' in session_html
+    assert "内部调度" in str(result["plainFieldHtml"])
+    assert "memory-source-link" not in str(result["plainFieldHtml"])
+
+    css = (REPO_ROOT / "g3ku/web/frontend/org_graph.css").read_text(encoding="utf-8")
+    assert ".memory-source-link {" in css
+    assert ".memory-detail-preview-source-links {" in css
 
 
 def test_processed_detail_shows_processing_duration_instead_of_start_time() -> None:

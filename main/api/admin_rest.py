@@ -3650,31 +3650,8 @@ async def _memory_local_sync_catalog(*, with_previews: bool = True) -> tuple[lis
             'customized': override_enabled is not None,
         }
 
-    try:
-        local_sessions = list(session_manager.list_sessions() or [])
-    except Exception:
-        local_sessions = []
-    for row in local_sessions:
-        session_key = str((row or {}).get('key') or '').strip()
-        if not session_key.startswith('web:'):
-            continue
-        entry = None
-        preview = previews.get(session_key) or {}
-        items.append(
-            _item(
-                session_key=session_key,
-                title=preview.get('title') or str((row or {}).get('title') or '').strip(),
-                kind='local',
-                trust='owner',
-                origin='local',
-                hidden=False,
-                entry=entry,
-                preview_text=preview.get('preview_text', ''),
-                updated_at=preview.get('updated_at') or str((row or {}).get('updated_at') or '').strip(),
-            )
-        )
-        entries[session_key] = entry
-
+    # 只列外部会话：本地会话永远读本地记忆，没有可设置的隔离面，因此不进入这张清单，
+    # PUT 也随之拒绝 web: 键（未知会话）。
     try:
         registry_entries = list(get_external_session_registry().list_entries() or [])
     except Exception:
@@ -3721,8 +3698,8 @@ async def _memory_local_sync_catalog(*, with_previews: bool = True) -> tuple[lis
         ),
         reverse=True,
     )
-    kind_rank = {'dm': 0, 'local': 1, 'group': 2}
-    items.sort(key=lambda item: kind_rank.get(str(item.get('session_kind') or ''), 3))
+    kind_rank = {'dm': 0, 'group': 1}
+    items.sort(key=lambda item: kind_rank.get(str(item.get('session_kind') or ''), 2))
     return items, entries
 
 

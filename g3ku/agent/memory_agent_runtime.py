@@ -347,6 +347,10 @@ class MemoryQueueRequest:
     request_id: str = ""
     trigger_source: str = ""
     session_key: str = ""
+    # 节点道的写入出处：模型在任务节点里调 memory_update 时由运行时上下文带上。
+    # 管理页的「来源」按它把请求指回具体节点；空串表示不是节点发起的。
+    node_id: str = ""
+    task_id: str = ""
     status: str = "pending"
     processing_started_at: str = ""
     last_error_text: str = ""
@@ -4623,6 +4627,8 @@ class MemoryManager:
             request_id=str(request.request_id or "").strip() or self._request_id(str(request.op or "memory")),
             trigger_source=str(request.trigger_source or "").strip(),
             session_key=str(request.session_key or "").strip(),
+            node_id=str(getattr(request, "node_id", "") or "").strip(),
+            task_id=str(getattr(request, "task_id", "") or "").strip(),
             status=str(request.status or "pending").strip() or "pending",
             processing_started_at=str(request.processing_started_at or "").strip(),
             last_error_text=str(request.last_error_text or "").strip(),
@@ -7081,6 +7087,8 @@ class MemoryManager:
             "request_ids": [item.request_id for item in batch.items],
             "request_count": len(batch.items),
             "decision_sources": [item.decision_source for item in batch.items],
+            # 与 request_ids 同下标对齐的出处，管理页「来源」按它把已处理批次指回会话/节点。
+            "session_keys": [str(getattr(item, "session_key", "") or "").strip() for item in batch.items],
             "payload_texts": [item.payload_text for item in batch.items],
             "usage": {
                 "input_tokens": int((usage or {}).get("input_tokens", 0) or 0),
@@ -7122,6 +7130,10 @@ class MemoryManager:
         )
         if trigger_sources:
             payload["trigger_sources"] = trigger_sources
+        node_ids = [str(getattr(item, "node_id", "") or "").strip() for item in batch.items]
+        if any(node_ids):
+            payload["node_ids"] = node_ids
+            payload["task_ids"] = [str(getattr(item, "task_id", "") or "").strip() for item in batch.items]
         normalized_discard_reason = str(discard_reason or "").strip()
         if normalized_discard_reason:
             payload["discard_reason"] = normalized_discard_reason
@@ -8159,6 +8171,8 @@ class MemoryManager:
         payload_text: str,
         trigger_source: str,
         session_key: str = "",
+        node_id: str = "",
+        task_id: str = "",
     ) -> dict[str, Any]:
         """The one door every memory write goes through, operator page included.
 
@@ -8180,6 +8194,8 @@ class MemoryManager:
             payload_text=normalized_payload,
             created_at=self._now_iso(),
             session_key=str(session_key or "").strip(),
+            node_id=str(node_id or "").strip(),
+            task_id=str(task_id or "").strip(),
             trigger_source=str(trigger_source or "").strip(),
             request_id=self._request_id(normalized_op),
         )
@@ -8196,6 +8212,8 @@ class MemoryManager:
         decision_source: str,
         payload_text: str,
         trigger_source: str,
+        node_id: str = "",
+        task_id: str = "",
     ) -> dict[str, Any]:
         return await self.enqueue_operator_request(
             op="write",
@@ -8203,6 +8221,8 @@ class MemoryManager:
             payload_text=payload_text,
             trigger_source=trigger_source,
             session_key=session_key,
+            node_id=node_id,
+            task_id=task_id,
         )
 
     async def enqueue_autonomous_review(
@@ -10157,6 +10177,8 @@ class MemoryManager:
                         request_id=item.request_id,
                         trigger_source=item.trigger_source,
                         session_key=item.session_key,
+                        node_id=item.node_id,
+                        task_id=item.task_id,
                         status=item.status,
                         processing_started_at=item.processing_started_at,
                         last_error_text=item.last_error_text,

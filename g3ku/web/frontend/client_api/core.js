@@ -155,6 +155,8 @@ class ApiCore {
                 return "查看 Apikey 需要项目解锁口令。";
             case "api_key_password_invalid":
                 return "项目解锁口令不正确。";
+            case "session_not_found":
+                return "会话不存在或已被删除。";
             case "session_busy":
                 // 只有清除群历史会返回这个码：会话正在出回合或摘要还等着注入。
                 return "这个会话正在回复或还有待注入的群摘要，等这一轮结束后再清除。";

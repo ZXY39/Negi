@@ -19,8 +19,8 @@ async function runMemoryLocalSyncSave() {
         state.busy = false;
         closeMemoryLocalSyncSettings();
         showToast({
-            title: "同步设置已保存",
-            text: "新的本地记忆范围会在各会话下一回合生效。",
+            title: "隔离设置已保存",
+            text: "新的记忆隔离范围会在各会话下一回合生效。",
             kind: "success",
             durationMs: 4200,
         });
@@ -30,7 +30,7 @@ async function runMemoryLocalSyncSave() {
         state.error = String(error?.message || "保存失败，请稍后重试").trim() || "保存失败，请稍后重试";
         renderMemoryLocalSyncSettings();
         showToast({
-            title: "同步设置保存失败",
+            title: "隔离设置保存失败",
             text: state.error,
             kind: "error",
             durationMs: 5200,
