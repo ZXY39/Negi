@@ -1206,19 +1206,22 @@ class TaskQueryService:
         # 空 ref 是在飞车道作废过的痕迹。读侧按需现算（`_resolve_execution_trace` 的
         # 兜底 / 下面的尾部直取），**不再**顺手补一次外置——补那一次要把整份轨迹重新
         # 序列化再 gzip 落盘（实盘 38.5 MB → 11.4 MB gz，约 3.4 s），是节点详情打开慢
-        # 的头名。这里只做一次不外置的投影自愈：带正文的旧明细行第一次被读时重投影，
-        # 第二份副本自行消失（`_task_projection_node_detail_record` 在不外置时不再重建
-        # 轨迹，所以这一趟本身很便宜）。
+        # 的头名。投影自愈也只在真的有待收副本时才做：它要重算 children fingerprint
+        # 并把节点行再解析一遍，实盘占这条请求线程的约 20%，而正常行根本没有第二份。
         execution_trace_ref = str(payload.get('execution_trace_ref') or detail_record.execution_trace_ref or '').strip()
         if not execution_trace_ref and runtime_node is not None:
-            refreshed = self._log_service.sync_node_read_model(
-                task.task_id,
-                node_id,
-                externalize_execution_trace=False,
-            )
-            if refreshed is not None:
-                detail_record = refreshed
-                payload = dict(detail_record.payload or {})
+            legacy_input_text = str(
+                payload.get('input_text') or getattr(detail_record, 'input_text', '') or ''
+            ).strip()
+            if legacy_input_text:
+                refreshed = self._log_service.sync_node_read_model(
+                    task.task_id,
+                    node_id,
+                    externalize_execution_trace=False,
+                )
+                if refreshed is not None:
+                    detail_record = refreshed
+                    payload = dict(detail_record.payload or {})
         # 摘要只服务 summary 档，以及 full 档「轨迹一轮都没有」那条兜底。full 档的摘要
         # 由 runtime_service 直接丢弃，构造它（实盘 6,956 轮 0.33 s + 一次全量 sanitize）
         # 是纯浪费，所以这里按档惰性取。
