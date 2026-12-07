@@ -5278,18 +5278,27 @@ def test_terminal_task_shows_whole_tree_and_hidden_children_stay_reachable() -> 
         const liveIds = ids(liveTree);
         const liveRoot = find(liveTree, "root");
 
+        // 折叠档：整棵子树的直属子节点全部收起（验收节点仍附着在节点行上）。
+        S.treeFoldedNodeIds = new Set(["root"]);
+        const foldedTree = load();
+        const foldedIds = ids(foldedTree);
+        const foldedRoot = find(foldedTree, "root");
+        S.treeFoldedNodeIds = new Set();
+
         console.log(JSON.stringify({
           terminalIds,
           runningIds,
           runningRootChildCount: runningRoot.child_count,
           runningRootHidden: runningRoot.hidden_child_count,
-          runningRootExpandable: runningRoot.expandable,
+          runningRootToggle: runningRoot.subtree_toggle,
           expandedIds,
           expandedWorkChildCount: expandedWork.child_count,
           bothIds,
           liveIds,
           liveRootHidden: liveRoot.hidden_child_count,
-          liveRootExpandable: liveRoot.expandable,
+          liveRootToggle: liveRoot.subtree_toggle,
+          foldedIds,
+          foldedRootToggle: foldedRoot.subtree_toggle,
           runningRootUnread: runningRoot.pending_notice_count,
         }));
         """
@@ -5299,11 +5308,11 @@ def test_terminal_task_shows_whole_tree_and_hidden_children_stay_reachable() -> 
     assert result["terminalIds"] == all_ids
     # 运行中：终态分支折叠，验收节点无条件附着（root-acc 随根一起显示）。
     assert result["runningIds"] == ["root", "root-acc"]
-    # 子树钮上的读数是直属子节点数（验收节点常驻显示，不计入）；钮只在有子节点会被
-    # 默认过滤藏起来时才出现。
+    # 子树钮上的读数是直属子节点数（验收节点常驻显示，不计入）；还有子节点被默认过滤
+    # 藏起来时钮的方向是"展开"。
     assert result["runningRootChildCount"] == 1
     assert result["runningRootHidden"] == 1
-    assert result["runningRootExpandable"] is True
+    assert result["runningRootToggle"] == "expand"
     # 展开只放出该节点的直属子节点；子节点自己仍在默认过滤态。
     assert result["expandedIds"] == ["root", "root-acc", "work", "work-acc"]
     assert result["expandedWorkChildCount"] == 1
@@ -5311,10 +5320,13 @@ def test_terminal_task_shows_whole_tree_and_hidden_children_stay_reachable() -> 
     assert result["bothIds"] == all_ids
     # 终态 work 底下还有存活的 leaf：祖先链必须一起可见。
     assert result["liveIds"] == ["leaf", "root", "root-acc", "work", "work-acc"]
-    # 根节点的子节点此刻全部可见（work 因存活后代强制显示、验收节点常驻）：展开与折叠
-    # 画出来是同一棵树，钮不该出现。
+    # 根节点的子节点此刻全部可见（work 因存活后代强制显示、验收节点常驻）：没有可放出来
+    # 的东西，钮的方向变成"全部收起"——有子节点就一定有钮。
     assert result["liveRootHidden"] == 0
-    assert result["liveRootExpandable"] is False
+    assert result["liveRootToggle"] == "collapse"
+    # 折叠档把直属子节点整棵收起，钮的方向回到"展开"。
+    assert result["foldedIds"] == ["root", "root-acc"]
+    assert result["foldedRootToggle"] == "expand"
     assert result["runningRootUnread"] == 2
 
 
@@ -5556,18 +5568,29 @@ def test_subtree_chip_and_focus_view_anchor_the_clicked_node() -> None:
         out.focusCleared = S.treeFocusView === null;
         out.missing = enterTaskTreeFocusView({ nodeId: "nope" });
 
-        // 子节点全部可见时不挂钮：先让直属子节点都在跑，再让整任务进入终态。
+        // 统一模式：子节点全部可见时钮照旧在，方向变成「全部收起」。
+        S.treeExpandedNodeIds = new Set();
+        S.treeFoldedNodeIds = new Set();
         S.currentTask = { task_id: "task:test", status: "in_progress", is_paused: false, pause_requested: false };
         ["a", "b"].forEach((id) => { S.treeNodesById[id].status = "in_progress"; });
         renderTree();
         out.liveChildIds = collectIds();
         out.liveChipOnRoot = hasChip("root");
+        out.liveChipLabel = String(buttonOf("root").innerHTML).includes("折叠子树");
+        out.liveFolded = click("root", "[data-node-subtree-action]");
+        out.liveFoldedIds = collectIds();
+        out.liveFoldedChipLabel = String(buttonOf("root").innerHTML).includes("展开子树");
+        out.liveUnfolded = click("root", "[data-node-subtree-action]");
+        out.liveUnfoldedIds = collectIds();
 
         S.currentTask = { task_id: "task:test", status: "success", is_paused: false, pause_requested: false };
         renderTree();
         out.terminalIds = collectIds();
         out.terminalChipOnRoot = hasChip("root");
         out.terminalChipOnA = hasChip("a");
+        out.terminalChipLabel = String(buttonOf("root").innerHTML).includes("折叠子树");
+        out.terminalFolded = click("root", "[data-node-subtree-action]");
+        out.terminalFoldedIds = collectIds();
 
         console.log(JSON.stringify(out));
         """
@@ -5613,12 +5636,22 @@ def test_subtree_chip_and_focus_view_anchor_the_clicked_node() -> None:
     assert result["backCentered"]["cx"] == 600
     assert result["focusCleared"] is True
     assert result["missing"] is False
-    # 子节点全部可见（都在跑 / 任务已终态）时不挂钮：点了画出来是同一棵树。
+    # 统一模式：子节点全部可见（都在跑 / 任务已终态）时钮仍在，方向是「全部收起」，
+    # 点了把直属子节点整棵收起，再点回到默认。
     assert result["liveChildIds"] == ["a", "b", "root"]
-    assert result["liveChipOnRoot"] is False
+    assert result["liveChipOnRoot"] is True
+    assert result["liveChipLabel"] is True
+    assert result["liveFolded"] is True
+    assert result["liveFoldedIds"] == ["root"]
+    assert result["liveFoldedChipLabel"] is True
+    assert result["liveUnfolded"] is True
+    assert result["liveUnfoldedIds"] == ["a", "b", "root"]
     assert result["terminalIds"] == ["a", "a1", "b", "root"]
-    assert result["terminalChipOnRoot"] is False
-    assert result["terminalChipOnA"] is False
+    assert result["terminalChipOnRoot"] is True
+    assert result["terminalChipOnA"] is True
+    assert result["terminalChipLabel"] is True
+    assert result["terminalFolded"] is True
+    assert result["terminalFoldedIds"] == ["root"]
 
 
 def test_spawn_review_steps_offer_view_tree_for_rounds_with_children() -> None:

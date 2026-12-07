@@ -22,6 +22,7 @@ function resetTaskTreeSnapshotState({ clearDirty = true } = {}) {
     S.treeSelectedRoundByNodeId = {};
     S.treeShowTerminal = null;
     S.treeExpandedNodeIds = new Set();
+    S.treeFoldedNodeIds = new Set();
     S.treeFocusView = null;
     S.treeAnchorNode = null;
     S.treeBranchSyncTokenById = {};

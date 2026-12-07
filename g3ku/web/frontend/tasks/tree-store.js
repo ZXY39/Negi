@@ -117,9 +117,8 @@ function treeShowTerminalEffective() {
 // 增删这些元素要重排 DOM；签名一变就说明必须整树重建一次。
 function treeNodeChipSignature(node) {
     return [
-        node?.expandable ? "1" : "0",
         treeNormalizeInt(node?.child_count, 0),
-        node?.expanded ? "1" : "0",
+        String(node?.subtree_toggle || ""),
         treeNormalizeInt(node?.pending_notice_count, 0),
         node?.kind === "acceptance" ? "1" : "0",
     ].join("|");
@@ -130,18 +129,32 @@ function treeExpandedNodeIds() {
     return S.treeExpandedNodeIds;
 }
 
-// 节点行上方的子树钮：只切换自己——展开后放出该节点的全部直属子节点（任意状态），
-// 子节点自己仍按默认过滤显示，不继承父节点的展开态。
-function toggleTreeNodeExpanded(nodeId) {
-    const key = String(nodeId || "").trim();
-    if (!key) return false;
+function treeFoldedNodeIds() {
+    if (!(S.treeFoldedNodeIds instanceof Set)) S.treeFoldedNodeIds = new Set();
+    return S.treeFoldedNodeIds;
+}
+
+// 子树钮只切换自己（不继承、不级联）。每个节点有三档子节点可见性：折叠（全部收起）、
+// 展开（全部显示）、默认过滤。钮永远在「显示更多」与「全部收起」之间走一格：
+//   折叠 → 默认；默认（还有被藏的）→ 展开；展开 → 默认；默认（没有可藏的）→ 折叠。
+function toggleTreeNodeChildren(node) {
+    const key = String(node?.node_id || "").trim();
+    if (!key) return;
     const expanded = treeExpandedNodeIds();
-    if (expanded.has(key)) {
-        expanded.delete(key);
-        return false;
+    const folded = treeFoldedNodeIds();
+    if (node.folded) {
+        folded.delete(key);
+        return;
     }
-    expanded.add(key);
-    return true;
+    if (node.expanded) {
+        expanded.delete(key);
+        return;
+    }
+    if (treeNormalizeInt(node.hidden_child_count, 0) > 0) {
+        expanded.add(key);
+        return;
+    }
+    folded.add(key);
 }
 
 // 焦点视图（派生记录的「查看树」与节点定位共用）：树上只留「任务根 → 该节点」这条链，
@@ -231,6 +244,7 @@ function buildExecutionTreeFromSnapshot(
     const focusPath = options.focusPath || null;
     const pathIndex = focusPath ? focusPath.indexOf(normalizedNodeId) : -1;
     const expanded = expandedNodeIds.has(normalizedNodeId);
+    const folded = treeFoldedNodeIds().has(normalizedNodeId);
     let childIds = snapshotNodeVisibleChildIds(snapshotNode);
     if (focusView && pathIndex >= 0) {
         childIds = normalizedNodeId === focusView.nodeId
@@ -249,19 +263,20 @@ function buildExecutionTreeFromSnapshot(
         if (isAcceptanceNodeKind(child?.kind)) {
             // 验收节点无条件附着在被验收节点上：不参与默认过滤。
             inspectionNodes.push(child);
-        } else if (expanded || showTerminal || child?.contains_live) {
+        } else if (!folded && (expanded || showTerminal || child?.contains_live)) {
             // contains_live：终态节点底下还有存活后代时必须显示，否则那些
             // 非终态节点连同祖先链一起消失，违反"非终态全部可见"与祖先链规则。
             childNodes.push(child);
         }
     });
-    // 子树钮上的读数是直属子节点数（验收节点常驻显示，不计入）：展开后正好出现这么多。
+    // 子树钮上的读数是直属子节点数（验收节点常驻显示，不计入）。
     const childCount = builtChildren.filter((child) => !isAcceptanceNodeKind(child?.kind)).length;
-    // 默认过滤下会被藏起来的直属子节点数：它为零时展开与折叠画出来是同一棵树，
-    // 钮点了没反应，就不该出现（全部子节点都还在跑、任务已终态都会落到这一档）。
+    // 默认过滤下会被藏起来的直属子节点数：它为零时"展开"没有可放出来的东西，
+    // 钮就只剩"全部收起"这一个方向（任务终态整树自动铺开时正是这一档）。
     const hiddenChildCount = builtChildren.filter((child) => (
         !isAcceptanceNodeKind(child?.kind) && !(showTerminal || child?.contains_live)
     )).length;
+    const subtreeToggle = (folded || (!expanded && hiddenChildCount > 0)) ? "expand" : "collapse";
     const containsLive = !isTerminalTreeNodeStatus(status)
         || builtChildren.some((child) => !!child?.contains_live);
     const inspectionPending = inspectionNodes.some((child) => !isTerminalTreeNodeStatus(child?.state));
@@ -309,7 +324,9 @@ function buildExecutionTreeFromSnapshot(
         pending_notice_count: Math.max(0, treeNormalizeInt(snapshotNode.pending_notice_count, 0)),
         child_count: childCount,
         hidden_child_count: hiddenChildCount,
-        expandable: hiddenChildCount > 0,
+        expanded,
+        folded,
+        subtree_toggle: subtreeToggle,
         parent_visible: snapshotNode.parent_visible !== false,
         acceptance_handshake_state: String(snapshotNode.acceptance_handshake_state || "").trim(),
         task_paused: taskPaused,

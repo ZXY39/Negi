@@ -101,12 +101,13 @@ function renderTree() {
         const acceptanceBadge = String(node.kind || "").trim().toLowerCase() === "acceptance"
             ? '<span class="status-badge acceptance-badge" data-status="acceptance">\u9a8c\u6536</span>'
             : "";
-        // 焦点视图下树上只剩一条链与本批子树，子树钮没有可展开的东西。
-        // 默认过滤下没有子节点被藏起来时同样不挂：展开与折叠画出来是同一棵树，点了没反应。
+        // 有子节点就有钮（统一模式）：钮在「显示更多」与「全部收起」之间走一格，
+        // 任务终态整树铺开时它就是收起入口。焦点视图下树上只剩一条链，不挂。
         const focusView = treeFocusView();
         const childCount = treeNormalizeInt(node.child_count, 0);
-        const subtreeAction = !focusView && node.expandable
-            ? `<span class="execution-tree-subtree-action${node.expanded ? " is-expanded" : ""}" data-node-subtree-action="true" role="button" tabindex="0" title="${node.expanded ? "\u6298\u53e0\u5b50\u6811" : "\u5c55\u5f00\u5b50\u6811"}">${node.expanded ? "\u6298\u53e0\u5b50\u6811" : "\u5c55\u5f00\u5b50\u6811"}<span class="execution-tree-subtree-count">${childCount}</span></span>`
+        const toggleLabel = node.subtree_toggle === "expand" ? "\u5c55\u5f00\u5b50\u6811" : "\u6298\u53e0\u5b50\u6811";
+        const subtreeAction = !focusView && childCount > 0
+            ? `<span class="execution-tree-subtree-action${node.subtree_toggle === "collapse" ? " is-expanded" : ""}" data-node-subtree-action="true" role="button" tabindex="0" title="${toggleLabel}">${toggleLabel}<span class="execution-tree-subtree-count">${childCount}</span></span>`
             : "";
         // 未读消息角标（设计 §10）：信箱里有待并入的消息时，节点行必须自己说出来，
         // 否则用户只能靠进详情页才发现"它在等一条没人看的消息"。
@@ -126,7 +127,7 @@ function renderTree() {
         const toggleSubtree = (event) => {
             event.stopPropagation();
             pinTaskTreeNode(node.node_id);
-            toggleTreeNodeExpanded(node.node_id);
+            toggleTreeNodeChildren(node);
             renderTree();
         };
         subtreeEl?.addEventListener("click", toggleSubtree);

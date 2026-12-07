@@ -377,6 +377,7 @@ const S = {
     treeSelectedRoundByNodeId: {},
     treeFocusView: null,
     treeAnchorNode: null,
+    treeFoldedNodeIds: new Set(),
     treePan: {
         active: false,
         originNodeId: null,
