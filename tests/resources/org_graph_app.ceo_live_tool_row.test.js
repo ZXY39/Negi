@@ -19,7 +19,6 @@ const LIVE_ROW_SELECTORS = [
     ".interaction-step-status",
     ".tool-status-icon",
     ".interaction-step-detail",
-    ".interaction-step-disclosure",
 ];
 
 class StubElement {}
@@ -339,11 +338,8 @@ function makePanelFixture({
             : selector === ".live-tool-field-output" ? outputField
                 : null
     );
-    const disclosure = new StubHTMLElement();
     item.querySelector = (selector) => (
-        selector === ".interaction-step-detail" ? panel
-            : selector === ".interaction-step-disclosure" ? disclosure
-                : null
+        selector === ".interaction-step-detail" ? panel : null
     );
     item.dataset.detailText = detailText;
     item.dataset.argumentsText = argumentsText;
@@ -426,8 +422,9 @@ test("the live row header carries the click-to-expand affordance", () => {
         kind: "tool_start",
     });
 
+    // 整行就是展开入口：不画右侧三角，也不挂其他展开钮。
     assert.match(item.innerHTML, /class="interaction-step-header" role="button"/);
-    assert.match(item.innerHTML, /class="interaction-step-disclosure" aria-expanded="false"/);
+    assert.doesNotMatch(item.innerHTML, /interaction-step-disclosure/);
 });
 
 test("the opened area spans the strip and is the ledger panel", () => {

@@ -116,7 +116,6 @@ function makeToolStep({ detailText = "", expanded = true, scrollTop = 0 } = {}) 
     const argumentsField = new StubHTMLElement();
     const outputField = new StubHTMLElement();
     const outputCode = new ScrollBox("code-block task-trace-code task-trace-output-value");
-    const disclosure = new StubHTMLElement();
     outputCode.scrollTo(scrollTop);
     argumentsField.querySelector = () => null;
     outputField.querySelector = (selector) => (selector === ".task-trace-code" ? outputCode : null);
@@ -126,9 +125,7 @@ function makeToolStep({ detailText = "", expanded = true, scrollTop = 0 } = {}) 
                 : null
     );
     item.querySelector = (selector) => (
-        selector === ".interaction-step-detail" ? panel
-            : selector === ".interaction-step-disclosure" ? disclosure
-                : null
+        selector === ".interaction-step-detail" ? panel : null
     );
     item.dataset.detailText = detailText;
     item.dataset.outputExpanded = expanded ? "true" : "false";

@@ -4473,19 +4473,6 @@ textarea {
     gap: 8px;
 }
 
-/* 展开箭头缩成图标大小：行高与上方工具卡同档，不因多一颗 28px 圆钮变高。 */
-.task-trace-live-steps .interaction-step-disclosure {
-    width: 16px;
-    height: 16px;
-    border: 0;
-    background: none;
-}
-
-.task-trace-live-steps .interaction-step-disclosure::before {
-    width: 6px;
-    height: 6px;
-}
-
 /* 展开态吃满整条工具带：长路径/长命令在框内折行，不把条带撑宽；收起后回到紧凑一行。 */
 .task-trace-live-steps .interaction-step.is-output-expanded {
     flex: 1 1 100%;

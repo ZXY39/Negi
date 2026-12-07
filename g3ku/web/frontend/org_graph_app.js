@@ -7543,7 +7543,6 @@ function fillLiveToolField(fieldEl, labelText, codeText) {
 function syncCeoToolStepOutput(item) {
     if (!(item instanceof HTMLElement)) return;
     const panelEl = item.querySelector(".interaction-step-detail");
-    const disclosureEl = item.querySelector(".interaction-step-disclosure");
     const expanded = item.dataset.outputExpanded === "true";
     const detailText = normalizeInteractionDetailText(item.dataset.detailText || "");
     const argumentsText = normalizeInteractionDetailText(item.dataset.argumentsText || "");
@@ -7566,11 +7565,6 @@ function syncCeoToolStepOutput(item) {
         if (panelEl.hidden !== hidePanel) panelEl.hidden = hidePanel;
     }
     item.classList.toggle("is-output-expanded", expanded);
-    if (disclosureEl instanceof HTMLButtonElement) {
-        disclosureEl.setAttribute("aria-expanded", expanded ? "true" : "false");
-        disclosureEl.setAttribute("aria-label", expanded ? "Collapse tool output" : "Expand tool output");
-        disclosureEl.title = expanded ? "Collapse output" : "Expand output";
-    }
 }
 
 function setCeoToolStepOutput(item, detail = "") {
@@ -7963,10 +7957,6 @@ function applyCeoToolEventToTurn(turn, event = {}) {
                     <span class="tool-status-icon is-running" data-icon-name="loader"><i data-lucide="loader"></i></span>
                     <span class="interaction-step-title"></span>
                 </span>
-                <span class="interaction-step-side">
-                    <span class="interaction-step-status"></span>
-                    <button type="button" class="interaction-step-disclosure" aria-expanded="false" aria-label="Expand tool output" title="展开输出"></button>
-                </span>
             </div>
             <div class="interaction-step-detail task-trace-round-panel" hidden>
                 <div class="task-trace-field live-tool-field-arguments">
@@ -7998,11 +7988,6 @@ function applyCeoToolEventToTurn(turn, event = {}) {
         item.querySelector(".interaction-step-header")?.addEventListener("keydown", (interactionEvent) => {
             if (interactionEvent.key !== "Enter" && interactionEvent.key !== " ") return;
             interactionEvent.preventDefault();
-            toggleFromHeader();
-        });
-        item.querySelector(".interaction-step-disclosure")?.addEventListener("click", (interactionEvent) => {
-            interactionEvent.preventDefault();
-            interactionEvent.stopPropagation();
             toggleFromHeader();
         });
         // 面板里的复制钮与账本工具卡同一条车道：复制各自字段的代码框正文。
