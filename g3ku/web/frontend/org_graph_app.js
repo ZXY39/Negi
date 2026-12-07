@@ -7620,6 +7620,7 @@ function ceoFriendlyToolDetail(toolName = "", detail = "", status = "running", k
         }
         return fragments.join("。");
     }
+    if (status === "background") return "已转入后台运行，完成后自动回填结果";
     if (status === "error") {
         if (payload?.error) return `处理失败：${String(payload.error || "").trim()}`;
         if (lower.includes("timed out")) return "等待超时，已停止当前步骤";
@@ -7657,6 +7658,9 @@ function ceoToolStage(toolName = "", detail = "", status = "running") {
     const { status: payloadStatus } = ceoPayloadStatus(detail);
     if (payloadStatus === "background_running") {
         return { icon: "clock-3", spinning: false, meta: "后台运行中" };
+    }
+    if (status === "background") {
+        return { icon: "clock-3", spinning: false, meta: "已转入后台运行" };
     }
     if (status === "error") {
         return { icon: "alert-triangle", spinning: false, meta: "处理失败" };

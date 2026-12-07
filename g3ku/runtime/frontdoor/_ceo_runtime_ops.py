@@ -11314,6 +11314,20 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                         tool_call_id=str(payload.get("id") or "").strip() or None,
                     ),
                 )
+            else:
+                # 交棒那一跳同样要发完成帧：会话侧靠它清掉在飞条目，否则这次调用会永远留在
+                # `_pending_tool_call_details` 里，被每个在飞回合载荷再挂成一条 `running` 行，
+                # 前端于是画出一对永不收尾的加载图标。终态由后台作业另行投递。
+                await self._emit_progress(
+                    on_progress,
+                    result_text,
+                    event_kind="tool_background",
+                    event_data=self._tool_result_progress_event_data(
+                        tool_name=tool_name,
+                        result_text=result_text,
+                        tool_call_id=str(payload.get("id") or "").strip() or None,
+                    ),
+                )
             return {
                 "tool_call_id": str(payload.get("id") or "").strip(),
                 "tool_name": tool_name,

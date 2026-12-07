@@ -65,6 +65,13 @@ function ceoBgJobsDisplayStatus(jobStatus = "") {
     return "";
 }
 
+// 会被作业终态盖掉的三种在飞状态：`background`/`background_running` 是交棒后的账本行，
+// `running` 是会话在飞条目没清干净时被再挂一遍的那一行。
+function ceoBgJobsPendingStatus(status = "") {
+    const normalized = String(status || "").trim().toLowerCase();
+    return normalized === "background" || normalized === "background_running" || normalized === "running";
+}
+
 function ceoBgJobsRememberFinished(item) {
     if (!item || typeof item !== "object") return;
     const key = ceoBgJobsCallKey(item.tool_call_id);
@@ -97,6 +104,8 @@ function ceoBgJobsFinishedFor(toolCallId = "") {
 
 // 历史账本仍保留 background 状态（终态不回写），只把显示状态换成终态：
 // 完成的工具行不再顶着一颗转动的时钟，成功画 √，失败/超时/中断画 ！。
+// `running` 一并纳入：会话侧的在飞条目若没被清掉，会被每个在飞回合载荷再挂成一条
+// `running` 行，那一行同样只该按作业真终态画。
 function ceoBgJobsDecorateTurns(turns) {
     const source = Array.isArray(turns) ? turns : [];
     if (!CeoBackgroundJobsState.finishedByCallKey.size) return source;
@@ -105,7 +114,7 @@ function ceoBgJobsDecorateTurns(turns) {
         let changed = false;
         const tools = turn.tools.map((tool) => {
             const current = String(tool?.status || "").trim().toLowerCase();
-            if (current !== "background" && current !== "background_running") return tool;
+            if (!ceoBgJobsPendingStatus(current)) return tool;
             const finished = ceoBgJobsFinishedFor(tool?.tool_call_id);
             if (!finished) return tool;
             changed = true;
@@ -132,7 +141,7 @@ function ceoBgJobsApplyToFeed() {
     Array.from(doc.querySelectorAll(".task-trace-live-steps .interaction-step[data-tool-call-id]")).forEach((item) => {
         if (!(item instanceof Element)) return;
         const current = String(item.dataset?.stepState || "").trim().toLowerCase();
-        if (current !== "background" && current !== "background_running") return;
+        if (!ceoBgJobsPendingStatus(current)) return;
         const finished = ceoBgJobsFinishedFor(item.dataset?.toolCallId);
         if (!finished || typeof applyCeoToolStepState !== "function") return;
         applyCeoToolStepState(item, {

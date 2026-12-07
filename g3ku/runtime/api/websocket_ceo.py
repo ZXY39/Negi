@@ -1516,7 +1516,12 @@ def _serialize_tool_event(event: AgentEvent) -> dict[str, Any] | None:
         status = 'running'
         is_update = True
     elif event.type == 'tool_execution_end':
-        status = 'error' if is_error else 'success'
+        # 交棒成后台作业的那一跳不是成功也不是失败：前端要画时钟 + 「后台运行」，
+        # 真终态由作业收尾时的 `ceo.tool_jobs` 帧另行送到。
+        if bool(payload.get('background_handoff')):
+            status = 'background'
+        else:
+            status = 'error' if is_error else 'success'
         is_update = False
     else:
         return None

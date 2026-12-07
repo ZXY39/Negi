@@ -32,6 +32,7 @@ from g3ku.runtime.frontdoor.tool_contract import (
     clear_pinned_contract_stores,
     split_pinned_contract_from_system_text,
 )
+from g3ku.runtime.frontdoor.turns import find_frontdoor_turn_tool, normalize_frontdoor_turns
 from g3ku.runtime.session_agent import MANUAL_COMPRESSION_STATE_ATTR, RuntimeAgentSession
 from g3ku.runtime.tool_contract_block import render_tool_contract_block
 from g3ku.session.manager import SessionManager
@@ -605,6 +606,153 @@ async def test_runtime_agent_session_parallel_same_name_tools_distinct_call_ids(
         "web_fetch-call-2",
     ]
     assert session.state.pending_tool_calls == set()
+
+
+@pytest.mark.asyncio
+async def test_runtime_agent_session_tool_background_ends_the_call_and_marks_the_handoff() -> None:
+    session = RuntimeAgentSession(
+        SimpleNamespace(model="gpt-test", reasoning_effort=None),
+        session_key="web:shared",
+        channel="web",
+        chat_id="shared",
+    )
+    session._state.is_running = True
+    session._state.status = "running"
+    events: list[AgentEvent] = []
+
+    async def _listener(event: AgentEvent) -> None:
+        events.append(event)
+
+    session.subscribe(_listener)
+    await session._handle_progress(
+        "exec started",
+        event_kind="tool_start",
+        event_data={"tool_name": "exec", "tool_call_id": "call-bg"},
+    )
+    await session._handle_progress(
+        "[BACKGROUND] job_id=tooljob:1",
+        event_kind="tool_background",
+        event_data={"tool_name": "exec", "tool_call_id": "call-bg"},
+    )
+
+    end_events = [event for event in events if event.type == "tool_execution_end"]
+    assert len(end_events) == 1
+    assert end_events[0].payload["tool_call_id"] == "call-bg"
+    assert end_events[0].payload["background_handoff"] is True
+    assert end_events[0].payload["is_error"] is False
+    # 交棒后这次调用不再属于本会话的在飞条目：否则它会被每个在飞回合载荷再挂一遍。
+    assert session.state.pending_tool_calls == set()
+    assert "call-bg" not in session._pending_tool_call_details
+    assert "inflight_tools" not in (session.inflight_turn_snapshot() or {})
+
+
+@pytest.mark.asyncio
+async def test_runtime_agent_session_tool_background_does_not_steal_another_pending_call() -> None:
+    session = RuntimeAgentSession(
+        SimpleNamespace(model="gpt-test", reasoning_effort=None),
+        session_key="web:shared",
+        channel="web",
+        chat_id="shared",
+    )
+    session._state.is_running = True
+    session._state.status = "running"
+
+    await session._handle_progress(
+        "first exec started",
+        event_kind="tool_start",
+        event_data={"tool_name": "exec", "tool_call_id": "call-bg"},
+    )
+    await session._handle_progress(
+        "second exec started",
+        event_kind="tool_start",
+        event_data={"tool_name": "exec", "tool_call_id": "call-fg"},
+    )
+    await session._handle_progress(
+        "[BACKGROUND] job_id=tooljob:1",
+        event_kind="tool_background",
+        event_data={"tool_name": "exec", "tool_call_id": "call-bg"},
+    )
+
+    assert session.state.pending_tool_calls == {"call-fg"}
+    assert set(session._pending_tool_call_details) == {"call-fg"}
+
+
+def _session_with_background_ledger_row() -> RuntimeAgentSession:
+    session = RuntimeAgentSession(
+        SimpleNamespace(model="gpt-test", reasoning_effort=None),
+        session_key="web:shared",
+        channel="web",
+        chat_id="shared",
+    )
+    session._frontdoor_turns = normalize_frontdoor_turns(
+        [
+            {
+                "seq": 1,
+                "turn_id": "turn-1",
+                "text": "",
+                "status": "completed",
+                "tools": [
+                    {
+                        "tool_call_id": "call-bg",
+                        "tool_name": "exec",
+                        "status": "background",
+                        "output_text": "[BACKGROUND] job_id=tooljob:1",
+                        "started_at": "2026-12-07T21:34:54+08:00",
+                    }
+                ],
+            }
+        ]
+    )
+    session._loop.main_task_service = SimpleNamespace(
+        store=SimpleNamespace(get_tool_job=lambda _job_id: {"result_preview": "real result"})
+    )
+    session._sync_completed_continuity_snapshot = lambda **_kwargs: None
+    return session
+
+
+def test_tool_job_terminal_writes_back_into_the_session_turn_ledger() -> None:
+    session = _session_with_background_ledger_row()
+
+    session._apply_tool_job_terminal_to_frontdoor_turns(
+        {
+            "job_id": "tooljob:1",
+            "tool_call_id": "call-bg",
+            "status": "success",
+            "finished_at": "2026-12-07T21:36:41+08:00",
+            "elapsed_seconds": 107.0,
+        }
+    )
+
+    row = find_frontdoor_turn_tool(session._frontdoor_turns, "call-bg")
+    assert row["status"] == "success"
+    assert row["finished_at"] == "2026-12-07T21:36:41+08:00"
+    assert row["elapsed_seconds"] == 107.0
+    # 交棒时写下去的是占位文本，终态回执把它换掉。
+    assert row["output_text"] == "real result"
+
+
+def test_tool_job_terminal_maps_non_success_statuses_to_error() -> None:
+    session = _session_with_background_ledger_row()
+
+    session._apply_tool_job_terminal_to_frontdoor_turns(
+        {
+            "job_id": "tooljob:1",
+            "tool_call_id": "call-bg",
+            "status": "timeout",
+            "finished_at": "2026-12-07T21:36:41+08:00",
+            "elapsed_seconds": 600.0,
+        }
+    )
+
+    assert find_frontdoor_turn_tool(session._frontdoor_turns, "call-bg")["status"] == "error"
+
+
+def test_tool_job_terminal_without_tool_call_id_leaves_the_ledger_alone() -> None:
+    session = _session_with_background_ledger_row()
+
+    session._apply_tool_job_terminal_to_frontdoor_turns({"job_id": "tooljob:1", "status": "success"})
+
+    assert find_frontdoor_turn_tool(session._frontdoor_turns, "call-bg")["status"] == "background"
 
 
 @pytest.mark.asyncio
@@ -5295,6 +5443,40 @@ def test_ceo_upload_endpoint_rejects_oversized_image(tmp_path: Path, monkeypatch
     detail = response.json()["detail"]
     assert detail["code"] == "image_upload_too_large"
     assert detail["limit_bytes"] == web_ceo_sessions.WEB_CEO_IMAGE_UPLOAD_MAX_BYTES
+
+
+def test_ceo_tool_event_serializer_maps_background_handoff_to_background() -> None:
+    serialized = websocket_ceo._serialize_tool_event(
+        AgentEvent(
+            type="tool_execution_end",
+            timestamp="2026-12-07T21:35:00",
+            payload={
+                "tool_name": "exec",
+                "text": "[BACKGROUND] job_id=tooljob:1",
+                "background_handoff": True,
+                "source": "user",
+                "data": {"tool_name": "exec", "tool_call_id": "call-bg"},
+            },
+        )
+    )
+
+    assert serialized is not None
+    assert serialized["status"] == "background"
+    assert serialized["is_error"] is False
+    assert serialized["tool_call_id"] == "call-bg"
+
+
+def test_ceo_tool_event_serializer_keeps_plain_end_frames_terminal() -> None:
+    serialized = websocket_ceo._serialize_tool_event(
+        AgentEvent(
+            type="tool_execution_end",
+            timestamp="2026-12-07T21:35:00",
+            payload={"tool_name": "exec", "text": "done", "source": "user"},
+        )
+    )
+
+    assert serialized is not None
+    assert serialized["status"] == "success"
 
 
 def test_ceo_tool_event_serializers_preserve_source() -> None:

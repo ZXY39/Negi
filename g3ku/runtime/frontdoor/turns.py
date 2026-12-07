@@ -201,9 +201,49 @@ def find_frontdoor_turn_tool(turns: Any, tool_call_id: str) -> dict[str, Any] | 
     return None
 
 
+def apply_frontdoor_turn_tool_terminal(
+    turns: Any,
+    *,
+    tool_call_id: str,
+    status: str,
+    finished_at: str = "",
+    elapsed_seconds: Any = None,
+    output_text: str = "",
+) -> list[dict[str, Any]]:
+    """把后台作业的终态盖回账本里同一次调用的那一行。
+
+    交棒那一跳写下去的是 open-ended 的 `background`；节点车道由
+    `record_node_tool_job_terminal` 覆盖同一 tool_call，会话车道没有等价物，不补这一跳
+    那一行会永远停在 `background`。只覆盖仍在飞的状态，真实终态行不动。
+    """
+    normalized = normalize_frontdoor_turns(turns)
+    normalized_call_id = str(tool_call_id or "").strip()
+    if not normalized_call_id:
+        return normalized
+    for turn in normalized:
+        for tool in list(turn.get("tools") or []):
+            if str(tool.get("tool_call_id") or "").strip() != normalized_call_id:
+                continue
+            if str(tool.get("status") or "").strip().lower() not in {
+                "background",
+                "background_running",
+                "running",
+            }:
+                continue
+            tool["status"] = str(status or "").strip() or "success"
+            if finished_at:
+                tool["finished_at"] = str(finished_at)
+            if isinstance(elapsed_seconds, (int, float)) and not isinstance(elapsed_seconds, bool):
+                tool["elapsed_seconds"] = float(elapsed_seconds)
+            if output_text:
+                tool["output_text"] = str(output_text)
+    return normalized
+
+
 __all__ = [
     "FRONTDOOR_TURNS_MAX",
     "append_frontdoor_turn",
+    "apply_frontdoor_turn_tool_terminal",
     "build_frontdoor_turn_tools",
     "find_frontdoor_turn_tool",
     "frontdoor_turns_for_turn",

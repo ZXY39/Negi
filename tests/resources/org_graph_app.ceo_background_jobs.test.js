@@ -507,6 +507,38 @@ test("终态帧把实时行的转圈时钟换成完成图标", () => {
     assert.equal(liveRow.dataset.appliedTool, "exec");
 });
 
+test("终态帧也盖掉会话在飞条目再挂出来的 running 行", () => {
+    const { context } = loadModule();
+    context.handleCeoToolJobsFrame({
+        data: {
+            items: [],
+            finished: {
+                job_id: "tooljob:1",
+                tool_name: "exec",
+                status: "success",
+                tool_call_id: "call-1",
+                finished_at: new Date().toISOString(),
+                elapsed_seconds: 12,
+            },
+        },
+    }, "web:a");
+
+    const turns = [{
+        seq: 7,
+        tools: [
+            { tool_call_id: "call-1", tool_name: "exec", status: "running" },
+            { tool_call_id: "call-2", tool_name: "exec", status: "running" },
+        ],
+    }];
+    const decorated = context.ceoBgJobsDecorateTurns(turns);
+
+    assert.equal(decorated[0].tools[0].status, "success");
+    assert.equal(decorated[0].tools[0].background_finished, true);
+    // 没有终态记录的调用保持原样，不会被误画成完成。
+    assert.equal(decorated[0].tools[1].status, "running");
+    assert.equal(turns[0].tools[0].status, "running");
+});
+
 test("刷新回放的终态按失败/中断映射成 error", async () => {
     const { context } = loadModule({
         fetchCeoToolJobs: async () => ({

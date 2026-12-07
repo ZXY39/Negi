@@ -35,7 +35,11 @@ from g3ku.runtime.frontdoor.message_builder import (
     refresh_memory_scope_for_fresh_turn,
 )
 from g3ku.runtime.frontdoor.state_models import CeoFrontdoorInterrupted
-from g3ku.runtime.frontdoor.turns import frontdoor_turns_for_turn, normalize_frontdoor_turns
+from g3ku.runtime.frontdoor.turns import (
+    apply_frontdoor_turn_tool_terminal,
+    frontdoor_turns_for_turn,
+    normalize_frontdoor_turns,
+)
 from g3ku.runtime.reasoning_clock import ReasoningSecondsClock
 
 _CONTROL_TOOL_NAMES = {"stop_tool_execution"}
@@ -3578,6 +3582,7 @@ class RuntimeAgentSession:
         task.add_done_callback(self._tool_job_notify_tasks.discard)
 
     def _notify_tool_job_finished(self, item: dict[str, Any]) -> None:
+        self._apply_tool_job_terminal_to_frontdoor_turns(item)
         try:
             task = asyncio.create_task(
                 self._emit_tool_jobs_changed(self.list_tool_jobs(), finished=item),
@@ -3587,6 +3592,53 @@ class RuntimeAgentSession:
             return
         self._tool_job_notify_tasks.add(task)
         task.add_done_callback(self._tool_job_notify_tasks.discard)
+
+    def _apply_tool_job_terminal_to_frontdoor_turns(self, item: dict[str, Any]) -> None:
+        """会话侧的后台作业终态回写：把账本里那次调用从 `background` 盖成终态。
+
+        节点车道由 `record_node_tool_job_terminal` 覆盖同一 tool_call，会话车道没有等价物；
+        不补这一跳的话交棒那一行会永远停在 `background`，刷新后仍是"还在后台"。
+        """
+        call_id = str((item or {}).get("tool_call_id") or "").strip()
+        if not call_id:
+            return
+        try:
+            from g3ku.runtime.tool_jobs import TOOL_JOB_STATUS_SUCCESS
+        except Exception:
+            return
+        job_status = str((item or {}).get("status") or "").strip().lower()
+        self._frontdoor_turns = apply_frontdoor_turn_tool_terminal(
+            getattr(self, "_frontdoor_turns", None),
+            tool_call_id=call_id,
+            status="success" if job_status == TOOL_JOB_STATUS_SUCCESS else "error",
+            finished_at=str((item or {}).get("finished_at") or ""),
+            elapsed_seconds=(item or {}).get("elapsed_seconds"),
+            output_text=self._tool_job_result_preview(str((item or {}).get("job_id") or "")),
+        )
+        try:
+            self._sync_completed_continuity_snapshot(source_reason="tool_job_terminal")
+        except Exception:
+            logger.debug(
+                "tool job terminal continuity sync failed for {}",
+                self._state.session_key,
+                exc_info=True,
+            )
+
+    def _tool_job_result_preview(self, job_id: str) -> str:
+        """终态回执正文从 `tool_jobs` 行读：交棒那一跳写进账本的是 `[BACKGROUND] …` 占位。"""
+        normalized_job_id = str(job_id or "").strip()
+        if not normalized_job_id:
+            return ""
+        store = self._tool_job_store()
+        getter = getattr(store, "get_tool_job", None) if store is not None else None
+        if not callable(getter):
+            return ""
+        try:
+            row = getter(normalized_job_id)
+        except Exception:
+            logger.debug("tool job row lookup failed for {}", normalized_job_id, exc_info=True)
+            return ""
+        return str((row or {}).get("result_preview") or "") if isinstance(row, dict) else ""
 
     async def _emit_tool_jobs_changed(
         self,
@@ -4009,6 +4061,26 @@ class RuntimeAgentSession:
                 text=str(content or ""),
                 kind=kind,
                 is_error=False,
+                source=source,
+                data=data,
+            )
+            await self._emit_state_snapshot()
+            return
+
+        if kind == "tool_background":
+            # 交棒成后台作业的那一跳：调用在会话侧已经结束（真结果由作业终态另行投递），
+            # 必须清掉在飞条目并给前端一个终态帧，否则它会一直挂在 `inflight_tools` 里，
+            # 被每个在飞回合载荷再挂一遍成 `running` 行。
+            tool_name, call_id = self._resolve_completed_tool_call(tool_name, data)
+            self._state.pending_tool_calls.discard(call_id)
+            await self._emit(
+                "tool_execution_end",
+                tool_name=tool_name,
+                tool_call_id=call_id,
+                text=str(content or ""),
+                kind=kind,
+                is_error=False,
+                background_handoff=True,
                 source=source,
                 data=data,
             )

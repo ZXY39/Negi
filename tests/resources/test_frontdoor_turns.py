@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from g3ku.runtime.frontdoor.turns import (
     append_frontdoor_turn,
+    apply_frontdoor_turn_tool_terminal,
     build_frontdoor_turn_tools,
     find_frontdoor_turn_tool,
     frontdoor_turns_for_turn,
@@ -132,3 +133,45 @@ def test_find_tool_and_turn_filter() -> None:
     assert find_frontdoor_turn_tool(turns, "call-1")["tool_name"] == "exec"
     assert find_frontdoor_turn_tool(turns, "missing") is None
     assert [turn["text"] for turn in frontdoor_turns_for_turn(turns, "turn-2")] == ["later"]
+
+
+def test_apply_terminal_covers_background_row_and_leaves_finished_rows_alone() -> None:
+    turns = append_frontdoor_turn(
+        [],
+        turn_id="turn-1",
+        text="",
+        tools=[
+            {"tool_call_id": "call-bg", "tool_name": "exec", "status": "background", "output_text": "[BACKGROUND] x"},
+            {"tool_call_id": "call-done", "tool_name": "exec", "status": "success", "output_text": "ok"},
+        ],
+    )
+
+    updated = apply_frontdoor_turn_tool_terminal(
+        turns,
+        tool_call_id="call-bg",
+        status="success",
+        finished_at="2026-10-22T10:05:00+08:00",
+        elapsed_seconds=12.5,
+        output_text="real result",
+    )
+
+    covered = find_frontdoor_turn_tool(updated, "call-bg")
+    assert covered["status"] == "success"
+    assert covered["finished_at"] == "2026-10-22T10:05:00+08:00"
+    assert covered["elapsed_seconds"] == 12.5
+    assert covered["output_text"] == "real result"
+    # 已经落终态的行不被覆盖，也不新增第二条调用记录。
+    assert find_frontdoor_turn_tool(updated, "call-done")["output_text"] == "ok"
+    assert len(updated) == 1
+
+
+def test_apply_terminal_ignores_unknown_call_and_keeps_input_untouched() -> None:
+    turns = append_frontdoor_turn(
+        [],
+        turn_id="turn-1",
+        text="",
+        tools=[{"tool_call_id": "call-bg", "tool_name": "exec", "status": "background"}],
+    )
+
+    assert apply_frontdoor_turn_tool_terminal(turns, tool_call_id="missing", status="success") == turns
+    assert find_frontdoor_turn_tool(turns, "call-bg")["status"] == "background"
