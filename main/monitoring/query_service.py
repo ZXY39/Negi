@@ -1171,6 +1171,7 @@ class TaskQueryService:
         *,
         detail_level: str = 'summary',
         ship_execution_trace_body: bool = True,
+        runtime_node: NodeRecord | None = None,
     ) -> TaskNodeDetail | None:
         """`ship_execution_trace_body=False`：照旧解析（摘要与 `latest_tool_calls_full` 依它而造），
         但**不把轨迹正文外发**。任务快照走这一档。
@@ -1182,7 +1183,8 @@ class TaskQueryService:
         task = self._store.get_task(task_id)
         detail_record = self._store.get_task_node_detail(node_id)
         node_record = self._store.get_task_node(node_id)
-        runtime_node = self._store.get_node(node_id)
+        if runtime_node is None:
+            runtime_node = self._store.get_node(node_id)
         if task is None or detail_record is None or detail_record.task_id != task.task_id:
             return None
         if node_record is not None and str(node_record.task_id or '').strip() != task.task_id:

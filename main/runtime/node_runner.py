@@ -7364,9 +7364,16 @@ class NodeRunner:
             child_node_ids.append(child_node_id)
         return child_node_ids
 
-    def node_is_in_live_distribution_tree(self, *, task_id: str, node_id: str) -> bool:
+    def node_is_in_live_distribution_tree(
+        self,
+        *,
+        task_id: str,
+        node_id: str,
+        node: NodeRecord | None = None,
+    ) -> bool:
         task = self._store.get_task(task_id)
-        node = self._store.get_node(node_id)
+        if node is None:
+            node = self._store.get_node(node_id)
         if task is None or node is None or str(node.task_id or '').strip() != str(task.task_id or '').strip():
             return False
         if str(node.node_kind or '').strip().lower() == KIND_ACCEPTANCE:

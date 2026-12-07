@@ -7534,7 +7534,7 @@ class MainRuntimeService:
             return await self._deliver_frontdoor_task_target(
                 target=target, task=task, content=content, ref=ref
             )
-        if value and self.resolve_session_address(value):
+        if value and self.resolve_session_target(value):
             return await self._deliver_frontdoor_session_target(
                 session_id=session_id, target=target, value=value,
                 content=content, ref=ref, reply_to=reply_to,
@@ -7554,7 +7554,7 @@ class MainRuntimeService:
         ref: str,
         reply_to: str,
     ) -> dict[str, Any]:
-        key = self.resolve_session_address(value)
+        key = self.resolve_session_target(value)
         if not key:
             return self._frontdoor_target_rejection(target, 'session_missing')
         return await self.deliver_session_message(
@@ -7838,7 +7838,12 @@ class MainRuntimeService:
         )
 
     def resolve_session_address(self, token: str) -> str:
-        """短 id / 存量 s{seq} / 规范 key → 规范 key；对不上返回空。"""
+        """短 id / 存量 s{seq} / 规范 key → 规范 key；对不上返回空。
+
+        读侧专用：存量信箱行的 `source_alias`、名册台账里的旧号都靠它归一。模型
+        面新写的地址走 `resolve_session_target`，那条不接受 `s{seq}`——一个会话在
+        模型面只有一个短 id。
+        """
         text = str(token or '').strip()
         if not text:
             return ''
@@ -7846,6 +7851,18 @@ class MainRuntimeService:
         if key:
             return key
         key = self.store.resolve_session_alias(text)
+        if key:
+            return key
+        if text.startswith(session_link_policy.SESSION_ADDRESS_PREFIXES):
+            return text
+        return ''
+
+    def resolve_session_target(self, token: str) -> str:
+        """短 id / 规范 key → 规范 key；对不上返回空。写地址专用，不认存量 s{seq}。"""
+        text = str(token or '').strip()
+        if not text:
+            return ''
+        key = self.store.resolve_session_short_id(text)
         if key:
             return key
         if text.startswith(session_link_policy.SESSION_ADDRESS_PREFIXES):
@@ -14639,7 +14656,16 @@ class MainRuntimeService:
         normalized_task_id = self.normalize_task_id(task_id)
         normalized_node_id = self.normalize_node_id(node_id)
         normalized_detail_level = self._normalize_node_detail_level(detail_level)
-        detail = self.query_service.get_node_detail(normalized_task_id, normalized_node_id, detail_level=normalized_detail_level)
+        # 节点行只读一次，贯穿下面三处：query_service 的轨迹构造、spawn 轮判定、最近一次
+        # 真实请求的指针。多轮节点的行是 MB 级（实盘根节点 10 MB / 0.126 s），读三次就是
+        # 0.38 s——单次详情请求里最贵的一段。
+        runtime_node = self.store.get_node(normalized_node_id)
+        detail = self.query_service.get_node_detail(
+            normalized_task_id,
+            normalized_node_id,
+            detail_level=normalized_detail_level,
+            runtime_node=runtime_node,
+        )
         if detail is None:
             return None
         item = self._repair_legacy_display_payload(detail.model_dump(mode='json'))
@@ -14664,7 +14690,6 @@ class MainRuntimeService:
             }
             for record in error_records[-20:]
         ]
-        runtime_node = self.store.get_node(normalized_node_id)
         runtime_metadata = dict((runtime_node.metadata or {}) if runtime_node is not None else {})
         latest_live_distribution_round_id = ''
         if runtime_node is not None:
@@ -14674,6 +14699,7 @@ class MainRuntimeService:
             elif self.node_runner.node_is_in_live_distribution_tree(
                 task_id=normalized_task_id,
                 node_id=normalized_node_id,
+                node=runtime_node,
             ):
                 latest_live_distribution_round_id = str(runtime_metadata.get('spawn_owner_round_id') or '').strip()
         item['spawn_owner_parent_node_id'] = str(runtime_metadata.get('spawn_owner_parent_node_id') or '').strip()
@@ -14681,7 +14707,11 @@ class MainRuntimeService:
         item['spawn_owner_entry_index'] = int(runtime_metadata.get('spawn_owner_entry_index') or 0)
         item['spawn_owner_kind'] = str(runtime_metadata.get('spawn_owner_kind') or '').strip()
         item['latest_live_distribution_round_id'] = latest_live_distribution_round_id
-        latest_context = self._node_latest_context_refs(normalized_task_id, normalized_node_id)
+        latest_context = self._node_latest_context_refs(
+            normalized_task_id,
+            normalized_node_id,
+            node=runtime_node,
+        )
         if latest_context is not None:
             if not str(item.get('actual_request_ref') or '').strip():
                 item['actual_request_ref'] = str(
@@ -14736,12 +14766,23 @@ class MainRuntimeService:
             return None
         return {'ok': True, **payload}
 
-    def _node_latest_context_refs(self, task_id: str, node_id: str) -> dict[str, Any] | None:
-        """最近一次真实请求的指针与哈希：只读 runtime frame / 节点 metadata，不解析 artifact 正文。"""
+    def _node_latest_context_refs(
+        self,
+        task_id: str,
+        node_id: str,
+        *,
+        node: Any = None,
+    ) -> dict[str, Any] | None:
+        """最近一次真实请求的指针与哈希：只读 runtime frame / 节点 metadata，不解析 artifact 正文。
+
+        `node` 由调用方传入已加载的节点行——多轮节点那一行是 MB 级，详情请求里再读一遍
+        就是又一份 0.126 s。
+        """
         normalized_task_id = self.normalize_task_id(task_id)
         normalized_node_id = self.normalize_node_id(node_id)
         task = self.get_task(normalized_task_id)
-        node = self.store.get_node(normalized_node_id)
+        if node is None:
+            node = self.store.get_node(normalized_node_id)
         if task is None or node is None or str(node.task_id or '').strip() != normalized_task_id:
             return None
         frame = self.store.get_task_runtime_frame(normalized_task_id, normalized_node_id)
