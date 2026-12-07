@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from g3ku.content import rg_backend
 from g3ku.core.results import ContentEnvelope, ContentHandle
 from g3ku.runtime.tool_contract_block import contract_text_length
 from g3ku.utils.helpers import model_data_root, resolve_model_path
@@ -85,6 +86,10 @@ CONTENT_SIZE_LIMIT_HINT = (
     "Use exec instead: rg -n <pattern> <path> for line numbers, rg -n -C 5 <pattern> <path> for "
     "context (Windows: Select-String -Pattern <pattern> -Path <path> -Context 5), or write the "
     "needed slice to a smaller file and open that file."
+)
+RG_STREAM_SIZE_LIMIT_HINT = (
+    "target exceeds the streaming search limit: {target} ({size_bytes} bytes > {limit_bytes} bytes). "
+    "Slice it first: exec rg -n <pattern> <path>, or write the needed slice to a smaller file and search that."
 )
 
 
@@ -713,6 +718,9 @@ class ContentNavigationService:
         allowed_roots: Any = None,
         artifact_store: Any = None,
         artifact_lookup: Any = None,
+        rg_threshold_bytes: int | None = None,
+        rg_max_bytes: int | None = None,
+        rg_path: str = "",
     ) -> None:
         self._workspace = Path(workspace).resolve()
         self._allowed_dir = Path(allowed_dir).resolve() if allowed_dir is not None else None
@@ -720,6 +728,19 @@ class ContentNavigationService:
         self._allowed_roots = _normalized_roots(allowed_roots)
         self._artifact_store = artifact_store
         self._artifact_lookup = artifact_lookup
+        threshold = (
+            int(rg_threshold_bytes)
+            if rg_threshold_bytes is not None
+            else rg_backend.RG_DEFAULT_THRESHOLD_BYTES
+        )
+        self._rg_threshold_bytes = max(0, threshold)
+        ceiling = (
+            int(rg_max_bytes)
+            if rg_max_bytes is not None
+            else rg_backend.RG_DEFAULT_MAX_BYTES
+        )
+        self._rg_max_bytes = max(self._rg_threshold_bytes, ceiling)
+        self._rg_path = str(rg_path or "")
 
     @property
     def allowed_roots(self) -> tuple[Path, ...]:
@@ -736,6 +757,9 @@ class ContentNavigationService:
             allowed_roots=roots,
             artifact_store=self._artifact_store,
             artifact_lookup=self._artifact_lookup,
+            rg_threshold_bytes=self._rg_threshold_bytes,
+            rg_max_bytes=self._rg_max_bytes,
+            rg_path=self._rg_path,
         )
 
     def register_full_output_file(
@@ -1246,8 +1270,20 @@ class ContentNavigationService:
         before: int = 2,
         after: int = 2,
     ) -> dict[str, Any]:
-        text, handle = self._resolve(ref=ref, path=path, view=view)
         needle = str(query or "").strip()
+        if needle:
+            streamed = self._search_streamed_target(
+                ref=ref,
+                path=path,
+                view=view,
+                needle=needle,
+                limit=limit,
+                before=before,
+                after=after,
+            )
+            if streamed is not None:
+                return streamed
+        text, handle = self._resolve(ref=ref, path=path, view=view)
         if not needle:
             return {"ok": False, "error": "query is required"}
         if handle.content_display_replaced:
@@ -1307,6 +1343,142 @@ class ContentNavigationService:
             "message": "",
             "suggestions": [],
         }
+
+    def _streamable_target_size(self, target: ResolvedTarget) -> int | None:
+        """超过阈值的纯文本目标才进流式搜索；二进制/图片/gzip 不在此列。"""
+        if target.is_gzip or not target.uri:
+            return None
+        if self.is_image_mime_type(target.mime_type):
+            return None
+        size_bytes = self._path_file_size(Path(target.uri))
+        if not size_bytes:
+            size_bytes = int(target.file_size_bytes or 0) or int(target.record_size_bytes or 0)
+        if size_bytes <= self._rg_threshold_bytes:
+            return None
+        return size_bytes
+
+    def _search_streamed_target(
+        self,
+        *,
+        ref: str | None,
+        path: str | None,
+        view: str,
+        needle: str,
+        limit: int,
+        before: int,
+        after: int,
+    ) -> dict[str, Any] | None:
+        """rg 流式搜索；None 表示不适用，由调用方回退整读实现。"""
+        target = self._resolve_target(ref=ref, path=path, view=view)
+        size_bytes = self._streamable_target_size(target)
+        if size_bytes is None:
+            return None
+        if size_bytes > self._rg_max_bytes:
+            raise ValueError(
+                RG_STREAM_SIZE_LIMIT_HINT.format(
+                    target=target.uri,
+                    size_bytes=size_bytes,
+                    limit_bytes=self._rg_max_bytes,
+                )
+            )
+        rg_binary = rg_backend.resolve_rg_binary(rg_path=self._rg_path)
+        if not rg_binary:
+            return None
+        source = Path(target.uri)
+        profile = rg_backend.preflight_text(source)
+        if profile is None:
+            return None
+        max_hits = max(1, min(int(limit or DEFAULT_SEARCH_LIMIT), MAX_SEARCH_LIMIT))
+        before_count = max(0, min(int(before or 0), 10))
+        after_count = max(0, min(int(after or 0), 10))
+        try:
+            raw = rg_backend.search_file(
+                path=source,
+                query=needle,
+                limit=max_hits,
+                before=before_count,
+                after=after_count,
+                rg_binary=rg_binary,
+            )
+        except (rg_backend.RgUnavailableError, rg_backend.RgNotApplicableError):
+            return None
+        if target.source_kind == "file_path":
+            file_size_bytes: int | None = target.file_size_bytes
+            mime_type = "text/plain"
+        else:
+            file_size_bytes = profile.content_size_bytes
+            mime_type = target.mime_type
+        handle = self._build_handle(
+            ref=target.ref,
+            artifact_id=target.artifact_id,
+            uri=target.uri,
+            source_kind=target.source_kind,
+            display_name=target.display_name,
+            mime_type=mime_type,
+            origin_ref=target.origin_ref,
+            invocation_text=target.invocation_text,
+            text="",
+            file_size_bytes=file_size_bytes,
+            content_display_replaced=False,
+            line_count=profile.line_count,
+            char_count=profile.char_count,
+        )
+        handle = self._apply_handle_refs(
+            handle,
+            requested_ref=target.requested_ref,
+            resolved_ref=target.resolved_ref,
+            wrapper_ref=target.wrapper_ref,
+            wrapper_depth=target.wrapper_depth,
+        )
+        if len(raw.hit_lines) > max_hits:
+            return _search_refine_payload(query=needle, cap=max_hits, ref=handle.ref, handle=handle)
+        line_text = dict(raw.line_text)
+        hits: list[dict[str, Any]] = []
+        for line_number in raw.hit_lines[:max_hits]:
+            start = max(1, line_number - before_count)
+            end = min(max(profile.line_count, line_number), line_number + after_count)
+            preview = "\n".join(
+                _numbered_line(number, self._stream_line_text(source, number, line_text))
+                for number in range(start, end + 1)
+            ).strip()
+            if len(preview) > SEARCH_PREVIEW_CHAR_LIMIT:
+                preview = preview[:SEARCH_PREVIEW_CHAR_LIMIT].rstrip() + "…"
+            hits.append({"line": line_number, "preview": preview})
+        return {
+            "ok": True,
+            "ref": handle.ref,
+            "requested_ref": handle.requested_ref,
+            "resolved_ref": handle.resolved_ref or handle.ref,
+            "wrapper_ref": handle.wrapper_ref,
+            "wrapper_depth": handle.wrapper_depth,
+            "source_kind": handle.source_kind,
+            "display_name": handle.display_name,
+            "line_count": handle.line_count,
+            "char_count": handle.char_count,
+            "query": needle,
+            "hits": hits,
+            "count": len(hits),
+            "overflow": False,
+            "requires_refine": False,
+            "cap": max_hits,
+            "overflow_lower_bound": None,
+            "message": "",
+            "suggestions": [],
+        }
+
+    @staticmethod
+    def _stream_line_text(source: Path, line_number: int, known: dict[int, str]) -> str:
+        """上下文行兜底：rg 事件流没覆盖到的行按整读口径补读（罕见，代价可接受）。"""
+        if line_number in known:
+            return known[line_number]
+        try:
+            with source.open("r", encoding="utf-8") as handle:
+                for index, line in enumerate(handle, start=1):
+                    if index == line_number:
+                        return line.rstrip("\r\n")
+        except (OSError, UnicodeDecodeError):
+            return ""
+        return ""
 
     def _search_binary_target(self, *, query: str, handle: ContentHandle, limit: int) -> dict[str, Any]:
         """二进制目标的字节级搜索：命中回报字节偏移 + 上下文。

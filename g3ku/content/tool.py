@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -191,7 +192,14 @@ class ContentTool:
             return self._content_store.tail(ref=ref, path=path, view=str(view or "canonical"), lines=int(lines or 80))
         raise ValueError(f"Unsupported content action: {operation}")
 
-    def _attempt_single_target_operation(
+    async def _run_operation(self, **kwargs: Any) -> dict[str, Any]:
+        """search 走线程池：大目标流式搜索带 30s 超时，不能阻塞事件循环。"""
+        operation = str(kwargs.get("operation") or "").strip().lower()
+        if operation == "search":
+            return await asyncio.to_thread(lambda: self._execute_operation(**kwargs))
+        return self._execute_operation(**kwargs)
+
+    async def _attempt_single_target_operation(
         self,
         *,
         operation: str,
@@ -224,7 +232,7 @@ class ContentTool:
                 if image_payload is not None:
                     payload = image_payload
                 elif target == "ref":
-                    payload = self._execute_operation(
+                    payload = await self._run_operation(
                         operation=operation,
                         ref=ref,
                         query=query,
@@ -241,7 +249,7 @@ class ContentTool:
                         end_char=end_char,
                     )
                 elif target == "path":
-                    payload = self._execute_operation(
+                    payload = await self._run_operation(
                         operation=operation,
                         path=path,
                         query=query,
@@ -260,7 +268,7 @@ class ContentTool:
                 else:
                     raise ValueError(f"unsupported content target: {target}")
             elif target == "ref":
-                payload = self._execute_operation(
+                payload = await self._run_operation(
                     operation=operation,
                     ref=ref,
                     query=query,
@@ -275,7 +283,7 @@ class ContentTool:
                     lines=lines,
                 )
             elif target == "path":
-                payload = self._execute_operation(
+                payload = await self._run_operation(
                     operation=operation,
                     path=path,
                     query=query,
@@ -364,7 +372,7 @@ class ContentTool:
         normalized_path = str(path or "").strip()
         try:
             if normalized_ref and normalized_path and operation in {"search", "open"}:
-                ref_result = self._attempt_single_target_operation(
+                ref_result = await self._attempt_single_target_operation(
                     operation=operation,
                     target="ref",
                     runtime=runtime,
@@ -382,7 +390,7 @@ class ContentTool:
                     start_char=start_char,
                     end_char=end_char,
                 )
-                path_result = self._attempt_single_target_operation(
+                path_result = await self._attempt_single_target_operation(
                     operation=operation,
                     target="path",
                     runtime=runtime,
@@ -412,7 +420,7 @@ class ContentTool:
                 )
             if operation == 'open' and normalized_path:
                 return json.dumps(
-                    self._attempt_single_target_operation(
+                    await self._attempt_single_target_operation(
                         operation=operation,
                         target='path',
                         runtime=runtime,
@@ -434,7 +442,7 @@ class ContentTool:
                 )
             if operation == 'open' and normalized_ref:
                 return json.dumps(
-                    self._attempt_single_target_operation(
+                    await self._attempt_single_target_operation(
                         operation=operation,
                         target='ref',
                         runtime=runtime,
@@ -455,7 +463,7 @@ class ContentTool:
                     ensure_ascii=False,
                 )
             return json.dumps(
-                self._execute_operation(
+                await self._run_operation(
                     operation=operation,
                     ref=ref,
                     path=path,
@@ -511,6 +519,9 @@ def build_content_tool(runtime) -> ContentTool:
         allowed_dir=runtime.workspace if settings.restrict_to_workspace else None,
         artifact_store=artifact_store,
         artifact_lookup=artifact_lookup,
+        rg_threshold_bytes=settings.rg_search_threshold_bytes,
+        rg_max_bytes=settings.rg_search_max_bytes,
+        rg_path=settings.rg_path,
     )
     return ContentTool(workspace=runtime.workspace, content_store=content_store)
 

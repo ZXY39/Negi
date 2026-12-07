@@ -42,6 +42,12 @@ class FilesystemToolSettings(Base):
 
 class ContentToolSettings(Base):
     restrict_to_workspace: bool = False
+    # 超过阈值的文本目标改由 ripgrep 流式搜索（大文件能力与速度）；不超过阈值的
+    # 目标保持整读实现逐字节不变——进程启动成本高于省下的扫描时间。
+    rg_search_threshold_bytes: int = 1 * 1024 * 1024
+    rg_search_max_bytes: int = 256 * 1024 * 1024
+    # 显式指定 rg 可执行文件（空 = PATH → 安装器落点 ~/.local/bin 自动探测）。
+    rg_path: str = ""
 
 
 class FilesystemStatToolSettings(Base):

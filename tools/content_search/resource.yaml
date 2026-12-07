@@ -56,6 +56,11 @@ governance:
 recovery_policy:
   rerun_safe: true
 
+settings:
+  rg_search_threshold_bytes: 1048576
+  rg_search_max_bytes: 268435456
+  rg_path: ""
+
 exposure:
   agent: true
   main_runtime: true
