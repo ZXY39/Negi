@@ -64,3 +64,15 @@ def test_handshake_first_frame_does_not_wait_for_artifact_usage():
     handshake = SOURCE[SOURCE.index("async def ceo_websocket("):]
     assert "_deliver_snapshot_artifact_usage(" in handshake, "补发没有挂在握手车道上"
     assert "artifact_usage_task.cancel()" in handshake, "socket 关闭时必须取消补发任务"
+
+
+def test_handshake_sends_sidebar_frames_before_the_projection():
+    # 侧栏与运行态不等快照：hello / 目录 / state 必须在重投影之前发出去，且只发一次。
+    handshake = SOURCE[SOURCE.index("async def ceo_websocket("):]
+    compose_at = handshake.index("def _compose_ceo_snapshot() -> list[dict[str, Any]]:")
+    before = handshake[:compose_at]
+    after = handshake[compose_at:]
+    for frame in ("type='hello'", "type='ceo.sessions.snapshot'", "type='ceo.state'"):
+        assert frame in before, f"{frame} 没有在投影之前发出"
+        assert frame not in after, f"{frame} 在投影之后又发了一次"
+    assert "await run_off_event_loop(_compose_ceo_snapshot)" in after

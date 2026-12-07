@@ -1635,6 +1635,54 @@ async def ceo_websocket(websocket: WebSocket):
     )
     turn_payload = _build_live_turn_payload(session, session_id, persisted_session)
     queued_follow_up_turn_ids = _queued_follow_up_turn_ids(session)
+    closed = asyncio.Event()
+    _send_lock = asyncio.Lock()
+    turn_patch_gate: dict[str, Any] = {"last_sent_at": 0.0, "pending": None}
+
+    async def _safe_send(payload: dict[str, Any]) -> None:
+        # websockets legacy 协议只允许一个写者：三条 sender 任务加握手期的直发并发
+        # send() 会在 _drain_helper 里踩 `assert waiter is None or waiter.cancelled()`，
+        # 帧被吞掉而 socket 还开着（实盘 09-24 一天 418 次），界面就只能等重连补快照。
+        async with _send_lock:
+            try:
+                await websocket_send_json(websocket, payload)
+            except WebSocketChannelClosed:
+                closed.set()
+                raise
+
+    # 侧栏与运行态不等快照：hello / 目录 / state 在重投影之前先发出去。目录必须先于
+    # 快照（快照载荷可达数 MB，列表不能排在它后面），前端对信封顺序不敏感。
+    try:
+        await _safe_send(build_envelope(channel='ceo', session_id=session_id, type='hello', data={'session_id': session_id}))
+        resolved_active_id = resolve_active_ceo_session_id(transcript_store, state_store)
+        if resolved_active_id == requested_session_id and initial_catalog:
+            handshake_catalog = initial_catalog
+        else:
+            handshake_catalog = await build_ceo_session_catalog_async(
+                transcript_store,
+                active_session_id=resolved_active_id,
+                is_running_resolver=lambda key: _session_is_running(runtime_manager, key),
+                status_resolver=lambda key: _session_status(runtime_manager, key),
+            )
+        await _safe_send(
+            build_envelope(
+                channel='ceo',
+                session_id=session_id,
+                type='ceo.sessions.snapshot',
+                data={
+                    'items': handshake_catalog.get('items', []),
+                    'channel_groups': handshake_catalog.get('channel_groups', []),
+                    'active_session_id': handshake_catalog.get('active_session_id') or session_id,
+                    'active_session_family': handshake_catalog.get('active_session_family') or ceo_session_family(handshake_catalog.get('active_session_id') or session_id),
+                },
+            )
+        )
+        await _safe_send(build_envelope(channel='ceo', session_id=session_id, type='ceo.state', data={'state': session.state_dict()}))
+    except WebSocketChannelClosed:
+        # 此时还没有订阅会话事件，但注册表的两条队列已经建好：断开就自己收掉。
+        await _maybe_await(service.registry.unsubscribe_ceo(session_id, queue))
+        await _maybe_await(service.registry.unsubscribe_global_ceo(global_queue))
+        return
     # 快照构建遍历整份转录消息做投影/重写，同样卸载出事件循环。
     # 编辑/Fork 门槛在同一次卸载内计算（转录行走 + 边界快照目录列举 + 可选任务表兜底）。
     # 尾窗直接从这份完整快照切出，保证 partial 与 full 同源同序，避免两份投影漂移。
@@ -1663,20 +1711,6 @@ async def ceo_websocket(websocket: WebSocket):
     tail_messages = persisted_messages[-_CEO_SNAPSHOT_TAIL_VISIBLE_LIMIT:]
     current_turn_task: asyncio.Task[Any] | None = None
     artifact_usage_task: asyncio.Task[Any] | None = None
-    closed = asyncio.Event()
-    _send_lock = asyncio.Lock()
-    turn_patch_gate: dict[str, Any] = {"last_sent_at": 0.0, "pending": None}
-
-    async def _safe_send(payload: dict[str, Any]) -> None:
-        # websockets legacy 协议只允许一个写者：三条 sender 任务加握手期的直发并发
-        # send() 会在 _drain_helper 里踩 `assert waiter is None or waiter.cancelled()`，
-        # 帧被吞掉而 socket 还开着（实盘 09-24 一天 418 次），界面就只能等重连补快照。
-        async with _send_lock:
-            try:
-                await websocket_send_json(websocket, payload)
-            except WebSocketChannelClosed:
-                closed.set()
-                raise
 
     async def _push_stream_event(event_type: str, data: dict[str, Any] | None = None) -> None:
         try:
@@ -2186,36 +2220,7 @@ async def ceo_websocket(websocket: WebSocket):
     global_sender_task = asyncio.create_task(sender(global_queue))
     stream_task = asyncio.create_task(sender(stream_queue))
     try:
-        await _safe_send(build_envelope(channel='ceo', session_id=session_id, type='hello', data={'session_id': session_id}))
-        # Session catalog goes out BEFORE the transcript snapshot: the snapshot
-        # payloads can be tens of megabytes on long channel sessions, and the
-        # list must never be queued behind it — otherwise the
-        # sidebar stays stale until the whole transcript drains (or the socket
-        # drops mid-transfer). Frontend envelope handling is order-independent.
-        resolved_active_id = resolve_active_ceo_session_id(transcript_store, state_store)
-        if resolved_active_id == requested_session_id and initial_catalog:
-            handshake_catalog = initial_catalog
-        else:
-            handshake_catalog = await build_ceo_session_catalog_async(
-                transcript_store,
-                active_session_id=resolved_active_id,
-                is_running_resolver=lambda key: _session_is_running(runtime_manager, key),
-                status_resolver=lambda key: _session_status(runtime_manager, key),
-            )
-        await _safe_send(
-            build_envelope(
-                channel='ceo',
-                session_id=session_id,
-                type='ceo.sessions.snapshot',
-                data={
-                    'items': handshake_catalog.get('items', []),
-                    'channel_groups': handshake_catalog.get('channel_groups', []),
-                    'active_session_id': handshake_catalog.get('active_session_id') or session_id,
-                    'active_session_family': handshake_catalog.get('active_session_family') or ceo_session_family(handshake_catalog.get('active_session_id') or session_id),
-                },
-            )
-        )
-        await _safe_send(build_envelope(channel='ceo', session_id=session_id, type='ceo.state', data={'state': session.state_dict()}))
+        # hello / 目录 / state 已经在重投影之前发出去了；这里只剩快照两段。
         # 尾窗先画最新内容；完整历史与门槛随后由同一 snapshot.ceo 类型补齐。
         await _safe_send(
             build_envelope(
