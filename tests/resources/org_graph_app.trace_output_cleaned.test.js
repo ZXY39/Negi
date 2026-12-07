@@ -231,12 +231,9 @@ test("a live output ref is fetched once and served from cache", async () => {
 function ceoStepItem(previewText = "预览片段") {
     const item = new StubHTMLElement();
     item.className = "interaction-step";
-    const preview = new StubHTMLElement();
-    preview.className = "interaction-step-preview";
     const detail = new StubHTMLElement();
     detail.className = "interaction-step-detail";
     detail.textContent = previewText;
-    item.appendChild(preview);
     item.appendChild(detail);
     item.dataset.outputRef = DEAD_REF;
     item.dataset.detailText = previewText;

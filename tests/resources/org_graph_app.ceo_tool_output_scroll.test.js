@@ -110,18 +110,16 @@ class ScrollBox extends StubHTMLElement {
 
 function makeToolStep({ detailText = "", expanded = true, scrollTop = 0 } = {}) {
     const item = new StubHTMLElement();
-    const preview = new ScrollBox("interaction-step-preview");
     const detail = new ScrollBox("interaction-step-detail");
     const disclosure = new StubHTMLElement();
     const copy = new StubHTMLElement();
     detail.scrollTo(scrollTop);
-    item._qs[".interaction-step-preview"] = preview;
     item._qs[".interaction-step-detail"] = detail;
     item._qs[".interaction-step-disclosure"] = disclosure;
     item._qs[".interaction-step-copy"] = copy;
     item.dataset.detailText = detailText;
     item.dataset.outputExpanded = expanded ? "true" : "false";
-    item.__els = { preview, detail, disclosure, copy };
+    item.__els = { detail, disclosure, copy };
     return item;
 }
 
@@ -224,15 +222,20 @@ test("内容缩短到不足原滚动量时按新内容上限收敛,而不是归�
     assert.equal(detail.scrollTop, 8);
 });
 
-test("文本未变时整体跳过写入,输出折行状态仍随展开态同步", () => {
+test("文本未变时整体跳过写入，折叠态不放出输出区", () => {
     const api = loadApp();
     const item = makeToolStep({ detailText: LONG_OUTPUT, expanded: false });
-    const { detail, preview } = item.__els;
+    const { detail } = item.__els;
 
     api.setCeoToolStepOutput(item, LONG_OUTPUT);
 
+    // 行下不再常驻预览：折叠时输出框整块隐藏，内容仍留在框里等展开。
     assert.equal(detail.hidden, true);
-    assert.equal(preview.hidden, false);
+    assert.match(detail.textContent, /line 5/);
+
+    item.dataset.outputExpanded = "true";
+    api.setCeoToolStepOutput(item, LONG_OUTPUT);
+    assert.equal(detail.hidden, false);
 });
 
 test("整段重建按阶段键还原输出框与阶段代码块的滚动位置", () => {

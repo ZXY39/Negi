@@ -16,7 +16,6 @@ READING_RULES = (
     ".interaction-step-title",
     ".interaction-step-status",
     ".interaction-step-detail",
-    ".interaction-step-preview",
     ".task-trace-code",
     ".task-trace-round-thinking",
     ".task-trace-round-chip-title",

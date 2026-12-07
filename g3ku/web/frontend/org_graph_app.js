@@ -22,8 +22,9 @@ const TASK_MODEL_CALLS_PAGE_SIZE = 100;
 const TASK_DEPTH_PRESET_VALUES = Object.freeze([0, 1, 2, 3, 4, 5]);
 const TASK_DEPTH_PRESET_MAX = TASK_DEPTH_PRESET_VALUES[TASK_DEPTH_PRESET_VALUES.length - 1];
 const TASK_DEPTH_CUSTOM_VALUE = "__custom__";
-const CEO_TOOL_OUTPUT_PREVIEW_LINES = 2;
-const CEO_TOOL_OUTPUT_PREVIEW_MAX_CHARS = 240;
+// 实时工具行展开但工具还没交结果时的输出区占位：结果只在用户点开后才出现，
+// 行下不再常驻预览，避免同批并行工具被挤出可视区、条带高度随帧跳动。
+const CEO_TOOL_OUTPUT_PENDING_TEXT = "正在等待输出";
 const CEO_TOOL_PROGRESS_MAX_LINES = 4;
 const CEO_TOOL_STEP_MAX = 5;
 const TASK_DETAIL_SESSION_KEY = "g3ku.task-detail.session.v1";
@@ -7513,53 +7514,36 @@ function normalizeInteractionDetailText(text = "") {
     return readableText(text, { decodeEscapes: true, emptyText: "" }).replace(/\r\n?/g, "\n").trim();
 }
 
-function buildInteractionPreviewText(text = "", maxLines = CEO_TOOL_OUTPUT_PREVIEW_LINES) {
-    const normalized = normalizeInteractionDetailText(text);
-    if (!normalized) return "";
-    return normalized
-        .split("\n")
-        .map((line) => line.trimEnd())
-        .slice(-maxLines)
-        .join("\n");
+function ceoToolStepIsPending(status = "") {
+    const normalized = String(status || "").trim().toLowerCase();
+    return normalized === "running"
+        || normalized === "queued"
+        || normalized === "background"
+        || normalized === "background_running";
 }
 
-function isInteractionDetailCollapsible(text = "") {
-    const normalized = normalizeInteractionDetailText(text);
-    if (!normalized) return false;
-    return normalized.split("\n").length > CEO_TOOL_OUTPUT_PREVIEW_LINES
-        || normalized.length > CEO_TOOL_OUTPUT_PREVIEW_MAX_CHARS;
-}
-
+// 实时工具行默认只画「图标 + 工具名 + 复制」这一行，结果不常驻在行下：同一批并行
+// 工具挤在一条 nowrap 条带里，预览会把兄弟行推到可视区外，也会让条带高度随帧跳动。
+// 结果只在用户点开这一行后出现；还没交结果的展开态先写「正在等待输出」。
 function syncCeoToolStepOutput(item) {
     if (!(item instanceof HTMLElement)) return;
-    const previewEl = item.querySelector(".interaction-step-preview");
     const detailEl = item.querySelector(".interaction-step-detail");
     const disclosureEl = item.querySelector(".interaction-step-disclosure");
     const copyEl = item.querySelector(".interaction-step-copy");
     const detailText = normalizeInteractionDetailText(item.dataset.detailText || "");
-    const previewText = buildInteractionPreviewText(detailText) || detailText;
-    const collapsible = isInteractionDetailCollapsible(detailText);
-    const expanded = collapsible && item.dataset.outputExpanded === "true";
-    if (!collapsible) item.dataset.outputExpanded = "false";
+    const expanded = item.dataset.outputExpanded === "true";
+    const displayText = detailText || (ceoToolStepIsPending(item.dataset.stepState) ? CEO_TOOL_OUTPUT_PENDING_TEXT : "");
     if (copyEl instanceof HTMLButtonElement) {
         copyEl.hidden = !detailText;
     }
-    if (previewEl instanceof HTMLElement) {
-        setTextContentPreservingScroll(previewEl, previewText);
-        const hidePreview = expanded || !previewText;
-        // hidden 的往返赋值同样会触发浏览器回收滚动位置,状态没变就不写。
-        if (previewEl.hidden !== hidePreview) previewEl.hidden = hidePreview;
-        previewEl.title = collapsible ? detailText : "";
-    }
     if (detailEl instanceof HTMLElement) {
-        setTextContentPreservingScroll(detailEl, detailText);
-        const hideDetail = !expanded || !collapsible;
+        setTextContentPreservingScroll(detailEl, displayText);
+        const hideDetail = !expanded;
+        // hidden 的往返赋值同样会触发浏览器回收滚动位置,状态没变就不写。
         if (detailEl.hidden !== hideDetail) detailEl.hidden = hideDetail;
     }
-    item.classList.toggle("is-output-collapsible", collapsible);
     item.classList.toggle("is-output-expanded", expanded);
     if (disclosureEl instanceof HTMLButtonElement) {
-        disclosureEl.hidden = !collapsible;
         disclosureEl.setAttribute("aria-expanded", expanded ? "true" : "false");
         disclosureEl.setAttribute("aria-label", expanded ? "Collapse tool output" : "Expand tool output");
         disclosureEl.title = expanded ? "Collapse output" : "Expand output";
@@ -7574,7 +7558,6 @@ function setCeoToolStepOutput(item, detail = "") {
 
 function toggleCeoToolStepOutput(item) {
     if (!(item instanceof HTMLElement)) return;
-    if (!isInteractionDetailCollapsible(item.dataset.detailText || "")) return;
     item.dataset.outputExpanded = item.dataset.outputExpanded === "true" ? "false" : "true";
     syncCeoToolStepOutput(item);
     if (item.dataset.outputExpanded === "true") {
@@ -7978,7 +7961,7 @@ function applyCeoToolEventToTurn(turn, event = {}) {
         item = document.createElement("div");
         item.setAttribute("role", "listitem");
         item.innerHTML = `
-            <div class="interaction-step-header">
+            <div class="interaction-step-header" role="button" tabindex="0" aria-expanded="false" title="展开输出">
                 <span class="interaction-step-lead">
                     <span class="tool-status-icon is-running" data-icon-name="loader"><i data-lucide="loader"></i></span>
                     <span class="interaction-step-title"></span>
@@ -7986,19 +7969,32 @@ function applyCeoToolEventToTurn(turn, event = {}) {
                 </span>
                 <span class="interaction-step-side">
                     <span class="interaction-step-status"></span>
-                    <button type="button" class="interaction-step-disclosure" hidden aria-expanded="false" aria-label="Expand tool output"></button>
+                    <button type="button" class="interaction-step-disclosure" aria-expanded="false" aria-label="Expand tool output" title="展开输出"></button>
                 </span>
             </div>
-            <div class="interaction-step-preview" hidden></div>
             <div class="interaction-step-detail" hidden></div>
         `;
         item.dataset.outputExpanded = "false";
-        item.querySelector(".interaction-step-disclosure")?.addEventListener("click", (interactionEvent) => {
-            interactionEvent.preventDefault();
-            interactionEvent.stopPropagation();
+        const toggleFromHeader = () => {
             mutateCeoFeed(() => {
                 toggleCeoToolStepOutput(item);
             }, { scrollMode: "preserve" });
+        };
+        item.querySelector(".interaction-step-header")?.addEventListener("click", (interactionEvent) => {
+            // 头部的复制钮是独立动作：它自己已 stopPropagation，这里再兜一层。
+            if (interactionEvent.target instanceof Element && interactionEvent.target.closest?.(".interaction-step-copy")) return;
+            interactionEvent.preventDefault();
+            toggleFromHeader();
+        });
+        item.querySelector(".interaction-step-header")?.addEventListener("keydown", (interactionEvent) => {
+            if (interactionEvent.key !== "Enter" && interactionEvent.key !== " ") return;
+            interactionEvent.preventDefault();
+            toggleFromHeader();
+        });
+        item.querySelector(".interaction-step-disclosure")?.addEventListener("click", (interactionEvent) => {
+            interactionEvent.preventDefault();
+            interactionEvent.stopPropagation();
+            toggleFromHeader();
         });
         item.querySelector(".interaction-step-copy")?.addEventListener("click", (interactionEvent) => {
             interactionEvent.preventDefault();

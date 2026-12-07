@@ -18,7 +18,6 @@ const LIVE_ROW_SELECTORS = [
     ".interaction-step-started",
     ".interaction-step-status",
     ".tool-status-icon",
-    ".interaction-step-preview",
     ".interaction-step-detail",
     ".interaction-step-disclosure",
     ".interaction-step-copy",
@@ -132,7 +131,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { ceoFriendlyToolName, applyCeoToolEventToTurn, resolveCeoToolEventStatus, HTMLElement };`,
+        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { ceoFriendlyToolName, applyCeoToolEventToTurn, resolveCeoToolEventStatus, toggleCeoToolStepOutput, HTMLElement };`,
         context
     );
     return context.__testExports;
@@ -306,4 +305,97 @@ test("the usage row sits beside the placeholder arc while the turn is loading", 
     const wide = /\.ceo-turn-content:has\(> \.assistant-text\.assistant-text-loading\)\s*>\s*:not\(\.assistant-text-loading\):not\(\.ceo-turn-meta\)\s*\{([\s\S]*?)\n\}/.exec(CSS);
     assert.ok(wide, "full-width rule not found");
     assert.match(wide[1], /grid-column:\s*1 \/ -1;/);
+});
+
+// 结果不再常驻行下：同批并行工具挤在一条 nowrap 条带里，预览会把兄弟行推出可视区、
+// 还会让条带高度随帧跳动。输出只在用户点开这一行后出现。
+test("the live row keeps no preview line below the chip", () => {
+    const { applyCeoToolEventToTurn } = loadApp();
+    const turn = makeTurn();
+
+    const item = applyCeoToolEventToTurn(turn, {
+        tool_name: "exec",
+        tool_call_id: "call_live_collapsed",
+        timestamp: new Date().toISOString(),
+        status: "running",
+        kind: "tool_start",
+    });
+
+    assert.doesNotMatch(item.innerHTML, /interaction-step-preview/);
+    assert.equal(item.querySelector(".interaction-step-detail").hidden, true);
+    assert.equal(item.dataset.outputExpanded, "false");
+});
+
+test("opening a running live row shows the waiting placeholder", () => {
+    const { applyCeoToolEventToTurn, toggleCeoToolStepOutput } = loadApp();
+    const turn = makeTurn();
+    const item = applyCeoToolEventToTurn(turn, {
+        tool_name: "exec",
+        tool_call_id: "call_live_wait",
+        timestamp: new Date().toISOString(),
+        status: "running",
+        kind: "tool_start",
+    });
+
+    toggleCeoToolStepOutput(item);
+
+    const detail = item.querySelector(".interaction-step-detail");
+    assert.equal(item.dataset.outputExpanded, "true");
+    assert.equal(detail.hidden, false);
+    assert.equal(detail.textContent, "正在等待输出");
+});
+
+test("a finished live row reveals its result only after opening it", () => {
+    const { applyCeoToolEventToTurn, toggleCeoToolStepOutput } = loadApp();
+    const turn = makeTurn();
+    const base = {
+        tool_name: "filesystem_edit",
+        tool_call_id: "call_live_done",
+        timestamp: new Date().toISOString(),
+    };
+    applyCeoToolEventToTurn(turn, { ...base, status: "running", kind: "tool_start" });
+    const item = applyCeoToolEventToTurn(turn, {
+        ...base,
+        status: "success",
+        kind: "tool_end",
+        text: "Successfully edited C:\\temp\\ceo\\text",
+    });
+    const detail = item.querySelector(".interaction-step-detail");
+
+    assert.equal(detail.hidden, true);
+    assert.doesNotMatch(item.innerHTML, /interaction-step-preview/);
+
+    toggleCeoToolStepOutput(item);
+
+    assert.equal(detail.hidden, false);
+    assert.match(detail.textContent, /Successfully edited/);
+});
+
+test("the live row header carries the click-to-expand affordance", () => {
+    const { applyCeoToolEventToTurn } = loadApp();
+    const turn = makeTurn();
+    const item = applyCeoToolEventToTurn(turn, {
+        tool_name: "exec",
+        tool_call_id: "call_live_affordance",
+        timestamp: new Date().toISOString(),
+        status: "running",
+        kind: "tool_start",
+    });
+
+    assert.match(item.innerHTML, /class="interaction-step-header" role="button"/);
+    assert.match(item.innerHTML, /class="interaction-step-disclosure" aria-expanded="false"/);
+});
+
+test("the opened output area spans the strip and wraps long lines", () => {
+    const expandedRule = /\.task-trace-live-steps \.interaction-step\.is-output-expanded\s*\{([\s\S]*?)\n\}/.exec(CSS);
+    assert.ok(expandedRule, "expanded live row rule not found");
+    assert.match(expandedRule[1], /flex:\s*1 1 100%;/);
+
+    const detailRule = /\.task-trace-live-steps \.interaction-step-detail\s*\{([\s\S]*?)\n\}/.exec(CSS);
+    assert.ok(detailRule, "live detail rule not found");
+    assert.match(detailRule[1], /width:\s*100%;/);
+    assert.match(detailRule[1], /overflow-wrap:\s*anywhere;/);
+
+    // 预览规则整体退役：行下不再有第二个文本面。
+    assert.doesNotMatch(CSS, /\.interaction-step-preview\s*\{/);
 });

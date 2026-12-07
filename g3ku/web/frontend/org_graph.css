@@ -4278,25 +4278,14 @@ textarea {
     color: var(--status-failed-text);
 }
 
-.interaction-step-preview,
+/* 实时工具行不常驻预览：结果只在用户点开这一行后出现（见下面的展开态规则），
+   行高因此恒定，同批并行工具不会被挤出条带、页面也不会随帧跳动。 */
 .interaction-step-detail {
     color: var(--text-secondary);
     font-size: calc(0.8rem * var(--reading-font-scale));
     line-height: 1.55;
     white-space: pre-wrap;
     word-break: break-word;
-}
-
-.interaction-step-preview {
-    display: -webkit-box;
-    margin-top: 2px;
-    overflow: hidden;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-}
-
-.interaction-step-detail {
     margin-top: 2px;
     /* 会话流工具输出展开后同样封顶,避免长输出把聊天流刷满。
        封顶跟字号同倍放大，视窗保持「约多少行」而不是被大字号挤成几行。 */
@@ -4459,7 +4448,8 @@ textarea {
 
 /* 与工具卡同尺寸：3px 8px 内边距、8px 图标到名字的间距、1rem 图标格。运行时
    左侧转圈，完成换成 √，失败换成 ！，其余排版与卡内工具一致。line-height 取
-   normal，行高才和按钮里的 chip 标题一样（正文继承的 1.75 会把这一行撑高）。 */
+   normal，行高才和按钮里的 chip 标题一样（正文继承的 1.75 会把这一行撑高）。
+   整行可点：点开才看输出，行下不再常驻预览，兄弟工具因此不会被挤出去。 */
 .task-trace-live-steps .interaction-step-header {
     margin-bottom: 0;
     /* block 级 flex：inline-flex 会在外层行盒里再叠一层 strut，行高多出约 3px。 */
@@ -4469,12 +4459,52 @@ textarea {
     gap: 8px;
     padding: 3px 8px;
     border: 0;
+    border-radius: 6px;
     background: none;
     line-height: normal;
+    cursor: pointer;
+}
+
+.task-trace-live-steps .interaction-step-header:hover {
+    background: color-mix(in srgb, var(--text-secondary) 8%, transparent);
 }
 
 .task-trace-live-steps .interaction-step-lead {
     gap: 8px;
+}
+
+/* 展开箭头缩成图标大小：行高与上方工具卡同档，不因多一颗 28px 圆钮变高。 */
+.task-trace-live-steps .interaction-step-disclosure {
+    width: 16px;
+    height: 16px;
+    border: 0;
+    background: none;
+}
+
+.task-trace-live-steps .interaction-step-disclosure::before {
+    width: 6px;
+    height: 6px;
+}
+
+/* 复制钮同尺寸：结果帧到达后它才出现，24px 圆钮会把这条行撑高 5px，
+   条带高度随完成帧跳动——和箭头一样收到 16px 图标格。 */
+.task-trace-live-steps .interaction-step-copy {
+    width: 16px;
+    height: 16px;
+    border: 0;
+    background: none;
+}
+
+/* 展开态吃满整条工具带：长路径/长命令在框内折行，不把条带撑宽；收起后回到紧凑一行。 */
+.task-trace-live-steps .interaction-step.is-output-expanded {
+    flex: 1 1 100%;
+    min-width: 0;
+}
+
+.task-trace-live-steps .interaction-step-detail {
+    width: 100%;
+    margin-top: 4px;
+    overflow-wrap: anywhere;
 }
 
 /* 卡里不再印文字状态：状态由前置图标（转圈 / √ / ！）表达。 */
