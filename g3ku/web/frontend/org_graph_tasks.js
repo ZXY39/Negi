@@ -1405,12 +1405,7 @@ function resetTaskView() {
     S.treeLocateHighlight = null;
     S.treeFitOnNextRender = false;
     U.tree.innerHTML = '<div class="empty-state">Waiting for task tree...</div>';
-    if (U.taskTreeResetRounds) {
-        U.taskTreeResetRounds.hidden = true;
-        U.taskTreeResetRounds.disabled = true;
-        U.taskTreeResetRounds.classList.remove("active");
-        U.taskTreeResetRounds.title = "轮次信息加载中";
-    }
+    if (typeof syncTaskTreeBackToLatestButton === "function") syncTaskTreeBackToLatestButton();
     if (U.tdPromptDisclosure) U.tdPromptDisclosure.open = false;
     if (U.tdTitle) {
         U.tdTitle.textContent = "正在加载...";

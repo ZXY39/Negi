@@ -22,8 +22,7 @@ function resetTaskTreeSnapshotState({ clearDirty = true } = {}) {
     S.treeSelectedRoundByNodeId = {};
     S.treeShowTerminal = null;
     S.treeExpandedNodeIds = new Set();
-    S.treeExpandedSubtreeIds = new Set();
-    S.treeDerivedView = null;
+    S.treeFocusView = null;
     S.treeBranchSyncTokenById = {};
     S.treeBranchSyncInFlightById = {};
     S.treeBranchSyncQueuedById = {};
@@ -532,10 +531,6 @@ function pruneTreeRoundSelections(selections, { rootNodeId = S.treeRootNodeId, n
 // 模型请求在途：await_marker 停在派发或等流两档。response_postprocess 时流已经收尾，
 // 不算还在等 API。marker 由 react_loop 在每次 await 前后写入/清空，帧里一直带着。
 
-function hasManualTreeRoundSelections() {
-    return Object.keys(normalizeTreeRoundSelections(S.treeSelectedRoundByNodeId)).length > 0;
-}
-
 function taskDetailStatusLabel(task) {
     return ({ in_progress: "\u8fd0\u884c\u4e2d", success: "\u5df2\u5b8c\u6210", failed: "\u5931\u8d25", blocked: "\u5df2\u6682\u505c", unpassed: "\u672a\u901a\u8fc7", standby: "\u5f85\u547d", unknown: "\u672a\u77e5" })[taskStatusKey(task)] || "\u672a\u77e5";
 }
@@ -558,7 +553,6 @@ function renderTaskDetailHeader({ resetPromptDisclosure = false } = {}) {
 }
 
 function syncTaskTreeHeaderState(projectedRoot = null) {
-    const hasManual = hasManualTreeRoundSelections();
     const activeNodeCount = projectedRoot ? treeNormalizeInt(projectedRoot?.activeNodeCount, 0) : 0;
     if (U.tdActiveCount) {
         U.tdActiveCount.textContent = String(activeNodeCount);
@@ -569,46 +563,18 @@ function syncTaskTreeHeaderState(projectedRoot = null) {
             active_node_count: activeNodeCount,
         };
     }
-    if (U.taskTreeResetRounds) {
-        U.taskTreeResetRounds.hidden = !hasManual;
-        U.taskTreeResetRounds.disabled = !hasManual;
-        U.taskTreeResetRounds.classList.toggle("active", hasManual);
-        U.taskTreeResetRounds.title = hasManual
-            ? "恢复所有节点的最新树视图"
-            : "";
-    }
+    syncTaskTreeBackToLatestButton();
 }
 
-function resetTaskTreeRoundSelections() {
-    const hadSelections = Object.keys(normalizeTreeRoundSelections(S.treeSelectedRoundByNodeId)).length > 0;
-    S.treeSelectedRoundByNodeId = {};
-    renderTree();
-    scheduleTaskDetailSessionPersist();
-    // 选轮次时子树按「先删旧子树再整体重建」合并进缓存，默认轮次的孩子已经被
-    // 换掉了；只清选择会让这些节点渲染成空子树（整棵树看着没加载出来），
-    // 所以回到最新必须补一次整树快照，让默认轮次的孩子回来。
-    if (hadSelections && String(S.currentTaskId || "").trim()) {
-        void loadTaskTreeSnapshot(S.currentTaskId);
-    }
-}
-
-function setNodeRoundSelection(nodeId, roundId) {
-    const normalizedNodeId = String(nodeId || "").trim();
-    const snapshotNode = treeSnapshotNode(normalizedNodeId);
-    if (!normalizedNodeId || !snapshotNode) return;
-    const rounds = Array.isArray(snapshotNode?.rounds) ? snapshotNode.rounds : [];
-    const normalizedRoundId = String(roundId || "").trim();
-    const nextSelections = normalizeTreeRoundSelections(S.treeSelectedRoundByNodeId);
-    const defaultRoundId = snapshotNodeDefaultRoundId(snapshotNode);
-    if (!normalizedRoundId || normalizedRoundId === defaultRoundId || !rounds.some((round) => round.round_id === normalizedRoundId)) {
-        delete nextSelections[normalizedNodeId];
-    } else {
-        nextSelections[normalizedNodeId] = normalizedRoundId;
-    }
-    S.treeSelectedRoundByNodeId = nextSelections;
-    renderTree();
-    scheduleTaskDetailSessionPersist();
-    void ensureTaskTreeSubtree(normalizedNodeId, { roundId: normalizedRoundId, force: true });
+// 树面板右上角的「回到最新树」：只要当前画的不是最新树（派生记录的「查看树」或节点
+// 定位的路径视图）就亮出来，最新树下收起。
+function syncTaskTreeBackToLatestButton() {
+    if (!U.taskTreeResetRounds) return;
+    const inFocusView = !!treeFocusView();
+    U.taskTreeResetRounds.hidden = !inFocusView;
+    U.taskTreeResetRounds.disabled = !inFocusView;
+    U.taskTreeResetRounds.classList.toggle("active", inFocusView);
+    U.taskTreeResetRounds.title = inFocusView ? "回到最新树" : "";
 }
 
 function clearAgentSelection({ rerender = true } = {}) {
@@ -1200,27 +1166,31 @@ function refreshTreeViewFromSnapshot() {
 }
 
 
-// 派生记录「查看树」：整棵树改以该节点为根，根下只挂本轮派生的子节点；点节点图标
-// 左上角的「回到最新树」才回到最新状态。进出都不动平移与缩放。
-function enterTaskTreeDerivedView({ nodeId = "", roundId = "", childIds = [] } = {}) {
+// 焦点视图：树上只留「任务根 → 该节点」这条链，目标节点下再挂 childIds（派生记录的
+// 「查看树」带本轮子节点；节点定位为空）。进入后自动居中并高亮目标节点。
+function enterTaskTreeFocusView({ nodeId = "", roundId = "", childIds = [] } = {}) {
     const normalizedNodeId = String(nodeId || "").trim();
-    const normalizedChildIds = (Array.isArray(childIds) ? childIds : [])
-        .map((item) => String(item || "").trim())
-        .filter(Boolean);
-    if (!normalizedNodeId || !normalizedChildIds.length) return false;
-    S.treeDerivedView = {
+    // 快照里没有的节点画不出链，直接拒绝，免得整棵树退成空态。
+    if (!normalizedNodeId || !treeSnapshotNode(normalizedNodeId)) return false;
+    S.treeFocusView = {
         nodeId: normalizedNodeId,
         roundId: String(roundId || "").trim(),
-        childIds: normalizedChildIds,
+        childIds: (Array.isArray(childIds) ? childIds : [])
+            .map((item) => String(item || "").trim())
+            .filter(Boolean),
     };
     renderTree();
+    centerTaskNodeInView(normalizedNodeId);
     return true;
 }
 
-function exitTaskTreeDerivedView() {
-    if (!S.treeDerivedView) return false;
-    S.treeDerivedView = null;
+// 回到最新树：清掉焦点视图后仍把刚才那个节点摆在画面中央，位置不丢。
+function exitTaskTreeFocusView() {
+    const focusNodeId = String(S.treeFocusView?.nodeId || "").trim();
+    if (!focusNodeId) return false;
+    S.treeFocusView = null;
     renderTree();
+    centerTaskNodeInView(focusNodeId);
     return true;
 }
 
@@ -1450,6 +1420,43 @@ function searchTaskNodes(query, { limit = 30 } = {}) {
 }
 
 
+function applyTaskTreePanTransform() {
+    const canvas = U.tree?.querySelector(".execution-tree");
+    if (!canvas) return false;
+    canvas.style.transformOrigin = "0 0";
+    canvas.style.transform = `translate(${Math.round(S.treePan.offsetX)}px, ${Math.round(S.treePan.offsetY)}px) scale(${S.treePan.scale})`;
+    return true;
+}
+
+
+// 展开/折叠以被点节点为锚：重绘前记下它的屏幕位置，重绘后把差值补进平移。整棵树
+// 重新居中、变宽变高都不会把这个节点挪走（只改平移，不动缩放、不做适配）。
+function captureTreeNodeAnchor(nodeId) {
+    const key = String(nodeId || "").trim();
+    if (!key || !U.tree) return null;
+    const button = U.tree.querySelector(executionTreeNodeSelector(key));
+    if (!(button instanceof HTMLElement)) return null;
+    const rect = button.getBoundingClientRect();
+    return { nodeId: key, left: rect.left, top: rect.top };
+}
+
+function restoreTreeNodeAnchor(anchor) {
+    if (!anchor?.nodeId || !U.tree) return false;
+    const button = U.tree.querySelector(executionTreeNodeSelector(anchor.nodeId));
+    if (!(button instanceof HTMLElement)) return false;
+    const rect = button.getBoundingClientRect();
+    const dx = anchor.left - rect.left;
+    const dy = anchor.top - rect.top;
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return false;
+    S.treePan.offsetX += dx;
+    S.treePan.offsetY += dy;
+    S.treePan.baseOffsetX = S.treePan.offsetX;
+    S.treePan.baseOffsetY = S.treePan.offsetY;
+    applyTaskTreePanTransform();
+    return true;
+}
+
+
 function centerTaskNodeInView(targetId) {
     const normalizedTargetId = String(targetId || "").trim();
     if (!normalizedTargetId || !U.tree) return false;
@@ -1462,8 +1469,7 @@ function centerTaskNodeInView(targetId) {
     S.treePan.offsetY += (containerRect.top + containerRect.height / 2) - (nodeRect.top + nodeRect.height / 2);
     S.treePan.baseOffsetX = S.treePan.offsetX;
     S.treePan.baseOffsetY = S.treePan.offsetY;
-    const canvas = U.tree.querySelector(".execution-tree");
-    if (canvas) canvas.style.transform = `translate(${Math.round(S.treePan.offsetX)}px, ${Math.round(S.treePan.offsetY)}px) scale(${S.treePan.scale})`;
+    applyTaskTreePanTransform();
     // 运行中的任务会频繁整树重渲染，记录高亮窗口期，重渲染后补挂动画 class
     const until = Date.now() + TREE_LOCATE_HIGHLIGHT_MS;
     S.treeLocateHighlight = { nodeId: normalizedTargetId, until };
@@ -1506,67 +1512,19 @@ function maybeReapplyTaskTreeLocateHighlight() {
 }
 
 
-function nearestVisibleTreeNodeId(nodeId) {
-    let currentId = String(nodeId || "").trim();
-    const seen = new Set();
-    while (currentId && !seen.has(currentId)) {
-        seen.add(currentId);
-        const node = treeSnapshotNode(currentId) || S.taskNodeDetails?.[currentId] || null;
-        const parentId = String(node?.parent_node_id || "").trim();
-        if (!parentId) return "";
-        if (U.tree?.querySelector(executionTreeNodeSelector(parentId)) instanceof HTMLElement) return parentId;
-        currentId = parentId;
-    }
-    return "";
-}
-
-
 async function locateTaskNode(targetId, { scale = null } = {}) {
     const normalizedTargetId = String(targetId || "").trim();
     if (!normalizedTargetId) return { located: false, reason: "missing" };
-    const target = treeSnapshotNode(normalizedTargetId) || S.taskNodeDetails?.[normalizedTargetId] || null;
-    if (!target) return { located: false, reason: "missing" };
-    const path = [];
-    let current = target;
-    while (current) {
-        const currentId = String(current?.node_id || "").trim();
-        if (!currentId || path.includes(currentId)) break;
-        path.push(currentId);
-        const parentId = String(current?.parent_node_id || "").trim();
-        current = parentId ? (treeSnapshotNode(parentId) || S.taskNodeDetails?.[parentId] || null) : null;
-    }
-    for (const parentId of path.slice(1).reverse()) {
-        const parent = treeSnapshotNode(parentId);
-        const childId = path[path.indexOf(parentId) - 1];
-        // 定位一个被默认过滤藏起来的终态节点：把它所在的每一级父节点展开，
-        // 否则命中后仍无处高亮，只能退回到最近的可见祖先。
-        treeExpandedNodeIds().add(parentId);
-        const round = (Array.isArray(parent?.rounds) ? parent.rounds : []).find((item) => Array.isArray(item?.child_ids) && item.child_ids.includes(childId));
-        if (round?.round_id) S.treeSelectedRoundByNodeId[parentId] = round.round_id;
-        if (typeof ensureTaskTreeSubtree === "function") {
-            await ensureTaskTreeSubtree(parentId, { roundId: round?.round_id || "", force: true }).catch(() => null);
-        }
-    }
+    if (!treeSnapshotNode(normalizedTargetId)) return { located: false, reason: "missing" };
     if (scale !== null && scale !== undefined) {
         const nextScale = clamp(Number(scale) || 1, TREE_SCALE_MIN, TREE_SCALE_MAX);
         S.treePan.scale = nextScale;
         S.treePan.baseScale = nextScale;
     }
-    renderTree();
-    return new Promise((resolve) => {
-        window.requestAnimationFrame(() => {
-            if (centerTaskNodeInView(normalizedTargetId)) {
-                resolve({ located: true, nodeId: normalizedTargetId });
-                return;
-            }
-            const fallbackNodeId = nearestVisibleTreeNodeId(normalizedTargetId);
-            if (fallbackNodeId && centerTaskNodeInView(fallbackNodeId)) {
-                resolve({ located: false, reason: "hidden", fallbackNodeId });
-                return;
-            }
-            resolve({ located: false, reason: "hidden" });
-        });
-    });
+    // 定位不展开任何祖先：整棵树改画「任务根 → 该节点」这条链，目标节点居中高亮，
+    // 右上角亮出「回到最新树」。搜索、节点 id 药丸、错误日志跳转共用这一条车道。
+    if (!enterTaskTreeFocusView({ nodeId: normalizedTargetId })) return { located: false, reason: "hidden" };
+    return { located: true, nodeId: normalizedTargetId };
 }
 
 
@@ -1640,18 +1598,7 @@ async function jumpTaskTreeSearchToNode(nodeId) {
     if (!normalizedNodeId) return;
     // 定位不清空搜索框与结果列表，方便在候选节点间连续跳转
     const result = await locateTaskNode(normalizedNodeId, { scale: TREE_FOCUS_SCALE });
-    if (typeof showToast !== "function") return;
-    if (result?.located) return;
-    if (result?.fallbackNodeId) {
-        const fallback = treeSnapshotNode(result.fallbackNodeId) || S.taskNodeDetails?.[result.fallbackNodeId] || null;
-        const fallbackTitle = truncateNodeTitle(String(fallback?.title || result.fallbackNodeId).trim() || result.fallbackNodeId, 24);
-        showToast({
-            title: "目标节点当前未显示",
-            text: `已改为定位到其父节点「${fallbackTitle}」`,
-            kind: "warn",
-        });
-        return;
-    }
+    if (result?.located || typeof showToast !== "function") return;
     showToast({ title: "无法定位节点", text: "该节点当前未在任务树中显示", kind: "warn" });
 }
 

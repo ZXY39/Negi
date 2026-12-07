@@ -366,8 +366,7 @@ const S = {
     treeView: null,
     taskRuntimeSummary: null,
     treeSelectedRoundByNodeId: {},
-    treeDerivedView: null,
-    treeExpandedSubtreeIds: new Set(),
+    treeFocusView: null,
     treePan: {
         active: false,
         originNodeId: null,
@@ -13360,7 +13359,7 @@ function bindTaskHall() {
     U.taskSelectionBar?.querySelectorAll("[data-batch-action]")?.forEach((button) => button.addEventListener("click", async () => {
         await runTaskBatchAction(button.dataset.batchAction, { returnFocus: button });
     }));
-    U.taskTreeResetRounds?.addEventListener("click", () => resetTaskTreeRoundSelections());
+    U.taskTreeResetRounds?.addEventListener("click", () => exitTaskTreeFocusView());
     U.taskErrorLogButton?.addEventListener("click", () => void openTaskErrorLog());
     U.taskErrorLogClose?.addEventListener("click", () => setTaskErrorLogOpen(false));
     U.taskErrorLogBackdrop?.addEventListener("click", () => setTaskErrorLogOpen(false));

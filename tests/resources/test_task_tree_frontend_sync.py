@@ -5259,34 +5259,31 @@ def test_terminal_task_shows_whole_tree_and_hidden_children_stay_reachable() -> 
         S.currentTask = { task_id: "task:test", status: "in_progress" };
         S.treeShowTerminal = null;
         S.treeExpandedNodeIds = new Set();
-        S.treeExpandedSubtreeIds = new Set();
         const runningTree = load();
         const runningIds = ids(runningTree);
         const runningRoot = find(runningTree, "root");
 
         S.treeExpandedNodeIds = new Set(["root"]);
-        const expandedIds = ids(load());
+        const expandedTree = load();
+        const expandedIds = ids(expandedTree);
+        const expandedWork = find(expandedTree, "work");
         S.treeExpandedNodeIds = new Set();
 
-        S.treeExpandedSubtreeIds = new Set(["root"]);
-        const subtreeTree = load();
-        const subtreeIds = ids(subtreeTree);
-        const subtreeRoot = find(subtreeTree, "root");
-        const subtreeLeaf = find(subtreeTree, "leaf");
+        S.treeExpandedNodeIds = new Set(["root", "work"]);
+        const bothIds = ids(load());
+        S.treeExpandedNodeIds = new Set();
 
         raw.leaf.status = "in_progress";
-        S.treeExpandedSubtreeIds = new Set();
         const liveIds = ids(load());
 
         console.log(JSON.stringify({
           terminalIds,
           runningIds,
-          runningRootDescendants: runningRoot.descendant_count,
+          runningRootChildCount: runningRoot.child_count,
           runningRootHasChildren: runningRoot.has_children,
           expandedIds,
-          subtreeIds,
-          subtreeRootExpanded: subtreeRoot.subtree_expanded,
-          subtreeLeafExpanded: subtreeLeaf.subtree_expanded,
+          expandedWorkChildCount: expandedWork.child_count,
+          bothIds,
           liveIds,
           runningRootUnread: runningRoot.pending_notice_count,
         }));
@@ -5297,28 +5294,32 @@ def test_terminal_task_shows_whole_tree_and_hidden_children_stay_reachable() -> 
     assert result["terminalIds"] == all_ids
     # 运行中：终态分支折叠，验收节点无条件附着（root-acc 随根一起显示）。
     assert result["runningIds"] == ["root", "root-acc"]
-    # 子树钮的读数是整棵子树的全部后代（验收节点常驻显示，不计入）。
-    assert result["runningRootDescendants"] == 2
+    # 子树钮上的读数是直属子节点数（验收节点常驻显示，不计入）。
+    assert result["runningRootChildCount"] == 1
     assert result["runningRootHasChildren"] is True
-    # 逐层展开（搜索定位用）只放出该节点的直属子节点。
+    # 展开只放出该节点的直属子节点；子节点自己仍在默认过滤态。
     assert result["expandedIds"] == ["root", "root-acc", "work", "work-acc"]
-    # 子树钮一次放出全部子孙节点，且整棵子树都处在展开态。
-    assert result["subtreeIds"] == all_ids
-    assert result["subtreeRootExpanded"] is True
-    assert result["subtreeLeafExpanded"] is True
+    assert result["expandedWorkChildCount"] == 1
+    # 再点开 work 才放出它自己的子节点——展开态不继承。
+    assert result["bothIds"] == all_ids
     # 终态 work 底下还有存活的 leaf：祖先链必须一起可见。
     assert result["liveIds"] == ["leaf", "root", "root-acc", "work", "work-acc"]
     assert result["runningRootUnread"] == 2
 
 
-def test_subtree_chip_and_derived_view_keep_the_viewport_fixed() -> None:
-    # 子树钮一次放出全部子孙节点；派生记录视图改以当前节点为根、只挂本轮子节点。
-    # 两条车道的每一次展开/折叠都不得动平移、缩放与容器滚动位置。
+def test_subtree_chip_and_focus_view_anchor_the_clicked_node() -> None:
+    # 子树钮只切换自己：子节点默认保持默认过滤、它自己的钮可点（展开态不继承）。
+    # 展开/折叠以被点节点为锚——整棵树重新居中后它仍停在原处；焦点视图画
+    # 「任务根 → 该节点 (+本批)」，居中高亮，并在右上角亮出「回到最新树」。
     result = _run_node_script(
         """
         const fs = require("fs");
         const vm = require("vm");
         global.window = global;
+
+        // 整棵树重绘后的布局位移：模拟树变宽变高后重新居中，节点在屏幕上被挪走。
+        const layoutShift = { x: 0, y: 0 };
+        let treeHost = null;
 
         class StubElement {
           constructor(tagName) {
@@ -5332,6 +5333,9 @@ def test_subtree_chip_and_derived_view_keep_the_viewport_fixed() -> None:
             this.attributes = {};
             this.scrollTop = 0;
             this.scrollLeft = 0;
+            this.hidden = false;
+            this.disabled = false;
+            this.title = "";
             this._classes = new Set();
             this._chips = {};
             this.classList = {
@@ -5354,14 +5358,39 @@ def test_subtree_chip_and_derived_view_keep_the_viewport_fixed() -> None:
             this.listeners[type] = this.listeners[type] || [];
             this.listeners[type].push(handler);
           }
-          // 角钮是写在 innerHTML 里的 span：按选择器回放一个能收监听器的子元素。
+          getBoundingClientRect() {
+            if (this === treeHost) return { left: 0, top: 0, width: 1200, height: 800 };
+            if (this.dataset && this.dataset.id) {
+              return {
+                left: 400 + layoutShift.x + S.treePan.offsetX,
+                top: 60 + layoutShift.y + S.treePan.offsetY,
+                width: 220,
+                height: 78,
+              };
+            }
+            return { left: 0, top: 0, width: 0, height: 0 };
+          }
           querySelector(selector) {
-            const attr = String(selector || "").startsWith("[") && String(selector).endsWith("]")
-              ? String(selector).slice(1, -1)
-              : "";
-            if (!attr || !String(this.innerHTML || "").includes(attr)) return null;
-            if (!this._chips[attr]) this._chips[attr] = new StubElement("span");
-            return this._chips[attr];
+            const text = String(selector || "");
+            if (text === ".execution-tree") return this.children[0] || null;
+            const attr = text.startsWith("[") && text.endsWith("]") ? text.slice(1, -1) : "";
+            if (attr) {
+              // 角钮写在 innerHTML 里：按选择器回放一个能收监听器的子元素。
+              if (!String(this.innerHTML || "").includes(attr)) return null;
+              if (!this._chips[attr]) this._chips[attr] = new StubElement("span");
+              return this._chips[attr];
+            }
+            const nodeMatch = /^\\.execution-tree-node\\[data-id="([^"]+)"\\]$/.exec(text);
+            if (nodeMatch) return this.findNode(nodeMatch[1]);
+            return null;
+          }
+          findNode(id) {
+            for (const child of this.children) {
+              if (child.dataset && child.dataset.id === id) return child;
+              const hit = typeof child.findNode === "function" ? child.findNode(id) : null;
+              if (hit) return hit;
+            }
+            return null;
           }
           querySelectorAll() { return []; }
           closest() { return null; }
@@ -5371,13 +5400,13 @@ def test_subtree_chip_and_derived_view_keep_the_viewport_fixed() -> None:
         global.HTMLElement = StubElement;
         global.document = { createElement: (tag) => new StubElement(tag) };
 
-        const treeHost = new StubElement("div");
-        treeHost.scrollTop = 180;
-        treeHost.scrollLeft = 60;
+        treeHost = new StubElement("div");
+        treeHost.scrollTop = 120;
+        treeHost.scrollLeft = 40;
         global.S = {
           currentTaskId: "task:test",
           currentTask: { task_id: "task:test", status: "in_progress", is_paused: false, pause_requested: false },
-          treeRootNodeId: "root",
+          treeRootNodeId: "",
           treeNodesById: {},
           treeSnapshotVersion: "",
           treeView: null,
@@ -5388,17 +5417,13 @@ def test_subtree_chip_and_derived_view_keep_the_viewport_fixed() -> None:
           treeBranchSyncTokenById: {},
           treeSelectedRoundByNodeId: {},
           treeExpandedNodeIds: new Set(),
-          treeExpandedSubtreeIds: new Set(),
-          treeDerivedView: null,
-          treePan: {
-            offsetX: 120, offsetY: -40, scale: 0.75,
-            baseOffsetX: 120, baseOffsetY: -40, baseScale: 0.75,
-          },
+          treeFocusView: null,
+          treePan: { offsetX: 0, offsetY: 0, scale: 1, baseOffsetX: 0, baseOffsetY: 0, baseScale: 1 },
           taskNodeDetails: {},
           liveFrameMap: {},
           selectedNodeId: null,
         };
-        global.U = { tree: treeHost };
+        global.U = { tree: treeHost, taskTreeResetRounds: new StubElement("button") };
         global.ApiClient = {};
         global.showToast = () => {};
         global.isAbortLike = () => false;
@@ -5409,10 +5434,29 @@ def test_subtree_chip_and_derived_view_keep_the_viewport_fixed() -> None:
         };
         global.readableText = (value, { emptyText = "" } = {}) => String(value ?? "").trim() || emptyText;
         global.formatCompactTime = (value) => String(value || "");
+        global.TREE_LOCATE_HIGHLIGHT_MS = 1200;
         const code = ["g3ku/web/frontend/tasks/tree-store.js", "g3ku/web/frontend/tasks/tree-view.js", "g3ku/web/frontend/tasks/node-detail-store.js", "g3ku/web/frontend/tasks/node-detail.js", "g3ku/web/frontend/org_graph_task_view.js"].map((name) => fs.readFileSync(name, "utf8")).join("\\n");
         vm.runInThisContext(code);
         global.showAgent = () => {};
         global.hideAgent = () => {};
+
+        const collectIds = () => {
+          const out = [];
+          const walkEl = (el) => {
+            if (!el) return;
+            if (el.dataset && el.dataset.id) out.push(el.dataset.id);
+            (el.children || []).forEach(walkEl);
+          };
+          walkEl(treeHost);
+          return out.sort();
+        };
+        const realRenderTree = renderTree;
+        global.renderTree = () => {
+          realRenderTree();
+          const count = collectIds().length;
+          layoutShift.x = -count * 30;
+          layoutShift.y = count * 12;
+        };
 
         applyTaskTreeSnapshotPayload({
           task_id: "task:test",
@@ -5426,118 +5470,117 @@ def test_subtree_chip_and_derived_view_keep_the_viewport_fixed() -> None:
           },
         });
 
-        const ids = () => {
-          const out = [];
-          const walkEl = (el) => {
-            if (!el) return;
-            if (el.dataset && el.dataset.id) out.push(el.dataset.id);
-            (el.children || []).forEach(walkEl);
-          };
-          walkEl(treeHost);
-          return out.sort();
+        const buttonOf = (id) => treeHost.querySelector(`.execution-tree-node[data-id="${id}"]`);
+        const rectOf = (id) => {
+          const rect = buttonOf(id).getBoundingClientRect();
+          return { left: rect.left, top: rect.top, cx: rect.left + rect.width / 2, cy: rect.top + rect.height / 2 };
         };
-        const findButton = (id) => {
-          let hit = null;
-          const walkEl = (el) => {
-            if (!el || hit) return;
-            if (el.dataset && el.dataset.id === id) { hit = el; return; }
-            (el.children || []).forEach(walkEl);
-          };
-          walkEl(treeHost);
-          return hit;
+        const chipCount = (id) => {
+          const html = String(buttonOf(id).innerHTML || "");
+          const tail = html.split('execution-tree-subtree-count">')[1];
+          return tail ? tail.split("<")[0] : "";
         };
-        const viewport = () => JSON.stringify({
-          pan: { x: S.treePan.offsetX, y: S.treePan.offsetY, scale: S.treePan.scale },
-          scroll: { top: treeHost.scrollTop, left: treeHost.scrollLeft },
-          transform: treeHost.children[0] ? treeHost.children[0].style.transform : "",
-        });
-        const click = (button, selector) => {
-          const chip = button.querySelector(selector);
+        const hasChip = (id) => String(buttonOf(id).innerHTML || "").includes("data-node-subtree-action");
+        const click = (id, selector) => {
+          const chip = buttonOf(id).querySelector(selector);
           if (!chip || !chip.listeners.click) return false;
           chip.listeners.click[0]({ stopPropagation() {}, preventDefault() {} });
           return true;
         };
+        const viewport = () => ({
+          scale: S.treePan.scale,
+          scrollTop: treeHost.scrollTop,
+          scrollLeft: treeHost.scrollLeft,
+        });
 
         renderTree();
-        const collapsedIds = ids();
-        const collapsedHtml = findButton("root").innerHTML;
-        const baseline = viewport();
+        const out = {};
+        out.collapsedIds = collectIds();
+        out.rootChipCount = chipCount("root");
+        out.rootChipLabel = String(buttonOf("root").innerHTML).includes("展开子树");
+        out.noDerivedExitChip = !String(buttonOf("root").innerHTML).includes("data-node-derived-exit");
+        out.backHiddenOnLatest = U.taskTreeResetRounds.hidden;
 
-        const expanded = click(findButton("root"), "[data-node-subtree-action]");
-        const expandedIds = ids();
-        const expandedHtml = findButton("root").innerHTML;
-        const afterExpand = viewport();
+        const rootBefore = rectOf("root");
+        out.expanded = click("root", "[data-node-subtree-action]");
+        out.expandedIds = collectIds();
+        out.rootAfterExpand = rectOf("root");
+        out.rootBeforeExpand = rootBefore;
+        out.viewportAfterExpand = viewport();
+        // 子节点默认保持默认过滤：它自己的钮是「展开子树」，点了要有反应。
+        out.childChipLabel = String(buttonOf("a").innerHTML).includes("展开子树");
+        out.childChipCount = chipCount("a");
 
-        const collapsed = click(findButton("root"), "[data-node-subtree-action]");
-        const recollapsedIds = ids();
-        const afterCollapse = viewport();
+        const aBefore = rectOf("a");
+        out.childExpanded = click("a", "[data-node-subtree-action]");
+        out.deepIds = collectIds();
+        out.aBeforeExpand = aBefore;
+        out.aAfterExpand = rectOf("a");
+        out.childCollapsed = click("a", "[data-node-subtree-action]");
+        out.recollapsedIds = collectIds();
+        out.aAfterCollapse = rectOf("a");
 
-        const entered = enterTaskTreeDerivedView({ nodeId: "root", roundId: "call:spawn-1", childIds: ["a"] });
-        const derivedIds = ids();
-        const derivedHtml = findButton("root").innerHTML;
-        const afterDerived = viewport();
-        const rejected = enterTaskTreeDerivedView({ nodeId: "root", roundId: "call:spawn-2", childIds: [] });
+        out.focusEntered = enterTaskTreeFocusView({ nodeId: "a", roundId: "call:spawn-1", childIds: ["a1"] });
+        out.focusIds = collectIds();
+        out.focusClass = buttonOf("a").classList.contains("task-tree-node-focused");
+        out.focusChipHidden = !hasChip("a");
+        out.focusCentered = rectOf("a");
+        out.backVisibleInFocus = !U.taskTreeResetRounds.hidden;
+        out.scaleInFocus = S.treePan.scale;
 
-        const exited = click(findButton("root"), "[data-node-derived-exit]");
-        const exitIds = ids();
-        const afterExit = viewport();
+        out.pathEntered = enterTaskTreeFocusView({ nodeId: "b" });
+        out.pathIds = collectIds();
 
-        console.log(JSON.stringify({
-          collapsedIds,
-          hasSubtreeChip: collapsedHtml.includes("data-node-subtree-action"),
-          collapsedLabel: collapsedHtml.includes("展开子树"),
-          collapsedCount: (collapsedHtml.match(/execution-tree-subtree-count">(\\d+)</) || [])[1] || "",
-          hasInlineExpandChip: collapsedHtml.includes("data-node-expand-action"),
-          expanded,
-          expandedIds,
-          expandedLabel: expandedHtml.includes("折叠子树"),
-          collapsed,
-          recollapsedIds,
-          entered,
-          derivedIds,
-          hasDerivedExit: derivedHtml.includes("data-node-derived-exit"),
-          derivedLabel: derivedHtml.includes("回到最新树"),
-          derivedHidesSubtreeChip: !derivedHtml.includes("data-node-subtree-action"),
-          rejected,
-          exited,
-          exitIds,
-          derivedStateCleared: S.treeDerivedView === null,
-          baseline,
-          afterExpand,
-          afterCollapse,
-          afterDerived,
-          afterExit,
-        }));
+        out.exited = exitTaskTreeFocusView();
+        out.backIds = collectIds();
+        out.backHiddenAfterExit = U.taskTreeResetRounds.hidden;
+        out.backCentered = rectOf("b");
+        out.focusCleared = S.treeFocusView === null;
+        out.missing = enterTaskTreeFocusView({ nodeId: "nope" });
+
+        console.log(JSON.stringify(out));
         """
     )
 
     assert result["collapsedIds"] == ["root"]
-    assert result["hasSubtreeChip"] is True
-    assert result["collapsedLabel"] is True
-    # 整棵子树的后代数（a / a1 / b），不是只数被折叠的直属子节点。
-    assert result["collapsedCount"] == "3"
-    # 旧的逐层展开钮与行内计数已删除。
-    assert result["hasInlineExpandChip"] is False
+    # 数量是直属子节点数；树上不再挂派生视图的退出钮。
+    assert result["rootChipCount"] == "2"
+    assert result["rootChipLabel"] is True
+    assert result["noDerivedExitChip"] is True
+    assert result["backHiddenOnLatest"] is True
+    # 展开只放出直属子节点；子节点自己仍在默认过滤态、钮可点。
     assert result["expanded"] is True
-    assert result["expandedIds"] == ["a", "a1", "b", "root"]
-    assert result["expandedLabel"] is True
-    assert result["collapsed"] is True
-    assert result["recollapsedIds"] == ["root"]
-    # 派生记录视图：以当前节点为根、只挂本轮派生的子节点，整棵子树不过滤终态。
-    assert result["entered"] is True
-    assert result["derivedIds"] == ["a", "a1", "root"]
-    assert result["hasDerivedExit"] is True
-    assert result["derivedLabel"] is True
-    assert result["derivedHidesSubtreeChip"] is True
-    assert result["rejected"] is False
+    assert result["expandedIds"] == ["a", "b", "root"]
+    assert result["childChipLabel"] is True
+    assert result["childChipCount"] == "1"
+    assert result["childExpanded"] is True
+    assert result["deepIds"] == ["a", "a1", "b", "root"]
+    assert result["childCollapsed"] is True
+    assert result["recollapsedIds"] == ["a", "b", "root"]
+    # 展开/折叠以被点节点为锚：树重新居中后它仍停在原处，缩放与滚动不动。
+    assert result["rootAfterExpand"] == result["rootBeforeExpand"]
+    assert result["aAfterExpand"] == result["aBeforeExpand"]
+    assert result["aAfterCollapse"] == result["aBeforeExpand"]
+    assert result["viewportAfterExpand"] == {"scale": 1, "scrollTop": 120, "scrollLeft": 40}
+    # 焦点视图：任务根 → 该节点 + 本批，目标居中高亮，右上角亮出回到最新树。
+    assert result["focusEntered"] is True
+    assert result["focusIds"] == ["a", "a1", "root"]
+    assert result["focusClass"] is True
+    assert result["focusChipHidden"] is True
+    assert result["focusCentered"]["cx"] == 600
+    assert result["focusCentered"]["cy"] == 400
+    assert result["backVisibleInFocus"] is True
+    assert result["scaleInFocus"] == 1
+    # 节点定位只画「根 → 该节点」这条链。
+    assert result["pathEntered"] is True
+    assert result["pathIds"] == ["b", "root"]
+    # 回到最新树：恢复最新树、钮收起、仍居中到刚才那个节点。
     assert result["exited"] is True
-    assert result["exitIds"] == ["root"]
-    assert result["derivedStateCleared"] is True
-    # 展开/折叠与进出派生视图都不动画面定位。
-    assert result["afterExpand"] == result["baseline"]
-    assert result["afterCollapse"] == result["baseline"]
-    assert result["afterDerived"] == result["baseline"]
-    assert result["afterExit"] == result["baseline"]
+    assert result["backIds"] == ["a", "b", "root"]
+    assert result["backHiddenAfterExit"] is True
+    assert result["backCentered"]["cx"] == 600
+    assert result["focusCleared"] is True
+    assert result["missing"] is False
 
 
 def test_spawn_review_steps_offer_view_tree_for_rounds_with_children() -> None:
@@ -5563,9 +5606,7 @@ def test_spawn_review_steps_offer_view_tree_for_rounds_with_children() -> None:
         vm.runInThisContext(code);
 
         const entered = [];
-        global.enterTaskTreeDerivedView = (payload) => { entered.push(payload); return true; };
-        const toasts = [];
-        global.showToast = (payload) => { toasts.push(payload); };
+        global.enterTaskTreeFocusView = (payload) => { entered.push(payload); return true; };
 
         const rounds = [
           {
@@ -5604,15 +5645,14 @@ def test_spawn_review_steps_offer_view_tree_for_rounds_with_children() -> None:
           entered,
           missing,
           blockedOnly,
-          toasts,
         }));
         """
     )
 
     assert 'data-spawn-view-tree="call:spawn-1"' in result["sideHtml"]
     assert "查看树" in result["sideHtml"]
-    # 每一轮派生记录都挂「查看树」；整轮被拦下、没有派生节点的轮次点了要说清原因。
-    assert 'data-spawn-view-tree="call:spawn-2"' in result["blockedSideHtml"]
+    # 整轮候选都被拦下、没有派生节点的轮次不挂「查看树」：点了也没有树可看。
+    assert result["blockedSideHtml"] == ""
     assert result["renderedHasButton"] is True
     assert result["renderedLabel"] is True
     assert result["opened"] is True
@@ -5621,13 +5661,6 @@ def test_spawn_review_steps_offer_view_tree_for_rounds_with_children() -> None:
     ]
     assert result["missing"] is False
     assert result["blockedOnly"] is False
-    assert result["toasts"] == [
-        {
-            "title": "本轮未派生子节点",
-            "text": "该轮候选全部被拦截或未创建，没有可查看的子树",
-            "kind": "warn",
-        }
-    ]
 
 
 def test_detail_boxes_are_line_capped_and_outputs_have_copy_buttons() -> None:
@@ -5802,7 +5835,7 @@ def test_stale_subtree_refetch_cannot_regress_terminal_node() -> None:
         });
         applyTaskTreeSnapshotPayload({ task_id: "task:test", root_node_id: "root", snapshot_version: "1", nodes_by_id: nodes("success", T0) });
         S.liveFrameMap = { q5: { node_id: "q5", phase: "tool_running", stale: false } };
-        const build = (expanded) => buildExecutionTreeFromSnapshot("root", new Set(), false, false, true, new Set(expanded));
+        const build = (expanded) => buildExecutionTreeFromSnapshot("root", new Set(), false, false, new Set(expanded));
         const snap = () => {
           const exp = build(["root"]); const col = build([]);
           const q1 = findTreeNode(exp, "q1"); const a1 = findTreeNode(exp, "a1");
@@ -5880,7 +5913,7 @@ def test_stale_snapshot_cannot_clear_ws_confirmed_node_pause() -> None:
           },
         });
         const snap = () => {
-          const built = buildExecutionTreeFromSnapshot("root", new Set(), false, false, true, new Set(["root"]));
+          const built = buildExecutionTreeFromSnapshot("root", new Set(), false, false, new Set(["root"]));
           const kid = findTreeNode(built, "kid");
           const stored = treeSnapshotNode("kid");
           return {
@@ -6033,10 +6066,10 @@ def test_paused_parent_reports_still_running_descendants() -> None:
           },
         });
         S.liveFrameMap = { kid: { node_id: "kid", phase: "waiting_tool_results", stale: false, tool_calls: [{ status: "running" }] } };
-        const built = buildExecutionTreeFromSnapshot("root", new Set(), false, false, true, new Set(["root"]));
+        const built = buildExecutionTreeFromSnapshot("root", new Set(), false, false, new Set(["root"]));
         const kid = findTreeNode(built, "kid");
         const pausedKid = findTreeNode(built, "pausedkid");
-        const allPaused = buildExecutionTreeFromSnapshot("root", new Set(), false, false, true, new Set(["root"]));
+        const allPaused = buildExecutionTreeFromSnapshot("root", new Set(), false, false, new Set(["root"]));
         console.log(JSON.stringify({
           display: taskNodeDisplayState(built),
           runningCount: built.subtree_running_count,

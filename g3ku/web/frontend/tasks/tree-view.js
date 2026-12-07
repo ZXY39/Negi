@@ -83,6 +83,10 @@ function renderTree() {
         button.className = `execution-tree-node${S.selectedNodeId === node.node_id ? " selected" : ""}`;
         if (mergedBase) button.classList.add("execution-tree-node-base");
         if (inspectionBlock) button.classList.add("is-inspection");
+        // 焦点视图的目标节点常亮：静态光圈不依赖动画，整树重绘后也还在。
+        if (treeFocusView()?.nodeId === String(node.node_id || "").trim()) {
+            button.classList.add("task-tree-node-focused");
+        }
         button.dataset.id = node.node_id;
         button.dataset.kind = node.kind || "execution";
         button.dataset.treeChips = treeNodeChipSignature(node);
@@ -97,15 +101,11 @@ function renderTree() {
         const acceptanceBadge = String(node.kind || "").trim().toLowerCase() === "acceptance"
             ? '<span class="status-badge acceptance-badge" data-status="acceptance">\u9a8c\u6536</span>'
             : "";
-        // 派生记录视图下整棵子树已全量展开，再挂子树钮只会给出一个点了没反应的入口。
-        const derivedView = treeDerivedView();
-        const isDerivedRoot = !!derivedView && derivedView.nodeId === String(node.node_id || "").trim();
-        const descendantCount = treeNormalizeInt(node.descendant_count, 0);
-        const subtreeAction = !derivedView && node.has_children
-            ? `<span class="execution-tree-subtree-action${node.subtree_expanded ? " is-expanded" : ""}" data-node-subtree-action="true" role="button" tabindex="0" title="${node.subtree_expanded ? "\u6298\u53e0\u5b50\u6811" : "\u5c55\u5f00\u5b50\u6811\uff08\u5168\u90e8\u5b50\u5b59\u8282\u70b9\uff09"}">${node.subtree_expanded ? "\u6298\u53e0\u5b50\u6811" : "\u5c55\u5f00\u5b50\u6811"}<span class="execution-tree-subtree-count">${descendantCount}</span></span>`
-            : "";
-        const derivedExitAction = isDerivedRoot
-            ? '<span class="execution-tree-derived-exit" data-node-derived-exit="true" role="button" tabindex="0" title="\u56de\u5230\u6700\u65b0\u6811">\u56de\u5230\u6700\u65b0\u6811</span>'
+        // 焦点视图下树上只剩一条链与本批子树，子树钮没有可展开的东西。
+        const focusView = treeFocusView();
+        const childCount = treeNormalizeInt(node.child_count, 0);
+        const subtreeAction = !focusView && node.has_children
+            ? `<span class="execution-tree-subtree-action${node.expanded ? " is-expanded" : ""}" data-node-subtree-action="true" role="button" tabindex="0" title="${node.expanded ? "\u6298\u53e0\u5b50\u6811" : "\u5c55\u5f00\u5b50\u6811"}">${node.expanded ? "\u6298\u53e0\u5b50\u6811" : "\u5c55\u5f00\u5b50\u6811"}<span class="execution-tree-subtree-count">${childCount}</span></span>`
             : "";
         // 未读消息角标（设计 §10）：信箱里有待并入的消息时，节点行必须自己说出来，
         // 否则用户只能靠进详情页才发现"它在等一条没人看的消息"。
@@ -113,37 +113,27 @@ function renderTree() {
         const unreadBadge = unreadCount > 0
             ? `<span class="execution-tree-unread" title="\u672a\u8bfb\u6d88\u606f ${unreadCount} \u6761">${unreadCount}</span>`
             : "";
-        button.innerHTML = `<span class="execution-tree-node-head"><span class="execution-tree-node-title">${esc(title)}</span>${unreadBadge}${acceptanceBadge}<span class="status-badge" data-status="${esc(node.visual_state || node.state || "")}">${esc(displayState)}</span></span>${subtreeAction}${derivedExitAction}${pauseAction}`;
+        button.innerHTML = `<span class="execution-tree-node-head"><span class="execution-tree-node-title">${esc(title)}</span>${unreadBadge}${acceptanceBadge}<span class="status-badge" data-status="${esc(node.visual_state || node.state || "")}">${esc(displayState)}</span></span>${subtreeAction}${pauseAction}`;
         button.addEventListener("click", (event) => {
             if (event.target instanceof Element && event.target.closest("[data-node-pause-action]")) return;
             if (event.target instanceof Element && event.target.closest("[data-node-subtree-action]")) return;
-            if (event.target instanceof Element && event.target.closest("[data-node-derived-exit]")) return;
             handleTreeNodeClick(node, event);
         });
-        // 展开/折叠与退出派生视图只重绘整树：平移与缩放取自 S.treePan，容器滚动位置
-        // 由 renderTree 自己存回，画面定位不动。
+        // 展开/折叠以被点节点为锚：重绘前记下它的屏幕位置，重绘后把差值补进平移，
+        // 整棵树重新居中、变宽变高都不会把这个节点挪走。
         const subtreeEl = button.querySelector("[data-node-subtree-action]");
         const toggleSubtree = (event) => {
             event.stopPropagation();
-            toggleTreeNodeSubtree(node.node_id);
+            const anchor = captureTreeNodeAnchor(node.node_id);
+            toggleTreeNodeExpanded(node.node_id);
             renderTree();
+            restoreTreeNodeAnchor(anchor);
         };
         subtreeEl?.addEventListener("click", toggleSubtree);
         subtreeEl?.addEventListener("keydown", (event) => {
             if (event.key !== "Enter" && event.key !== " ") return;
             event.preventDefault();
             toggleSubtree(event);
-        });
-        const derivedExitEl = button.querySelector("[data-node-derived-exit]");
-        const exitDerivedView = (event) => {
-            event.stopPropagation();
-            exitTaskTreeDerivedView();
-        };
-        derivedExitEl?.addEventListener("click", exitDerivedView);
-        derivedExitEl?.addEventListener("keydown", (event) => {
-            if (event.key !== "Enter" && event.key !== " ") return;
-            event.preventDefault();
-            exitDerivedView(event);
         });
         const pauseEl = button.querySelector("[data-node-pause-action]");
         pauseEl?.addEventListener("click", (event) => handleTreeNodePauseAction(node, event));

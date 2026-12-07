@@ -917,12 +917,13 @@ textarea {
     pointer-events: none;
 }
 
-/* 节点行右上角的子树钮：一次放出该节点底下的全部子孙节点。它悬在卡片上沿外侧，
-   不压标题与状态徽标；连线走的是卡片正上方的水平中心线，角上的钮不会切断它。 */
+/* 节点行上方的子树钮：整颗悬浮在卡片上沿之上（不压在卡片上，也不压标题与状态徽标），
+   与卡片只隔 4px；连线走卡片正上方的水平中心线，角上的钮不会切断它。 */
 .execution-tree-subtree-action {
     position: absolute;
-    top: -14px;
+    bottom: 100%;
     right: 10px;
+    margin-bottom: 4px;
     z-index: 3;
     display: inline-flex;
     align-items: center;
@@ -953,32 +954,6 @@ textarea {
 
 .execution-tree-subtree-count {
     font-variant-numeric: tabular-nums;
-}
-
-/* 派生记录视图的根节点左上角：「回到最新树」。 */
-.execution-tree-derived-exit {
-    position: absolute;
-    top: -14px;
-    left: 10px;
-    z-index: 3;
-    display: inline-flex;
-    align-items: center;
-    padding: 1px 8px;
-    border: 1px solid color-mix(in srgb, var(--brand-primary) 40%, var(--border-color));
-    border-radius: var(--radius-full);
-    background: color-mix(in srgb, var(--bg-panel) 96%, var(--bg-app) 4%);
-    color: var(--text-primary);
-    font-size: 0.72rem;
-    font-weight: 600;
-    line-height: 1.5;
-    white-space: nowrap;
-    cursor: pointer;
-}
-
-.execution-tree-derived-exit:hover,
-.execution-tree-derived-exit:focus-visible {
-    border-color: var(--brand-primary);
-    outline: none;
 }
 
 .execution-tree-unread {
@@ -1230,7 +1205,8 @@ textarea {
     align-items: flex-start;
     min-width: max-content;
     min-height: 100%;
-    padding: var(--space-2) var(--space-4) var(--space-6);
+    /* 顶部留出根节点那排悬浮钮的位置：钮整颗悬在卡片上方，根节点上方没有层间带可借。 */
+    padding: calc(var(--space-2) + 22px) var(--space-4) var(--space-6);
     transform: translate(0, 0) scale(1);
     transform-origin: 0 0;
     will-change: transform;
@@ -1275,6 +1251,7 @@ textarea {
     width: 0;
     height: var(--tree-level-gap);
     border-left: var(--tree-line-width) solid var(--tree-branch-color);
+    pointer-events: none;
 }
 
 .execution-tree > .execution-tree-list::before {
@@ -1304,6 +1281,9 @@ textarea {
     width: 50%;
     height: var(--tree-level-gap);
     border-top: var(--tree-line-width) solid var(--tree-branch-color);
+    /* 连线是装饰：它占着节点上方的整条层间带，不放行指针事件的话，悬浮在那条带里的
+       子树钮会被它整块吃掉点击。 */
+    pointer-events: none;
 }
 
 .execution-tree-item::before {
@@ -7052,6 +7032,11 @@ textarea {
     .assistant-loading-indicator .assistant-loading-ring,
     .app-toast-icon {
         animation: interaction-step-icon-spin 0.9s linear infinite !important;
+    }
+
+    /* 定位命中的脉冲是"找的就是它"的唯一即时反馈，冻住就等于没点过。 */
+    .task-tree-node-locate {
+        animation: task-tree-node-locate 1200ms ease-in-out 1 !important;
     }
 }
 
@@ -15420,6 +15405,15 @@ a.artifact-item-link:focus-visible {
 .task-tree-node-locate {
     z-index: 3;
     animation: task-tree-node-locate 1200ms ease-in-out 1;
+}
+
+/* 焦点视图（查看树 / 节点定位）的目标节点：静态高亮，不依赖动画——全局
+   prefers-reduced-motion 规则会把 animation 打成 none，只靠脉冲的话这里就完全没有高亮。
+   用 outline 而不是 box-shadow：定位脉冲的 keyframes 正在改写 box-shadow。 */
+.execution-tree-node.task-tree-node-focused {
+    border-color: color-mix(in srgb, #39c5bb 76%, var(--tree-node-border));
+    outline: 3px solid color-mix(in srgb, #39c5bb 48%, transparent);
+    outline-offset: 2px;
 }
 
 /* 定位命中节点的一次性放大脉冲：放大 → 保持 → 回落，期间带 #39c5bb 光圈 */

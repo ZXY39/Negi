@@ -552,6 +552,7 @@ function traceToolStatusIconName(status) {
     const normalized = String(status || "").trim().toLowerCase();
     if (normalized === "success") return "check";
     if (normalized === "error") return "alert-circle";
+    if (normalized === "paused") return "pause";
     if (normalized === "background" || normalized === "background_running") return "clock-3";
     if (normalized === "running" || normalized === "queued") return "loader";
     return "";
@@ -560,7 +561,13 @@ function traceToolStatusIconName(status) {
 function renderTraceToolStatusIcon(status) {
     const name = traceToolStatusIconName(status);
     if (!name) return "";
-    const tone = name === "check" ? "is-success" : name === "alert-circle" ? "is-error" : "is-running";
+    const tone = name === "check"
+        ? "is-success"
+        : name === "alert-circle"
+            ? "is-error"
+            : name === "pause"
+                ? "is-paused"
+                : "is-running";
     return `<span class="tool-status-icon ${tone}" aria-hidden="true"><i data-lucide="${name}"></i></span>`;
 }
 
@@ -679,7 +686,9 @@ function renderExecutionRoundToolPanel(round, step, toolIndex) {
                     outputLabel,
                     step?.output_text,
                     step?.output_ref,
-                    String(step?.status || "") === "running" ? "等待工具输出..." : "暂无工具输出",
+                    String(step?.status || "").trim().toLowerCase() === "paused"
+                        ? "已暂停"
+                        : String(step?.status || "") === "running" ? "等待工具输出..." : "暂无工具输出",
                     { decodeEscapes: true, copyable: true },
                 ),
                 recoveryFields,
@@ -1480,7 +1489,7 @@ function spawnReviewRoundChildIds(round = {}) {
         .filter(Boolean);
 }
 
-// 「查看树」：把这棵子树改以当前节点为根、只挂本轮派生的子节点，画在节点树里。
+// 「查看树」：节点树改画「任务根 → 当前节点 + 本轮派生节点」，居中并高亮当前节点。
 function openSpawnReviewRoundTree(roundId) {
     const node = S.currentNodeDetail;
     const nodeId = String(node?.node_id || "").trim();
@@ -1488,20 +1497,9 @@ function openSpawnReviewRoundTree(roundId) {
     const rounds = Array.isArray(node?.spawn_review_rounds) ? node.spawn_review_rounds : [];
     const round = rounds.find((item, index) => spawnReviewRoundKey(item, index) === key);
     const childIds = spawnReviewRoundChildIds(round);
-    if (!nodeId || !round) return false;
-    if (!childIds.length) {
-        // 整轮候选都被拦下或没创建出来：没有子树可看，按钮照常在，但要说清为什么没反应。
-        if (typeof showToast === "function") {
-            showToast({
-                title: "本轮未派生子节点",
-                text: "该轮候选全部被拦截或未创建，没有可查看的子树",
-                kind: "warn",
-            });
-        }
-        return false;
-    }
-    if (typeof enterTaskTreeDerivedView !== "function") return false;
-    return enterTaskTreeDerivedView({ nodeId, roundId: key, childIds });
+    if (!nodeId || !childIds.length) return false;
+    if (typeof enterTaskTreeFocusView !== "function") return false;
+    return enterTaskTreeFocusView({ nodeId, roundId: key, childIds });
 }
 
 function buildSpawnReviewTraceSteps(rounds = [], childResults = []) {
@@ -1560,7 +1558,10 @@ function buildSpawnReviewTraceSteps(rounds = [], childResults = []) {
         if (uncreatedCount) countParts.push(`${uncreatedCount} 个候选未创建`);
         const countText = countParts.length ? ` · ${countParts.join(" · ")}` : "";
         const roundKey = spawnReviewRoundKey(round, index);
-        const viewTreeHtml = `<button type="button" class="spawn-review-view-tree" data-spawn-view-tree="${esc(roundKey)}" title="在节点树中查看本轮派生的子节点">查看树</button>`;
+        // 整轮候选都被拦下或没创建出来时没有子树可看，这一轮不挂「查看树」。
+        const viewTreeHtml = spawnReviewRoundChildIds(round).length
+            ? `<button type="button" class="spawn-review-view-tree" data-spawn-view-tree="${esc(roundKey)}" title="在节点树中查看本轮派生的子节点">查看树</button>`
+            : "";
         return {
             traceKey: `spawn-review:${roundKey}`,
             title: `派生记录${titleSuffix}${countText}`,

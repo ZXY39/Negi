@@ -118,8 +118,8 @@ function treeShowTerminalEffective() {
 function treeNodeChipSignature(node) {
     return [
         node?.has_children ? "1" : "0",
-        treeNormalizeInt(node?.descendant_count, 0),
-        node?.subtree_expanded ? "1" : "0",
+        treeNormalizeInt(node?.child_count, 0),
+        node?.expanded ? "1" : "0",
         treeNormalizeInt(node?.pending_notice_count, 0),
         node?.kind === "acceptance" ? "1" : "0",
     ].join("|");
@@ -130,36 +130,47 @@ function treeExpandedNodeIds() {
     return S.treeExpandedNodeIds;
 }
 
-// 节点行右上角的子树钮：一次放出该节点底下的全部子孙节点（不分批、不逐层）。
-function treeExpandedSubtreeIds() {
-    if (!(S.treeExpandedSubtreeIds instanceof Set)) S.treeExpandedSubtreeIds = new Set();
-    return S.treeExpandedSubtreeIds;
-}
-
-function toggleTreeNodeSubtree(nodeId) {
+// 节点行上方的子树钮：只切换自己——展开后放出该节点的全部直属子节点（任意状态），
+// 子节点自己仍按默认过滤显示，不继承父节点的展开态。
+function toggleTreeNodeExpanded(nodeId) {
     const key = String(nodeId || "").trim();
     if (!key) return false;
-    const expanded = treeExpandedSubtreeIds();
+    const expanded = treeExpandedNodeIds();
     if (expanded.has(key)) {
-        // 折叠按整棵子树收：子树里被单独展开过的后代一并收回，否则折起来的分支
-        // 里还留着一截展开态，再展开时读数对不上。
-        collectSnapshotSubtreeIds(key).forEach((id) => expanded.delete(id));
+        expanded.delete(key);
         return false;
     }
     expanded.add(key);
     return true;
 }
 
-// 派生记录的「查看树」：整棵树改以该节点为根，根下只挂本轮派生的子节点。
-function treeDerivedView() {
-    const view = S.treeDerivedView;
+// 焦点视图（派生记录的「查看树」与节点定位共用）：树上只留「任务根 → 该节点」这条链，
+// 目标节点下再挂本轮派生的子节点（childIds 为空即只到该节点为止）。
+function treeFocusView() {
+    const view = S.treeFocusView;
     if (!view || typeof view !== "object") return null;
     const nodeId = String(view.nodeId || "").trim();
+    if (!nodeId) return null;
     const childIds = (Array.isArray(view.childIds) ? view.childIds : [])
         .map((item) => String(item || "").trim())
         .filter(Boolean);
-    if (!nodeId || !childIds.length) return null;
     return { nodeId, roundId: String(view.roundId || "").trim(), childIds };
+}
+
+// 任务根 → 目标节点的父链（根在前）。父链断了就只返回已知的这一段。
+function treeFocusPathIds(nodeId) {
+    const targetId = String(nodeId || "").trim();
+    if (!targetId) return [];
+    const path = [];
+    const seen = new Set();
+    let currentId = targetId;
+    while (currentId && !seen.has(currentId)) {
+        seen.add(currentId);
+        path.push(currentId);
+        const node = treeSnapshotNode(currentId);
+        currentId = String(node?.parent_node_id || "").trim();
+    }
+    return path.reverse();
 }
 
 function snapshotNodeDefaultRoundId(node) {
@@ -204,7 +215,6 @@ function buildExecutionTreeFromSnapshot(
     seen = new Set(),
     taskPaused = taskPauseDisplayActive(),
     showTerminal = treeShowTerminalEffective(),
-    isRoot = true,
     expandedNodeIds = treeExpandedNodeIds(),
     options = {},
 ) {
@@ -216,16 +226,21 @@ function buildExecutionTreeFromSnapshot(
     const kind = String(snapshotNode.node_kind || "execution").trim().toLowerCase() || "execution";
     const status = String(snapshotNode.status || "unknown").trim().toLowerCase() || "unknown";
     const title = resolveNodeTitle(snapshotNode, snapshotNode);
-    const derivedView = isRoot ? (options.derivedView || null) : null;
-    const expandedSubtreeIds = options.expandedSubtreeIds || treeExpandedSubtreeIds();
-    // 子树钮展开的是整棵子树：祖先已展开时后代继承展开态，不逐层再点一次。
-    const subtreeExpanded = !!options.subtreeExpanded || expandedSubtreeIds.has(normalizedNodeId);
-    const expanded = subtreeExpanded || expandedNodeIds.has(normalizedNodeId);
-    const childIds = derivedView ? derivedView.childIds : snapshotNodeVisibleChildIds(snapshotNode);
+    // 焦点视图：链上的节点只保留通往目标的那一个子节点；目标节点下只挂本轮子节点。
+    const focusView = options.focusView || null;
+    const focusPath = options.focusPath || null;
+    const pathIndex = focusPath ? focusPath.indexOf(normalizedNodeId) : -1;
+    const expanded = expandedNodeIds.has(normalizedNodeId);
+    let childIds = snapshotNodeVisibleChildIds(snapshotNode);
+    if (focusView && pathIndex >= 0) {
+        childIds = normalizedNodeId === focusView.nodeId
+            ? focusView.childIds
+            : [focusPath[pathIndex + 1]].map((item) => String(item || "").trim()).filter(Boolean);
+    }
     const builtChildren = childIds
-        .map((childId) => buildExecutionTreeFromSnapshot(childId, seen, taskPaused, showTerminal, false, expandedNodeIds, {
-            expandedSubtreeIds,
-            subtreeExpanded,
+        .map((childId) => buildExecutionTreeFromSnapshot(childId, seen, taskPaused, showTerminal, expandedNodeIds, {
+            focusView,
+            focusPath,
         }))
         .filter(Boolean);
     const inspectionNodes = [];
@@ -240,10 +255,8 @@ function buildExecutionTreeFromSnapshot(
             childNodes.push(child);
         }
     });
-    // 子树钮上的读数是这棵子树里的全部后代节点数（验收节点常驻显示，不计入）。
-    const descendantCount = builtChildren
-        .filter((child) => !isAcceptanceNodeKind(child?.kind))
-        .reduce((sum, child) => sum + 1 + treeNormalizeInt(child?.descendant_count, 0), 0);
+    // 子树钮上的读数是直属子节点数（验收节点常驻显示，不计入）：展开后正好出现这么多。
+    const childCount = builtChildren.filter((child) => !isAcceptanceNodeKind(child?.kind)).length;
     const containsLive = !isTerminalTreeNodeStatus(status)
         || builtChildren.some((child) => !!child?.contains_live);
     const inspectionPending = inspectionNodes.some((child) => !isTerminalTreeNodeStatus(child?.state));
@@ -289,9 +302,8 @@ function buildExecutionTreeFromSnapshot(
         contains_live: containsLive,
         expanded,
         pending_notice_count: Math.max(0, treeNormalizeInt(snapshotNode.pending_notice_count, 0)),
-        has_children: descendantCount > 0,
-        descendant_count: descendantCount,
-        subtree_expanded: subtreeExpanded,
+        has_children: childCount > 0,
+        child_count: childCount,
         parent_visible: snapshotNode.parent_visible !== false,
         acceptance_handshake_state: String(snapshotNode.acceptance_handshake_state || "").trim(),
         task_paused: taskPaused,
@@ -305,18 +317,20 @@ function buildExecutionTreeFromSnapshot(
     };
 }
 
-// 整树渲染与就地刷新共用的一份模型：派生记录视图下改以该节点为根、只挂本轮子节点，
-// 且整棵子树不过滤终态（历史轮次里的节点本来就都已结束）。
+// 整树渲染与就地刷新共用的一份模型：焦点视图下只留「任务根 → 目标节点」这条链
+// （目标下再挂本轮子节点），且整条链与本批子树都不过滤终态。
 function buildCurrentTaskTreeView() {
-    const derivedView = treeDerivedView();
+    const focusView = treeFocusView();
+    const focusPath = focusView ? treeFocusPathIds(focusView.nodeId) : null;
+    // 父链顶端就是渲染起点：链断了（祖先不在快照里）时也从已知的最上层起画。
+    const rootId = focusPath && focusPath.length ? focusPath[0] : S.treeRootNodeId;
     return buildExecutionTreeFromSnapshot(
-        derivedView ? derivedView.nodeId : S.treeRootNodeId,
+        rootId,
         new Set(),
         taskPauseDisplayActive(),
-        derivedView ? true : treeShowTerminalEffective(),
-        true,
+        focusView ? true : treeShowTerminalEffective(),
         treeExpandedNodeIds(),
-        { derivedView, expandedSubtreeIds: treeExpandedSubtreeIds() },
+        { focusView, focusPath },
     );
 }
 
