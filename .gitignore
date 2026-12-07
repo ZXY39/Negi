@@ -108,3 +108,7 @@ data/douyin_native/
 
 # ZCode workspace config carries the Negi bridge token (secret, never commit)
 .zcode/config.json
+
+# 计划文档只在本机保留，不随仓库分发
+/negi-*-plan.md
+work/*-plan.md
