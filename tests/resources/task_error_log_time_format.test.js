@@ -95,3 +95,23 @@ test("节点详情历史错误为空时给出占位文案", () => {
     assert.equal(context.paintTaskNodeErrorHistory([]), false);
     assert.ok(context.U.adErrorHistory.innerHTML.includes("暂无历史错误"));
 });
+
+test("任务错误日志条目用节点药丸承载跳转入口", () => {
+    const context = loadRenderers();
+    const content = { innerHTML: "", querySelectorAll: () => [] };
+    context.U.taskErrorLogContent = content;
+    context.U.taskErrorLogSummary = { textContent: "" };
+    context.S.taskErrorLogs = [
+        { node_id: "node:3820faa6df41", node_title: "根节点", created_at: LOCAL_ISO, error_text: "boom" },
+        { node_id: "", node_title: "无节点", created_at: LOCAL_ISO, error_text: "boom" },
+    ];
+
+    context.renderTaskErrorLog();
+
+    const html = content.innerHTML;
+    assert.ok(html.includes('<div class="task-error-log-head">'), "时间与节点药丸同处头行");
+    assert.ok(html.includes('class="task-node-ref" data-error-node-id="node:3820faa6df41"'), "跳转入口用共用的节点药丸样式");
+    assert.ok(html.includes('<i data-lucide="circle-dot"></i>'), "药丸带图标占位");
+    assert.ok(!html.includes("task-error-log-node-link"), "旧的裸链接样式不再出现");
+    assert.equal((html.match(/data-error-node-id=/g) || []).length, 1, "没有节点 id 的条目不画药丸");
+});

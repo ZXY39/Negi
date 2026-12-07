@@ -1505,12 +1505,17 @@ function renderTaskErrorLog() {
         // 与日志页同一渲染口径：浏览器本地时区 YYYY-MM-DD HH:mm:ss，不直接展示后端 ISO。
         const timestamp = formatAuditTimestamp(item?.created_at);
         const errorText = String(item?.error_text || "").trim();
+        // 节点药丸与消息行 / 派生记录共用同一套样式；没有节点 id 就不画药丸。
+        const nodeRef = nodeId
+            ? `<button type="button" class="task-node-ref" data-error-node-id="${esc(nodeId)}" title="${esc(nodeId)}"><i data-lucide="circle-dot"></i><span class="task-node-ref-id">${esc(typeof taskNodeDisplayId === "function" ? taskNodeDisplayId(nodeId) : nodeId)}</span></button>`
+            : "";
         return `<article class="task-error-log-item">
-            <div class="task-error-log-meta"><time>${esc(timestamp)}</time><span>${esc(title)}</span></div>
-            <button type="button" class="task-error-log-node-link" data-error-node-id="${esc(nodeId)}">${esc(nodeId)}</button>
+            <div class="task-error-log-head">${nodeRef}<time>${esc(timestamp)}</time></div>
+            <div class="task-error-log-node-title">${esc(title)}</div>
             <pre class="task-error-log-text">${esc(errorText)}</pre>
         </article>`;
     }).join("");
+    if (typeof icons === "function") icons();
     U.taskErrorLogContent.querySelectorAll("[data-error-node-id]").forEach((button) => {
         button.addEventListener("click", () => {
             const nodeId = String(button.dataset.errorNodeId || "").trim();

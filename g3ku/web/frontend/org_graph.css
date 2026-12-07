@@ -15015,27 +15015,37 @@ a.artifact-item-link:focus-visible {
     background: color-mix(in srgb, var(--bg-app) 64%, var(--bg-panel));
 }
 
-.task-error-log-meta {
+/* 头行只放「节点药丸 + 时间」：时间定宽不换行，药丸先于时间收缩。 */
+.task-error-log-head {
     display: flex;
+    align-items: center;
     justify-content: space-between;
     gap: 12px;
+}
+
+.task-error-log-head .task-node-ref {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+.task-error-log-head time {
+    flex: none;
+    white-space: nowrap;
     color: var(--text-secondary);
     font-size: 0.78rem;
+    font-variant-numeric: tabular-nums;
 }
 
-.task-error-log-node-link {
-    justify-self: start;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--brand-primary);
-    font: inherit;
-    cursor: pointer;
-}
-
-.task-error-log-node-link:hover,
-.task-error-log-node-link:focus-visible {
-    text-decoration: underline;
+/* 节点标题是整段初始提示词：独占一行并限两行，不回头挤头行。 */
+.task-error-log-node-title {
+    color: var(--text-secondary);
+    font-size: 0.82rem;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
 }
 
 .task-error-log-text {
