@@ -19,14 +19,7 @@ function renderTree() {
         if (preservedScrollTop > 0) treeHost.scrollTop = preservedScrollTop;
         if (preservedScrollLeft > 0) treeHost.scrollLeft = preservedScrollLeft;
     };
-    S.treeView = buildExecutionTreeFromSnapshot(
-        S.treeRootNodeId,
-        new Set(),
-        taskPauseDisplayActive(),
-        treeShowTerminalEffective(),
-        true,
-        treeExpandedNodeIds(),
-    );
+    S.treeView = buildCurrentTaskTreeView();
     syncTaskTreeHeaderState(S.treeView);
     if (!S.treeView) {
         // 根节点缺失通常是增量合并损坏了缓存：空态之外再触发一次整表自愈重载。
@@ -104,11 +97,15 @@ function renderTree() {
         const acceptanceBadge = String(node.kind || "").trim().toLowerCase() === "acceptance"
             ? '<span class="status-badge acceptance-badge" data-status="acceptance">\u9a8c\u6536</span>'
             : "";
-        // 折叠的已结束子节点必须留出入口：默认过滤把它们藏起来后，节点行上看不出
-        // 底下还有东西，任务结束后整棵树只剩根节点。
-        const hiddenChildCount = treeNormalizeInt(node.hidden_child_count, 0);
-        const expandAction = node.expandable
-            ? `<span class="execution-tree-expand${node.expanded ? " is-expanded" : ""}" data-node-expand-action="true" role="button" tabindex="0" title="${node.expanded ? "\u6536\u8d77\u5df2\u7ed3\u675f\u5b50\u8282\u70b9" : `\u5c55\u5f00 ${hiddenChildCount} \u4e2a\u5df2\u7ed3\u675f\u5b50\u8282\u70b9`}">${node.expanded ? "\u25be" : "\u25b8"}${hiddenChildCount > 0 ? `<span class="execution-tree-expand-count">${hiddenChildCount}</span>` : ""}</span>`
+        // 派生记录视图下整棵子树已全量展开，再挂子树钮只会给出一个点了没反应的入口。
+        const derivedView = treeDerivedView();
+        const isDerivedRoot = !!derivedView && derivedView.nodeId === String(node.node_id || "").trim();
+        const descendantCount = treeNormalizeInt(node.descendant_count, 0);
+        const subtreeAction = !derivedView && node.has_children
+            ? `<span class="execution-tree-subtree-action${node.subtree_expanded ? " is-expanded" : ""}" data-node-subtree-action="true" role="button" tabindex="0" title="${node.subtree_expanded ? "\u6298\u53e0\u5b50\u6811" : "\u5c55\u5f00\u5b50\u6811\uff08\u5168\u90e8\u5b50\u5b59\u8282\u70b9\uff09"}">${node.subtree_expanded ? "\u6298\u53e0\u5b50\u6811" : "\u5c55\u5f00\u5b50\u6811"}<span class="execution-tree-subtree-count">${descendantCount}</span></span>`
+            : "";
+        const derivedExitAction = isDerivedRoot
+            ? '<span class="execution-tree-derived-exit" data-node-derived-exit="true" role="button" tabindex="0" title="\u56de\u5230\u6700\u65b0\u6811">\u56de\u5230\u6700\u65b0\u6811</span>'
             : "";
         // 未读消息角标（设计 §10）：信箱里有待并入的消息时，节点行必须自己说出来，
         // 否则用户只能靠进详情页才发现"它在等一条没人看的消息"。
@@ -116,24 +113,37 @@ function renderTree() {
         const unreadBadge = unreadCount > 0
             ? `<span class="execution-tree-unread" title="\u672a\u8bfb\u6d88\u606f ${unreadCount} \u6761">${unreadCount}</span>`
             : "";
-        button.innerHTML = `<span class="execution-tree-node-head"><span class="execution-tree-node-title">${esc(title)}</span>${unreadBadge}${expandAction}${acceptanceBadge}<span class="status-badge" data-status="${esc(node.visual_state || node.state || "")}">${esc(displayState)}</span></span>${pauseAction}`;
+        button.innerHTML = `<span class="execution-tree-node-head"><span class="execution-tree-node-title">${esc(title)}</span>${unreadBadge}${acceptanceBadge}<span class="status-badge" data-status="${esc(node.visual_state || node.state || "")}">${esc(displayState)}</span></span>${subtreeAction}${derivedExitAction}${pauseAction}`;
         button.addEventListener("click", (event) => {
             if (event.target instanceof Element && event.target.closest("[data-node-pause-action]")) return;
-            if (event.target instanceof Element && event.target.closest("[data-node-expand-action]")) return;
+            if (event.target instanceof Element && event.target.closest("[data-node-subtree-action]")) return;
+            if (event.target instanceof Element && event.target.closest("[data-node-derived-exit]")) return;
             handleTreeNodeClick(node, event);
         });
-        const expandEl = button.querySelector("[data-node-expand-action]");
-        expandEl?.addEventListener("click", (event) => {
+        // 展开/折叠与退出派生视图只重绘整树：平移与缩放取自 S.treePan，容器滚动位置
+        // 由 renderTree 自己存回，画面定位不动。
+        const subtreeEl = button.querySelector("[data-node-subtree-action]");
+        const toggleSubtree = (event) => {
             event.stopPropagation();
-            toggleTreeNodeExpanded(node.node_id);
+            toggleTreeNodeSubtree(node.node_id);
             renderTree();
-        });
-        expandEl?.addEventListener("keydown", (event) => {
+        };
+        subtreeEl?.addEventListener("click", toggleSubtree);
+        subtreeEl?.addEventListener("keydown", (event) => {
             if (event.key !== "Enter" && event.key !== " ") return;
             event.preventDefault();
+            toggleSubtree(event);
+        });
+        const derivedExitEl = button.querySelector("[data-node-derived-exit]");
+        const exitDerivedView = (event) => {
             event.stopPropagation();
-            toggleTreeNodeExpanded(node.node_id);
-            renderTree();
+            exitTaskTreeDerivedView();
+        };
+        derivedExitEl?.addEventListener("click", exitDerivedView);
+        derivedExitEl?.addEventListener("keydown", (event) => {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            event.preventDefault();
+            exitDerivedView(event);
         });
         const pauseEl = button.querySelector("[data-node-pause-action]");
         pauseEl?.addEventListener("click", (event) => handleTreeNodePauseAction(node, event));
@@ -171,7 +181,6 @@ function renderTree() {
     wrapper.style.transformOrigin = "0 0";
     wrapper.style.transform = `translate(${Math.round(S.treePan.offsetX)}px, ${Math.round(S.treePan.offsetY)}px) scale(${S.treePan.scale})`;
     U.tree.replaceChildren();
-    mountTerminalFilterToggle();
     U.tree.appendChild(wrapper);
     if (typeof enhanceResourceSelects === "function") enhanceResourceSelects();
     if (typeof restoreOpenResourceSelect === "function") restoreOpenResourceSelect(U.tree);
@@ -193,19 +202,4 @@ function renderTree() {
         setTaskSelectionEmptyVisible(true);
         hideAgent();
     }
-}
-
-// "展开全部"开关常驻任务详情头部（活跃节点右侧），状态由 S.treeShowTerminal 表达：
-// null/undefined = 跟随任务状态自动推导，true/false = 用户手动指定。
-function mountTerminalFilterToggle() {
-    const input = U.taskExpandAllInput;
-    if (!(input instanceof HTMLInputElement)) return;
-    if (input.dataset.bound !== "true") {
-        input.dataset.bound = "true";
-        input.addEventListener("change", () => {
-            S.treeShowTerminal = !!input.checked;
-            renderTree();
-        });
-    }
-    input.checked = treeShowTerminalEffective();
 }

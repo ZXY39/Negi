@@ -113,13 +113,13 @@ function treeShowTerminalEffective() {
     return treeTaskIsTerminal();
 }
 
-// 节点行内小挂件（未读角标 / 展开钮）的渲染签名。就地刷新只能改文字与 class，
+// 节点行内小挂件（未读角标 / 子树钮）的渲染签名。就地刷新只能改文字与 class，
 // 增删这些元素要重排 DOM；签名一变就说明必须整树重建一次。
 function treeNodeChipSignature(node) {
     return [
-        node?.expandable ? "1" : "0",
-        treeNormalizeInt(node?.hidden_child_count, 0),
-        node?.expanded ? "1" : "0",
+        node?.has_children ? "1" : "0",
+        treeNormalizeInt(node?.descendant_count, 0),
+        node?.subtree_expanded ? "1" : "0",
         treeNormalizeInt(node?.pending_notice_count, 0),
         node?.kind === "acceptance" ? "1" : "0",
     ].join("|");
@@ -130,17 +130,36 @@ function treeExpandedNodeIds() {
     return S.treeExpandedNodeIds;
 }
 
-// 节点行上的展开钮：展开后显示该节点的全部直属子节点（任意状态）。
-function toggleTreeNodeExpanded(nodeId) {
+// 节点行右上角的子树钮：一次放出该节点底下的全部子孙节点（不分批、不逐层）。
+function treeExpandedSubtreeIds() {
+    if (!(S.treeExpandedSubtreeIds instanceof Set)) S.treeExpandedSubtreeIds = new Set();
+    return S.treeExpandedSubtreeIds;
+}
+
+function toggleTreeNodeSubtree(nodeId) {
     const key = String(nodeId || "").trim();
     if (!key) return false;
-    const expanded = treeExpandedNodeIds();
+    const expanded = treeExpandedSubtreeIds();
     if (expanded.has(key)) {
-        expanded.delete(key);
-    } else {
-        expanded.add(key);
+        // 折叠按整棵子树收：子树里被单独展开过的后代一并收回，否则折起来的分支
+        // 里还留着一截展开态，再展开时读数对不上。
+        collectSnapshotSubtreeIds(key).forEach((id) => expanded.delete(id));
+        return false;
     }
-    return expanded.has(key);
+    expanded.add(key);
+    return true;
+}
+
+// 派生记录的「查看树」：整棵树改以该节点为根，根下只挂本轮派生的子节点。
+function treeDerivedView() {
+    const view = S.treeDerivedView;
+    if (!view || typeof view !== "object") return null;
+    const nodeId = String(view.nodeId || "").trim();
+    const childIds = (Array.isArray(view.childIds) ? view.childIds : [])
+        .map((item) => String(item || "").trim())
+        .filter(Boolean);
+    if (!nodeId || !childIds.length) return null;
+    return { nodeId, roundId: String(view.roundId || "").trim(), childIds };
 }
 
 function snapshotNodeDefaultRoundId(node) {
@@ -187,6 +206,7 @@ function buildExecutionTreeFromSnapshot(
     showTerminal = treeShowTerminalEffective(),
     isRoot = true,
     expandedNodeIds = treeExpandedNodeIds(),
+    options = {},
 ) {
     const normalizedNodeId = String(nodeId || "").trim();
     if (!normalizedNodeId || seen.has(normalizedNodeId)) return null;
@@ -196,13 +216,20 @@ function buildExecutionTreeFromSnapshot(
     const kind = String(snapshotNode.node_kind || "execution").trim().toLowerCase() || "execution";
     const status = String(snapshotNode.status || "unknown").trim().toLowerCase() || "unknown";
     const title = resolveNodeTitle(snapshotNode, snapshotNode);
-    const expanded = expandedNodeIds.has(normalizedNodeId);
-    const builtChildren = snapshotNodeVisibleChildIds(snapshotNode)
-        .map((childId) => buildExecutionTreeFromSnapshot(childId, seen, taskPaused, showTerminal, false, expandedNodeIds))
+    const derivedView = isRoot ? (options.derivedView || null) : null;
+    const expandedSubtreeIds = options.expandedSubtreeIds || treeExpandedSubtreeIds();
+    // 子树钮展开的是整棵子树：祖先已展开时后代继承展开态，不逐层再点一次。
+    const subtreeExpanded = !!options.subtreeExpanded || expandedSubtreeIds.has(normalizedNodeId);
+    const expanded = subtreeExpanded || expandedNodeIds.has(normalizedNodeId);
+    const childIds = derivedView ? derivedView.childIds : snapshotNodeVisibleChildIds(snapshotNode);
+    const builtChildren = childIds
+        .map((childId) => buildExecutionTreeFromSnapshot(childId, seen, taskPaused, showTerminal, false, expandedNodeIds, {
+            expandedSubtreeIds,
+            subtreeExpanded,
+        }))
         .filter(Boolean);
     const inspectionNodes = [];
     const childNodes = [];
-    let hiddenChildCount = 0;
     builtChildren.forEach((child) => {
         if (isAcceptanceNodeKind(child?.kind)) {
             // 验收节点无条件附着在被验收节点上：不参与默认过滤。
@@ -211,10 +238,12 @@ function buildExecutionTreeFromSnapshot(
             // contains_live：终态节点底下还有存活后代时必须显示，否则那些
             // 非终态节点连同祖先链一起消失，违反"非终态全部可见"与祖先链规则。
             childNodes.push(child);
-        } else {
-            hiddenChildCount += 1;
         }
     });
+    // 子树钮上的读数是这棵子树里的全部后代节点数（验收节点常驻显示，不计入）。
+    const descendantCount = builtChildren
+        .filter((child) => !isAcceptanceNodeKind(child?.kind))
+        .reduce((sum, child) => sum + 1 + treeNormalizeInt(child?.descendant_count, 0), 0);
     const containsLive = !isTerminalTreeNodeStatus(status)
         || builtChildren.some((child) => !!child?.contains_live);
     const inspectionPending = inspectionNodes.some((child) => !isTerminalTreeNodeStatus(child?.state));
@@ -260,8 +289,9 @@ function buildExecutionTreeFromSnapshot(
         contains_live: containsLive,
         expanded,
         pending_notice_count: Math.max(0, treeNormalizeInt(snapshotNode.pending_notice_count, 0)),
-        hidden_child_count: hiddenChildCount,
-        expandable: hiddenChildCount > 0 || (expanded && builtChildren.some((child) => !isAcceptanceNodeKind(child?.kind))),
+        has_children: descendantCount > 0,
+        descendant_count: descendantCount,
+        subtree_expanded: subtreeExpanded,
         parent_visible: snapshotNode.parent_visible !== false,
         acceptance_handshake_state: String(snapshotNode.acceptance_handshake_state || "").trim(),
         task_paused: taskPaused,
@@ -273,6 +303,21 @@ function buildExecutionTreeFromSnapshot(
         pause_reason: String(snapshotNode.pause_reason || "").trim(),
         pause_remark: String(snapshotNode.pause_remark || "").trim(),
     };
+}
+
+// 整树渲染与就地刷新共用的一份模型：派生记录视图下改以该节点为根、只挂本轮子节点，
+// 且整棵子树不过滤终态（历史轮次里的节点本来就都已结束）。
+function buildCurrentTaskTreeView() {
+    const derivedView = treeDerivedView();
+    return buildExecutionTreeFromSnapshot(
+        derivedView ? derivedView.nodeId : S.treeRootNodeId,
+        new Set(),
+        taskPauseDisplayActive(),
+        derivedView ? true : treeShowTerminalEffective(),
+        true,
+        treeExpandedNodeIds(),
+        { derivedView, expandedSubtreeIds: treeExpandedSubtreeIds() },
+    );
 }
 
 // 一棵（已构建的）子树里还在执行的节点数：终态与已挂暂停位（含待生效）的不算。

@@ -22,6 +22,8 @@ function resetTaskTreeSnapshotState({ clearDirty = true } = {}) {
     S.treeSelectedRoundByNodeId = {};
     S.treeShowTerminal = null;
     S.treeExpandedNodeIds = new Set();
+    S.treeExpandedSubtreeIds = new Set();
+    S.treeDerivedView = null;
     S.treeBranchSyncTokenById = {};
     S.treeBranchSyncInFlightById = {};
     S.treeBranchSyncQueuedById = {};
@@ -1193,17 +1195,33 @@ function treeRoundSelectId(nodeId) {
 
 
 function refreshTreeViewFromSnapshot() {
-    // 第二参数是递归用的 seen 集合：传轮次选择对象会让 `seen.has` 抛错，
-    // 整条"就地刷新徽章"链路从第一行就死掉（树只在整树重建时才会更新）。
-    S.treeView = buildExecutionTreeFromSnapshot(
-        S.treeRootNodeId,
-        new Set(),
-        taskPauseDisplayActive(),
-        treeShowTerminalEffective(),
-        true,
-        treeExpandedNodeIds(),
-    );
+    S.treeView = buildCurrentTaskTreeView();
     return S.treeView;
+}
+
+
+// 派生记录「查看树」：整棵树改以该节点为根，根下只挂本轮派生的子节点；点节点图标
+// 左上角的「回到最新树」才回到最新状态。进出都不动平移与缩放。
+function enterTaskTreeDerivedView({ nodeId = "", roundId = "", childIds = [] } = {}) {
+    const normalizedNodeId = String(nodeId || "").trim();
+    const normalizedChildIds = (Array.isArray(childIds) ? childIds : [])
+        .map((item) => String(item || "").trim())
+        .filter(Boolean);
+    if (!normalizedNodeId || !normalizedChildIds.length) return false;
+    S.treeDerivedView = {
+        nodeId: normalizedNodeId,
+        roundId: String(roundId || "").trim(),
+        childIds: normalizedChildIds,
+    };
+    renderTree();
+    return true;
+}
+
+function exitTaskTreeDerivedView() {
+    if (!S.treeDerivedView) return false;
+    S.treeDerivedView = null;
+    renderTree();
+    return true;
 }
 
 

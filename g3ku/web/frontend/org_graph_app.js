@@ -365,6 +365,8 @@ const S = {
     treeView: null,
     taskRuntimeSummary: null,
     treeSelectedRoundByNodeId: {},
+    treeDerivedView: null,
+    treeExpandedSubtreeIds: new Set(),
     treePan: {
         active: false,
         originNodeId: null,
@@ -652,7 +654,6 @@ const U = {
     taskToolbar: document.getElementById("task-toolbar"),
     taskDepthSelect: document.getElementById("task-depth-select"),
     taskDepthHint: document.getElementById("task-depth-hint"),
-    taskExpandAllInput: document.getElementById("td-expand-all-input"),
     taskPageSize: document.getElementById("task-page-size"),
     taskPageInfo: document.getElementById("task-page-info"),
     taskPagePrev: document.getElementById("task-page-prev"),

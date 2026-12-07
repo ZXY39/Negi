@@ -917,30 +917,68 @@ textarea {
     pointer-events: none;
 }
 
-/* 节点行上"展开已结束子节点"的入口：默认过滤把子节点藏起来时必须留下这个入口。 */
-.execution-tree-expand {
+/* 节点行右上角的子树钮：一次放出该节点底下的全部子孙节点。它悬在卡片上沿外侧，
+   不压标题与状态徽标；连线走的是卡片正上方的水平中心线，角上的钮不会切断它。 */
+.execution-tree-subtree-action {
+    position: absolute;
+    top: -14px;
+    right: 10px;
+    z-index: 3;
     display: inline-flex;
     align-items: center;
-    gap: 2px;
-    flex: 0 0 auto;
-    padding: 1px 6px;
+    gap: 4px;
+    padding: 1px 8px;
     border: 1px solid color-mix(in srgb, var(--border-color) 86%, transparent);
     border-radius: var(--radius-full);
+    background: color-mix(in srgb, var(--bg-panel) 96%, var(--bg-app) 4%);
     color: var(--text-muted);
-    font-size: 0.76rem;
-    line-height: 1.4;
+    font-size: 0.72rem;
+    font-weight: 600;
+    line-height: 1.5;
+    white-space: nowrap;
     cursor: pointer;
 }
 
-.execution-tree-expand:hover,
-.execution-tree-expand:focus-visible {
+.execution-tree-subtree-action:hover,
+.execution-tree-subtree-action:focus-visible {
     color: var(--text-primary);
     border-color: color-mix(in srgb, var(--brand-primary) 46%, var(--border-color));
     outline: none;
 }
 
-.execution-tree-expand-count {
+.execution-tree-subtree-action.is-expanded {
+    color: var(--text-primary);
+    border-color: color-mix(in srgb, var(--brand-primary) 34%, var(--border-color));
+}
+
+.execution-tree-subtree-count {
     font-variant-numeric: tabular-nums;
+}
+
+/* 派生记录视图的根节点左上角：「回到最新树」。 */
+.execution-tree-derived-exit {
+    position: absolute;
+    top: -14px;
+    left: 10px;
+    z-index: 3;
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    border: 1px solid color-mix(in srgb, var(--brand-primary) 40%, var(--border-color));
+    border-radius: var(--radius-full);
+    background: color-mix(in srgb, var(--bg-panel) 96%, var(--bg-app) 4%);
+    color: var(--text-primary);
+    font-size: 0.72rem;
+    font-weight: 600;
+    line-height: 1.5;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.execution-tree-derived-exit:hover,
+.execution-tree-derived-exit:focus-visible {
+    border-color: var(--brand-primary);
+    outline: none;
 }
 
 .execution-tree-unread {
@@ -4051,6 +4089,29 @@ textarea {
     flex-shrink: 0;
     flex-wrap: wrap;
     justify-content: flex-end;
+}
+
+/* 派生记录行右端的「查看树」：把这轮派生节点画进节点树（派生记录视图）。 */
+.spawn-review-view-tree {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 10px;
+    border: 1px solid color-mix(in srgb, var(--border-color) 86%, transparent);
+    border-radius: var(--radius-full);
+    background: color-mix(in srgb, var(--bg-panel) 94%, var(--bg-app) 6%);
+    color: var(--text-secondary);
+    font-size: 0.76rem;
+    font-weight: 600;
+    line-height: 1.5;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.spawn-review-view-tree:hover,
+.spawn-review-view-tree:focus-visible {
+    color: var(--text-primary);
+    border-color: color-mix(in srgb, var(--brand-primary) 46%, var(--border-color));
+    outline: none;
 }
 
 /* 轨道里的步骤图标只画裸字形，不套徽章：状态由 color + 标题文字双通道表达，

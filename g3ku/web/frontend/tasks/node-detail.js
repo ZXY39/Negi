@@ -848,6 +848,14 @@ function bindTaskTraceListInteractions(traceList) {
             loadMoreTaskMessages();
             return;
         }
+        // 「查看树」：把本轮派生节点画进节点树（派生记录视图）。
+        const viewTreeBtn = target.closest("[data-spawn-view-tree]");
+        if (viewTreeBtn instanceof HTMLElement) {
+            event.preventDefault();
+            event.stopPropagation();
+            openSpawnReviewRoundTree(viewTreeBtn.dataset.spawnViewTree || "");
+            return;
+        }
         // 展开态的中途输出正文：点文字照常折叠；只有拖选文本或点滚动条时才拦下
         // <details> 的默认切换，否则用户没法在滚动框里选中/拖动滚动条。
         const turnTitle = target.closest(".task-trace-step--turn-text[open] .interaction-step-title");
@@ -1462,6 +1470,40 @@ function renderSpawnNodeItem(entry = {}, spec = null, childResult = null) {
     `;
 }
 
+function spawnReviewRoundKey(round = {}, index = 0) {
+    return String(round?.round_id || index).trim() || String(index);
+}
+
+function spawnReviewRoundChildIds(round = {}) {
+    return (Array.isArray(round?.entries) ? round.entries : [])
+        .map((entry) => String(entry?.child_node_id || "").trim())
+        .filter(Boolean);
+}
+
+// 「查看树」：把这棵子树改以当前节点为根、只挂本轮派生的子节点，画在节点树里。
+function openSpawnReviewRoundTree(roundId) {
+    const node = S.currentNodeDetail;
+    const nodeId = String(node?.node_id || "").trim();
+    const key = String(roundId || "").trim();
+    const rounds = Array.isArray(node?.spawn_review_rounds) ? node.spawn_review_rounds : [];
+    const round = rounds.find((item, index) => spawnReviewRoundKey(item, index) === key);
+    const childIds = spawnReviewRoundChildIds(round);
+    if (!nodeId || !round) return false;
+    if (!childIds.length) {
+        // 整轮候选都被拦下或没创建出来：没有子树可看，按钮照常在，但要说清为什么没反应。
+        if (typeof showToast === "function") {
+            showToast({
+                title: "本轮未派生子节点",
+                text: "该轮候选全部被拦截或未创建，没有可查看的子树",
+                kind: "warn",
+            });
+        }
+        return false;
+    }
+    if (typeof enterTaskTreeDerivedView !== "function") return false;
+    return enterTaskTreeDerivedView({ nodeId, roundId: key, childIds });
+}
+
 function buildSpawnReviewTraceSteps(rounds = [], childResults = []) {
     const results = Array.isArray(childResults) ? childResults : [];
     return (Array.isArray(rounds) ? rounds : []).map((round, index) => {
@@ -1517,12 +1559,15 @@ function buildSpawnReviewTraceSteps(rounds = [], childResults = []) {
         if (blockedCount) countParts.push(`${blockedCount} 个候选被拦截`);
         if (uncreatedCount) countParts.push(`${uncreatedCount} 个候选未创建`);
         const countText = countParts.length ? ` · ${countParts.join(" · ")}` : "";
+        const roundKey = spawnReviewRoundKey(round, index);
+        const viewTreeHtml = `<button type="button" class="spawn-review-view-tree" data-spawn-view-tree="${esc(roundKey)}" title="在节点树中查看本轮派生的子节点">查看树</button>`;
         return {
-            traceKey: `spawn-review:${String(round?.round_id || index).trim() || index}`,
+            traceKey: `spawn-review:${roundKey}`,
             title: `派生记录${titleSuffix}${countText}`,
             status: spawnReviewRoundStatus(round),
             showStatus: false,
             open: false,
+            sideHtml: viewTreeHtml,
             bodyHtml: nodeItems
                 ? `<div class="spawn-node-list">${nodeItems}</div>`
                 : '<div class="empty-state task-trace-empty">本轮无派生节点。</div>',

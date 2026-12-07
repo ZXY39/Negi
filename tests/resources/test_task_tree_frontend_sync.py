@@ -5259,23 +5259,34 @@ def test_terminal_task_shows_whole_tree_and_hidden_children_stay_reachable() -> 
         S.currentTask = { task_id: "task:test", status: "in_progress" };
         S.treeShowTerminal = null;
         S.treeExpandedNodeIds = new Set();
+        S.treeExpandedSubtreeIds = new Set();
         const runningTree = load();
         const runningIds = ids(runningTree);
         const runningRoot = find(runningTree, "root");
 
         S.treeExpandedNodeIds = new Set(["root"]);
         const expandedIds = ids(load());
+        S.treeExpandedNodeIds = new Set();
+
+        S.treeExpandedSubtreeIds = new Set(["root"]);
+        const subtreeTree = load();
+        const subtreeIds = ids(subtreeTree);
+        const subtreeRoot = find(subtreeTree, "root");
+        const subtreeLeaf = find(subtreeTree, "leaf");
 
         raw.leaf.status = "in_progress";
-        S.treeExpandedNodeIds = new Set();
+        S.treeExpandedSubtreeIds = new Set();
         const liveIds = ids(load());
 
         console.log(JSON.stringify({
           terminalIds,
           runningIds,
-          runningRootHiddenCount: runningRoot.hidden_child_count,
-          runningRootExpandable: runningRoot.expandable,
+          runningRootDescendants: runningRoot.descendant_count,
+          runningRootHasChildren: runningRoot.has_children,
           expandedIds,
+          subtreeIds,
+          subtreeRootExpanded: subtreeRoot.subtree_expanded,
+          subtreeLeafExpanded: subtreeLeaf.subtree_expanded,
           liveIds,
           runningRootUnread: runningRoot.pending_notice_count,
         }));
@@ -5286,13 +5297,337 @@ def test_terminal_task_shows_whole_tree_and_hidden_children_stay_reachable() -> 
     assert result["terminalIds"] == all_ids
     # 运行中：终态分支折叠，验收节点无条件附着（root-acc 随根一起显示）。
     assert result["runningIds"] == ["root", "root-acc"]
-    assert result["runningRootHiddenCount"] == 1
-    assert result["runningRootExpandable"] is True
-    # 节点行上的展开钮放出该节点的全部直属子节点（逐层展开，不越级）。
+    # 子树钮的读数是整棵子树的全部后代（验收节点常驻显示，不计入）。
+    assert result["runningRootDescendants"] == 2
+    assert result["runningRootHasChildren"] is True
+    # 逐层展开（搜索定位用）只放出该节点的直属子节点。
     assert result["expandedIds"] == ["root", "root-acc", "work", "work-acc"]
+    # 子树钮一次放出全部子孙节点，且整棵子树都处在展开态。
+    assert result["subtreeIds"] == all_ids
+    assert result["subtreeRootExpanded"] is True
+    assert result["subtreeLeafExpanded"] is True
     # 终态 work 底下还有存活的 leaf：祖先链必须一起可见。
     assert result["liveIds"] == ["leaf", "root", "root-acc", "work", "work-acc"]
     assert result["runningRootUnread"] == 2
+
+
+def test_subtree_chip_and_derived_view_keep_the_viewport_fixed() -> None:
+    # 子树钮一次放出全部子孙节点；派生记录视图改以当前节点为根、只挂本轮子节点。
+    # 两条车道的每一次展开/折叠都不得动平移、缩放与容器滚动位置。
+    result = _run_node_script(
+        """
+        const fs = require("fs");
+        const vm = require("vm");
+        global.window = global;
+
+        class StubElement {
+          constructor(tagName) {
+            this.tagName = String(tagName || "").toUpperCase();
+            this.className = "";
+            this.dataset = {};
+            this.style = {};
+            this.children = [];
+            this.listeners = {};
+            this.innerHTML = "";
+            this.attributes = {};
+            this.scrollTop = 0;
+            this.scrollLeft = 0;
+            this._classes = new Set();
+            this._chips = {};
+            this.classList = {
+              add: (name) => this._classes.add(name),
+              remove: (name) => this._classes.delete(name),
+              contains: (name) => this._classes.has(name),
+              toggle: (name, on) => {
+                if (on) this._classes.add(name); else this._classes.delete(name);
+                return this._classes.has(name);
+              },
+            };
+          }
+          setAttribute(name, value) { this.attributes[String(name)] = String(value); }
+          getAttribute(name) {
+            return Object.prototype.hasOwnProperty.call(this.attributes, String(name)) ? this.attributes[String(name)] : null;
+          }
+          appendChild(child) { this.children.push(child); return child; }
+          replaceChildren(...nodes) { this.children = [...nodes]; }
+          addEventListener(type, handler) {
+            this.listeners[type] = this.listeners[type] || [];
+            this.listeners[type].push(handler);
+          }
+          // 角钮是写在 innerHTML 里的 span：按选择器回放一个能收监听器的子元素。
+          querySelector(selector) {
+            const attr = String(selector || "").startsWith("[") && String(selector).endsWith("]")
+              ? String(selector).slice(1, -1)
+              : "";
+            if (!attr || !String(this.innerHTML || "").includes(attr)) return null;
+            if (!this._chips[attr]) this._chips[attr] = new StubElement("span");
+            return this._chips[attr];
+          }
+          querySelectorAll() { return []; }
+          closest() { return null; }
+        }
+
+        global.Element = StubElement;
+        global.HTMLElement = StubElement;
+        global.document = { createElement: (tag) => new StubElement(tag) };
+
+        const treeHost = new StubElement("div");
+        treeHost.scrollTop = 180;
+        treeHost.scrollLeft = 60;
+        global.S = {
+          currentTaskId: "task:test",
+          currentTask: { task_id: "task:test", status: "in_progress", is_paused: false, pause_requested: false },
+          treeRootNodeId: "root",
+          treeNodesById: {},
+          treeSnapshotVersion: "",
+          treeView: null,
+          treeLargeMode: false,
+          treeDirtyParentsById: {},
+          treeBranchSyncInFlightById: {},
+          treeBranchSyncQueuedById: {},
+          treeBranchSyncTokenById: {},
+          treeSelectedRoundByNodeId: {},
+          treeExpandedNodeIds: new Set(),
+          treeExpandedSubtreeIds: new Set(),
+          treeDerivedView: null,
+          treePan: {
+            offsetX: 120, offsetY: -40, scale: 0.75,
+            baseOffsetX: 120, baseOffsetY: -40, baseScale: 0.75,
+          },
+          taskNodeDetails: {},
+          liveFrameMap: {},
+          selectedNodeId: null,
+        };
+        global.U = { tree: treeHost };
+        global.ApiClient = {};
+        global.showToast = () => {};
+        global.isAbortLike = () => false;
+        global.esc = (value) => String(value ?? "");
+        global.normalizeInt = (value, fallback = 0) => {
+          const numeric = Number.parseInt(String(value ?? ""), 10);
+          return Number.isFinite(numeric) ? numeric : fallback;
+        };
+        global.readableText = (value, { emptyText = "" } = {}) => String(value ?? "").trim() || emptyText;
+        global.formatCompactTime = (value) => String(value || "");
+        const code = ["g3ku/web/frontend/tasks/tree-store.js", "g3ku/web/frontend/tasks/tree-view.js", "g3ku/web/frontend/tasks/node-detail-store.js", "g3ku/web/frontend/tasks/node-detail.js", "g3ku/web/frontend/org_graph_task_view.js"].map((name) => fs.readFileSync(name, "utf8")).join("\\n");
+        vm.runInThisContext(code);
+        global.showAgent = () => {};
+        global.hideAgent = () => {};
+
+        applyTaskTreeSnapshotPayload({
+          task_id: "task:test",
+          root_node_id: "root",
+          snapshot_version: "1",
+          nodes_by_id: {
+            root: { node_id: "root", title: "root", status: "in_progress", node_kind: "execution", auxiliary_child_ids: ["a", "b"] },
+            a: { node_id: "a", parent_node_id: "root", title: "a", status: "success", node_kind: "execution", auxiliary_child_ids: ["a1"] },
+            a1: { node_id: "a1", parent_node_id: "a", title: "a1", status: "success", node_kind: "execution", auxiliary_child_ids: [] },
+            b: { node_id: "b", parent_node_id: "root", title: "b", status: "success", node_kind: "execution", auxiliary_child_ids: [] },
+          },
+        });
+
+        const ids = () => {
+          const out = [];
+          const walkEl = (el) => {
+            if (!el) return;
+            if (el.dataset && el.dataset.id) out.push(el.dataset.id);
+            (el.children || []).forEach(walkEl);
+          };
+          walkEl(treeHost);
+          return out.sort();
+        };
+        const findButton = (id) => {
+          let hit = null;
+          const walkEl = (el) => {
+            if (!el || hit) return;
+            if (el.dataset && el.dataset.id === id) { hit = el; return; }
+            (el.children || []).forEach(walkEl);
+          };
+          walkEl(treeHost);
+          return hit;
+        };
+        const viewport = () => JSON.stringify({
+          pan: { x: S.treePan.offsetX, y: S.treePan.offsetY, scale: S.treePan.scale },
+          scroll: { top: treeHost.scrollTop, left: treeHost.scrollLeft },
+          transform: treeHost.children[0] ? treeHost.children[0].style.transform : "",
+        });
+        const click = (button, selector) => {
+          const chip = button.querySelector(selector);
+          if (!chip || !chip.listeners.click) return false;
+          chip.listeners.click[0]({ stopPropagation() {}, preventDefault() {} });
+          return true;
+        };
+
+        renderTree();
+        const collapsedIds = ids();
+        const collapsedHtml = findButton("root").innerHTML;
+        const baseline = viewport();
+
+        const expanded = click(findButton("root"), "[data-node-subtree-action]");
+        const expandedIds = ids();
+        const expandedHtml = findButton("root").innerHTML;
+        const afterExpand = viewport();
+
+        const collapsed = click(findButton("root"), "[data-node-subtree-action]");
+        const recollapsedIds = ids();
+        const afterCollapse = viewport();
+
+        const entered = enterTaskTreeDerivedView({ nodeId: "root", roundId: "call:spawn-1", childIds: ["a"] });
+        const derivedIds = ids();
+        const derivedHtml = findButton("root").innerHTML;
+        const afterDerived = viewport();
+        const rejected = enterTaskTreeDerivedView({ nodeId: "root", roundId: "call:spawn-2", childIds: [] });
+
+        const exited = click(findButton("root"), "[data-node-derived-exit]");
+        const exitIds = ids();
+        const afterExit = viewport();
+
+        console.log(JSON.stringify({
+          collapsedIds,
+          hasSubtreeChip: collapsedHtml.includes("data-node-subtree-action"),
+          collapsedLabel: collapsedHtml.includes("展开子树"),
+          collapsedCount: (collapsedHtml.match(/execution-tree-subtree-count">(\\d+)</) || [])[1] || "",
+          hasInlineExpandChip: collapsedHtml.includes("data-node-expand-action"),
+          expanded,
+          expandedIds,
+          expandedLabel: expandedHtml.includes("折叠子树"),
+          collapsed,
+          recollapsedIds,
+          entered,
+          derivedIds,
+          hasDerivedExit: derivedHtml.includes("data-node-derived-exit"),
+          derivedLabel: derivedHtml.includes("回到最新树"),
+          derivedHidesSubtreeChip: !derivedHtml.includes("data-node-subtree-action"),
+          rejected,
+          exited,
+          exitIds,
+          derivedStateCleared: S.treeDerivedView === null,
+          baseline,
+          afterExpand,
+          afterCollapse,
+          afterDerived,
+          afterExit,
+        }));
+        """
+    )
+
+    assert result["collapsedIds"] == ["root"]
+    assert result["hasSubtreeChip"] is True
+    assert result["collapsedLabel"] is True
+    # 整棵子树的后代数（a / a1 / b），不是只数被折叠的直属子节点。
+    assert result["collapsedCount"] == "3"
+    # 旧的逐层展开钮与行内计数已删除。
+    assert result["hasInlineExpandChip"] is False
+    assert result["expanded"] is True
+    assert result["expandedIds"] == ["a", "a1", "b", "root"]
+    assert result["expandedLabel"] is True
+    assert result["collapsed"] is True
+    assert result["recollapsedIds"] == ["root"]
+    # 派生记录视图：以当前节点为根、只挂本轮派生的子节点，整棵子树不过滤终态。
+    assert result["entered"] is True
+    assert result["derivedIds"] == ["a", "a1", "root"]
+    assert result["hasDerivedExit"] is True
+    assert result["derivedLabel"] is True
+    assert result["derivedHidesSubtreeChip"] is True
+    assert result["rejected"] is False
+    assert result["exited"] is True
+    assert result["exitIds"] == ["root"]
+    assert result["derivedStateCleared"] is True
+    # 展开/折叠与进出派生视图都不动画面定位。
+    assert result["afterExpand"] == result["baseline"]
+    assert result["afterCollapse"] == result["baseline"]
+    assert result["afterDerived"] == result["baseline"]
+    assert result["afterExit"] == result["baseline"]
+
+
+def test_spawn_review_steps_offer_view_tree_for_rounds_with_children() -> None:
+    result = _run_node_script(
+        """
+        const fs = require("fs");
+        const vm = require("vm");
+        global.window = global;
+        global.S = {};
+        global.U = {};
+        global.ApiClient = {};
+        global.showToast = () => {};
+        global.isAbortLike = () => false;
+        global.renderTree = () => {};
+        global.esc = (value) => String(value ?? "")
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;");
+        global.readableText = (value, { emptyText = "" } = {}) => String(value ?? "").trim() || emptyText;
+        global.formatCompactTime = (value) => String(value || "");
+        const code = ["g3ku/web/frontend/tasks/tree-store.js", "g3ku/web/frontend/tasks/tree-view.js", "g3ku/web/frontend/tasks/node-detail-store.js", "g3ku/web/frontend/tasks/node-detail.js", "g3ku/web/frontend/org_graph_task_view.js"].map((name) => fs.readFileSync(name, "utf8")).join("\\n");
+        vm.runInThisContext(code);
+
+        const entered = [];
+        global.enterTaskTreeDerivedView = (payload) => { entered.push(payload); return true; };
+        const toasts = [];
+        global.showToast = (payload) => { toasts.push(payload); };
+
+        const rounds = [
+          {
+            round_id: "call:spawn-1",
+            reviewed_at: "2026-04-06T12:00:00+08:00",
+            requested_specs: [{ index: 0, goal: "coverage branch", prompt: "p", execution_policy: { mode: "coverage" } }],
+            allowed_indexes: [0],
+            blocked_specs: [],
+            entries: [
+              { index: 0, goal: "coverage branch", review_decision: "allowed", child_node_id: "node:child-1" },
+              { index: 1, goal: "blocked branch", review_decision: "blocked", blocked_reason: "过细" },
+            ],
+          },
+          {
+            round_id: "call:spawn-2",
+            reviewed_at: "2026-04-06T13:00:00+08:00",
+            requested_specs: [{ index: 0, goal: "blocked only", prompt: "p", execution_policy: { mode: "focus" } }],
+            allowed_indexes: [],
+            blocked_specs: [{ index: 0, reason: "过细", suggestion: "收缩" }],
+            entries: [{ index: 0, goal: "blocked only", review_decision: "blocked", blocked_reason: "过细" }],
+          },
+        ];
+        const steps = buildSpawnReviewTraceSteps(rounds, []);
+        const rendered = renderTraceStep({ ...steps[0], open: false });
+        S.currentNodeDetail = { node_id: "node:parent", spawn_review_rounds: rounds };
+        const opened = openSpawnReviewRoundTree("call:spawn-1");
+        const missing = openSpawnReviewRoundTree("call:spawn-9");
+        const blockedOnly = openSpawnReviewRoundTree("call:spawn-2");
+
+        console.log(JSON.stringify({
+          sideHtml: steps[0].sideHtml,
+          blockedSideHtml: steps[1].sideHtml,
+          renderedHasButton: rendered.includes('data-spawn-view-tree="call:spawn-1"'),
+          renderedLabel: rendered.includes("查看树"),
+          opened,
+          entered,
+          missing,
+          blockedOnly,
+          toasts,
+        }));
+        """
+    )
+
+    assert 'data-spawn-view-tree="call:spawn-1"' in result["sideHtml"]
+    assert "查看树" in result["sideHtml"]
+    # 每一轮派生记录都挂「查看树」；整轮被拦下、没有派生节点的轮次点了要说清原因。
+    assert 'data-spawn-view-tree="call:spawn-2"' in result["blockedSideHtml"]
+    assert result["renderedHasButton"] is True
+    assert result["renderedLabel"] is True
+    assert result["opened"] is True
+    assert result["entered"] == [
+        {"nodeId": "node:parent", "roundId": "call:spawn-1", "childIds": ["node:child-1"]}
+    ]
+    assert result["missing"] is False
+    assert result["blockedOnly"] is False
+    assert result["toasts"] == [
+        {
+            "title": "本轮未派生子节点",
+            "text": "该轮候选全部被拦截或未创建，没有可查看的子树",
+            "kind": "warn",
+        }
+    ]
 
 
 def test_detail_boxes_are_line_capped_and_outputs_have_copy_buttons() -> None:
