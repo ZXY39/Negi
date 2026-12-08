@@ -70,7 +70,7 @@ function loadApp(seedStorage = {}) {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${APP_CODE}\nthis.__testExports = { S, U, sortCeoSessionsByTime, sortChannelGroupItems, renderCeoSessionCard, ceoSessionDragEnabled, setCeoSessionDragActive, beginCeoSessionCardDrag, finishCeoSessionCardDrag, finishCeoChannelSessionDrag, cancelCeoSessionCardDrag, setCeoSessionOrder, readStoredCeoSessionOrder, readStoredCeoSessionPin, toggleCeoSessionPin, ceoSessionPinRank, setCeoChannelOrder, readStoredCeoChannelOrder, normalizeCeoChannelGroups };`,
+        `${APP_CODE}\nthis.__testExports = { S, U, sortCeoSessionsByTime, sortChannelGroupItems, renderCeoSessionCard, ceoSessionDragEnabled, setCeoSessionDragActive, beginCeoSessionCardDrag, ceoSessionDragSourceId, finishCeoSessionCardDrag, finishCeoChannelSessionDrag, cancelCeoSessionCardDrag, setCeoSessionOrder, readStoredCeoSessionOrder, readStoredCeoSessionPin, toggleCeoSessionPin, ceoSessionPinRank, setCeoChannelOrder, readStoredCeoChannelOrder, normalizeCeoChannelGroups };`,
         context
     );
     vm.runInContext(
@@ -385,4 +385,41 @@ test("已置顶的会话拖动时不再出现置顶落点区", () => {
 
     app.setCeoSessionDragActive(false);
     assert.equal(app.U.ceoSessionPinZone.hidden, true);
+});
+
+test("拖动载荷允许两侧落点：effectAllowed=all（列表要 move、对话区要 link）", () => {
+    const app = loadApp();
+    app.S.ceoLocalSessions = [...LOCAL];
+    app.S.ceoSessionTab = "local";
+
+    // 拖动起点要落在列表容器里，否则 beginCeoSessionCardDrag 第一道就返回。
+    app.U.ceoSessionList = { querySelectorAll: () => [], classList: { remove() {} } };
+    const card = {
+        dataset: { ceoSessionDrag: "web:middle", ceoSessionIndex: "1", ceoSessionPinned: "0" },
+        classList: { add() {}, remove() {} },
+    };
+    const target = new (require("./support/frontend_stub.js").StubElement)();
+    target.closest = () => card;
+    const transfer = { effectAllowed: "uninitialized", setData() {} };
+
+    app.beginCeoSessionCardDrag({ target, dataTransfer: transfer });
+
+    // 只声明 move 时，对话区那句 dropEffect="link" 会被判成"不能放"，drop 直接不触发。
+    assert.equal(transfer.effectAllowed, "all");
+    assert.equal(app.S.ceoSessionDrag.sessionId, "web:middle");
+    assert.equal(app.S.ceoSessionDrag.scope, "local");
+});
+
+test("拖动源可从拖动载荷回读：拖动状态被抢先清掉也认得出是谁被拖", () => {
+    const app = loadApp();
+    app.S.ceoSessionDrag = null;
+    const event = { dataTransfer: { getData: () => "web:newest" } };
+    assert.equal(app.ceoSessionDragSourceId(event), "web:newest");
+
+    app.S.ceoSessionDrag = { sessionId: "web:first" };
+    assert.equal(app.ceoSessionDragSourceId(event), "web:first");
+
+    app.S.ceoSessionDrag = null;
+    assert.equal(app.ceoSessionDragSourceId({ dataTransfer: { getData() { throw new Error("denied"); } } }), "");
+    assert.equal(app.ceoSessionDragSourceId({}), "");
 });

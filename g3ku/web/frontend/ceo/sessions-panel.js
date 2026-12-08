@@ -571,7 +571,10 @@ function beginCeoSessionCardDrag(event) {
     // 关联落点不出现（同一个会话没有可关联的对象）。
     setCeoSessionDragActive(true, sessionId);
     if (event.dataTransfer) {
-        event.dataTransfer.effectAllowed = "move";
+        // 必须给 "all"：本页有两个落点——列表要 move、右侧对话区要 link。
+        // 只声明 move 时，对话区那句 dropEffect="link" 不在允许集合里，浏览器按
+        // "这里不能放"处理，drop 事件根本不发（表面上就是拖过去毫无反应）。
+        event.dataTransfer.effectAllowed = "all";
         try {
             event.dataTransfer.setData("text/plain", sessionId);
         } catch (error) {
@@ -838,12 +841,23 @@ async function linkCeoSessionPair(sourceId, targetId) {
     }
 }
 
+// 拖动源的两个出处：拖动状态，以及 dragstart 写进拖动载荷的会话键。
+// 只认状态的话，某些引擎里 dragend 先把状态清掉、drop 随后才到，这条道就静默了。
+function ceoSessionDragSourceId(event) {
+    const fromState = String(S.ceoSessionDrag?.sessionId || "").trim();
+    if (fromState) return fromState;
+    try {
+        return String(event?.dataTransfer?.getData("text/plain") || "").trim();
+    } catch (error) {
+        return "";
+    }
+}
+
 function handleCeoSessionLinkDrop(event) {
-    const drag = S.ceoSessionDrag;
-    if (!drag || !drag.sessionId) return;
+    const sourceId = ceoSessionDragSourceId(event);
+    if (!sourceId) return;
     event.preventDefault();
     event.stopPropagation();
-    const sourceId = drag.sessionId;
     const targetId = String(activeSessionId() || "").trim();
     cancelCeoSessionCardDrag();
     // 落点上每一次放置都要有回执：路径上没有"静默成功"或"静默拒绝"这一档。

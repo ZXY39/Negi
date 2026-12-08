@@ -430,6 +430,32 @@ test("管理窗恢复原样：不再自带已关联区，只留候选列表；�
     assert.ok(renderCeoSessionCard(SESSIONS[0], { allowActions: true }).includes('data-session-link="web:ceo-a"'));
 });
 
+test("拖到对话区：拖动状态已被清掉也照样按拖动载荷给回执", async () => {
+    const toasts = [];
+    const puts = [];
+    const app = loadApp({
+        getSessionLinks: async () => ({ ok: true, linked: [] }),
+        putSessionLinks: async (id, links) => {
+            puts.push([id, links]);
+            return { ok: true, linked: links, added: ["web:ceo-b"] };
+        },
+    });
+    app.__context.showToast = (payload) => toasts.push(String(payload?.title || ""));
+    app.S.ceoSessions = SESSIONS;
+    app.S.activeSessionId = "web:ceo-a";
+    app.S.ceoSessionDrag = null;
+
+    app.handleCeoSessionLinkDrop({
+        dataTransfer: { getData: () => "web:ceo-b" },
+        preventDefault() {},
+        stopPropagation() {},
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    assert.equal(toasts.at(-1), "会话已关联");
+    assert.equal(JSON.stringify(puts), JSON.stringify([["web:ceo-a", ["web:ceo-b"]]]));
+});
+
 test("拖到对话区：自关联给劝阻、成功给回执，都不静默", async () => {
     const toasts = [];
     const app = loadApp({

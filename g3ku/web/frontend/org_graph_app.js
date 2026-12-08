@@ -13502,12 +13502,14 @@ function bindCeoSessionsPanel() {
     const chatArea = U.ceoFeed?.closest?.(".chat-wrapper");
     chatArea?.addEventListener("dragover", (event) => {
         const drag = S.ceoSessionDrag;
-        if (!drag || !drag.sessionId || !ceoSessionLinkDropAllowed(drag.sessionId)) return;
+        if (!drag || !drag.sessionId) return;
+        // 拖的是当前会话也照样接住这次放置（提示层不亮，但松手要给一句"不能关联自身"）。
+        // 这里只要漏掉 preventDefault，浏览器就不发 drop，落点会整条静默——比给错提示更糟。
         event.preventDefault();
         if (event.dataTransfer) event.dataTransfer.dropEffect = "link";
         // 指针离开左栏后，列表里那条落点指示就不该再亮着。
         clearCeoSessionDragDecorations();
-        setCeoSessionLinkDropHover(true);
+        if (ceoSessionLinkDropAllowed(drag.sessionId)) setCeoSessionLinkDropHover(true);
     });
     chatArea?.addEventListener("dragleave", (event) => {
         if (event.relatedTarget && chatArea.contains(event.relatedTarget)) return;
