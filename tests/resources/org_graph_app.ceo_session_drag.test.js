@@ -70,7 +70,7 @@ function loadApp(seedStorage = {}) {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${APP_CODE}\nthis.__testExports = { S, U, sortCeoSessionsByTime, sortChannelGroupItems, renderCeoSessionCard, ceoSessionDragEnabled, beginCeoSessionCardDrag, finishCeoSessionCardDrag, finishCeoChannelSessionDrag, cancelCeoSessionCardDrag, setCeoSessionOrder, readStoredCeoSessionOrder, readStoredCeoSessionPin, toggleCeoSessionPin, ceoSessionPinRank, setCeoChannelOrder, readStoredCeoChannelOrder, normalizeCeoChannelGroups };`,
+        `${APP_CODE}\nthis.__testExports = { S, U, sortCeoSessionsByTime, sortChannelGroupItems, renderCeoSessionCard, ceoSessionDragEnabled, setCeoSessionDragActive, beginCeoSessionCardDrag, finishCeoSessionCardDrag, finishCeoChannelSessionDrag, cancelCeoSessionCardDrag, setCeoSessionOrder, readStoredCeoSessionOrder, readStoredCeoSessionPin, toggleCeoSessionPin, ceoSessionPinRank, setCeoChannelOrder, readStoredCeoChannelOrder, normalizeCeoChannelGroups };`,
         context
     );
     vm.runInContext(
@@ -362,4 +362,27 @@ test("渠道拖到自己原位不写位次、不重绘", () => {
     assert.deepEqual(Array.from(app.S.ceoChannelOrder), []);
     assert.equal(app.__store.get(CHANNEL_ORDER_KEY), undefined);
     assert.equal(app.__context.__renderCalls, undefined);
+});
+
+test("已置顶的会话拖动时不再出现置顶落点区", () => {
+    const app = loadApp();
+    const classList = {
+        _set: new Set(),
+        add(name) { this._set.add(name); },
+        remove(name) { this._set.delete(name); },
+        toggle(name, on) { if (on) this._set.add(name); else this._set.delete(name); },
+        contains(name) { return this._set.has(name); },
+    };
+    app.U.ceoSessionPinZone = { hidden: true, classList };
+    app.S.ceoSessionTab = "local";
+    app.S.ceoSessionPinned = ["web:first"];
+
+    app.setCeoSessionDragActive(true, "web:middle");
+    assert.equal(app.U.ceoSessionPinZone.hidden, false, "普通会话拖动要看到落点区");
+
+    app.setCeoSessionDragActive(true, "web:first");
+    assert.equal(app.U.ceoSessionPinZone.hidden, true, "已置顶的会话不再给置顶落点");
+
+    app.setCeoSessionDragActive(false);
+    assert.equal(app.U.ceoSessionPinZone.hidden, true);
 });

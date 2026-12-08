@@ -268,6 +268,14 @@
                                             aria-controls="ceo-risk-panel" aria-label="中高风险工具审批">
                                             <i data-lucide="shield-alert"></i>
                                         </button>
+                                        <button id="ceo-session-link-btn" class="ceo-session-link-btn" type="button"
+                                            aria-haspopup="dialog" aria-expanded="false"
+                                            aria-controls="ceo-session-link-backdrop" aria-label="已关联会话"
+                                            title="已关联会话" hidden>
+                                            <i data-lucide="link-2"></i>
+                                            <span id="ceo-session-link-btn-count" class="ceo-session-link-btn-count"
+                                                aria-hidden="true" hidden></span>
+                                        </button>
                                         <div id="ceo-model-mode-panel" class="ceo-model-mode-panel" role="dialog"
                                             aria-label="模型与上下文" hidden>
                                             <div class="ceo-model-mode-usage" aria-hidden="true">
@@ -1896,6 +1904,10 @@
                         <h2 id="ceo-session-link-dialog-title">关联其他会话</h2>
                     </div>
                     <p class="ceo-risk-whitelist-hint">保存后双方会话可互发消息（模型面用短标识寻址）；向一个会话 id 发消息也会自动建立关联。关联变化只随下一轮通知，不唤醒会话。</p>
+                    <div id="ceo-session-link-current" class="ceo-session-link-current" hidden>
+                        <p class="ceo-session-link-current-title">已关联的会话（取消勾选并保存即解除关联）</p>
+                        <div id="ceo-session-link-current-list" class="ceo-session-link-current-list" aria-live="polite"></div>
+                    </div>
                     <div class="ceo-session-link-toolbar">
                         <div id="ceo-session-link-tabs" class="ceo-session-link-tabs" role="tablist" aria-label="会话类型">
                             <button type="button" class="ceo-session-link-tab" data-link-tab="local" aria-pressed="true">本地</button>

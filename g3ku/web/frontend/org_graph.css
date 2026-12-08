@@ -6198,6 +6198,89 @@ textarea {
     margin: 2px 0 10px;
 }
 
+/* 输入框旁边那颗「已关联会话」入口：形状照抄同一排的权限键，只在有对端时出现。
+   右下角一枚小计数，读得出关联了几个，不必先点开。 */
+.ceo-session-link-btn {
+    position: relative;
+    width: var(--ceo-input-leading-size);
+    height: var(--ceo-input-leading-size);
+    border-radius: 20px;
+    border: 1px solid color-mix(in srgb, var(--border-color) 82%, transparent);
+    background: color-mix(in srgb, var(--bg-app) 82%, var(--bg-panel) 18%);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-sm);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease, background-color 0.18s ease;
+}
+
+/* 带 hidden 时保持不出现：这条规则比上面的 display 更具体，别让内联布局盖回去。 */
+.ceo-session-link-btn[hidden] {
+    display: none;
+}
+
+.ceo-session-link-btn:hover {
+    transform: translateY(-1px);
+    border-color: color-mix(in srgb, var(--brand-primary) 32%, var(--border-color));
+    box-shadow: var(--shadow-md);
+}
+
+.ceo-session-link-btn:focus-visible {
+    outline: 0;
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand-primary) 18%, transparent);
+}
+
+.ceo-session-link-btn-count {
+    position: absolute;
+    top: -4px;
+    right: -4px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--brand-primary);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 16px;
+    text-align: center;
+    pointer-events: none;
+}
+
+.ceo-session-link-btn-count[hidden] {
+    display: none;
+}
+
+/* 关联弹窗顶部「已关联的会话」：与下方候选列表同形，但不参与 tab 过滤——
+   已经关联上的对端可能散在两个 tab 里，取消勾选必须一眼能找到。 */
+.ceo-session-link-current {
+    margin: 0 0 10px;
+    padding: 8px 10px 6px;
+    border: 1px solid color-mix(in srgb, var(--border-color) 76%, transparent);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--bg-app) 78%, var(--bg-panel) 22%);
+    max-height: 168px;
+    overflow-y: auto;
+}
+
+.ceo-session-link-current[hidden] {
+    display: none;
+}
+
+.ceo-session-link-current-title {
+    margin: 0 0 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.ceo-session-link-current-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
 .ceo-session-link-tabs {
     display: flex;
     gap: 6px;

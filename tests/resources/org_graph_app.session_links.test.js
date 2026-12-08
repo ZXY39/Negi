@@ -26,6 +26,10 @@ function loadApp({ getSessionLinks, putSessionLinks, storedSort = null } = {}) {
         "ceo-session-link-error",
         "ceo-session-link-save-btn",
         "ceo-session-link-close-btn",
+        "ceo-session-link-current",
+        "ceo-session-link-current-list",
+        "ceo-session-link-btn",
+        "ceo-session-link-btn-count",
     ]) {
         document._byId[id] = new StubHTMLElement("DIV");
     }
@@ -81,7 +85,7 @@ function loadApp({ getSessionLinks, putSessionLinks, storedSort = null } = {}) {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${APP_CODE}\nthis.__testExports = { S, U, renderCeoSessionCard, openCeoSessionLinkDialog, closeCeoSessionLinkDialog, saveCeoSessionLinks, renderCeoSessionLinkList, readCheckedSessionLinkIds, setCeoSessionLinkTab, setCeoSessionLinkSort, syncCeoSessionLinkSortButtons, ceoSessionLinkState, ceoSessionLinkDropAllowed, linkCeoSessionPair };`,
+        `${APP_CODE}\nthis.__testExports = { S, U, renderCeoSessionCard, openCeoSessionLinkDialog, closeCeoSessionLinkDialog, saveCeoSessionLinks, renderCeoSessionLinkList, renderCeoSessionLinkCurrent, readCheckedSessionLinkIds, setCeoSessionLinkTab, setCeoSessionLinkSort, syncCeoSessionLinkSortButtons, ceoSessionLinkState, ceoSessionLinkDropAllowed, linkCeoSessionPair, handleCeoSessionLinkDrop, applyCeoSessionLinkSummary, syncCeoSessionLinkButton, syncCeoSessionLinkDraftFromDom, syncCeoSessionLinkCheckbox };`,
         context
     );
     vm.runInContext(
@@ -356,4 +360,83 @@ test("关联失败不把异常抛给拖拽落点，也不动会话目录", async
 
     // 失败不改变会话目录，也不抛给调用方（拖拽落点不能把回合打断）。
     assert.deepEqual(S.ceoSessions, SESSIONS);
+});
+
+// ---- 输入框旁边那颗「已关联会话」入口，以及弹窗顶部的已关联区 -----------------
+
+test("只有当前会话真的有关联时，输入框旁边那颗图标才出现", () => {
+    const { S, U, applyCeoSessionLinkSummary } = loadApp();
+    S.activeSessionId = "web:ceo-a";
+
+    applyCeoSessionLinkSummary("web:ceo-a", ["web:ceo-b", "ext:qq-official:abc123"]);
+    assert.equal(U.ceoSessionLinkBtn.hidden, false);
+    assert.equal(U.ceoSessionLinkBtnCount.textContent, "2");
+    assert.equal(U.ceoSessionLinkBtnCount.hidden, false);
+    assert.equal(U.ceoSessionLinkBtn.getAttribute("aria-label"), "已关联 2 个会话");
+
+    applyCeoSessionLinkSummary("web:ceo-a", []);
+    assert.equal(U.ceoSessionLinkBtn.hidden, true);
+    assert.equal(U.ceoSessionLinkBtnCount.hidden, true);
+
+    // 读数是按会话记的：换到别的会话时旧读数不算数。
+    applyCeoSessionLinkSummary("web:ceo-b", ["web:ceo-a"]);
+    assert.equal(U.ceoSessionLinkBtn.hidden, true);
+});
+
+test("弹窗顶部单列已关联会话，取消勾选后保存即解除关联", async () => {
+    const puts = [];
+    const { S, U, openCeoSessionLinkDialog, saveCeoSessionLinks, readCheckedSessionLinkIds, syncCeoSessionLinkCheckbox, syncCeoSessionLinkDraftFromDom } = loadApp({
+        getSessionLinks: async () => ({ ok: true, linked: ["web:ceo-b"] }),
+        putSessionLinks: async (id, links) => {
+            puts.push([id, links]);
+            return { ok: true, linked: links, added: [], removed: ["web:ceo-b"] };
+        },
+    });
+    S.ceoSessions = SESSIONS;
+    S.activeSessionId = "web:ceo-a";
+
+    await openCeoSessionLinkDialog("web:ceo-a");
+
+    assert.equal(U.ceoSessionLinkCurrent.hidden, false);
+    const html = String(U.ceoSessionLinkCurrentList.innerHTML);
+    assert.ok(html.includes('data-link-session-id="web:ceo-b"'));
+    assert.match(html, /data-link-session-id="web:ceo-b"[^>]*checked/);
+    // 弹窗一开，输入框旁边那颗图标也跟着亮起来（同一次读数的两个消费者）。
+    assert.equal(U.ceoSessionLinkBtn.hidden, false);
+
+    // 取消勾选：窗顶与候选列表两处投影都要跟上，再回读草稿。
+    const currentInput = { getAttribute: () => "web:ceo-b", checked: false };
+    const listInput = { getAttribute: () => "web:ceo-b", checked: true };
+    U.ceoSessionLinkCurrentList.querySelectorAll = () => [currentInput];
+    U.ceoSessionLinkList.querySelectorAll = () => [listInput];
+    syncCeoSessionLinkCheckbox("web:ceo-b", false);
+    assert.equal(listInput.checked, false, "另一处投影必须同步取消勾选");
+    syncCeoSessionLinkDraftFromDom();
+    assert.deepEqual(Array.from(readCheckedSessionLinkIds()), []);
+
+    await saveCeoSessionLinks();
+
+    assert.equal(JSON.stringify(puts), JSON.stringify([["web:ceo-a", []]]));
+    // 保存后的整集为空 → 图标隐藏。
+    assert.equal(U.ceoSessionLinkBtn.hidden, true);
+});
+
+test("拖到对话区：自关联给劝阻、成功给回执，都不静默", async () => {
+    const toasts = [];
+    const app = loadApp({
+        getSessionLinks: async () => ({ ok: true, linked: [] }),
+        putSessionLinks: async (id, links) => ({ ok: true, linked: links, added: ["web:ceo-b"] }),
+    });
+    app.__context.showToast = (payload) => toasts.push(String(payload?.title || ""));
+    app.S.ceoSessions = SESSIONS;
+    app.S.activeSessionId = "web:ceo-a";
+
+    app.S.ceoSessionDrag = { sessionId: "web:ceo-a", scope: "local", groupId: "", from: 0 };
+    app.handleCeoSessionLinkDrop({ preventDefault() {}, stopPropagation() {} });
+    assert.equal(toasts.at(-1), "无法关联");
+
+    app.S.ceoSessionDrag = { sessionId: "web:ceo-b", scope: "local", groupId: "", from: 1 };
+    app.handleCeoSessionLinkDrop({ preventDefault() {}, stopPropagation() {} });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(toasts.at(-1), "会话已关联");
 });

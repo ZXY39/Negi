@@ -766,8 +766,10 @@ function setCeoSessionDragActive(active, sessionId = "") {
     U.ceoSessionPanel?.classList.toggle("is-session-dragging", !!active);
     const pinZone = U.ceoSessionPinZone;
     if (pinZone) {
-        // 置顶只发生在本地页签的扁平列表上；渠道页签与批量模式不出现落点区。
-        const showZone = !!active && S.ceoSessionTab === "local" && !S.ceoBulkMode;
+        // 置顶只发生在本地页签的扁平列表上；渠道页签、批量模式不出现落点区，
+        // 已经在置顶块里的会话也不出现——它拖动的含义只剩块内换位。
+        const alreadyPinned = ceoSessionPinRank(sessionId) >= 0;
+        const showZone = !!active && S.ceoSessionTab === "local" && !S.ceoBulkMode && !alreadyPinned;
         pinZone.hidden = !showZone;
         if (!showZone) pinZone.classList.remove("is-over");
     }
@@ -787,7 +789,16 @@ function setCeoSessionLinkDropHover(over) {
 async function linkCeoSessionPair(sourceId, targetId) {
     const source = String(sourceId || "").trim();
     const target = String(targetId || "").trim();
-    if (!source || !target || source === target) return;
+    if (!source || !target) return;
+    if (source === target) {
+        showToast({
+            title: "无法关联",
+            text: "同一个会话不能和自己关联。",
+            kind: "warn",
+            durationMs: 2400,
+        });
+        return;
+    }
     const labelOf = (id) => String((S.ceoSessions || []).find((item) => String(item?.session_id || "").trim() === id)?.title || id);
     const shortLabel = (id) => Array.from(labelOf(id)).slice(0, 8).join("");
     try {
@@ -795,6 +806,8 @@ async function linkCeoSessionPair(sourceId, targetId) {
         const payload = await ApiClient.getSessionLinks(target);
         const linked = Array.isArray(payload?.linked) ? payload.linked : [];
         if (linked.some((id) => String(id || "").trim() === source)) {
+            // 已经关联也要给回执：否则拖了一次什么都没发生，操作员只会怀疑落点没生效。
+            applyCeoSessionLinkSummary(target, linked);
             showToast({
                 title: "两个会话已关联",
                 text: `「${shortLabel(source)}」与「${shortLabel(target)}」本来就可以互相发消息。`,
@@ -803,7 +816,10 @@ async function linkCeoSessionPair(sourceId, targetId) {
             });
             return;
         }
-        await ApiClient.putSessionLinks(target, [...linked, source]);
+        const saved = await ApiClient.putSessionLinks(target, [...linked, source]);
+        const nextLinked = Array.isArray(saved?.linked) ? saved.linked : [...linked, source];
+        // 服务端回的是整集，直接当权威读数：输入框旁边那颗图标靠它显隐。
+        applyCeoSessionLinkSummary(target, nextLinked);
         showToast({
             title: "会话已关联",
             text: `「${shortLabel(source)}」已关联到「${shortLabel(target)}」，两者现在可以互相发消息。`,
@@ -821,12 +837,18 @@ async function linkCeoSessionPair(sourceId, targetId) {
 
 function handleCeoSessionLinkDrop(event) {
     const drag = S.ceoSessionDrag;
-    if (!drag || !drag.sessionId || !ceoSessionLinkDropAllowed(drag.sessionId)) return;
+    if (!drag || !drag.sessionId) return;
     event.preventDefault();
     event.stopPropagation();
     const sourceId = drag.sessionId;
+    const targetId = String(activeSessionId() || "").trim();
     cancelCeoSessionCardDrag();
-    void linkCeoSessionPair(sourceId, activeSessionId());
+    // 落点上每一次放置都要有回执：路径上没有"静默成功"或"静默拒绝"这一档。
+    if (!targetId) {
+        showToast({ title: "没有可关联的会话", text: "先在左侧选中一个会话，再把卡片拖到这里。", kind: "warn" });
+        return;
+    }
+    void linkCeoSessionPair(sourceId, targetId);
 }
 
 function readStoredCeoSessionOrder() {

@@ -131,6 +131,8 @@ const S = {
     ceoSessionPinned: [],
     // 渠道页签的组内位次：与本地顺序分开记，免得两条页签互相洗掉对方的手动顺序。
     ceoChannelOrder: [],
+    // 当前会话的关联读数（关联输入框那颗图标按钮只认它）：{sessionId, linked, loading, loaded, requestToken}
+    ceoSessionLinkSummary: { sessionId: "", linked: [], loading: false, loaded: false, requestToken: 0 },
     // 渠道分组折叠态同样只在前端与 localStorage 生效，键是 channel_id。
     ceoChannelCollapsed: [],
     ceoSessionDrag: null,
@@ -516,6 +518,10 @@ const U = {
     renameSessionAccept: document.getElementById("rename-session-accept"),
     ceoSessionLinkBackdrop: document.getElementById("ceo-session-link-backdrop"),
     ceoSessionLinkDialog: document.getElementById("ceo-session-link-dialog"),
+    ceoSessionLinkCurrent: document.getElementById("ceo-session-link-current"),
+    ceoSessionLinkCurrentList: document.getElementById("ceo-session-link-current-list"),
+    ceoSessionLinkBtn: document.getElementById("ceo-session-link-btn"),
+    ceoSessionLinkBtnCount: document.getElementById("ceo-session-link-btn-count"),
     ceoSessionLinkTabs: document.getElementById("ceo-session-link-tabs"),
     ceoSessionLinkSort: document.getElementById("ceo-session-link-sort"),
     ceoSessionLinkList: document.getElementById("ceo-session-link-list"),
@@ -10424,6 +10430,7 @@ function resetCeoComposerForSessionChange(previousSessionId, nextSessionId) {
     closeCeoModelModePanel();
     resetCeoModelSelection(nextId);
     void refreshCeoModelSelection(nextId);
+    void refreshCeoSessionLinkSummary(nextId);
     return switchCeoComposerDraft(previousId, nextId);
 }
 
@@ -10457,6 +10464,7 @@ function applyCeoSessionsPayload(payload = {}, { preferLocalActive = false } = {
     S.ceoChannelGroups = channelGroups;
     S.ceoSessions = sessions;
     S.activeSessionId = nextActiveId;
+    void refreshCeoSessionLinkSummary(nextActiveId);
     const activeItem = sessions.find((item) => String(item?.session_id || "").trim() === nextActiveId) || null;
     S.activeSessionFamily = String(payload?.active_session_family || activeItem?.session_family || "local").trim() || "local";
     S.ceoSessionTab = S.activeSessionFamily === "channel" ? "channel" : "local";
@@ -10836,14 +10844,31 @@ function sortCeoSessionLinkItems(items) {
     });
 }
 
+// 弹窗里有两处投影同一份草稿：上方「已关联的会话」区和下方候选列表（只画当前 tab）。
+// 两处的勾选框带同一个 class 与 data 键，读写都走这两张宿主，谁都不许独占。
+function ceoSessionLinkInputHosts() {
+    return [U.ceoSessionLinkCurrentList, U.ceoSessionLinkList].filter((host) => !!host?.querySelectorAll);
+}
+
 function syncCeoSessionLinkDraftFromDom() {
-    const host = U.ceoSessionLinkList;
-    if (!host?.querySelectorAll) return;
-    host.querySelectorAll(".ceo-session-link-input").forEach((input) => {
-        const id = String(input.getAttribute?.("data-link-session-id") || "").trim();
-        if (!id) return;
-        if (input.checked) ceoSessionLinkState.draft.add(id);
-        else ceoSessionLinkState.draft.delete(id);
+    ceoSessionLinkInputHosts().forEach((host) => {
+        host.querySelectorAll(".ceo-session-link-input").forEach((input) => {
+            const id = String(input.getAttribute?.("data-link-session-id") || "").trim();
+            if (!id) return;
+            if (input.checked) ceoSessionLinkState.draft.add(id);
+            else ceoSessionLinkState.draft.delete(id);
+        });
+    });
+}
+
+// 同一 id 在两处各有一行：勾一处要让另一处跟上，否则"取消勾选解除关联"会被同屏旧值盖回去。
+function syncCeoSessionLinkCheckbox(id, checked) {
+    const target = String(id || "").trim();
+    if (!target) return;
+    ceoSessionLinkInputHosts().forEach((host) => {
+        host.querySelectorAll(".ceo-session-link-input").forEach((input) => {
+            if (String(input.getAttribute?.("data-link-session-id") || "").trim() === target) input.checked = !!checked;
+        });
     });
 }
 
@@ -10881,6 +10906,37 @@ function renderCeoSessionLinkList() {
     )).join("");
 }
 
+// 已经关联上的会话在窗顶单列一块：它们可能散在两个 tab 里，逐个翻页才能取消勾选太绕。
+// 行与候选列表同形（同一个 class 与 data 键），取消勾选＝把它移出草稿，保存即解除关联。
+function renderCeoSessionLinkCurrent() {
+    const shell = U.ceoSessionLinkCurrent;
+    const host = U.ceoSessionLinkCurrentList;
+    if (!host) return;
+    const linked = (Array.isArray(ceoSessionLinkState.linked) ? ceoSessionLinkState.linked : [])
+        .map((id) => String(id || "").trim())
+        .filter(Boolean);
+    if (shell) shell.hidden = linked.length === 0;
+    if (!linked.length) {
+        host.innerHTML = "";
+        return;
+    }
+    host.innerHTML = linked.map((id) => {
+        const item = (Array.isArray(S.ceoSessions) ? S.ceoSessions : [])
+            .find((entry) => String(entry?.session_id || "").trim() === id) || null;
+        const title = String(item?.title || id);
+        const tagLabel = item ? (isChannelSessionItem(item) ? displayCeoChannelTag(item) : "本地") : "";
+        return `
+            <label class="ceo-risk-whitelist-item ceo-session-link-item">
+                <input type="checkbox" class="ui-checkbox-input ceo-session-link-input"
+                    data-link-session-id="${esc(id)}" ${ceoSessionLinkState.draft.has(id) ? "checked" : ""}>
+                <span class="ui-checkbox-box" aria-hidden="true"></span>
+                <span class="ceo-risk-tool-name">${esc(title)}</span>
+                ${tagLabel ? `<span class="meta-tag">${esc(tagLabel)}</span>` : ""}
+            </label>
+        `;
+    }).join("");
+}
+
 function syncCeoSessionLinkTabButtons() {
     U.ceoSessionLinkTabs?.querySelectorAll("[data-link-tab]")?.forEach((button) => {
         button.setAttribute("aria-pressed", button.getAttribute("data-link-tab") === ceoSessionLinkState.tab ? "true" : "false");
@@ -10912,6 +10968,92 @@ function setCeoSessionLinkSort(mode) {
     renderCeoSessionLinkList();
 }
 
+// ---- 当前会话的关联读数（输入框那颗图标按钮的显隐判据）----------------------
+// 按钮只在"这个会话已经有可交流的对端"时出现：没有关联时入口仍留在卡片 ⋯ 菜单里，
+// 不占输入行的位置。
+
+function ceoSessionLinkSummaryState() {
+    if (!S.ceoSessionLinkSummary || typeof S.ceoSessionLinkSummary !== "object") {
+        S.ceoSessionLinkSummary = { sessionId: "", linked: [], loading: false, loaded: false, requestToken: 0 };
+    }
+    return S.ceoSessionLinkSummary;
+}
+
+function applyCeoSessionLinkSummary(sessionId, linked) {
+    const previous = ceoSessionLinkSummaryState();
+    S.ceoSessionLinkSummary = {
+        sessionId: String(sessionId || "").trim(),
+        linked: (Array.isArray(linked) ? linked : [])
+            .map((id) => String(id || "").trim())
+            .filter(Boolean),
+        loading: false,
+        loaded: true,
+        requestToken: previous.requestToken || 0,
+    };
+    syncCeoSessionLinkButton();
+}
+
+function ceoActiveSessionLinkCount() {
+    const state = ceoSessionLinkSummaryState();
+    if (String(state.sessionId || "") !== String(activeSessionId() || "")) return 0;
+    return Array.isArray(state.linked) ? state.linked.length : 0;
+}
+
+function syncCeoSessionLinkButton() {
+    const btn = U.ceoSessionLinkBtn;
+    if (!btn) return;
+    const count = ceoActiveSessionLinkCount();
+    btn.hidden = count <= 0;
+    const label = count > 0 ? `已关联 ${count} 个会话` : "已关联会话";
+    btn.setAttribute("aria-label", label);
+    btn.title = label;
+    const badge = U.ceoSessionLinkBtnCount;
+    if (badge) {
+        badge.hidden = count <= 0;
+        badge.textContent = count > 99 ? "99+" : String(count);
+    }
+}
+
+async function refreshCeoSessionLinkSummary(sessionId = activeSessionId(), { force = false } = {}) {
+    const id = String(sessionId || "").trim();
+    const state = ceoSessionLinkSummaryState();
+    if (!id) {
+        S.ceoSessionLinkSummary = {
+            sessionId: "",
+            linked: [],
+            loading: false,
+            loaded: true,
+            requestToken: (state.requestToken || 0) + 1,
+        };
+        syncCeoSessionLinkButton();
+        return;
+    }
+    // 同一会话已经读过（或正在读）就不再打一趟；换会话必然重读。
+    if (!force && state.sessionId === id && (state.loading || state.loaded)) {
+        syncCeoSessionLinkButton();
+        return;
+    }
+    const token = (state.requestToken || 0) + 1;
+    S.ceoSessionLinkSummary = {
+        sessionId: id,
+        linked: state.sessionId === id ? state.linked : [],
+        loading: true,
+        loaded: false,
+        requestToken: token,
+    };
+    syncCeoSessionLinkButton();
+    let linked = [];
+    try {
+        const payload = await ApiClient.getSessionLinks(id);
+        linked = Array.isArray(payload?.linked) ? payload.linked : [];
+    } catch (error) {
+        // 读失败按"没有关联"处理：按钮不出现，卡片 ⋯ 菜单里的入口照常能打开弹窗（那边会再读一次并报错）。
+        linked = [];
+    }
+    if (ceoSessionLinkSummaryState().requestToken !== token) return;
+    applyCeoSessionLinkSummary(id, linked);
+}
+
 async function openCeoSessionLinkDialog(sessionId) {
     const id = String(sessionId || "").trim();
     const backdrop = U.ceoSessionLinkBackdrop;
@@ -10928,6 +11070,8 @@ async function openCeoSessionLinkDialog(sessionId) {
     }
     backdrop.hidden = false;
     backdrop.classList.add("is-open");
+    U.ceoSessionLinkBtn?.setAttribute("aria-expanded", "true");
+    if (U.ceoSessionLinkCurrent) U.ceoSessionLinkCurrent.hidden = true;
     if (U.ceoSessionLinkList) {
         U.ceoSessionLinkList.innerHTML = '<div class="empty-state">加载关联列表…</div>';
     }
@@ -10938,10 +11082,13 @@ async function openCeoSessionLinkDialog(sessionId) {
             ? payload.short_ids
             : {};
         ceoSessionLinkState.draft = new Set(ceoSessionLinkState.linked);
+        applyCeoSessionLinkSummary(id, ceoSessionLinkState.linked);
         syncCeoSessionLinkTabButtons();
         syncCeoSessionLinkSortButtons();
+        renderCeoSessionLinkCurrent();
         renderCeoSessionLinkList();
     } catch (error) {
+        if (U.ceoSessionLinkCurrent) U.ceoSessionLinkCurrent.hidden = true;
         if (U.ceoSessionLinkList) {
             U.ceoSessionLinkList.innerHTML =
                 `<div class="empty-state error">加载失败：${esc(error?.message || "未知错误")}</div>`;
@@ -10955,6 +11102,7 @@ function closeCeoSessionLinkDialog() {
     if (!backdrop) return;
     backdrop.hidden = true;
     backdrop.classList.remove("is-open");
+    U.ceoSessionLinkBtn?.setAttribute("aria-expanded", "false");
     ceoSessionLinkState.sessionId = "";
 }
 
@@ -10976,6 +11124,8 @@ async function saveCeoSessionLinks() {
     try {
         const payload = await ApiClient.putSessionLinks(id, readCheckedSessionLinkIds());
         ceoSessionLinkState.linked = Array.isArray(payload?.linked) ? payload.linked : [];
+        // 保存是"整集替换"，回来的 linked 就是权威读数：输入框旁边那颗图标按它显隐。
+        applyCeoSessionLinkSummary(id, ceoSessionLinkState.linked);
         closeCeoSessionLinkDialog();
         showToast({
             title: "会话关联已保存",
@@ -13180,6 +13330,16 @@ function bindCeoSessionsPanel() {
     U.ceoSessionLinkDialog?.addEventListener("click", (e) => {
         if (e.target.closest("[data-modal-close]")) closeCeoSessionLinkDialog();
     });
+    // 同一份草稿有两处投影（窗顶「已关联的会话」与下方候选列表），勾一处两处都要跟上：
+    // 否则后读 DOM 的那一次会把另一处的旧值写回草稿，取消勾选就白取消了。
+    U.ceoSessionLinkDialog?.addEventListener("change", (event) => {
+        const input = event?.target;
+        if (!input?.classList?.contains?.("ceo-session-link-input")) return;
+        const id = String(input.getAttribute?.("data-link-session-id") || "").trim();
+        if (!id) return;
+        syncCeoSessionLinkCheckbox(id, input.checked);
+        syncCeoSessionLinkDraftFromDom();
+    });
     U.ceoSessionLinkBackdrop?.addEventListener("click", (e) => {
         if (e.target === U.ceoSessionLinkBackdrop) closeCeoSessionLinkDialog();
     });
@@ -13237,6 +13397,12 @@ function bindCeoSessionsPanel() {
 
 function bindCeoComposerAndFeedActions() {
     U.ceoSend?.addEventListener("click", handleCeoPrimaryAction);
+    // 「已关联会话」入口：与管理关联复用同一个弹窗，只是从输入框旁边进来。
+    U.ceoSessionLinkBtn?.addEventListener("click", () => {
+        const target = String(activeSessionId() || "").trim();
+        if (!target) return;
+        void openCeoSessionLinkDialog(target);
+    });
     U.ceoAttach?.addEventListener("click", () => {
         if (S.ceoUploadBusy) return;
         U.ceoFileInput?.click();
