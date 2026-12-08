@@ -85,7 +85,39 @@ def test_cancelled_turn_records_its_own_reason() -> None:
     assert agent._pending_tool_call_details == {}, "超时/打断也要释放，不能只换状态"
 
 
-def test_a_snapshot_marked_finished_is_never_sent_as_running() -> None:
+def test_the_zombie_scenario_stays_clean_across_three_refreshes() -> None:
+    """端到端场景的内存版：注入"发了 start 没发 finish"，收尾后连刷三次都不许复发。"""
+    agent = _agent()
+    leftover = agent._pending_tool_call_details["call-b"]
+
+    # 注入：这一跳只发了 tool_start，终态帧永远没来（实盘 web_fetch / skill-installer）。
+    assert leftover["status"] == "running"
+
+    settled = agent._settle_unfinished_inflight_tool_calls()
+    assert [item["tool_call_id"] for item in settled] == ["call-a", "call-b"], "注入的两条残留都要落终态"
+    assert {item["status"] for item in settled} == {"interrupted"}
+
+    live_session = SimpleNamespace(
+        _state=SimpleNamespace(is_running=False, status="completed"),
+        _active_turn_id="t1",
+        _frontdoor_turns=agent._frontdoor_turns,
+        inflight_turn_snapshot=lambda: {
+            "status": "running",
+            "turn_id": "t1",
+            "assistant_text": "",
+            "inflight_tools": [],
+        },
+        preserved_inflight_turn_snapshot=lambda: None,
+    )
+    for refresh in range(3):
+        payload = websocket_ceo._build_live_turn_payload(live_session, "web:test", None)
+        statuses = [
+            str(tool.get("status") or "")
+            for turn in list((payload.get("inflight_turn") or {}).get("turns") or [])
+            for tool in list(turn.get("tools") or [])
+        ]
+        assert "running" not in statuses, f"第 {refresh + 1} 次刷新又冒出 running 工具行"
+
     snapshot = {
         "status": "running",
         "turn_id": "t1",
