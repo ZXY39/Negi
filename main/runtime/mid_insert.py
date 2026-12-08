@@ -69,7 +69,8 @@ POSITION_SEEDED = "seeded"
 POSITION_EMBEDDED = "embedded"
 POSITION_RETIRED = "retired"
 
-# 动态 overlay 块头：与 message_builder 的常量同值；这里只做分类，不生产。
+# 动态 overlay 块头：这里只做分类，不生产。长期记忆写入提示已退役（2026-12-08），
+# 保留块头只为剥离存量：老会话转录里可能还有装配层当年追加的 assistant 尾部提示。
 MEMORY_WRITE_HINT_HEADER = "## 长期记忆写入提示"
 RETRIEVED_MEMORY_HINT_HEADER = "## 已检索记忆使用提示"
 MEMORY_SNAPSHOT_HEADING = "## 长期记忆\n"

@@ -75,7 +75,9 @@ from main.runtime.tool_names import (
 )
 
 # 动态 overlay 块头（跨轮可比性投影按这些常量识别并剥离，禁止散文匹配）。
-MEMORY_WRITE_HINT_HEADER = "## 长期记忆写入提示"
+# 长期记忆写入提示自 2026-12-08 起退役：关键词命中后往 assistant 尾部追加一条提示，
+# 模型会把这条"自己刚说的话"接着写完，整块被当成回复发给用户。存量块仍由
+# `main/runtime/mid_insert.py` 的 `_is_dynamic_overlay` 按同一块头识别并剥离。
 RETRIEVED_MEMORY_HINT_HEADER = "## 已检索记忆使用提示"
 
 # 长期记忆快照的会话级冻结载体。快照注入在 message index 1（system 之后、整段历史之前），
@@ -453,23 +455,6 @@ def prepare_internal_prompt_seeds(
 
 
 class CeoMessageBuilder:
-    MEMORY_WRITE_STRONG_TERMS: tuple[str, ...] = (
-        '记住',
-        '请记住',
-        '不要再',
-        '别再',
-        '默认',
-        '长期按这个来',
-        'please remember',
-        'from now on',
-        'going forward',
-        'default to',
-        "don't use",
-        'never use',
-    )
-    MEMORY_WRITE_FUTURE_RE = re.compile(r'(以后|今后).{0,24}((?:都)?默认|不要|别再|按这个用?)')
-    MEMORY_WRITE_REMEMBER_RE = re.compile(r'\bremember\b')
-    MEMORY_WRITE_REMEMBER_EXCLUSION_RE = re.compile(r'\b(?:what|do)\s+you\s+remember\b')
     EXTENSION_TOOL_HINTS: dict[str, tuple[str, ...]] = {
         'cron': ('remind', 'schedule', 'cron', 'timer', 'recurring'),
         'load_skill_context': ('skill', 'workflow', 'procedure', 'steps', 'context', 'details'),
@@ -578,50 +563,6 @@ class CeoMessageBuilder:
                 record["reasoning_items"] = reasoning_items
             records.append(record)
         return records
-
-    @classmethod
-    def _detect_memory_write_intent(cls, query_text: str) -> list[str]:
-        text = str(query_text or '').strip()
-        if not text:
-            return []
-        lower = text.lower()
-        matched: list[str] = []
-        for term in cls.MEMORY_WRITE_STRONG_TERMS:
-            if term in {'please remember', 'remember'}:
-                continue
-            haystack = lower if term.isascii() else text
-            if term in haystack:
-                matched.append(term)
-        if 'please remember' in lower:
-            matched.append('please remember')
-        if (
-            cls.MEMORY_WRITE_REMEMBER_RE.search(lower)
-            and not cls.MEMORY_WRITE_REMEMBER_EXCLUSION_RE.search(lower)
-            and 'please remember' not in lower
-        ):
-            matched.append('remember')
-        if cls.MEMORY_WRITE_FUTURE_RE.search(text):
-            if '以后' in text:
-                matched.append('以后')
-            if '今后' in text:
-                matched.append('今后')
-        deduped: list[str] = []
-        for item in matched:
-            if item not in deduped:
-                deduped.append(item)
-        return deduped
-
-    @staticmethod
-    def _memory_write_hint_block(matched_terms: list[str]) -> str:
-        terms = ', '.join(matched_terms)
-        return '\n'.join(
-            [
-                MEMORY_WRITE_HINT_HEADER,
-                f'- 当前用户回合很可能在请求写入长期记忆（命中词：{terms}）。',
-                '- 如果这是稳定的身份、偏好、约束、默认值、回避规则、工作流规则或项目长期事实，请在回复前调用 `memory_update`。',
-                '- 不要把临时任务状态、猜测或未经确认的推断写入永久记忆。',
-            ]
-        )
 
     @staticmethod
     def _memory_snapshot_stable_message(memory_snapshot_text: str) -> dict[str, Any] | None:
@@ -1524,7 +1465,6 @@ class CeoMessageBuilder:
             except Exception:
                 pass
 
-        memory_write_terms = self._detect_memory_write_intent(query_text)
         visible_skills = list(exposure.get('skills') or [])
         visible_tools = list(exposure.get('tools') or [])
         capability_snapshot = self._capability_snapshot(exposure)
@@ -1621,11 +1561,6 @@ class CeoMessageBuilder:
             visible_tool_names=visible_tool_names,
         )
 
-        memory_write_visible = 'memory_update' in {
-            str(name or '').strip()
-            for name in visible_tool_names
-            if str(name or '').strip()
-        }
         turn_overlay_parts: list[str] = []
         memory_snapshot_text = (
             adopted_memory_snapshot_text(session, memory_manager=memory_manager, memory_view=memory_view)
@@ -1637,8 +1572,6 @@ class CeoMessageBuilder:
             if memory_manager is not None
             else ""
         )
-        if memory_write_terms and memory_write_visible:
-            turn_overlay_parts.append(self._memory_write_hint_block(memory_write_terms))
 
         selected_tool_names = []
         seen_tool_names: set[str] = set()
@@ -1791,8 +1724,6 @@ class CeoMessageBuilder:
 
         return {
             'capability_snapshot': capability_snapshot,
-            'memory_write_terms': memory_write_terms,
-            'memory_write_visible': memory_write_visible,
             'memory_snapshot_text': memory_snapshot_text,
             'persona_text': persona_text,
             'selected_skills': selected_skills,
@@ -2289,11 +2220,6 @@ class CeoMessageBuilder:
                 'allowed_resource_record_ids': list(context_sources['retrieval_scope']['allowed_resource_record_ids']),
                 'allowed_skill_record_ids': list(context_sources['retrieval_scope']['allowed_skill_record_ids']),
             },
-            'memory_write_hint': {
-                'triggered': bool(context_sources['memory_write_terms'] and context_sources['memory_write_visible']),
-                'matched_terms': list(context_sources['memory_write_terms']),
-                'visible': bool(context_sources['memory_write_visible']),
-            },
             'history_source': 'session_window',
             'checkpoint_message_count': len(stable_messages),
             # 只数条数，别为了一个读数再投影一遍整份转录（投影本身要算编号映射）。
@@ -2588,11 +2514,6 @@ class CeoMessageBuilder:
                 'allowed_context_types': list(context_sources['retrieval_scope']['allowed_context_types']),
                 'allowed_resource_record_ids': list(context_sources['retrieval_scope']['allowed_resource_record_ids']),
                 'allowed_skill_record_ids': list(context_sources['retrieval_scope']['allowed_skill_record_ids']),
-            },
-            'memory_write_hint': {
-                'triggered': bool(context_sources['memory_write_terms'] and context_sources['memory_write_visible']),
-                'matched_terms': list(context_sources['memory_write_terms']),
-                'visible': bool(context_sources['memory_write_visible']),
             },
             'history_source': effective_history_source,
             'checkpoint_message_count': len(history_state['checkpoint_history']),

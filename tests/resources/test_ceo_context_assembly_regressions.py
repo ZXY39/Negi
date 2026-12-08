@@ -655,27 +655,6 @@ async def test_message_builder_renders_external_tool_context_for_unavailable_cal
 
 
 @pytest.mark.asyncio
-async def test_message_builder_uses_memory_write_hint_without_memory_retrieval_overlay() -> None:
-    prompt_builder = _PromptBuilder()
-    memory_manager = _MemoryManager(response="remembered browser workflow")
-    builder = CeoMessageBuilder(loop=_loop(memory_manager), prompt_builder=prompt_builder)
-
-    result = await builder.build_for_ceo(
-        session=_session(),
-        query_text="from now on default to the focused browser workflow",
-        exposure={
-            "skills": [_skill("focused-skill", "Primary workflow")],
-            "tools": [_tool_resource_record("agent_browser", "Browser automation via semantic shortlist.")],
-            "tool_names": ["filesystem", "agent_browser", "memory_update"],
-        },
-        persisted_session=None,
-    )
-
-    assert memory_manager.calls == []
-    assert result.trace["memory_write_hint"]["triggered"] is True
-
-
-@pytest.mark.asyncio
 async def test_message_builder_polls_main_runtime_for_external_resource_changes_before_catalog_sync() -> None:
     prompt_builder = _PromptBuilder()
     memory_manager = _MemoryManager(response="")
@@ -987,7 +966,7 @@ async def test_message_builder_makes_content_tools_callable_without_contract_blo
 
 
 @pytest.mark.asyncio
-async def test_message_builder_moves_turn_specific_context_into_overlay_for_stable_prefix() -> None:
+async def test_message_builder_keeps_stable_prefix_without_turn_overlay() -> None:
     prompt_builder = _SplitPromptBuilder()
     memory_manager = _MemoryManager(response="authoritative preference")
     builder = CeoMessageBuilder(loop=_loop(memory_manager), prompt_builder=prompt_builder)
@@ -1023,16 +1002,16 @@ async def test_message_builder_moves_turn_specific_context_into_overlay_for_stab
         "from now on default to the focused browser workflow",
     ]
     assert "## 已检索上下文" not in overlay
-    assert "## 长期记忆写入提示" in overlay
+    assert "## 长期记忆写入提示" not in overlay
     assert "## 本轮最相关的技能" not in overlay
     assert "## 本轮可见技能" not in overlay
     assert "## 本轮候选工具" not in overlay
     assert prompt_builder.base_calls == 1
     assert prompt_builder.skill_calls == []
-    assert result.trace["turn_overlay_present"] is True
+    assert result.trace["turn_overlay_present"] is False
     assert result.trace["stable_prefix_message_count"] == len(result.model_messages)
-    assert result.trace["turn_overlay_character_count"] == len(overlay)
-    assert str(result.trace["turn_overlay_text_hash"] or "").strip()
+    assert result.trace["turn_overlay_character_count"] == 0
+    assert not str(result.trace["turn_overlay_text_hash"] or "").strip()
 
 
 @pytest.mark.asyncio
@@ -1067,10 +1046,8 @@ async def test_message_builder_exposes_dynamic_appendix_messages_for_prompt_cach
     assert "prior question" in plain_stable_contents
     assert "prior answer" in plain_stable_contents
     assert "from now on default to the focused browser workflow" in plain_stable_contents
-    assert any(
-        "## 长期记忆写入提示" in str(item.get("content") or "")
-        for item in dynamic_appendix_messages
-    )
+    # 记忆写入提示退役后，装配层不再产出任何动态附录消息。
+    assert dynamic_appendix_messages == []
     # 尾块退役：动态附录不再承载 runtime tool contract。
     assert not any(
         "frontdoor_runtime_tool_contract" in str(item.get("content") or "")
@@ -1209,24 +1186,6 @@ def test_frontdoor_dynamic_appendix_records_require_canonical_tool_state_fields(
                 "candidate_tool_items": [],
             }
         )
-
-
-@pytest.mark.parametrize(
-    ("query_text", "expected_terms"),
-    [
-        ("请记住，今后都默认用中文回复。", {"请记住", "今后", "默认"}),
-        ("以后不要再自动改写我的提示词。", {"以后", "不要再"}),
-        ("今后别再自动创建新任务。", {"今后", "别再"}),
-        ("这个目录结构长期按这个来。", {"长期按这个来"}),
-    ],
-)
-def test_message_builder_detects_chinese_memory_write_phrases(
-    query_text: str,
-    expected_terms: set[str],
-) -> None:
-    matched = set(CeoMessageBuilder._detect_memory_write_intent(query_text))
-
-    assert expected_terms.issubset(matched)
 
 
 def test_frontdoor_tool_contract_upsert_only_strips_legacy_messages() -> None:

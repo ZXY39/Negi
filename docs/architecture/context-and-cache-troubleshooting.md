@@ -335,7 +335,7 @@ Heartbeat / cron 不在主 CEO/frontdoor 路径上使用单独的短 `ceo_heartb
 | `append_notice` | `[NOTICE_TAIL]` + JSON user 消息 | 节点 bootstrap user 之后（system 保持首位） | 未消费 + 最近 N 条已消费留在尾块；其余在压缩边界退场，台账保留可检索 | `carry`；深层 `raw_notice_window` 仅在 live 窗口内原样捞出 | 任何 generic strip 都不许碰 |
 | `notice_index` | `[NOTICE_INDEX]` 前缀的存量消息 | 无写入侧；只识别与剥离（读数改由压缩块元数据承载） | 无 | `drop` | `prompt_tail` / `post_compaction` |
 | `retrieval_memory_snapshot` | `## 长期记忆\n` assistant 消息 | stable index 1（system 之后、历史之前） | 每轮重建 | `rebuild` | `durable` / `compaction` / `projection`；`prompt_tail` 保留 |
-| `retrieval_overlay` | `## 长期记忆写入提示` / `## 已检索记忆使用提示` assistant 消息 | 由装配层逐轮重建 | 每轮重建 | `rebuild` | 只在 `projection` |
+| `retrieval_overlay` | `## 已检索记忆使用提示` assistant 消息（`## 长期记忆写入提示` 自 2026-12-08 起退役，装配层不再生产，仅保留块头用于剥离存量） | 由装配层逐轮重建 | 每轮重建 | `rebuild` | 只在 `projection` |
 | `hidden_internal_event` | metadata `internal_prompt_kind`，内容前缀 `This is a background heartbeat` / `# Heartbeat Rules` / `[SESSION EVENTS]` / `[CRON INTERNAL EVENT]` | 心跳 / cron 的规则行与事件束 | 持久 | `keep`；durable 基线按 `(kind, content)` 折叠重复副本 | 任何 generic strip 都不许碰 |
 | `legacy_runtime_contract` | `## Runtime Tool Contract` 整条消息（前门与节点头抬同形） | 已退役，只保留识别与剥离 | 无 | `drop` | `durable` / `prompt_tail` / `compaction` / `projection` |
 | `tool_contract_block`（marker） | 嵌在 `role=tool` 结果里的 `[TOOL_CONTRACT:<id>:<fp>]` 块 | 随工具结果进入 | 随工具结果活到压缩 | `keep`；压缩掉工具结果即离场，下次 `load` 重新水合 | 不剥整条工具结果 |
