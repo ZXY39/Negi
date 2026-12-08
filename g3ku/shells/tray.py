@@ -85,7 +85,11 @@ def _exit_confirm_text(snapshot: dict) -> str:
     if snapshot.get("has_running_work"):
         sessions = len(snapshot.get("running_sessions") or [])
         tasks = len(snapshot.get("running_tasks") or [])
-        return f"将暂停 {sessions} 个对话和 {tasks} 个任务，然后停止 Negi 服务。确定退出吗？"
+        memories = int(snapshot.get("running_memory_count") or 0)
+        parts = [f"{sessions} 个进行中的对话", f"{tasks} 个进行中的任务"]
+        if memories:
+            parts.append(f"{memories} 个正在处理的记忆")
+        return f"退出前将中断：{'，'.join(parts)}；下次启动项目时将自动恢复运行。确定退出吗？"
     return "确定退出 Negi 吗？服务将停止。"
 
 

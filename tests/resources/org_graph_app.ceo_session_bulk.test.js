@@ -304,13 +304,21 @@ test("buildCeoBulkDeleteSummary splits channel rows into 隐藏 and 彻底删除
     assert.match(summary.text, /将删除 2 个渠道会话的上下文与附件/);
 });
 
-test("requestProjectExit hides pause checkbox when there is no running work", async () => {
+test("requestProjectExit drops the pause checkbox and always pauses on exit", async () => {
     const { requestProjectExit, __context } = loadApp();
 
     __context.ApiClient.getBootstrapExitCheck = async () => ({
-        has_running_work: false,
-        summary_text: "",
+        has_running_work: true,
+        running_sessions: [{ session_id: "web:1" }, { session_id: "web:2" }],
+        running_tasks: [{ task_id: "task:1" }],
+        running_memory_count: 3,
+        summary_text: "2 个进行中的对话，1 个进行中的任务，3 个正在处理的记忆",
     });
+    let exitArgs = null;
+    __context.ApiClient.exitBootstrap = async (args) => {
+        exitArgs = args;
+        return { ok: true };
+    };
     vm.runInContext(
         "openConfirm = (payload) => { this.__capturedConfirm = payload; };",
         __context
@@ -318,8 +326,17 @@ test("requestProjectExit hides pause checkbox when there is no running work", as
 
     await requestProjectExit();
 
-    assert.ok(__context.__capturedConfirm);
-    assert.equal(__context.__capturedConfirm.checkbox, null);
+    const confirm = __context.__capturedConfirm;
+    assert.ok(confirm);
+    assert.ok(!confirm.checkbox);
+    assert.match(confirm.text, /检测到2个进行中的对话/);
+    assert.match(confirm.text, /1个进行中的任务/);
+    assert.match(confirm.text, /3个正在处理的记忆/);
+    assert.match(confirm.text, /退出前将中断/);
+    assert.match(confirm.text, /下次启动项目时将自动恢复运行/);
+
+    await confirm.onConfirm({ checked: false });
+    assert.equal(exitArgs.pause_running_work, true);
 });
 
 test("setCeoSessionTab clears bulk selection when changing tabs", () => {

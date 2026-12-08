@@ -124,6 +124,44 @@ def _memory_cfg():
     return MemoryToolsConfig.model_validate(payload)
 
 
+def test_count_queue_requests_tallies_one_status(tmp_path: Path) -> None:
+    module = _load_memory_agent_runtime_module()
+    manager = module.MemoryManager(tmp_path, _memory_cfg())
+    manager._write_queue_requests(
+        [
+            module.MemoryQueueRequest(
+                op="write",
+                decision_source="agent",
+                payload_text="a",
+                created_at="2026-08-30T12:00:00+08:00",
+                request_id="req-1",
+                status="pending",
+            ),
+            module.MemoryQueueRequest(
+                op="write",
+                decision_source="agent",
+                payload_text="b",
+                created_at="2026-08-30T12:00:01+08:00",
+                request_id="req-2",
+                status="processing",
+            ),
+            module.MemoryQueueRequest(
+                op="consolidate",
+                decision_source="agent",
+                payload_text="c",
+                created_at="2026-08-30T12:00:02+08:00",
+                request_id="req-3",
+                status="processing",
+            ),
+        ]
+    )
+
+    assert manager.count_queue_requests() == 3
+    assert manager.count_queue_requests(status="processing") == 2
+    assert manager.count_queue_requests(status="pending") == 1
+    assert manager.count_queue_requests(status="failed") == 0
+
+
 def _app_config(tmp_path: Path, *, memory_chain: list[str] | None) -> object:
     from g3ku.config.schema import Config
 

@@ -9081,23 +9081,21 @@ function finalizeProjectExit() {
 async function requestProjectExit() {
     const payload = await ApiClient.getBootstrapExitCheck();
     const hasRunning = !!payload?.has_running_work;
-    const summary = String(payload?.summary_text || "").trim();
+    const sessionCount = Array.isArray(payload?.running_sessions) ? payload.running_sessions.length : 0;
+    const taskCount = Array.isArray(payload?.running_tasks) ? payload.running_tasks.length : 0;
+    const memoryCount = Number(payload?.running_memory_count || 0);
     openConfirm({
         title: "确认退出项目？",
-        text: hasRunning ? `检测到${summary}。退出前请确认如何处理。` : "确认后会关闭项目服务与当前网页。",
+        text: hasRunning
+            ? `检测到${sessionCount}个进行中的对话，${taskCount}个进行中的任务，${memoryCount}个正在处理的记忆。退出前将中断，下次启动项目时将自动恢复运行。`
+            : "确认后会关闭项目服务与当前网页。",
         confirmLabel: "退出项目",
         confirmKind: "danger",
-        checkbox: hasRunning ? {
-            checked: false,
-            label: "暂停正在进行的所有对话和任务",
-            hint: summary,
-        } : null,
         returnFocus: U.projectSettings,
-        onConfirm: async ({ checked }) => {
-            if (hasRunning && !checked) {
-                throw new Error("请先勾选“暂停正在进行的所有对话和任务”。");
-            }
-            await ApiClient.exitBootstrap({ pause_running_work: !!checked });
+        onConfirm: async () => {
+            // 不再向操作员要一次「是否暂停」的勾选：退出本身就是暂停授权，
+            // 服务端按 shutdown 合同真实暂停并记账，下次启动自动恢复。
+            await ApiClient.exitBootstrap({ pause_running_work: true });
             finalizeProjectExit();
         },
     });

@@ -52,7 +52,7 @@ from g3ku.shells.web import (
     wait_shutdown_pause_commands_drained,
 )
 from g3ku.web.server_control import can_request_server_shutdown, request_server_shutdown
-from main.api.admin_rest import _refresh_runtime_after_save
+from main.api.admin_rest import _memory_processing_count, _refresh_runtime_after_save
 
 router = APIRouter()
 
@@ -321,6 +321,7 @@ async def _running_work_snapshot() -> dict[str, Any]:
             "has_running_work": False,
             "running_sessions": [],
             "running_tasks": [],
+            "running_memory_count": 0,
             "summary_text": "当前没有进行中的对话或任务。",
             "runtime_unavailable": str(exc),
         }
@@ -358,16 +359,26 @@ async def _running_work_snapshot() -> dict[str, Any]:
                 }
             )
 
-    has_running_work = bool(running_sessions or running_tasks)
+    running_memory_count = 0
+    try:
+        running_memory_count = await _memory_processing_count()
+    except Exception as exc:
+        # 记忆读面坏掉不能拖垮退出：按 0 报，其余在跑的工作照常显示。
+        logger.debug("running-work snapshot: memory queue unavailable ({})", exc)
+
+    has_running_work = bool(running_sessions or running_tasks or running_memory_count)
     parts: list[str] = []
     if running_sessions:
         parts.append(f"{len(running_sessions)} 个进行中的对话")
     if running_tasks:
         parts.append(f"{len(running_tasks)} 个进行中的任务")
+    if running_memory_count:
+        parts.append(f"{running_memory_count} 个正在处理的记忆")
     return {
         "has_running_work": has_running_work,
         "running_sessions": running_sessions,
         "running_tasks": running_tasks,
+        "running_memory_count": running_memory_count,
         "summary_text": "，".join(parts) if parts else "当前没有进行中的对话或任务。",
     }
 

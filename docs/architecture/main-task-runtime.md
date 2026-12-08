@@ -209,6 +209,7 @@
 
 进程以任何形式被关闭（重跑启动脚本、Ctrl+C / SIGTERM、`POST /api/bootstrap/exit`）时，web runtime 在收尾前先“暂停一切正在运行的工作”；下一次启动时这些工作自动恢复，且不产生「本任务遇到异常停止」提示。这是进程级生命周期合同，独立于上面的节点级暂停。
 
+- 退出快照：`GET /api/bootstrap/exit-check` 除了进行中的会话与任务，还跨域统计记忆队列里 `status=processing` 的行（排队中的 `pending` 不算），作为 `running_memory_count` 计入 `has_running_work` 与 `summary_text`；退出弹窗与托盘确认读的是同一份快照，不再让操作员勾选「暂停」再退出。记忆批次不参与暂停排水——退出就是中断，队列行留在盘上，下次启动 `collect_due_batch` 直接重新拾起队头 processing 行继续跑。
 - 会话：对每个正在运行的会话执行 manual pause（等价于 UI 暂停按钮）：本轮上下文按暂停语义归档（`_transcript_state=paused` 的 user 行、暂停 archive 气泡、completed continuity sidecar），会话收为 `completed` + `user_pause`。
 - 任务：web 模式走 `force_pause_task_durably`（worker 离线/starting 也生效：先直接落 `pause_requested=true / is_paused=true`，再下发 `pause_task` 命令让活着的 actor 在下一个安全边界停）；embedded / worker 模式走普通 `pause_task`（request_pause + scheduler cancel 等 actor 停）。
 - **真实暂停保证（排水等待）**：落盘标志只是账本，不代表 actor 已停。shutdown 路径在把全部 `pause_task` 命令入队后轮询 `task_commands`（上限约 10 秒），直到这批命令全部 `completed`——命令 finished 意味着 worker 侧 `cancel_task` 已 await 完 actor 收尾（CancelledError → 持久化暂停 → dispatcher close）。wait 期间 worker 状态为 `offline/stopped` 时提前放弃（没有活的消费方，落盘标志 + 台账已保证重启正确）；超时只告警、不阻断退出。同一保证下才轮到关闭托管 worker。会话侧 manual pause 本身 await 了已注册 turn 任务的收尾（`cancel_session_tasks` gather），返回即该会话的模型/工具执行已停止。排水只等**仍可能被执行**的命令：`pending`，或由当前存活 worker 代际领取的 `claimed`；上一代 worker 的滞留领取不延长等待（判据与代际清扫见「任务删除前的暂停排空与命令代际清扫」）。

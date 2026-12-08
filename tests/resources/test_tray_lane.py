@@ -16,9 +16,16 @@ def test_open_ui_opens_the_loopback_url(monkeypatch):
 
 
 def test_exit_confirm_text_names_running_work_counts():
-    snapshot = {"has_running_work": True, "running_sessions": ["a", "b"], "running_tasks": ["t"]}
+    snapshot = {
+        "has_running_work": True,
+        "running_sessions": ["a", "b"],
+        "running_tasks": ["t"],
+        "running_memory_count": 3,
+    }
     text = tray._exit_confirm_text(snapshot)
     assert "2" in text and "1" in text
+    assert "3 个正在处理的记忆" in text
+    assert "下次启动项目时将自动恢复运行" in text
     assert "退出" in text
 
 

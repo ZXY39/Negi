@@ -3783,6 +3783,23 @@ class MemoryManager:
         self._write_queue_requests(rows)
         return True
 
+    def count_queue_requests(self, *, status: str = "") -> int:
+        """Count queue rows, optionally only those in one status. Read-only by design.
+
+        The shutdown running-work snapshot runs while memory batches may be
+        mid-write; it must not project rows or touch the queue file, so this reads
+        the same list `collect_due_batch` reads and counts in place.
+        """
+        wanted = str(status or "").strip().lower()
+        rows = self._read_queue_requests()
+        if not wanted:
+            return len(rows)
+        return sum(
+            1
+            for row in rows
+            if str(getattr(row, "status", "") or "").strip().lower() == wanted
+        )
+
     async def list_queue(self, *, limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
         rows = self._read_queue_requests()
         start = max(int(offset or 0), 0)

@@ -3746,6 +3746,54 @@ async def _memory_aggregate_page(kind: str, *, limit: int, offset: int) -> dict[
     return {'items': page, 'total': total, 'has_more': offset + limit < total}
 
 
+async def _memory_processing_count() -> int:
+    """跨所有域统计「正在处理的记忆」：status=processing 的队列行，不含排队中的。
+
+    退出快照要把这一项报给操作员：退出会中断正在跑的批次，但队列行留在盘上，
+    下次启动 `collect_due_batch` 会重新拾起队头的 processing 行继续跑。读侧一律
+    用只读 manager、读完即关，与聚合读面同一套生命周期。
+    """
+    agent = get_agent()
+    if getattr(agent, 'memory_scope_router', None) is None:
+        # 没有记忆路由的装配只有一个全局域：与 `_memory_aggregate_page` 同款退路。
+        try:
+            manager = _runtime_memory_manager('')
+        except HTTPException:
+            return 0
+        counter = getattr(manager, 'count_queue_requests', None)
+        if not callable(counter):
+            return 0
+        try:
+            return int(counter(status='processing') or 0)
+        except Exception:
+            return 0
+    domains = await _memory_domain_catalog(with_previews=False)
+    total = 0
+    for domain in domains:
+        domain_key = str(domain.get('domain_key') or '')
+        try:
+            manager = _memory_router().manager_for_domain(domain_key, read_only=True)
+        except HTTPException:
+            manager = None
+        if manager is None:
+            continue
+        counter = getattr(manager, 'count_queue_requests', None)
+        try:
+            if callable(counter):
+                total += int(counter(status='processing') or 0)
+        except Exception:
+            pass
+        finally:
+            if domain_key not in {'', 'global'}:
+                close = getattr(manager, 'close', None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:  # noqa: BLE001 - 只读 manager 关闭失败不影响计数
+                        pass
+    return total
+
+
 @router.get('/memory/scopes')
 async def get_memory_scopes():
     """记忆作用域清单：本地 + 外部会话注册表里出现过的群/DM。"""

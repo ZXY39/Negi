@@ -391,6 +391,35 @@ def test_bootstrap_exit_stops_runtime_before_requesting_server_shutdown(monkeypa
     assert response.status_code == 200
 
 
+@pytest.mark.asyncio
+async def test_running_work_snapshot_counts_processing_memories(monkeypatch):
+    class _Security:
+        def is_unlocked(self) -> bool:
+            return True
+
+    class _RuntimeManager:
+        def list_sessions(self) -> list[str]:
+            return []
+
+    async def _memory_count() -> int:
+        return 3
+
+    monkeypatch.setattr(bootstrap_rest, "_service", lambda: _Security())
+    monkeypatch.setattr(
+        bootstrap_rest,
+        "get_agent",
+        lambda: SimpleNamespace(sessions=None, main_task_service=None),
+    )
+    monkeypatch.setattr(bootstrap_rest, "get_runtime_manager", lambda _agent=None: _RuntimeManager())
+    monkeypatch.setattr(bootstrap_rest, "_memory_processing_count", _memory_count)
+
+    snapshot = await bootstrap_rest._running_work_snapshot()
+
+    assert snapshot["has_running_work"] is True
+    assert snapshot["running_memory_count"] == 3
+    assert "3 个正在处理的记忆" in snapshot["summary_text"]
+
+
 def test_bootstrap_exit_pauses_running_work_before_shutdown(monkeypatch):
     calls: list[str] = []
 
