@@ -6,10 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from main.runtime.node_relationships import resolve_wait_targets
+from main.runtime.node_relationships import resolve_wait_targets, wants_tool_wait
 from main.runtime.wait_graph import (
     NODE_WAIT_EXTERNAL_KEY,
     NODE_WAIT_TARGETS_KEY,
+    NODE_WAIT_TOOL_KEY,
     build_wait_nodes,
     find_all_parked_waits,
     find_wait_cycles,
@@ -462,8 +463,9 @@ class _Record:
 
 
 class _ParkStore:
-    def __init__(self, records: list[_Record]) -> None:
+    def __init__(self, records: list[_Record], *, tool_jobs: list[dict] | None = None) -> None:
         self._records = {record.node_id: record for record in records}
+        self._tool_jobs = list(tool_jobs or [])
 
     def list_nodes(self, task_id: str) -> list[_Record]:
         _ = task_id
@@ -471,6 +473,9 @@ class _ParkStore:
 
     def update_node(self, node_id: str, mutate) -> None:
         self._records[node_id] = mutate(self._records[node_id])
+
+    def list_tool_jobs(self, **_kwargs) -> list[dict]:
+        return list(self._tool_jobs)
 
 
 class _ParkLog:
@@ -482,13 +487,14 @@ class _ParkLog:
         self.frames[node_id] = mutate(self.frames.get(node_id) or {})
 
 
-def _park_runner(records: list[_Record]):
+def _park_runner(records: list[_Record], *, tool_jobs: list[dict] | None = None):
     from main.runtime.node_runner import NodeRunner
 
     runner = object.__new__(NodeRunner)
-    runner._store = _ParkStore(records)
+    runner._store = _ParkStore(records, tool_jobs=tool_jobs)
     runner._log_service = _ParkLog()
     runner._pending_node_notifications = lambda task_id, node_id: []
+    runner._node_background_job_manager = None
     return runner
 
 
@@ -501,7 +507,7 @@ async def test_undeclared_park_keeps_the_old_shape():
     result = await runner._enter_wait(task_id='task:1', node=node, note='等消息')
 
     assert result['status'] == 'parked'
-    assert result['waiting_for'] == {'targets': [], 'external': False}
+    assert result['waiting_for'] == {'targets': [], 'external': False, 'tool': False}
     assert runner._store.list_nodes('task:1')[1].metadata[NODE_WAIT_TARGETS_KEY] == []
     assert runner._log_service.frames['node:a']['phase'] == 'waiting_explicit'
 
@@ -518,7 +524,7 @@ async def test_declared_sibling_is_persisted_for_the_reverse_lookup():
     )
 
     assert result['status'] == 'parked'
-    assert result['waiting_for'] == {'targets': ['node:b'], 'external': False}
+    assert result['waiting_for'] == {'targets': ['node:b'], 'external': False, 'tool': False}
     assert runner._store.list_nodes('task:1')[1].metadata[NODE_WAIT_TARGETS_KEY] == ['node:b']
 
 
@@ -534,7 +540,7 @@ async def test_session_target_parks_as_external():
     )
 
     assert result['status'] == 'parked'
-    assert result['waiting_for'] == {'targets': [], 'external': True}
+    assert result['waiting_for'] == {'targets': [], 'external': True, 'tool': False}
     assert runner._store.list_nodes('task:1')[1].metadata[NODE_WAIT_EXTERNAL_KEY] is True
 
 
@@ -568,6 +574,124 @@ async def test_terminal_target_refuses_the_park():
     assert result['problems'] == [{'target': 'node:b', 'reason': 'wait_target_terminal'}]
     assert NODE_WAIT_TARGETS_KEY not in runner._store.list_nodes('task:1')[1].metadata
     assert runner._log_service.frames == {}
+
+
+# --- `tool`: the falsifiable declaration ------------------------------------
+
+
+def test_tool_is_a_declaration_not_a_node_address():
+    nodes = {'node:a': _node('node:a', parent='root')}
+    assert resolve_wait_targets(waiter=nodes['node:a'], waiting_for='tool', node_map=nodes) == (
+        [],
+        False,
+        [],
+    )
+    assert wants_tool_wait('tool') is True
+    assert wants_tool_wait(['tool', 'node:b']) is True
+    assert wants_tool_wait('frontdoor') is False
+    assert wants_tool_wait(None) is False
+
+
+def _live_job(node_id: str) -> dict:
+    return {'job_id': 'tooljob:abc', 'node_id': node_id, 'status': 'running'}
+
+
+def test_background_work_lookup_only_counts_this_node():
+    from main.runtime.designed_idle import node_has_live_background_work
+
+    store = _ParkStore([_Record('node:a')], tool_jobs=[_live_job('node:b')])
+    assert node_has_live_background_work(store=store, task_id='task:1', node_id='node:a') is False
+    assert node_has_live_background_work(store=store, task_id='task:1', node_id='node:b') is True
+
+
+def test_background_work_lookup_sees_owned_processes(monkeypatch):
+    from g3ku.runtime import tool_jobs as tool_jobs_module
+    from main.runtime.designed_idle import node_has_live_background_work
+
+    monkeypatch.setattr(
+        tool_jobs_module,
+        'owned_process_task_items',
+        lambda task_id: [{'job_id': 'proc:4321', 'node_id': 'node:a', 'status': 'running'}],
+    )
+    store = _ParkStore([_Record('node:a')])
+    assert node_has_live_background_work(store=store, task_id='task:1', node_id='node:a') is True
+
+
+@pytest.mark.asyncio
+async def test_tool_wait_is_refused_when_nothing_is_running():
+    root = _Record('root')
+    node = _Record('node:a', parent='root')
+    runner = _park_runner([root, node])
+
+    result = await runner._enter_wait(
+        task_id='task:1', node=node, note='等工具', waiting_for=['tool']
+    )
+
+    assert result['status'] == 'not_parked_no_background_tool'
+    assert 'frontdoor' in result['hint']
+    assert NODE_WAIT_TOOL_KEY not in runner._store.list_nodes('task:1')[1].metadata
+    assert runner._log_service.frames == {}
+
+
+@pytest.mark.asyncio
+async def test_tool_wait_parks_when_the_job_is_alive():
+    root = _Record('root')
+    node = _Record('node:a', parent='root')
+    runner = _park_runner([root, node], tool_jobs=[_live_job('node:a')])
+
+    result = await runner._enter_wait(
+        task_id='task:1', node=node, note='等工具', waiting_for=['tool']
+    )
+
+    assert result['status'] == 'parked'
+    assert result['waiting_for'] == {'targets': [], 'external': False, 'tool': True}
+    assert runner._store.list_nodes('task:1')[1].metadata[NODE_WAIT_TOOL_KEY] is True
+    assert runner._log_service.frames['node:a']['phase'] == 'waiting_explicit'
+
+
+@pytest.mark.asyncio
+async def test_tool_wait_does_not_grant_the_frontdoor_exemption():
+    root = _Record('root')
+    node = _Record('node:a', parent='root')
+    runner = _park_runner([root, node], tool_jobs=[_live_job('node:a')])
+
+    await runner._enter_wait(task_id='task:1', node=node, note='等工具', waiting_for=['tool'])
+
+    metadata = runner._store.list_nodes('task:1')[1].metadata
+    assert metadata[NODE_WAIT_EXTERNAL_KEY] is False
+
+
+@pytest.mark.asyncio
+async def test_unread_wins_over_the_missing_tool_check():
+    # 作业刚终态、结果已落箱：应该注入未读让回合继续，而不是报"没有在跑的工具"。
+    root = _Record('root')
+    node = _Record('node:a', parent='root')
+    runner = _park_runner([root, node])
+    runner._pending_node_notifications = lambda task_id, node_id: [
+        SimpleNamespace(status='delivered', payload={})
+    ]
+
+    result = await runner._enter_wait(
+        task_id='task:1', node=node, note='等工具', waiting_for=['tool']
+    )
+
+    assert result['status'] == 'not_parked_unread_present'
+    assert result['unread_injected'] == 1
+
+
+def test_a_tool_declaration_with_a_live_job_is_not_a_deadlock():
+    node = _node('node:a', parent='root')
+    node.metadata[NODE_WAIT_TOOL_KEY] = True
+    nodes = build_wait_nodes(records=[node], frames=_frames('node:a'))
+    assert find_all_parked_waits(nodes, tool_live_node_ids={'node:a'}) is None
+
+
+def test_a_tool_declaration_with_an_empty_ledger_is_force_woken():
+    node = _node('node:a', parent='root')
+    node.metadata[NODE_WAIT_TOOL_KEY] = True
+    nodes = build_wait_nodes(records=[node], frames=_frames('node:a'))
+    # 台账空了：那条 always-waking 消息不会来，必须落回强制唤醒。
+    assert find_all_parked_waits(nodes) == ['node:a']
 
 
 # --- the reverse lookup against the child's own outcome lane -----------------

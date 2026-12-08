@@ -117,6 +117,23 @@ def messageable_target_ids(
     return ordered[:limit], truncated
 
 
+# 声明在等本节点自己的后台工作（自动交接的工具作业或 `exec background=true`
+# 的 OS 进程）。它不是节点地址、也不产生等待图边：这类等待的唤醒源是
+# `tool_job_finished` / `process_exit` 两条 always-waking 消息。与 `frontdoor`
+# 的区别是它**可证伪**——停靠那一刻没有活跃后台工作就直接打回，而不是拿
+# "会有人来"换一张不可验证的无限等待许可。
+WAIT_FOR_TOOL = 'tool'
+
+
+def wants_tool_wait(waiting_for: Any) -> bool:
+    """Whether the declaration asks to wait on this node's own background work."""
+    raw_items = waiting_for if isinstance(waiting_for, (list, tuple, set)) else [waiting_for]
+    for raw in raw_items:
+        if str(raw or '').strip() == WAIT_FOR_TOOL:
+            return True
+    return False
+
+
 def resolve_wait_targets(
     *,
     waiter: Any,
@@ -140,6 +157,10 @@ def resolve_wait_targets(
 
     Terminal targets are rejected here rather than turned into an instant wake:
     the answer is ready now, so parking would be a wasted round.
+
+    ``tool`` is skipped here: it is not a node address. The caller resolves it
+    against the background ledger separately (``wants_tool_wait``), because that
+    liveness question needs the job/process tables rather than ``node_map``.
     """
     raw_items = waiting_for if isinstance(waiting_for, (list, tuple, set)) else [waiting_for]
     waiter_parent_id = node_parent_id(waiter)
@@ -150,6 +171,8 @@ def resolve_wait_targets(
     for raw in raw_items:
         value = str(raw or '').strip()
         if not value:
+            continue
+        if value == WAIT_FOR_TOOL:
             continue
         if value == 'frontdoor':
             external = True
@@ -205,6 +228,7 @@ def execution_has_acceptance(node: Any, node_map: dict[str, Any], *, task_final_
 
 
 __all__ = [
+    'WAIT_FOR_TOOL',
     'accepted_node_id',
     'execution_has_acceptance',
     'is_descendant',
@@ -214,5 +238,6 @@ __all__ = [
     'node_kind',
     'node_metadata',
     'node_parent_id',
+    'wants_tool_wait',
     'resolve_wait_targets',
 ]

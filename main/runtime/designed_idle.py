@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from main.runtime.node_mailbox import notification_is_held
-from main.runtime.wait_graph import NODE_WAIT_EXTERNAL_KEY
+from main.runtime.wait_graph import NODE_WAIT_EXTERNAL_KEY, NODE_WAIT_TOOL_KEY
 
 _PARKED_PHASES = frozenset({'waiting_explicit', 'waiting_children'})
 
@@ -69,6 +69,12 @@ def task_is_designed_idle(
         metadata = dict(getattr(node, 'metadata', None) or {})
         if bool(metadata.get(NODE_WAIT_EXTERNAL_KEY)) or node_id in recurring_node_ids:
             external = True
+        elif bool(metadata.get(NODE_WAIT_TOOL_KEY)) and node_has_live_background_work(
+            store=store, task_id=task_id, node_id=node_id
+        ):
+            # 等自己的后台工作也是一条真唤醒源（always-waking 的终态投递），但只
+            # 在台账里确实还有活工作时成立：台账空了仍按停滞上报，不能靠声明豁免。
+            external = True
         if check_unread and node_has_unread_notifications(store=store, task_id=task_id, node_id=node_id):
             # 有可注入未读意味着派发车道马上要开回合；把"该醒没醒"藏进待命会漏报。
             return False
@@ -95,6 +101,66 @@ def task_has_active_node_tool_jobs(*, store: Any, task_id: str) -> bool:
         limit=1,
     )
     return bool(rows)
+
+
+def node_has_live_background_work(
+    *,
+    store: Any,
+    task_id: str,
+    node_id: str,
+    manager: Any = None,
+) -> bool:
+    """本节点名下是否还有活着的后台工作（`waiting_for: tool` 的停靠判据）。
+
+    三条来源并集，任一为真即算有：
+
+    * 内存 runner 的活跃作业（`NodeBackgroundJobManager.active_tool_jobs_for_task`）——
+      只在本进程持有该任务时存在；
+    * `tool_jobs` 的耐久行——跨重启、孤儿行与 web 角色（那里没有 runner）靠它；
+    * owned 进程登记表（`owned_process_task_items`）——`list_owned` 读时自愈，
+      已退出或身份不符（PID 复用）的条目会被就地剪掉，所以这里不需要再探活。
+
+    只认**本节点名下**的工作：终态投递只给创建节点，声明别人的作业是必然死等。
+    任一路读取失败按"这一路没有"处理，其余来源仍可命中；三路全空才算没有。
+    """
+    normalized_task = str(task_id or '').strip()
+    normalized_node = str(node_id or '').strip()
+    if not normalized_task or not normalized_node:
+        return False
+    if manager is not None:
+        try:
+            for item in manager.active_tool_jobs_for_task(normalized_task) or []:
+                if str(item.get('node_id') or '').strip() == normalized_node:
+                    return True
+        except Exception:
+            pass
+    from g3ku.runtime.tool_jobs import (
+        TOOL_JOB_ACTIVE_STATUSES,
+        TOOL_JOB_OWNER_KIND_NODE,
+        owned_process_task_items,
+    )
+
+    list_jobs = getattr(store, 'list_tool_jobs', None)
+    if callable(list_jobs):
+        try:
+            rows = list_jobs(
+                owner_kind=TOOL_JOB_OWNER_KIND_NODE,
+                task_id=normalized_task,
+                statuses=tuple(TOOL_JOB_ACTIVE_STATUSES),
+                limit=200,
+            )
+        except Exception:
+            rows = []
+        for row in rows:
+            if str(row.get('node_id') or '').strip() == normalized_node:
+                return True
+    try:
+        for item in owned_process_task_items(normalized_task) or []:
+            if str(item.get('node_id') or '').strip() == normalized_node:
+                return True
+    except Exception:
+        pass
+    return False
 
 
 def node_has_unread_notifications(*, store: Any, task_id: str, node_id: str) -> bool:

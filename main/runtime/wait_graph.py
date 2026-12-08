@@ -32,6 +32,13 @@ NODE_WAIT_TARGETS_KEY = 'node_wait_targets'
 # Companion flag: the declaration named `frontdoor`, i.e. a human is expected to
 # wake this node. An all-parked task is legitimate only if someone set this.
 NODE_WAIT_EXTERNAL_KEY = 'node_wait_external'
+# Companion flag: the declaration named `tool`, i.e. this node's own background
+# work (a handed-off tool job or an `exec background=true` process) is expected to
+# wake it through `tool_job_finished` / `process_exit`. Those are always-waking
+# lanes, so the wait has a real source — but it is bounded by that work actually
+# existing, which is why the park is refused when the ledger is empty instead of
+# granting the unbounded `frontdoor` exemption.
+NODE_WAIT_TOOL_KEY = 'node_wait_tool'
 
 PARKED_PHASES = frozenset({'waiting_explicit', 'waiting_acceptance'})
 # Every phase in which an execution node owns no turn and will not produce a
@@ -53,6 +60,7 @@ class WaitNode:
     handshake_state: str = ''
     wait_targets: tuple[str, ...] = ()
     wait_external: bool = False
+    wait_tool: bool = False
     is_paused: bool = False
 
 
@@ -91,6 +99,7 @@ def build_wait_nodes(
                 handshake_state=str(handshake.get('state') or '').strip(),
                 wait_targets=wait_targets,
                 wait_external=bool(metadata.get(NODE_WAIT_EXTERNAL_KEY)),
+                wait_tool=bool(metadata.get(NODE_WAIT_TOOL_KEY)),
                 is_paused=bool(getattr(record, 'is_paused', False))
                 or bool(getattr(record, 'pause_requested', False)),
             )
@@ -151,6 +160,7 @@ def find_all_parked_waits(
     *,
     wakeable_node_ids: Iterable[str] = (),
     busy_node_ids: Iterable[str] = (),
+    tool_live_node_ids: Iterable[str] = (),
 ) -> list[str] | None:
     """Return the ids to force-wake when a task has no reachable waker.
 
@@ -170,10 +180,19 @@ def find_all_parked_waits(
     stranded-root revival and the watchdog, and the wait graph must not get
     ahead of them and pointlessly fire a turn.
 
+    ``tool_live_node_ids`` are nodes that declared ``waiting_for: tool`` **and**
+    still own live background work in the ledger. Their waker is a real
+    always-waking lane (``tool_job_finished`` / ``process_exit``), so they are
+    not "nobody will wake them". A ``tool`` declaration whose ledger has gone
+    empty is deliberately *not* in this set: it falls through to the explicit
+    list and gets force-woken, which is the whole point of preferring a
+    falsifiable declaration over ``frontdoor``.
+
     Returns the explicitly parked ids ordered shallowest-first, or ``None``.
     """
     wakeable = {str(item or '').strip() for item in list(wakeable_node_ids or ())}
     busy = {str(item or '').strip() for item in list(busy_node_ids or ())}
+    tool_live = {str(item or '').strip() for item in list(tool_live_node_ids or ())}
     explicit: list[WaitNode] = []
     external = False
     for node in list(nodes or []):
@@ -186,6 +205,9 @@ def find_all_parked_waits(
             return None
         if node.phase == 'waiting_explicit':
             if node.node_id in wakeable:
+                continue
+            if node.wait_tool and node.node_id in tool_live:
+                # 声明的后台工作还在跑：唤醒源是它自己的终态投递，不是死锁。
                 continue
             explicit.append(node)
             if node.wait_external:

@@ -75,6 +75,7 @@ from main.runtime.continuous_node import (
     CONTINUOUS_METADATA_KEY,
     is_continuous_metadata,
 )
+from main.runtime.designed_idle import node_has_live_background_work
 from main.runtime.internal_tools import (
     EnterWaitTool,
     ScheduleWakeTool,
@@ -111,6 +112,7 @@ from main.runtime.node_relationships import (
     execution_has_acceptance,
     message_relation,
     resolve_wait_targets,
+    wants_tool_wait,
 )
 from main.runtime.node_relationships import (
     node_kind as relationship_node_kind,
@@ -137,7 +139,11 @@ from main.runtime.tool_names import (
     VIEW_MESSAGE_HISTORY_TOOL_NAME,
     VIEW_NODE_TREE_TOOL_NAME,
 )
-from main.runtime.wait_graph import NODE_WAIT_EXTERNAL_KEY, NODE_WAIT_TARGETS_KEY
+from main.runtime.wait_graph import (
+    NODE_WAIT_EXTERNAL_KEY,
+    NODE_WAIT_TARGETS_KEY,
+    NODE_WAIT_TOOL_KEY,
+)
 from main.service.create_async_task_contract import normalize_create_async_task_file_targets
 from main.storage.disk_guard import is_disk_full_error
 from main.types import KIND_ACCEPTANCE, KIND_EXECUTION, STATUS_FAILED, STATUS_SUCCESS
@@ -1092,8 +1098,12 @@ class NodeRunner:
         node = self._store.get_node(str(node_id or '').strip())
         metadata = dict(getattr(node, 'metadata', None) or {}) if node is not None else {}
         note = str(metadata.get(self.NODE_WAIT_NOTE_KEY) or '').strip()
-        has_targets = bool(metadata.get(NODE_WAIT_TARGETS_KEY))
-        if not note and not has_targets:
+        has_declaration = bool(
+            metadata.get(NODE_WAIT_TARGETS_KEY)
+            or metadata.get(NODE_WAIT_EXTERNAL_KEY)
+            or metadata.get(NODE_WAIT_TOOL_KEY)
+        )
+        if not note and not has_declaration:
             return None
 
         def _mutate(current: dict[str, Any]) -> dict[str, Any]:
@@ -1102,6 +1112,7 @@ class NodeRunner:
             # 这一回合已经不在等任何人：留着声明只会让后续的定向唤醒继续找它。
             next_metadata.pop(NODE_WAIT_TARGETS_KEY, None)
             next_metadata.pop(NODE_WAIT_EXTERNAL_KEY, None)
+            next_metadata.pop(NODE_WAIT_TOOL_KEY, None)
             return next_metadata
 
         self._log_service.update_node_metadata(node_id, _mutate)
@@ -3300,9 +3311,15 @@ class NodeRunner:
         节点，停靠就成等待图上的一条边；被等节点终态或判停时，等待方由定向唤醒
         立刻收到原因。声明里的目标此刻已终态、不在本任务或根本发不了消息给本节点
         时拒绝停靠——那种等待永远不会被满足，早一轮说清比挂到失速告警便宜。
+
+        `waiting_for: tool` 声明在等本节点自己的后台工作。它在停靠这一刻就要过
+        **可证伪**检查：本节点名下没有活跃的工具作业或 OS 进程时直接打回。这条
+        检查是它相对 `frontdoor` 的全部价值——等人工是不可验证的无限等待，等工具
+        输出不是，台账空着就说明那条消息永远不会来。
         """
         targets: list[str] = []
         external = False
+        waits_on_tool = wants_tool_wait(waiting_for)
         if waiting_for:
             node_map = {
                 str(item.node_id or '').strip(): item
@@ -3335,6 +3352,27 @@ class NodeRunner:
                 'reason': refusal,
             }
 
+        if waits_on_tool and not node_has_live_background_work(
+            store=self._store,
+            task_id=task_id,
+            node_id=node.node_id,
+            manager=self._node_background_job_manager,
+        ):
+            # 放在未读判据之后：作业刚终态、结果已落箱时应该注入未读让回合继续，
+            # 报"没有在跑的工具"会让模型以为结果丢了而重发一次。
+            return {
+                'status': 'not_parked_no_background_tool',
+                'waiting_for': 'tool',
+                'hint': (
+                    '`tool` means "my own background work will wake me", but this node owns no '
+                    'running tool job or background process right now, so nothing will ever '
+                    'arrive. Do the work in this turn instead. If you are waiting on a human or '
+                    'an external message, declare `frontdoor`; if you are waiting on another '
+                    'node, declare its node id; if you are waiting on your own children, use '
+                    '`spawn_child_nodes(wait_all_children=true)` rather than parking on them.'
+                ),
+            }
+
         self._store.update_node(
             node.node_id,
             lambda record: record.model_copy(
@@ -3344,6 +3382,7 @@ class NodeRunner:
                         self.NODE_WAIT_NOTE_KEY: str(note or '').strip(),
                         NODE_WAIT_TARGETS_KEY: list(targets),
                         NODE_WAIT_EXTERNAL_KEY: bool(external),
+                        NODE_WAIT_TOOL_KEY: bool(waits_on_tool),
                     }
                 }
             ),
@@ -3356,7 +3395,11 @@ class NodeRunner:
         return {
             'status': 'parked',
             'note': str(note or '').strip(),
-            'waiting_for': {'targets': list(targets), 'external': external},
+            'waiting_for': {
+                'targets': list(targets),
+                'external': external,
+                'tool': bool(waits_on_tool),
+            },
             'unread_injected': 0,
         }
 

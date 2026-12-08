@@ -22,6 +22,7 @@ from main.runtime.acceptance_handshake import (
     ACCEPTANCE_STATE_WAITING_ACCEPTANCE,
     normalize_acceptance_handshake,
 )
+from main.runtime.designed_idle import node_has_live_background_work
 from main.runtime.node_mailbox import notification_is_held
 from main.runtime.node_message_kind import KIND_ACCEPTANCE_VERDICT
 from main.runtime.node_runner import (
@@ -1717,6 +1718,21 @@ class TaskActorService:
                 else {}
             ),
         )
+        # `waiting_for: tool` 的声明只有在后台台账确实还有活工作时才算唤醒源。
+        # 台账空了就说明那条 always-waking 消息永远不会来——此时它必须落回强制
+        # 唤醒集合，这正是"可证伪声明"相对 frontdoor 的差别所在。
+        tool_live_node_ids: list[str] = []
+        manager = getattr(self._node_runner, '_node_background_job_manager', None)
+        for node in nodes:
+            if not node.wait_tool or node.phase != 'waiting_explicit':
+                continue
+            if node_has_live_background_work(
+                store=self._store,
+                task_id=task_id,
+                node_id=node.node_id,
+                manager=manager,
+            ):
+                tool_live_node_ids.append(node.node_id)
         cycles = find_wait_cycles(nodes)
         if not cycles:
             # 没有可证明的环，仍可能全员停靠：每个执行节点都不持有回合，而没有任何
@@ -1726,6 +1742,7 @@ class TaskActorService:
                 nodes,
                 wakeable_node_ids=wakeable_node_ids,
                 busy_node_ids=busy_node_ids,
+                tool_live_node_ids=tool_live_node_ids,
             )
             if not all_parked:
                 return False

@@ -203,6 +203,10 @@ class EnterWaitTool(Tool):
     那条通知只发给"这次确实收不到结果"的人：父节点由自己的 `child_final` /
     `child_abnormal_pause` 覆盖，豁免按投递回执算，在两个 sink 里定（见
     `MainRuntimeService._notify_node_waiters`）。
+
+    `tool` 是唯一**可证伪**的一档：它声明"本节点自己的后台工作会叫醒我"，
+    所以停靠那一刻要查后台台账，本节点名下没有活跃作业/进程就直接打回。`frontdoor`
+    声明的是"会有人来"，运行时刻无法验证，因此不设这道闸。
     """
 
     hide_universal_timeout_parameter = True
@@ -228,6 +232,11 @@ class EnterWaitTool(Tool):
             'and lets you hear immediately when the node you wait for ends or gets paused instead '
             'of waiting for nothing; leaving it out keeps the old "any message wakes me" behaviour '
             'with no liveness guarantee. '
+            'Use `tool` when your own background work (a handed-off tool job or an '
+            '`exec background=true` process) is what will wake you: the runtime verifies you '
+            'actually own running background work and refuses the park when you do not. '
+            'Do not use `frontdoor` for tool output — `frontdoor` claims a human will answer, '
+            'and nothing verifies that claim. '
             'Do not call this while you still have work you can do now.'
         )
 
@@ -235,7 +244,8 @@ class EnterWaitTool(Tool):
     def model_description(self) -> str:
         return (
             'Park until a message wakes you. `note` is echoed once on wake. `waiting_for` names '
-            'who can wake you (node ids, `parent`, `frontdoor`, or `session:<short id>`).'
+            'who can wake you (node ids, `parent`, `frontdoor`, `session:<short id>`, or `tool` '
+            'for your own running background work).'
         )
 
     @property
@@ -252,7 +262,9 @@ class EnterWaitTool(Tool):
                     'items': {'type': 'string'},
                     'description': (
                         'Who can wake you: node ids you may receive from, `parent`, `frontdoor`, '
-                        'or `session:<short id>`. Omit when you genuinely wait for any message.'
+                        '`session:<short id>`, or `tool` when your own background tool job or '
+                        'background process is what will wake you. Omit when you genuinely wait '
+                        'for any message.'
                     ),
                 },
             },
