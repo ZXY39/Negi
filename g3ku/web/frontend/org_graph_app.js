@@ -2222,7 +2222,12 @@ function convertCeoRunningDividerToTerminal(state, detail = "") {
 }
 
 function activeCeoSessionModelRetryStatus() {
-    const cacheEntry = getCeoSessionSnapshotCache(activeSessionId());
+    const sessionKey = String(activeSessionId() || "").trim();
+    if (!sessionKey) return null;
+    const cacheEntry = getCeoSessionSnapshotCache(sessionKey);
+    // 重试是**会话自己**的状态：条目必须就是这一条会话的缓存。切会话后旧条目的
+    // inflight 还留在内存里，不核这一眼，浮标会把上个会话的重试画到新会话上。
+    if (!cacheEntry || String(cacheEntry.session_id || "").trim() !== sessionKey) return null;
     const inflightTurn = normalizeCeoSnapshotInflight(cacheEntry?.inflight_turn);
     const inflightStatus = String(inflightTurn?.status || "").trim().toLowerCase();
     if (inflightStatus && !["running", "in_progress", "active"].includes(inflightStatus)) return null;
@@ -2345,6 +2350,9 @@ function syncCeoModelRetryToast() {
     pill.setAttribute("aria-hidden", visible ? "false" : "true");
     if (!visible) {
         setCeoModelRetryFloatOpen(false);
+        // 收起并清空：切到别的会话时，旧会话的错误原文不该留在浮窗里。
+        if (U.ceoModelRetryPopoverMeta) U.ceoModelRetryPopoverMeta.textContent = "";
+        if (U.ceoModelRetryPopoverDetail) U.ceoModelRetryPopoverDetail.textContent = "";
         return;
     }
     const { meta, detail } = ceoModelRetryPopoverParts(status);
@@ -10650,6 +10658,8 @@ function applyOptimisticCeoSessionSwitch(sessionId, session = null) {
     syncCeoComposerReadonlyState();
     syncCeoSessionActions();
     syncCeoPrimaryButton();
+    // 浮标跟着会话走：切走时上一个会话的重试不能继续挂在这张页面上。
+    syncCeoModelRetryToast();
     if (typeof refreshQqGroupHistoryStrip === "function") void refreshQqGroupHistoryStrip();
     return { previousActiveId, switched: true, renderedFromCache };
 }

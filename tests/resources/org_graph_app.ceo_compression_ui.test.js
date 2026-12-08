@@ -139,7 +139,35 @@ test("model retry status lives in a composer pill, not a chat banner", () => {
     assert.match(html, /class="ceo-retry-pill-label">请求自动重试中</);
 });
 
-test("model retry status shows as a floating pill with the provider error in its popover", () => {
+test("retry pill only reflects the active session's own retry status", () => {
+    const { S, U, setCeoSessionSnapshotCache, syncCeoModelRetryToast } = loadApp();
+    S.activeSessionId = "web:a";
+    setCeoSessionSnapshotCache("web:a", {
+        inflight_turn: {
+            status: "running",
+            turn_id: "turn:a",
+            model_retry_status: { state: "retrying", retry_count: 2, error_message: "Error code: 429" },
+        },
+    });
+    syncCeoModelRetryToast();
+    assert.equal(U.ceoModelRetryFloat.hidden, false);
+
+    // 切到另一个会话：它自己没在重试，浮标就不能跟过来。
+    S.activeSessionId = "web:b";
+    setCeoSessionSnapshotCache("web:b", {
+        inflight_turn: { status: "running", turn_id: "turn:b" },
+    });
+    syncCeoModelRetryToast();
+    assert.equal(U.ceoModelRetryFloat.hidden, true);
+    assert.equal(U.ceoModelRetryPopoverDetail.textContent, "");
+
+    // 连缓存都还没有的会话同样不显示。
+    S.activeSessionId = "web:c";
+    syncCeoModelRetryToast();
+    assert.equal(U.ceoModelRetryFloat.hidden, true);
+});
+
+test("retry pill shows the provider error inside its popover", () => {
     const { S, U, setCeoSessionSnapshotCache, syncCeoModelRetryToast } = loadApp();
     S.activeSessionId = "web:test";
     setCeoSessionSnapshotCache("web:test", {

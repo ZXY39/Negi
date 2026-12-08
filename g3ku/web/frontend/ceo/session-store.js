@@ -491,6 +491,8 @@ function renderCeoSessionSnapshotFromCache(sessionId, { scrollToLatest = true } 
     renderCeoSnapshot(entry.messages || [], entry.inflight_turn || null, { preservedTurn: entry.preserved_turn || null });
     if (String(sessionId || "").trim() === activeSessionId()) {
         syncCeoApprovalFromSnapshotEntry(sessionId, entry, { authoritative: true, refreshServer: true });
+        // 缓存渲染也要重算浮标：它属于会话自己，不属于「上一次得到快照的那个会话」。
+        syncCeoModelRetryToast();
     }
     return true;
 }
