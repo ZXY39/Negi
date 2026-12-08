@@ -1112,6 +1112,51 @@ def _restore_backup(backup_root: Path, targets: dict[str, Path], backed_up: list
             shutil.copy2(source, target)
 
 
+def _preserve_local_web_binding(
+    entries: dict[str, str], root: Path, *, bound_port: int = 0
+) -> dict[str, Any]:
+    """包里的 `web` 段不覆盖本机正在用的绑定。
+
+    导入是「把另一台机器的配置整体搬过来」，但 `web.host` / `web.port` 是本机的运行事实、
+    不是可搬运的配置内容：包里带着 18790 落到一个已经绑在 18791 的实例上，下次启动就会去
+    抢另一台实例的端口（同机两套部署是常态，端口撞了就是「启动不了」）。所以 host/port 一律
+    保留本机现值——优先用本进程实际绑定的端口，其次用导入前 config.json 里的值；其余键照常
+    由包覆盖。本机还没有自己的绑定时（新装设备）保持包里的值。
+
+    返回被保留的绑定（空 dict 表示没动过）；调用方把它写进导入回执，界面与日志才说得清。
+    """
+    rel = CONFIG_FILENAME
+    encoded = entries.get(rel)
+    if not encoded:
+        return {}
+    local_web = _section(_raw_config(root), "web")
+    local_host = str(local_web.get("host") or "").strip()
+    try:
+        local_port = int(bound_port or 0) or int(local_web.get("port") or 0)
+    except (TypeError, ValueError):
+        local_port = int(bound_port or 0)
+    if not local_host and not local_port:
+        return {}
+    try:
+        bundled = json.loads(base64.b64decode(str(encoded)))
+    except Exception:
+        return {}
+    if not isinstance(bundled, dict):
+        return {}
+    merged = dict(bundled)
+    bundled_web = merged.get("web")
+    web = dict(bundled_web) if isinstance(bundled_web, dict) else {}
+    if local_host:
+        web["host"] = local_host
+    if local_port:
+        web["port"] = local_port
+    merged["web"] = web
+    entries[rel] = base64.b64encode(
+        json.dumps(merged, ensure_ascii=False, indent=2).encode("utf-8")
+    ).decode("ascii")
+    return {"host": str(web.get("host") or ""), "port": int(web.get("port") or 0)}
+
+
 def _write_entries(
     entries: dict[str, str], targets: dict[str, Path], *, progress: ProgressReport | None = None
 ) -> None:
@@ -1315,6 +1360,7 @@ def import_bundle(
     progress: ProgressReport | None = None,
     cancel_check: Callable[[], None] | None = None,
     resource_selection: dict[str, Any] | None = None,
+    bound_port: int = 0,
 ) -> dict[str, Any]:
     base_report = progress or _noop_progress
     check = cancel_check or _noop_cancel
@@ -1397,6 +1443,10 @@ def import_bundle(
             resource_imported.append(key)
         applied_rels = kept_rels
     entries = {rel: all_entries[rel] for rel in applied_rels}
+    # 端口/host 是本机运行事实：导入不改已经在跑的那个绑定（否则下次启动去抢另一台的端口）。
+    web_binding_kept: dict[str, Any] = {}
+    if SCOPE_CONFIG in clean_scopes:
+        web_binding_kept = _preserve_local_web_binding(entries, root, bound_port=bound_port)
     persona_land = _persona_landing_paths(root)
     targets = _entry_targets(root, applied_rels)
     resources_apply = SCOPE_RESOURCES in clean_scopes
@@ -1465,6 +1515,8 @@ def import_bundle(
         "key_source": str(envelope.get("key_source") or ""),
         # 没带配置面的包碰不到钥匙，"解锁口令保持不变"对它同样成立，界面照这句念。
         "password_kept": bool(kept_password) or SCOPE_CONFIG not in clean_scopes,
+        # 空 dict = 包里的 web 段原样落地（新装设备没有本机绑定可保留）。
+        "web_binding_kept": web_binding_kept,
         "status": status,
     }
 

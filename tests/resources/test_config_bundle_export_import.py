@@ -216,7 +216,11 @@ def test_import_keeps_the_targets_own_unlock_password(tmp_path: Path) -> None:
     )
 
     assert restored["password_kept"] is True
-    assert json.loads((target / ".g3ku" / "config.json").read_text(encoding="utf-8"))["web"]["port"] == 18790
+    # web.host/port 是本机运行事实，导入不改它（改了下次启动就去抢另一台实例的端口）；
+    # "配置面确实落盘了"由包的其它内容证明——下面那几行口令位与新信封断言就是。
+    landed = json.loads((target / ".g3ku" / "config.json").read_text(encoding="utf-8"))
+    assert landed["web"]["port"] == 19001
+    assert restored["web_binding_kept"]["port"] == 19001
     service = get_bootstrap_security_service(target)
     assert service.current_overlay()["config.qqBot.appSecret"] == "super-secret-app"
     # 口令位没动：本机口令仍解得开新信封，包口令解不开。
@@ -346,7 +350,11 @@ def test_import_backs_up_replaced_files(tmp_path: Path) -> None:
 
     backup = Path(restored["backup_dir"])
     assert json.loads((backup / ".g3ku" / "config.json").read_text(encoding="utf-8"))["web"]["port"] == 9999
-    assert json.loads((target / ".g3ku" / "config.json").read_text(encoding="utf-8"))["web"]["port"] == 18790
+    # 导入后 web 段仍是本机值（端口不跟包走），其余键来自包：备份 + 包内其它键一起证明
+    # "文件确实被替换过"，不再拿端口当落盘标记。
+    landed = json.loads((target / ".g3ku" / "config.json").read_text(encoding="utf-8"))
+    assert landed["web"]["port"] == 9999
+    assert set(landed) - {"web"}
 
 
 def test_safe_relative_path_rejects_escapes() -> None:

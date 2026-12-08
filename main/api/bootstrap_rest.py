@@ -941,6 +941,14 @@ async def bootstrap_config_bundle_import(
     try:
         try:
             # 解密、解压、整面替换同样可能跑上分钟；在线程里跑，事件循环继续服务。
+            # 本进程实际绑定的端口：导入不许把 web 段改成包里那台的值，否则下次启动会去抢
+            # 另一台实例的端口（同机两套部署时就是「启动不了」）。
+            try:
+                from g3ku.web.launcher import active_web_port as _active_web_port
+
+                bound_port = int(_active_web_port() or 0)
+            except Exception:
+                bound_port = 0
             item = await asyncio.to_thread(
                 import_bundle,
                 Path.cwd(),
@@ -951,6 +959,7 @@ async def bootstrap_config_bundle_import(
                 progress=_bundle_progress_report,
                 cancel_check=_bundle_cancel_check,
                 resource_selection=selection_payload,
+                bound_port=bound_port,
             )
         except Exception as exc:
             failed = _bundle_http_exception(exc)
