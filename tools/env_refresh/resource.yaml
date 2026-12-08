@@ -1,0 +1,50 @@
+schema_version: 1
+kind: tool
+name: env_refresh
+display_name: Env Refresh
+description: Re-read the OS PATH into this running process so newly installed CLIs resolve
+  without a restart; supports dry_run, extra_dirs and probe_bins.
+tool_result_delivery_contract: runtime_managed
+protocol: mcp
+mcp:
+  transport: embedded
+requires:
+  tools: []
+  bins: []
+  env: []
+permissions:
+  network: false
+  filesystem: []
+parameters:
+  type: object
+  properties:
+    dry_run:
+      type: boolean
+      description: When true, only report what the refreshed PATH would look like; os.environ
+        is left untouched.
+    extra_dirs:
+      type: array
+      items:
+        type: string
+      description: Additional directories appended after the registry entries, e.g. an
+        externaltools node_modules/.bin folder.
+    probe_bins:
+      type: array
+      items:
+        type: string
+      description: Command names to resolve with shutil.which after the refresh, such as
+        agent-browser; results come back in probes.
+  required: []
+governance:
+  display_name: Env Refresh
+  description: Merge the current OS PATH into this running process environment without a restart.
+  risk_level: low
+  destructive: false
+  allowed_roles:
+  - ceo
+  - execution
+exposure:
+  agent: true
+  main_runtime: true
+toolskill:
+  enabled: true
