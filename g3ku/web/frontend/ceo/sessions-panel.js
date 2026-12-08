@@ -76,14 +76,28 @@ function setCeoSessionPanelExpanded(expanded) {
     syncCeoSessionActions();
 }
 
-function setCeoSessionTab(tab) {
+function setCeoSessionTab(tab, { pin = false } = {}) {
     const next = String(tab || "local").trim() === "channel" ? "channel" : "local";
+    // pin＝这次切换出自用户（点页签、点会话卡片、新建/Fork 会话）。记下之后，后台的
+    // ceo.sessions.snapshot / ceo.sessions.patch 不再把页签拽回活跃会话所属板块。
+    if (pin) S.ceoSessionTabPinnedByUser = true;
     if (S.ceoSessionTab === next) return;
     S.ceoSessionTab = next;
     clearCeoBulkSelection();
     closeCeoSessionMenus();
     renderCeoSessions();
     syncCeoSessionActions();
+}
+
+// 页签只跟"用户的选择"走：用户没亲手选过（点页签、点会话卡片、新建/Fork 会话）时，
+// 让它对齐活跃会话所属板块，首屏能直接落在活跃那一栏；一旦用户选过
+// （ceoSessionTabPinnedByUser），后台帧一律不许再动它。所有后台帧只能调这里。
+function syncCeoSessionTabToActiveFamily() {
+    if (S.ceoSessionTabPinnedByUser) return false;
+    const next = S.activeSessionFamily === "channel" ? "channel" : "local";
+    if (S.ceoSessionTab === next) return false;
+    S.ceoSessionTab = next;
+    return true;
 }
 
 function patchCeoSessionRuntimeState(sessionId, isRunning) {

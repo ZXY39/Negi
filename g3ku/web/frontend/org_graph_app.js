@@ -117,6 +117,9 @@ const S = {
     ceoLocalSessions: [],
     ceoChannelGroups: [],
     ceoSessionTab: "local",
+    // 左栏页签记的是"用户在看的板块"，不是"当前会话属于哪个板块"。用户亲手点过页签、
+    // 点过会话卡片或新建过会话之后置 true：后台快照与补丁帧从此不得再改它。
+    ceoSessionTabPinnedByUser: false,
     ceoSessionPanelExpanded: false,
     activeSessionFamily: "local",
     ceoSessionUnread: {},
@@ -4863,6 +4866,8 @@ async function handleCeoForkClick(turnId) {
         armCeoSessionUnreadExemption(sessionId);
         const payload = await ApiClient.forkCeoSession(sessionId, { turn_id: key });
         const nextActiveId = applyCeoSessionsPayload(payload);
+        // Fork 出来的是新会话（与源会话同家族）：页签跟过去，用户才能看见它。
+        setCeoSessionTab(S.activeSessionFamily, { pin: true });
         closeCeoWs();
         resetCeoSessionState({ scrollToLatest: true });
         const fork = payload?.fork && typeof payload.fork === "object" ? payload.fork : {};
@@ -10479,7 +10484,8 @@ function applyCeoSessionsPayload(payload = {}, { preferLocalActive = false } = {
     void refreshCeoSessionLinkSummary(nextActiveId);
     const activeItem = sessions.find((item) => String(item?.session_id || "").trim() === nextActiveId) || null;
     S.activeSessionFamily = String(payload?.active_session_family || activeItem?.session_family || "local").trim() || "local";
-    S.ceoSessionTab = S.activeSessionFamily === "channel" ? "channel" : "local";
+    // 快照到得比用户操作还勤：这里只能问"页签该不该跟随"，不许直接赋值。
+    syncCeoSessionTabToActiveFamily();
     if (nextActiveId) ApiClient.setActiveSessionId(nextActiveId);
     resetCeoComposerForSessionChange(previousActiveId, nextActiveId);
     renderCeoSessions();
@@ -10547,7 +10553,8 @@ function applyCeoSessionPatch(payload = {}) {
     S.activeSessionId = activeId;
     const activeItem = activeSessionItem();
     S.activeSessionFamily = String(payload?.active_session_family || activeItem?.session_family || "local").trim() || "local";
-    if (S.activeSessionFamily === "channel") S.ceoSessionTab = "channel";
+    // 新消息补丁只改数据：A 在跑时它的每次更新都走这里，不能顺手把页签切回渠道。
+    syncCeoSessionTabToActiveFamily();
     if (activeId) ApiClient.setActiveSessionId(activeId);
     resetCeoComposerForSessionChange(previousActiveId, activeId);
     renderCeoSessions();
@@ -10577,6 +10584,8 @@ function applyOptimisticCeoSessionSwitch(sessionId, session = null) {
         session?.session_family
         || (isChannelSessionItem(session) || targetId.startsWith("china:") || targetId.startsWith("ext:") ? "channel" : "local")
     ).trim() || "local";
+    // 用户亲手点了这张卡片：页签跟着它所在的栏走，并锁定归用户。
+    S.ceoSessionTabPinnedByUser = true;
     S.ceoSessionTab = S.activeSessionFamily === "channel" ? "channel" : "local";
     ApiClient.setActiveSessionId(targetId);
     resetCeoComposerForSessionChange(previousActiveId, targetId);
@@ -10663,6 +10672,8 @@ async function createNewCeoSession() {
         armCeoSessionUnreadExemption(activeSessionId());
         const payload = await ApiClient.createCeoSession({});
         const nextActiveId = applyCeoSessionsPayload(payload);
+        // 新建出的是本地会话：把左栏切到它所在的栏，否则停在渠道页签时看不到刚建的会话。
+        setCeoSessionTab(S.activeSessionFamily, { pin: true });
         closeCeoWs();
         resetCeoSessionState({ scrollToLatest: true });
         if (nextActiveId) {
@@ -13337,8 +13348,8 @@ function bindTaskDetailLanes() {
 function bindCeoSessionsPanel() {
     U.ceoSessionPanelToggle?.addEventListener("click", () => setCeoSessionPanelExpanded(!S.ceoSessionPanelExpanded));
     U.ceoNewSession?.addEventListener("click", () => void createNewCeoSession());
-    U.ceoSessionTabLocal?.addEventListener("click", () => setCeoSessionTab("local"));
-    U.ceoSessionTabChannel?.addEventListener("click", () => setCeoSessionTab("channel"));
+    U.ceoSessionTabLocal?.addEventListener("click", () => setCeoSessionTab("local", { pin: true }));
+    U.ceoSessionTabChannel?.addEventListener("click", () => setCeoSessionTab("channel", { pin: true }));
     U.ceoSessionBulkToggle?.addEventListener("click", () => toggleCeoBulkMode());
     U.ceoSessionBulkDelete?.addEventListener("click", () => void requestDeleteSelectedCeoSessions());
     U.ceoSessionBulkSelectAll?.addEventListener("click", () => {
