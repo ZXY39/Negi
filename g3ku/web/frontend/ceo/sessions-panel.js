@@ -29,6 +29,14 @@ function rebuildCeoSessionIndex() {
 
 function sortCeoSessionsByTime(items = []) {
     return (Array.isArray(items) ? items : []).toSorted((left, right) => {
+        // 置顶块整体压在手动区之上，块内按置顶位次（数组顺序＝自上而下）。
+        const leftPin = ceoSessionPinRank(left?.session_id);
+        const rightPin = ceoSessionPinRank(right?.session_id);
+        if (leftPin !== rightPin) {
+            if (leftPin < 0) return 1;
+            if (rightPin < 0) return -1;
+            return leftPin - rightPin;
+        }
         // 手动位次优先；没有位次的（拖动之后新建的）会话仍按创建时间倒序浮在手动区之上。
         const leftRank = ceoSessionManualRank(left?.session_id);
         const rightRank = ceoSessionManualRank(right?.session_id);
@@ -318,7 +326,7 @@ function syncCeoSessionActions() {
         input.indeterminate = !allSelected && selectedCount > 0;
         input.disabled = bulkSelectionDisabled || groupIds.length <= 0;
     });
-    U.ceoSessionList?.querySelectorAll("[data-session-menu-toggle], [data-session-rename], [data-session-link], [data-session-delete]")?.forEach((button) => {
+    U.ceoSessionList?.querySelectorAll("[data-session-menu-toggle], [data-session-pin], [data-session-rename], [data-session-link], [data-session-delete]")?.forEach((button) => {
         button.disabled = mutationDisabled;
     });
     if (mutationDisabled || S.ceoBulkMode) closeCeoSessionMenus();
@@ -341,8 +349,9 @@ function resetCeoSessionState({ scrollToLatest = false } = {}) {
     syncCeoPrimaryButton();
 }
 
-function renderCeoSessionCard(item, { allowActions = false, index = -1 } = {}) {
+function renderCeoSessionCard(item, { allowActions = false, index = -1, channelGroup = "" } = {}) {
     const sessionId = String(item?.session_id || "");
+    const groupId = String(channelGroup || "").trim();
     const isActive = sessionId === activeSessionId();
     const isRunning = !!item?.is_running;
     const isErrored = String(item?.status || "").trim().toLowerCase() === "error";
@@ -354,9 +363,15 @@ function renderCeoSessionCard(item, { allowActions = false, index = -1 } = {}) {
         : (item?.has_pending_interrupts ? "（等待审批）" : (isRunning ? "（运行中）" : ""));
     const isBulkMode = !!S.ceoBulkMode;
     const isSelected = isCeoBulkSessionSelected(sessionId);
+    // 置顶只属于本地页签的扁平列表：渠道页签按分组排列，组内顺序由渠道位次管。
+    const isPinned = !groupId && ceoSessionPinRank(sessionId) >= 0;
     const dragIndex = Number.isInteger(index) ? index : -1;
+    // 序号的命名空间按页签分：本地用 data-ceo-session-index，渠道用
+    // data-ceo-channel-index + data-ceo-channel-group（渠道只允许组内拖动）。
     const dragAttrs = ceoSessionDragEnabled() && dragIndex >= 0
-        ? ` draggable="true" data-ceo-session-index="${dragIndex}"`
+        ? (groupId
+            ? ` draggable="true" data-ceo-session-drag="${esc(sessionId)}" data-ceo-channel-index="${dragIndex}" data-ceo-channel-group="${esc(groupId)}"`
+            : ` draggable="true" data-ceo-session-drag="${esc(sessionId)}" data-ceo-session-index="${dragIndex}" data-ceo-session-pinned="${isPinned ? "1" : "0"}"`)
         : "";
     const preview = String(item?.preview_text || "").trim() || "No messages yet.";
     const title = String(item?.title || sessionId || "Session");
@@ -377,7 +392,7 @@ function renderCeoSessionCard(item, { allowActions = false, index = -1 } = {}) {
         item?.is_readonly && !item?.can_message ? '<span class="ceo-session-pill readonly">只读</span>' : "",
     ].filter(Boolean).join("");
     return `
-        <div class="ceo-session-card${isActive ? " is-active" : ""}${unreadCount > 0 ? " has-unread" : ""}${isRunning ? " is-running" : ""}${isAttention ? " is-attention" : ""}${isBulkMode ? " is-bulk-mode" : ""}${isSelected ? " is-bulk-selected" : ""}" role="listitem"${dragAttrs}>
+        <div class="ceo-session-card${isActive ? " is-active" : ""}${unreadCount > 0 ? " has-unread" : ""}${isRunning ? " is-running" : ""}${isAttention ? " is-attention" : ""}${isBulkMode ? " is-bulk-mode" : ""}${isSelected ? " is-bulk-selected" : ""}${isPinned ? " is-pinned" : ""}" role="listitem"${dragAttrs}>
             ${isBulkMode ? `
                 <label class="ceo-session-checkbox" aria-label="${esc(`选择会话 ${title}`)}">
                     <input type="checkbox" data-session-bulk-checkbox="${esc(sessionId)}" ${isSelected ? "checked" : ""}>
@@ -396,6 +411,7 @@ function renderCeoSessionCard(item, { allowActions = false, index = -1 } = {}) {
                 <span class="ceo-session-body">
                     <span class="ceo-session-head">
                         <span class="ceo-session-title">${esc(title)}</span>
+                        ${isPinned ? '<span class="ceo-session-pin-mark" title="已置顶" aria-label="已置顶"><i data-lucide="pin"></i></span>' : ""}
                     </span>
                     <span class="ceo-session-preview">${esc(preview)}</span>
                     ${badges ? `<span class="ceo-session-badges">${badges}</span>` : ""}
@@ -418,6 +434,7 @@ function renderCeoSessionCard(item, { allowActions = false, index = -1 } = {}) {
                             </span>
                             <span class="ceo-session-menu-info-row"><span>创建时间</span><code>${esc(createdText || "-")}</code></span>
                         </div>
+                        ${groupId ? "" : `<button type="button" class="toolbar-menu-item" data-session-pin="${esc(sessionId)}" data-session-pin-state="${isPinned ? "1" : "0"}" role="menuitem">${isPinned ? "取消置顶" : "置顶"}</button>`}
                         ${item?.can_rename === false ? "" : `<button type="button" class="toolbar-menu-item" data-session-rename="${esc(sessionId)}" role="menuitem">命名</button>`}
                         <button type="button" class="toolbar-menu-item" data-session-link="${esc(sessionId)}" role="menuitem">关联其他会话</button>
                         ${item?.can_delete === false ? "" : `<button type="button" class="toolbar-menu-item danger" data-session-delete="${esc(sessionId)}" role="menuitem">删除</button>`}
@@ -490,7 +507,7 @@ function renderCeoSessions() {
                     </button>` : ""}
                     ${collapsed ? "" : `
                     <div class="ceo-session-group-list" role="list">
-                        ${items.map((item) => renderCeoSessionCard(item, { allowActions: true })).join("")}
+                        ${items.map((item, index) => renderCeoSessionCard(item, { allowActions: true, index, channelGroup: channelId })).join("")}
                     </div>`}
                 </section>
             `;
@@ -508,30 +525,55 @@ function renderCeoSessions() {
 }
 
 function ceoSessionDragEnabled() {
-    // 渠道页签按群类型分组、没有扁平序号；批量模式整卡是勾选区。两者都不拖动。
-    return S.ceoSessionTab !== "channel" && !S.ceoBulkMode;
+    // 批量模式整卡是勾选区，不拖动。渠道页签可以拖动，但只在所属分组内重排
+    // （序号按组算，跨组落点一律不接）。
+    return !S.ceoBulkMode;
 }
 
 function clearCeoSessionDragDecorations() {
     const list = U.ceoSessionList;
     if (!list) return;
+    // 只清落点指示，不碰 .is-dragging：来源卡在整段拖动期间都该保持压暗。
     list.querySelectorAll(".is-drop-target").forEach((item) => item.classList.remove("is-drop-target"));
-    list.querySelectorAll(".is-dragging").forEach((item) => item.classList.remove("is-dragging"));
     list.classList.remove("is-drop-zone");
+    U.ceoSessionPinZone?.classList.remove("is-over");
+}
+
+function clearCeoSessionDraggingCards() {
+    U.ceoSessionList?.querySelectorAll(".is-dragging").forEach((item) => item.classList.remove("is-dragging"));
+}
+
+function ceoSessionDragCard(event) {
+    return event?.target instanceof Element ? event.target.closest("[data-ceo-session-drag]") : null;
 }
 
 function beginCeoSessionCardDrag(event) {
     const list = U.ceoSessionList;
-    const card = event.target instanceof Element ? event.target.closest("[data-ceo-session-index]") : null;
+    const card = ceoSessionDragCard(event);
     if (!list || !card || !ceoSessionDragEnabled()) return;
-    const index = Number(card.dataset.ceoSessionIndex);
-    if (!Number.isInteger(index) || index < 0) return;
-    S.ceoSessionDrag = { from: index, dropIndex: null };
+    const sessionId = String(card.dataset.ceoSessionDrag || "").trim();
+    if (!sessionId) return;
+    const groupId = String(card.dataset.ceoChannelGroup || "").trim();
+    const scope = groupId ? "channel" : "local";
+    const from = Number(scope === "channel" ? card.dataset.ceoChannelIndex : card.dataset.ceoSessionIndex);
+    S.ceoSessionDrag = {
+        sessionId,
+        scope,
+        groupId,
+        from: Number.isInteger(from) ? from : -1,
+        dropIndex: null,
+        anchorExists: false,
+        anchorPinned: false,
+        pinZone: false,
+    };
     card.classList.add("is-dragging");
+    // 置顶区与右侧「关联两个会话」落点都只在拖动期间出现；拖的是当前会话时
+    // 关联落点不出现（同一个会话没有可关联的对象）。
+    setCeoSessionDragActive(true, sessionId);
     if (event.dataTransfer) {
         event.dataTransfer.effectAllowed = "move";
         try {
-            event.dataTransfer.setData("text/plain", String(index));
+            event.dataTransfer.setData("text/plain", sessionId);
         } catch (error) {
             void error;
         }
@@ -541,51 +583,250 @@ function beginCeoSessionCardDrag(event) {
 function updateCeoSessionCardDropTarget(event) {
     const list = U.ceoSessionList;
     const drag = S.ceoSessionDrag;
-    const from = Number(drag?.from);
-    if (!list || !Number.isInteger(from) || from < 0) return;
+    if (!list || !drag || !drag.sessionId) return;
+    const scope = drag.scope === "channel" ? "channel" : "local";
+    const cards = scope === "channel"
+        ? [...list.querySelectorAll("[data-ceo-channel-index]")]
+        : [...list.querySelectorAll("[data-ceo-session-index]")];
+    // 渠道按组算序号：落点只认本组的卡片，组尾下标也是本组的张数。
+    const scopeCards = scope === "channel"
+        ? cards.filter((card) => String(card.dataset.ceoChannelGroup || "") === drag.groupId)
+        : cards;
+    const anchor = ceoSessionDropAnchor(scopeCards, event.clientY);
+    // 渠道只在自己的分组里落位：指针跑到别的分组上方就不给落点，也不接受这次放置。
+    const outOfGroup = scope === "channel" && !anchor && cards.some((card) => {
+        if (String(card.dataset.ceoChannelGroup || "") === drag.groupId) return false;
+        const rect = card.getBoundingClientRect();
+        return event.clientY >= rect.top && event.clientY <= rect.bottom;
+    });
     event.preventDefault();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-    const targetIndex = ceoSessionDropIndex(list, event.clientY);
+    if (event.dataTransfer) event.dataTransfer.dropEffect = outOfGroup ? "none" : "move";
+    const anchorIndex = anchor
+        ? Number(scope === "channel" ? anchor.dataset.ceoChannelIndex : anchor.dataset.ceoSessionIndex)
+        : scopeCards.length;
+    const anchorPinned = scope === "local" && anchor ? anchor.dataset.ceoSessionPinned === "1" : false;
     // 目标没变就不重画指示，避免拖动时列表抖动。
-    if (drag.dropIndex === targetIndex) return;
-    S.ceoSessionDrag = { ...drag, dropIndex: targetIndex };
+    if (!outOfGroup && drag.pinZone === false && drag.dropIndex === anchorIndex && drag.anchorPinned === anchorPinned) return;
+    S.ceoSessionDrag = {
+        ...drag,
+        dropIndex: outOfGroup ? null : anchorIndex,
+        anchorExists: !outOfGroup && !!anchor,
+        anchorPinned,
+        pinZone: false,
+    };
     clearCeoSessionDragDecorations();
-    const cards = [...list.querySelectorAll("[data-ceo-session-index]")];
-    const dragging = cards.find((card) => Number(card.dataset.ceoSessionIndex) === from);
-    if (dragging) dragging.classList.add("is-dragging");
-    const anchor = cards.find((card) => Number(card.dataset.ceoSessionIndex) === targetIndex) || cards[cards.length - 1];
+    if (outOfGroup) return;
     if (anchor) anchor.classList.add("is-drop-target");
     list.classList.add("is-drop-zone");
 }
 
+// 落点锚点＝指针下第一张「中点还在指针下方」的卡片；没有则是组/列表尾部。
+function ceoSessionDropAnchor(cards, clientY) {
+    for (const card of cards) {
+        const rect = card.getBoundingClientRect();
+        if (clientY < rect.top + (rect.height / 2)) return card;
+    }
+    return null;
+}
+
 function cancelCeoSessionCardDrag() {
     clearCeoSessionDragDecorations();
+    clearCeoSessionDraggingCards();
     S.ceoSessionDrag = null;
+    setCeoSessionDragActive(false);
 }
 
 function finishCeoSessionCardDrag(event) {
     event.preventDefault();
     const drag = S.ceoSessionDrag;
     cancelCeoSessionCardDrag();
-    const from = Number(drag?.from);
-    if (!Number.isInteger(from) || from < 0) return;
+    if (!drag || !drag.sessionId) return;
+    if (drag.scope === "channel") finishCeoChannelSessionDrag(drag);
+    else finishCeoLocalSessionDrag(drag);
+}
+
+// 拖动落位后的插入下标：位次按"插到锚点之前"计，越过自身时补回一格（与模型链同一算法）。
+function ceoSessionInsertIndex(dropIndex, from, length) {
+    const raw = Number.isInteger(dropIndex) ? dropIndex : length;
+    const insertAt = raw > from ? raw - 1 : raw;
+    return Math.max(0, Math.min(length, insertAt));
+}
+
+function finishCeoLocalSessionDrag(drag) {
     const ids = visibleCeoSessions()
         .map((item) => String(item?.session_id || "").trim())
         .filter(Boolean);
-    if (!ids[from]) return;
-    // 位次按“插到锚点之前”计，越过自身时补回一格（与模型链同一算法）。
-    const target = Number.isInteger(drag.dropIndex)
-        ? (drag.dropIndex > from ? drag.dropIndex - 1 : drag.dropIndex)
-        : from;
-    if (target === from) return;
-    const next = ids.filter((_id, index) => index !== from);
-    next.splice(Math.max(0, Math.min(next.length, target)), 0, ids[from]);
-    if (next.join("\n") === ids.join("\n")) return;
+    const from = ids.indexOf(drag.sessionId);
+    if (from < 0) return;
+    const rest = ids.filter((id) => id !== drag.sessionId);
+    // 置顶区落点＝插到置顶块最上；其余落点按锚点补位。
+    const insertAt = drag.pinZone ? 0 : ceoSessionInsertIndex(drag.dropIndex, from, rest.length);
+    const next = [...rest];
+    next.splice(insertAt, 0, drag.sessionId);
+    // 置顶归属跟着落点走：拖到置顶区、或落在某张置顶卡上 → 置顶；
+    // 落在非置顶区（含列表尾）→ 取消置顶。这样"拖进置顶块即置顶、拖出即取消"是同一个动作。
+    const pinnedSet = new Set((S.ceoSessionPinned || []).filter((id) => id !== drag.sessionId));
+    if (drag.pinZone || (drag.anchorExists && drag.anchorPinned)) pinnedSet.add(drag.sessionId);
+    const nextPinned = next.filter((id) => pinnedSet.has(id));
+    const pinnedChanged = nextPinned.join("\n") !== (S.ceoSessionPinned || []).join("\n");
+    const orderChanged = next.join("\n") !== ids.join("\n");
+    if (!pinnedChanged && !orderChanged) return;
+    if (pinnedChanged) writeCeoSessionPin(nextPinned);
     setCeoSessionOrder(next);
     // 顺序只在入站时重算，这里立刻按新手顺排一次，否则要到下一次快照才看得见。
     S.ceoLocalSessions = sortCeoSessionsByTime(S.ceoLocalSessions);
     rebuildCeoSessionIndex();
     renderCeoSessions();
+    if (pinnedChanged) notifyCeoSessionPinChanged(drag.sessionId, pinnedSet.has(drag.sessionId));
+}
+
+function finishCeoChannelSessionDrag(drag) {
+    const groups = Array.isArray(S.ceoChannelGroups) ? S.ceoChannelGroups : [];
+    const group = groups.find((item) => String(item?.channel_id || "").trim() === drag.groupId) || null;
+    if (!group) return;
+    const ids = (group.items || [])
+        .map((item) => String(item?.session_id || "").trim())
+        .filter(Boolean);
+    const from = ids.indexOf(drag.sessionId);
+    if (from < 0) return;
+    if (!Number.isInteger(drag.dropIndex)) return;
+    const rest = ids.filter((id) => id !== drag.sessionId);
+    const insertAt = ceoSessionInsertIndex(drag.dropIndex, from, rest.length);
+    if (insertAt === from) return;
+    const next = [...rest];
+    next.splice(insertAt, 0, drag.sessionId);
+    if (next.join("\n") === ids.join("\n")) return;
+    // 位次是全局扁平序列（组间顺序不动），组内比较只认相对位次。
+    const flat = [];
+    groups.forEach((entry) => {
+        const groupId = String(entry?.channel_id || "").trim();
+        const items = groupId === drag.groupId
+            ? next
+            : (entry?.items || []).map((item) => String(item?.session_id || "").trim()).filter(Boolean);
+        items.forEach((id) => flat.push(id));
+    });
+    setCeoChannelOrder(flat);
+    S.ceoChannelGroups = normalizeCeoChannelGroups(groups);
+    rebuildCeoSessionIndex();
+    renderCeoSessions();
+}
+
+// ---- 置顶：本地页签的纯前端偏好，数组顺序＝置顶块自上而下的位次 -------------
+
+function readStoredCeoSessionPin() {
+    try {
+        const parsed = JSON.parse(readStoredUiPreference(CEO_SESSION_PIN_KEY) || "[]");
+        if (!Array.isArray(parsed)) return [];
+        return [...new Set(parsed.map((id) => String(id || "").trim()).filter(Boolean))];
+    } catch (error) {
+        return [];
+    }
+}
+
+function writeCeoSessionPin(pinned) {
+    S.ceoSessionPinned = [...new Set((Array.isArray(pinned) ? pinned : []).map((id) => String(id || "").trim()).filter(Boolean))];
+    writeStoredUiPreference(CEO_SESSION_PIN_KEY, JSON.stringify(S.ceoSessionPinned));
+}
+
+function notifyCeoSessionPinChanged(sessionId, pinned) {
+    const title = String((S.ceoSessions || []).find((item) => String(item?.session_id || "").trim() === String(sessionId || "").trim())?.title || "").trim();
+    showToast({
+        title: pinned ? "已置顶" : "已取消置顶",
+        text: title
+            ? `「${Array.from(title).slice(0, 8).join("")}」${pinned ? "已排到会话列表最上方。" : "已回到普通会话区。"}`
+            : (pinned ? "会话已排到列表最上方。" : "会话已回到普通会话区。"),
+        kind: pinned ? "success" : "info",
+        durationMs: 1800,
+    });
+}
+
+function toggleCeoSessionPin(sessionId) {
+    const id = String(sessionId || "").trim();
+    if (!id) return false;
+    const pinnedNow = ceoSessionPinRank(id) >= 0;
+    writeCeoSessionPin(pinnedNow
+        ? (S.ceoSessionPinned || []).filter((item) => item !== id)
+        : [id, ...(S.ceoSessionPinned || []).filter((item) => item !== id)]);
+    S.ceoLocalSessions = sortCeoSessionsByTime(S.ceoLocalSessions);
+    rebuildCeoSessionIndex();
+    renderCeoSessions();
+    notifyCeoSessionPinChanged(id, !pinnedNow);
+    return true;
+}
+
+// ---- 拖动跨度：左侧置顶落点区与右侧「关联两个会话」落点 ---------------------
+
+function ceoSessionLinkDropAllowed(sessionId) {
+    const id = String(sessionId || "").trim();
+    const target = String(activeSessionId() || "").trim();
+    return !!id && !!target && id !== target;
+}
+
+function setCeoSessionDragActive(active, sessionId = "") {
+    U.ceoSessionPanel?.classList.toggle("is-session-dragging", !!active);
+    const pinZone = U.ceoSessionPinZone;
+    if (pinZone) {
+        // 置顶只发生在本地页签的扁平列表上；渠道页签与批量模式不出现落点区。
+        const showZone = !!active && S.ceoSessionTab === "local" && !S.ceoBulkMode;
+        pinZone.hidden = !showZone;
+        if (!showZone) pinZone.classList.remove("is-over");
+    }
+    const hint = U.ceoSessionLinkDrop;
+    if (hint) {
+        hint.hidden = !(!!active && ceoSessionLinkDropAllowed(sessionId));
+        hint.classList.remove("is-over");
+    }
+}
+
+function setCeoSessionLinkDropHover(over) {
+    const hint = U.ceoSessionLinkDrop;
+    if (!hint || hint.hidden) return;
+    hint.classList.toggle("is-over", !!over);
+}
+
+async function linkCeoSessionPair(sourceId, targetId) {
+    const source = String(sourceId || "").trim();
+    const target = String(targetId || "").trim();
+    if (!source || !target || source === target) return;
+    const labelOf = (id) => String((S.ceoSessions || []).find((item) => String(item?.session_id || "").trim() === id)?.title || id);
+    const shortLabel = (id) => Array.from(labelOf(id)).slice(0, 8).join("");
+    try {
+        // 先读后写的整集替换：PUT 只收完整集合，差集由服务端算（并双向生效）。
+        const payload = await ApiClient.getSessionLinks(target);
+        const linked = Array.isArray(payload?.linked) ? payload.linked : [];
+        if (linked.some((id) => String(id || "").trim() === source)) {
+            showToast({
+                title: "两个会话已关联",
+                text: `「${shortLabel(source)}」与「${shortLabel(target)}」本来就可以互相发消息。`,
+                kind: "info",
+                durationMs: 2400,
+            });
+            return;
+        }
+        await ApiClient.putSessionLinks(target, [...linked, source]);
+        showToast({
+            title: "会话已关联",
+            text: `「${shortLabel(source)}」已关联到「${shortLabel(target)}」，两者现在可以互相发消息。`,
+            kind: "success",
+            durationMs: 2400,
+        });
+    } catch (error) {
+        const data = error?.data;
+        const text = data && typeof data === "object" && data.reason
+            ? `${data.reason}${data.target ? `：${data.target}` : ""}`
+            : (error?.message || "未知错误");
+        showToast({ title: "关联失败", text, kind: "error" });
+    }
+}
+
+function handleCeoSessionLinkDrop(event) {
+    const drag = S.ceoSessionDrag;
+    if (!drag || !drag.sessionId || !ceoSessionLinkDropAllowed(drag.sessionId)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const sourceId = drag.sessionId;
+    cancelCeoSessionCardDrag();
+    void linkCeoSessionPair(sourceId, activeSessionId());
 }
 
 function readStoredCeoSessionOrder() {
@@ -601,6 +842,22 @@ function readStoredCeoSessionOrder() {
 function setCeoSessionOrder(order) {
     S.ceoSessionOrder = [...(Array.isArray(order) ? order : [])];
     writeStoredUiPreference(CEO_SESSION_ORDER_KEY, JSON.stringify(S.ceoSessionOrder));
+}
+
+function readStoredCeoChannelOrder() {
+    try {
+        const parsed = JSON.parse(readStoredUiPreference(CEO_CHANNEL_ORDER_KEY) || "[]");
+        if (!Array.isArray(parsed)) return [];
+        return parsed.map((id) => String(id || "").trim()).filter(Boolean);
+    } catch (error) {
+        return [];
+    }
+}
+
+// 渠道组内位次与本地顺序分开记：两条页签各自写自己的键，互不洗掉对方的位次。
+function setCeoChannelOrder(order) {
+    S.ceoChannelOrder = [...(Array.isArray(order) ? order : [])];
+    writeStoredUiPreference(CEO_CHANNEL_ORDER_KEY, JSON.stringify(S.ceoChannelOrder));
 }
 
 function buildCeoBulkDeleteSummary(items = []) {

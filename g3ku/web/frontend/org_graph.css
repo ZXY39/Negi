@@ -2111,6 +2111,7 @@ textarea {
 }
 
 .ceo-session-panel {
+    position: relative;
     width: 92px;
     min-height: 0;
     display: flex;
@@ -18852,6 +18853,136 @@ a.artifact-item-link:focus-visible {
 
 .ceo-session-list.is-drop-zone {
     user-select: none;
+}
+
+/* 置顶落点区：面板顶部的一条虚线区，只在拖动本地会话卡时出现，松手即置顶。
+   绝对定位压住页签行，不参与布局，免得出现/消失把整张列表弹一下。 */
+.ceo-session-pin-zone {
+    position: absolute;
+    inset: 8px 8px auto 8px;
+    z-index: 24;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 6px 10px;
+    border: 2px dashed color-mix(in srgb, var(--ui-brand) 55%, var(--border-color));
+    border-radius: var(--ui-radius-control, 12px);
+    background: color-mix(in srgb, var(--ui-brand) 12%, var(--bg-panel));
+    color: var(--text-primary);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    line-height: 1.3;
+    text-align: center;
+    box-shadow: var(--shadow-sm);
+    transition: background-color 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.ceo-session-pin-zone[hidden] {
+    display: none;
+}
+
+.ceo-session-pin-zone svg {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 auto;
+    color: var(--ui-brand);
+}
+
+/* 指针进入落点区：底色加深 + 品牌色外环，和模型链落点区同一种「这里能放」的表达。 */
+.ceo-session-pin-zone.is-over {
+    border-color: var(--ui-brand);
+    background: color-mix(in srgb, var(--ui-brand) 26%, var(--bg-panel));
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-brand) 22%, transparent);
+}
+
+/* 折叠态只有 92px：文字缩一号并允许折行，图标仍在前面。 */
+.ceo-session-panel[data-panel-state="collapsed"] .ceo-session-pin-zone {
+    inset: 6px 6px auto 6px;
+    min-height: 40px;
+    padding: 4px 6px;
+    font-size: 10px;
+    gap: 4px;
+}
+
+.ceo-session-panel[data-panel-state="collapsed"] .ceo-session-pin-zone svg {
+    width: 12px;
+    height: 12px;
+}
+
+/* 置顶标记：标题行右侧一枚小图钉，折叠态卡片只剩 glyph，不画。 */
+.ceo-session-pin-mark {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    color: var(--ui-brand);
+}
+
+.ceo-session-pin-mark svg {
+    width: 13px;
+    height: 13px;
+}
+
+/* 置顶卡片的左沿留一条品牌色竖条：置顶块在滚动时也能一眼认出来。
+   用 ::before 而不是 box-shadow，卡片 hover/active 那一层会把 box-shadow 清掉。 */
+.ceo-shell.is-session-panel-expanded .ceo-session-card.is-pinned::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 14px;
+    bottom: 14px;
+    width: 3px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--ui-brand) 72%, transparent);
+    pointer-events: none;
+}
+
+/* 右侧对话框的「关联两个会话」落点提示：拖动会话卡时覆盖整块对话区，
+   文案与文件拖入同一种口气。指事件穿透（pointer-events: none），
+   落点判定挂在 .chat-wrapper 上。 */
+.ceo-session-link-drop {
+    position: absolute;
+    inset: 10px;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px dashed color-mix(in srgb, var(--ui-brand) 55%, var(--border-color));
+    border-radius: 18px;
+    background: color-mix(in srgb, var(--ui-brand) 8%, transparent);
+    pointer-events: none;
+    transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.ceo-session-link-drop[hidden] {
+    display: none;
+}
+
+.ceo-session-link-drop.is-over {
+    border-color: var(--ui-brand);
+    background: color-mix(in srgb, var(--ui-brand) 16%, transparent);
+}
+
+.ceo-session-link-drop-card {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 16px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--ui-brand) 42%, var(--border-color));
+    background: color-mix(in srgb, var(--bg-panel) 88%, var(--ui-brand) 12%);
+    color: var(--text-primary);
+    font-size: 13px;
+    font-weight: 600;
+    box-shadow: var(--shadow-md);
+}
+
+.ceo-session-link-drop-card svg {
+    width: 15px;
+    height: 15px;
+    color: var(--ui-brand);
 }
 
 /* 会话右上角菜单：会话 ID 与创建时间作为只读信息放在「命名」「删除」之前。 */

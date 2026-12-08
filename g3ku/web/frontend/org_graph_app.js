@@ -127,6 +127,10 @@ const S = {
     ceoSelectedSessionIds: new Set(),
     // 拖动得到的手动位次：会话没有服务端顺序字段，顺序只在前端与 localStorage 生效。
     ceoSessionOrder: [],
+    // 置顶块（本地页签）：数组顺序＝置顶区自上而下的位次，同样是纯前端偏好。
+    ceoSessionPinned: [],
+    // 渠道页签的组内位次：与本地顺序分开记，免得两条页签互相洗掉对方的手动顺序。
+    ceoChannelOrder: [],
     // 渠道分组折叠态同样只在前端与 localStorage 生效，键是 channel_id。
     ceoChannelCollapsed: [],
     ceoSessionDrag: null,
@@ -503,6 +507,8 @@ const U = {
     ceoSessionBulkDelete: document.getElementById("ceo-session-bulk-delete"),
     ceoSessionBulkSelectAll: document.getElementById("ceo-session-bulk-select-all"),
     ceoSessionCurrent: document.getElementById("ceo-session-current"),
+    ceoSessionPinZone: document.getElementById("ceo-session-pin-zone"),
+    ceoSessionLinkDrop: document.getElementById("ceo-session-link-drop"),
     ceoNewSession: document.getElementById("ceo-new-session-btn"),
     renameSessionBackdrop: document.getElementById("rename-session-backdrop"),
     renameSessionInput: document.getElementById("rename-session-input"),
@@ -1114,9 +1120,31 @@ function ceoSessionManualRank(sessionId) {
     return order.indexOf(String(sessionId || "").trim());
 }
 
+// 置顶位次 -1＝没置顶；置顶块整体排在手动区之上，块内按数组顺序。
+function ceoSessionPinRank(sessionId) {
+    const pinned = Array.isArray(S.ceoSessionPinned) ? S.ceoSessionPinned : [];
+    if (!pinned.length) return -1;
+    return pinned.indexOf(String(sessionId || "").trim());
+}
+
+function ceoChannelSessionManualRank(sessionId) {
+    const order = Array.isArray(S.ceoChannelOrder) ? S.ceoChannelOrder : [];
+    if (!order.length) return -1;
+    return order.indexOf(String(sessionId || "").trim());
+}
+
 function sortChannelGroupItems(items = []) {
     const typeOrder = { dm: 0, group: 1, thread: 2 };
     return (Array.isArray(items) ? items : []).toSorted((left, right) => {
+        // 组内手动位次优先（拖动过的行才有位次）；没位次的仍按类型+时间，
+        // 且与新会话在本地的待遇一致：浮在位次区之上。
+        const leftRank = ceoChannelSessionManualRank(left?.session_id);
+        const rightRank = ceoChannelSessionManualRank(right?.session_id);
+        if (leftRank !== rightRank) {
+            if (leftRank < 0) return -1;
+            if (rightRank < 0) return 1;
+            return leftRank - rightRank;
+        }
         const leftType = String(left?.chat_type || "dm").trim();
         const rightType = String(right?.chat_type || "dm").trim();
         const typeDiff = (typeOrder[leftType] ?? 9) - (typeOrder[rightType] ?? 9);
@@ -10410,15 +10438,7 @@ function closeCeoWs() {
 }
 
 // ---- 会话卡片拖动排序（照 CEO 模型链那一套：容器代理 + 垂直中点位次）------
-
-function ceoSessionDropIndex(list, clientY) {
-    const cards = [...list.querySelectorAll("[data-ceo-session-index]")];
-    for (const card of cards) {
-        const rect = card.getBoundingClientRect();
-        if (clientY < rect.top + (rect.height / 2)) return Number(card.dataset.ceoSessionIndex);
-    }
-    return cards.length;
-}
+// 落点计算与拖动状态机在 ceo/sessions-panel.js（本地重排、置顶归属、渠道组内重排共用一套）。
 
 function applyCeoSessionsPayload(payload = {}, { preferLocalActive = false } = {}) {
     const localSessions = sortCeoSessionsByTime(Array.isArray(payload?.items) ? payload.items : []);
@@ -12405,6 +12425,10 @@ function writeStoredUiPreference(key, value) {
 
 const CEO_SESSION_ORDER_KEY = "g3ku.ui.ceo.session-order.v1";
 
+const CEO_SESSION_PIN_KEY = "g3ku.ui.ceo.session-pin.v1";
+
+const CEO_CHANNEL_ORDER_KEY = "g3ku.ui.ceo.channel-order.v1";
+
 const CEO_CHANNEL_COLLAPSE_KEY = "g3ku.ui.ceo.channel-collapse.v1";
 
 function readStoredCeoChannelCollapse() {
@@ -12766,6 +12790,8 @@ function initializeUiPreferences() {
     initializeTheme();
     initializeScaleRows();
     S.ceoSessionOrder = readStoredCeoSessionOrder();
+    S.ceoSessionPinned = readStoredCeoSessionPin();
+    S.ceoChannelOrder = readStoredCeoChannelOrder();
     S.ceoChannelCollapsed = readStoredCeoChannelCollapse();
 }
 
@@ -13114,6 +13140,13 @@ function bindCeoSessionsPanel() {
             void activateCeoSession(activate.dataset.sessionActivate);
             return;
         }
+        const pin = e.target.closest("[data-session-pin]");
+        if (pin) {
+            e.stopPropagation();
+            closeCeoSessionMenus();
+            toggleCeoSessionPin(pin.dataset.sessionPin);
+            return;
+        }
         const rename = e.target.closest("[data-session-rename]");
         if (rename) {
             e.stopPropagation();
@@ -13154,6 +13187,51 @@ function bindCeoSessionsPanel() {
     U.ceoSessionList?.addEventListener("dragover", (event) => updateCeoSessionCardDropTarget(event));
     U.ceoSessionList?.addEventListener("drop", (event) => finishCeoSessionCardDrag(event));
     U.ceoSessionList?.addEventListener("dragend", () => cancelCeoSessionCardDrag());
+    // 顶部的置顶落点区：拖到这里＝置顶并排到置顶块最上方（本地页签）。
+    const pinZone = U.ceoSessionPinZone;
+    pinZone?.addEventListener("dragover", (event) => {
+        const drag = S.ceoSessionDrag;
+        if (!drag || !drag.sessionId || drag.scope === "channel") return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+        if (drag.pinZone === true) return;
+        S.ceoSessionDrag = {
+            ...drag,
+            pinZone: true,
+            dropIndex: null,
+            anchorExists: false,
+            anchorPinned: false,
+        };
+        clearCeoSessionDragDecorations();
+        pinZone.classList.add("is-over");
+    });
+    pinZone?.addEventListener("dragleave", (event) => {
+        if (event.relatedTarget && pinZone.contains(event.relatedTarget)) return;
+        pinZone.classList.remove("is-over");
+        if (S.ceoSessionDrag?.pinZone) S.ceoSessionDrag = { ...S.ceoSessionDrag, pinZone: false };
+    });
+    pinZone?.addEventListener("drop", (event) => finishCeoSessionCardDrag(event));
+    // 右侧对话框：拖动任意非当前会话卡过来＝把两个会话关联起来（双向生效）。
+    // 提示层只负责视觉，事件落在这张容器上，和文件拖入那条道同一位置判断。
+    const chatArea = U.ceoFeed?.closest?.(".chat-wrapper");
+    chatArea?.addEventListener("dragover", (event) => {
+        const drag = S.ceoSessionDrag;
+        if (!drag || !drag.sessionId || !ceoSessionLinkDropAllowed(drag.sessionId)) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "link";
+        // 指针离开左栏后，列表里那条落点指示就不该再亮着。
+        clearCeoSessionDragDecorations();
+        setCeoSessionLinkDropHover(true);
+    });
+    chatArea?.addEventListener("dragleave", (event) => {
+        if (event.relatedTarget && chatArea.contains(event.relatedTarget)) return;
+        setCeoSessionLinkDropHover(false);
+    });
+    chatArea?.addEventListener("drop", (event) => handleCeoSessionLinkDrop(event));
+    // 拖动期间常有快照帧整段重建列表，来源卡可能已被换掉，dragend 就冒不到列表上；
+    // 兜底在 window 上收一次，免得置顶区/关联提示停在页面上不走。
+    window.addEventListener("dragend", () => cancelCeoSessionCardDrag());
 }
 
 

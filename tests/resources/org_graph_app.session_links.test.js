@@ -81,7 +81,7 @@ function loadApp({ getSessionLinks, putSessionLinks, storedSort = null } = {}) {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${APP_CODE}\nthis.__testExports = { S, U, renderCeoSessionCard, openCeoSessionLinkDialog, closeCeoSessionLinkDialog, saveCeoSessionLinks, renderCeoSessionLinkList, readCheckedSessionLinkIds, setCeoSessionLinkTab, setCeoSessionLinkSort, syncCeoSessionLinkSortButtons, ceoSessionLinkState };`,
+        `${APP_CODE}\nthis.__testExports = { S, U, renderCeoSessionCard, openCeoSessionLinkDialog, closeCeoSessionLinkDialog, saveCeoSessionLinks, renderCeoSessionLinkList, readCheckedSessionLinkIds, setCeoSessionLinkTab, setCeoSessionLinkSort, syncCeoSessionLinkSortButtons, ceoSessionLinkState, ceoSessionLinkDropAllowed, linkCeoSessionPair };`,
         context
     );
     vm.runInContext(
@@ -287,4 +287,73 @@ test("stored sort preference is restored on load", () => {
     assert.equal(ceoSessionLinkState.sort, "created");
     const fresh = loadApp();
     assert.equal(fresh.ceoSessionLinkState.sort, "active");
+});
+
+// ---- 拖动会话卡到对话框＝关联两个会话（同一会话不能拖到自己身上） ----------
+
+test("同一个会话不能作为关联落点：拖自己的卡片不给提示也不发请求", () => {
+    const { S, ceoSessionLinkDropAllowed } = loadApp();
+    S.activeSessionId = "web:ceo-a";
+    assert.equal(ceoSessionLinkDropAllowed("web:ceo-a"), false);
+    assert.equal(ceoSessionLinkDropAllowed(""), false);
+    assert.equal(ceoSessionLinkDropAllowed("web:ceo-b"), true);
+});
+
+test("落点关联把新会话并进目标会话的关联集（先读后写，整集替换）", async () => {
+    const calls = [];
+    const { S, linkCeoSessionPair } = loadApp({
+        getSessionLinks: async (id) => {
+            calls.push(["get", id]);
+            return { ok: true, linked: ["web:ceo-b"] };
+        },
+        putSessionLinks: async (id, links) => {
+            calls.push(["put", id, links]);
+            return { ok: true, linked: links, added: ["ext:qq-official:abc123"], removed: [] };
+        },
+    });
+    S.ceoSessions = SESSIONS;
+
+    await linkCeoSessionPair("ext:qq-official:abc123", "web:ceo-a");
+
+    // vm 里建的数组与宿主的 Array 原型不同，深层比较走 JSON。
+    assert.equal(JSON.stringify(calls), JSON.stringify([
+        ["get", "web:ceo-a"],
+        ["put", "web:ceo-a", ["web:ceo-b", "ext:qq-official:abc123"]],
+    ]));
+});
+
+test("已关联的两个会话不重复写服务端", async () => {
+    const calls = [];
+    const { S, linkCeoSessionPair } = loadApp({
+        getSessionLinks: async (id) => {
+            calls.push(["get", id]);
+            return { ok: true, linked: ["web:ceo-b"] };
+        },
+        putSessionLinks: async (id, links) => {
+            calls.push(["put", id, links]);
+            return { ok: true, linked: links };
+        },
+    });
+    S.ceoSessions = SESSIONS;
+
+    await linkCeoSessionPair("web:ceo-b", "web:ceo-a");
+
+    assert.equal(JSON.stringify(calls), JSON.stringify([["get", "web:ceo-a"]]));
+});
+
+test("关联失败不把异常抛给拖拽落点，也不动会话目录", async () => {
+    const { S, linkCeoSessionPair } = loadApp({
+        getSessionLinks: async () => ({ ok: true, linked: [] }),
+        putSessionLinks: async () => {
+            const error = new Error("request failed");
+            error.data = { reason: "session_not_linkable", target: "ext:qq-official:abc123" };
+            throw error;
+        },
+    });
+    S.ceoSessions = SESSIONS;
+
+    await linkCeoSessionPair("ext:qq-official:abc123", "web:ceo-a");
+
+    // 失败不改变会话目录，也不抛给调用方（拖拽落点不能把回合打断）。
+    assert.deepEqual(S.ceoSessions, SESSIONS);
 });
