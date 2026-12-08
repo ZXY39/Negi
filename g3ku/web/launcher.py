@@ -8,6 +8,7 @@ import secrets
 import time
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlparse
 
 import typer
 
@@ -28,6 +29,7 @@ from main.service.task_terminal_callback import (
     TASK_TERMINAL_CALLBACK_PATH,
     TASK_TERMINAL_CALLBACK_TOKEN_ENV,
     TASK_TERMINAL_CALLBACK_URL_ENV,
+    resolve_task_terminal_callback_url,
     save_task_terminal_callback_config,
 )
 
@@ -64,6 +66,65 @@ def active_web_port() -> int:
 def _remember_active_web_port(port: int) -> None:
     global _ACTIVE_WEB_PORT
     _ACTIVE_WEB_PORT = int(port or 0)
+
+
+def _loopback_callback_port(url: str) -> int:
+    """回环回调地址里的端口；非 http、非回环主机、解析不出端口都返回 0。"""
+    try:
+        parsed = urlparse(str(url or "").strip())
+    except ValueError:
+        return 0
+    if str(parsed.scheme or "").lower() != "http":
+        return 0
+    if str(parsed.hostname or "").lower() not in {"127.0.0.1", "localhost", "::1"}:
+        return 0
+    try:
+        return int(parsed.port or 0)
+    except ValueError:
+        return 0
+
+
+def loopback_web_port(*, fallback: int = 0) -> int:
+    """派生件（托盘、QQ 桥、桌面窗口）要打的那个回环端口。
+
+    依次取：本进程实际绑定的端口 → 磁盘上记的回调地址端口（跨进程唯一可信来源，
+    `start.lock` 被实例独占锁着读不了）→ 调用方给的配置值 → 配置里的 web.port →
+    默认端口。命令行 `--port` 与 `config.web.port` 分叉时（同机并存两个 checkout
+    是常态），只读配置会把派生件指到另一台实例上。
+    """
+    bound = active_web_port()
+    if bound:
+        return int(bound)
+    try:
+        recorded = _loopback_callback_port(
+            resolve_task_terminal_callback_url(workspace=PROJECT_ROOT)
+        )
+    except Exception:
+        recorded = 0
+    if recorded:
+        return int(recorded)
+    if fallback:
+        return int(fallback)
+    try:
+        return int(load_config().web.port or 0) or 18790
+    except Exception:
+        return 18790
+
+
+def _resolve_callback_url(existing: str, resolved_port: int) -> str:
+    """本次启动要用的任务终态回调地址。
+
+    进程树里残留的 `G3KU_INTERNAL_CALLBACK_URL` 会一直生效（env 被子进程继承）：
+    端口变了仍按旧端口写回调地址，任务终态就会回传到另一台实例上。残留地址是
+    回环且端口与本次不同就重算；外部显式地址（https / 非回环主机）原样保留。
+    """
+    text = str(existing or "").strip()
+    target = f"http://127.0.0.1:{int(resolved_port)}{TASK_TERMINAL_CALLBACK_PATH}"
+    stale_port = _loopback_callback_port(text)
+    if stale_port and stale_port != int(resolved_port):
+        typer.echo(f"[negi] internal callback url re-pointed: :{stale_port} -> :{int(resolved_port)}")
+        return target
+    return text or target
 
 
 def _resolve_web_bind(host: str | None, port: int | None) -> tuple[str, int]:
@@ -304,9 +365,9 @@ def prepare_web_server_start(
         )
     _acquire_web_start_lock(root, port=resolved_port)
 
-    callback_url = str(os.getenv(TASK_TERMINAL_CALLBACK_URL_ENV, "") or "").strip()
-    if not callback_url:
-        callback_url = f"http://127.0.0.1:{resolved_port}{TASK_TERMINAL_CALLBACK_PATH}"
+    callback_url = _resolve_callback_url(
+        str(os.getenv(TASK_TERMINAL_CALLBACK_URL_ENV, "") or ""), resolved_port
+    )
     callback_token = str(os.getenv(TASK_TERMINAL_CALLBACK_TOKEN_ENV, "") or "").strip()
     if not callback_token:
         callback_token = secrets.token_urlsafe(24)

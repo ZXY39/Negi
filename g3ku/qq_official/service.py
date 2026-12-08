@@ -58,12 +58,24 @@ class QqOfficialService:
         return {"state": self._state, "detail": self._detail}
 
     def _effective_base_url(self, cfg: Any) -> str:
+        """入站消息要提交到的回环地址。
+
+        端口走 `loopback_web_port()` 而不是直接读 `config.web.port`：本实例用
+        `--port` 起来、配置里还写着默认端口时（同机并存两个 checkout 的常态），
+        读配置会把消息提交到另一台实例上，被 401 拒掉，QQ 侧表现为「发了没反应」。
+        """
         if self._base_url:
             return self._base_url
         try:
-            port = int(getattr(cfg.web, "port", 18790) or 18790)
+            from g3ku.web.launcher import loopback_web_port
+
+            fallback = int(getattr(cfg.web, "port", 0) or 0)
+            port = loopback_web_port(fallback=fallback)
         except Exception:
-            port = 18790
+            try:
+                port = int(getattr(cfg.web, "port", 18790) or 18790)
+            except Exception:
+                port = 18790
         return f"http://127.0.0.1:{port}/api/v1"
 
     @staticmethod

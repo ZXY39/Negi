@@ -76,13 +76,18 @@ def _apply_zoom_on_ui_thread(window: Any, factor: float) -> str:
 
 
 def shell_url(port: int | None = None) -> str:
-    """界面地址。绑定地址可以是 0.0.0.0，可点击的地址只能是回环。"""
+    """界面地址。绑定地址可以是 0.0.0.0，可点击的地址只能是回环。
+
+    `port` 缺省时取 `loopback_web_port()`：窗口是独立进程、自己没有绑定端口，
+    靠 launcher 落在 `.g3ku/internal-callback.json` 的实际端口认本机实例；只读
+    `config.web.port` 会在 `--port` 分叉时打开另一台实例的页面。
+    """
     resolved = port
     if resolved is None:
-        from g3ku.config.loader import load_config
-
         try:
-            resolved = int(load_config().web.port or 0)
+            from g3ku.web.launcher import loopback_web_port
+
+            resolved = loopback_web_port()
         except Exception:
             resolved = 0
     if not resolved:
