@@ -592,8 +592,8 @@ test("applyExecToolExecutionMode updates localized summary for immediate rerende
     assert.match(execToolModeSummary("full_access"), /不再应用 exec 侧护栏/);
     assert.match(execToolModeSummary("full_access"), /此时命令白名单不生效/);
     assert.doesNotMatch(execToolModeSummary("governed"), /白名单不生效/);
-    // 没有 policy 也没有 metadata 时回落 governed。
-    assert.equal(execToolExecutionMode(toolRecord({ tool_id: "exec" })), "governed");
+    // 没有 policy 也没有 metadata 时回落 full_access（缺省全权限）。
+    assert.equal(execToolExecutionMode(toolRecord({ tool_id: "exec" })), "full_access");
 
     applyExecToolExecutionMode(ResourcesState.selectedTool, "governed");
     renderToolDetail();

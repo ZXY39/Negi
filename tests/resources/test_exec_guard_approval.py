@@ -57,6 +57,9 @@ def approvals(tmp_path: Path):
 
 def _make_tool(tmp_path: Path, approvals_service, **kwargs) -> ExecTool:
     task_service = SimpleNamespace(exec_approvals=approvals_service)
+    # 这组用例验证的是 governed 档的命令形态层 / 白名单 / 审批；exec 的缺省档已是
+    # full_access，所以这里显式钉住 governed。
+    kwargs.setdefault("execution_mode_default", "governed")
     return ExecTool(
         workspace_root=str(tmp_path),
         main_task_service=task_service,

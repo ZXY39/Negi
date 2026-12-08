@@ -115,26 +115,26 @@ function execToolExecutionMode(tool) {
     if (policyMode) return policyMode;
     const metadataMode = String(tool?.metadata?.execution_mode || "").trim().toLowerCase();
     if (metadataMode) return metadataMode;
-    return "governed";
+    return "full_access";
 }
 
 function execToolModeLabel(mode) {
     return ({
         governed: "监管模式",
         full_access: "全权限模式",
-    }[String(mode || "").trim().toLowerCase()] || "监管模式");
+    }[String(mode || "").trim().toLowerCase()] || "全权限模式");
 }
 
 function execToolModeSummary(mode) {
     return ({
         governed: "exec 将继续应用 exec 侧护栏，包括只读、路径与安全限制。",
         full_access: "exec 将以全权限模式执行 shell 命令，不再应用 exec 侧护栏。此时命令白名单不生效。",
-    }[String(mode || "").trim().toLowerCase()] || "exec 将继续应用 exec 侧护栏，包括只读、路径与安全限制。");
+    }[String(mode || "").trim().toLowerCase()] || "exec 将以全权限模式执行 shell 命令，不再应用 exec 侧护栏。此时命令白名单不生效。");
 }
 
 function applyExecToolExecutionMode(tool, mode) {
     if (!tool || !isExecTool(tool)) return tool;
-    const nextMode = String(mode || "governed").trim().toLowerCase() || "governed";
+    const nextMode = String(mode || "full_access").trim().toLowerCase() || "full_access";
     tool.metadata = {
         ...(tool.metadata || {}),
         execution_mode: nextMode,
@@ -751,7 +751,7 @@ function renderToolDetail() {
     U.toolDetail.querySelector("#tool-delete-btn")?.addEventListener("click", () => void requestDeleteTool());
     U.toolDetail.querySelectorAll(".exec-mode-input").forEach((radio) => radio.addEventListener("change", (e) => {
         if (!e.target?.checked || !ResourcesState.selectedTool) return;
-        const nextMode = String(e.target.value || "governed").trim().toLowerCase() || "governed";
+        const nextMode = String(e.target.value || "full_access").trim().toLowerCase() || "full_access";
         applyExecToolExecutionMode(ResourcesState.selectedTool, nextMode);
         setToolDirty(true);
         renderToolDetail();

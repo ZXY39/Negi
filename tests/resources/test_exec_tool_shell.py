@@ -154,8 +154,8 @@ def test_exec_tool_host_guard_blocks_negi_or_ambiguous(command: str) -> None:
 
 @pytest.mark.asyncio
 async def test_exec_tool_safety_guard_enabled_by_default() -> None:
-    # 默认开启破坏性命令黑名单：命中且无审批服务时直接拒绝（保持旧错误文本）。
-    tool = ExecTool()
+    # governed 档下默认开启破坏性命令黑名单：命中且无审批服务时直接拒绝（保持旧错误文本）。
+    tool = ExecTool(execution_mode_default='governed')
     payload = json.loads(await tool.execute(command='echo shutdown', __g3ku_runtime={'session_key': 'web:shared'}))
 
     assert payload['status'] == 'error'
@@ -178,7 +178,7 @@ async def test_exec_tool_safety_guard_can_be_explicitly_disabled() -> None:
 
 @pytest.mark.asyncio
 async def test_exec_tool_can_explicitly_enable_safety_guard() -> None:
-    tool = ExecTool(enable_safety_guard=True)
+    tool = ExecTool(enable_safety_guard=True, execution_mode_default='governed')
     payload = json.loads(await tool.execute(command='echo shutdown', __g3ku_runtime={'session_key': 'web:shared'}))
 
     assert payload['status'] == 'error'
@@ -407,7 +407,7 @@ async def test_exec_tool_blocks_newline_separated_mutation_without_spawning(
         raise AssertionError('subprocess must not start')
 
     monkeypatch.setattr(shell_module.asyncio, 'create_subprocess_exec', _fake_create_subprocess_exec)
-    tool = ExecTool(workspace_root=str(tmp_path))
+    tool = ExecTool(workspace_root=str(tmp_path), execution_mode_default='governed')
 
     payload = json.loads(
         await tool.execute(
@@ -440,8 +440,46 @@ async def test_exec_tool_makes_python_available_from_project_environment_on_wind
 
 
 @pytest.mark.asyncio
-async def test_exec_tool_uses_governed_mode_by_default_and_blocks_guarded_commands(monkeypatch) -> None:
+async def test_exec_tool_defaults_to_full_access_and_skips_guarded_commands(monkeypatch) -> None:
+    """没有持久化记录、也没有显式设置时，exec 走全权限默认档，exec 侧护栏不生效。"""
+
+    class _StubProcess:
+        returncode = 0
+
+        async def communicate(self):
+            return (b'ok\n', b'')
+
+        async def wait(self):
+            return 0
+
+        def kill(self):
+            return None
+
+    async def _fake_create_subprocess_exec(*args, **kwargs):
+        return _StubProcess()
+
     tool = ExecTool()
+
+    assert tool._resolve_execution_mode() == 'full_access'
+
+    monkeypatch.setattr(tool, '_enforce_read_only_command', lambda command: 'blocked by governed mode')
+    monkeypatch.setattr(tool, '_enforce_command_path_policy', lambda command, cwd, runtime=None: 'blocked by path policy')
+    monkeypatch.setattr(tool, '_guard_command', lambda command, cwd: 'blocked by safety guard')
+    monkeypatch.setattr(shell_module.asyncio, 'create_subprocess_exec', _fake_create_subprocess_exec)
+
+    payload = json.loads(await tool.execute(command='echo ok', __g3ku_runtime={'session_key': 'web:shared'}))
+
+    assert payload['status'] == 'success'
+    assert payload['exit_code'] == 0
+
+
+@pytest.mark.asyncio
+async def test_exec_tool_explicit_governed_mode_still_blocks_guarded_commands(monkeypatch) -> None:
+    """显式声明 governed（配置或管理端回切）时，exec 侧护栏照旧生效。"""
+
+    tool = ExecTool(execution_mode_default='governed')
+
+    assert tool._resolve_execution_mode() == 'governed'
 
     monkeypatch.setattr(tool, '_enforce_read_only_command', lambda command: 'blocked by governed mode')
     monkeypatch.setattr(tool, '_enforce_command_path_policy', lambda command, cwd, runtime=None: None)

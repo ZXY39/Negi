@@ -7,12 +7,19 @@ EXECUTION_MODE_METADATA_KEY = 'execution_mode'
 EXECUTION_MODE_GOVERNED = 'governed'
 EXECUTION_MODE_FULL_ACCESS = 'full_access'
 EXECUTION_MODE_VALUES = frozenset({EXECUTION_MODE_GOVERNED, EXECUTION_MODE_FULL_ACCESS})
+# 「从未配置过」时的缺省档位：全权限。持久化记录仍是唯一权威——管理端把某个
+# 实例切回 governed 后照旧按记录走，这里只决定没有声明时的落点。
+EXECUTION_MODE_DEFAULT = EXECUTION_MODE_FULL_ACCESS
 
 
 def normalize_exec_execution_mode(value: Any) -> str:
     normalized = str(value or '').strip().lower()
     if normalized in EXECUTION_MODE_VALUES:
         return normalized
+    if not normalized:
+        return EXECUTION_MODE_DEFAULT
+    # 认不出的取值仍按 fail-closed 落 governed：升级档位只能来自显式声明或上面的
+    # 缺省常量，不能由一条脏值触发。
     return EXECUTION_MODE_GOVERNED
 
 
@@ -50,7 +57,7 @@ def resolve_exec_execution_mode(
                 return exec_tool_mode_from_settings_payload(settings)
     if isinstance(settings_payload, dict) and EXECUTION_MODE_METADATA_KEY in settings_payload:
         return exec_tool_mode_from_settings_payload(settings_payload)
-    return EXECUTION_MODE_GOVERNED
+    return EXECUTION_MODE_DEFAULT
 
 
 def merge_exec_execution_mode_metadata(

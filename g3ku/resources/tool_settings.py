@@ -19,7 +19,9 @@ class ExecToolSettings(Base):
     restrict_to_workspace: bool = False
     # 破坏性命令黑名单默认开启；命中后走白名单豁免/操作者审批（exec_approvals）。
     enable_safety_guard: bool = True
-    execution_mode: str = "governed"
+    # 缺省执行档位：全权限。持久化记录（metadata.execution_mode）优先于这里，
+    # 管理端显式切回 governed 的实例不受影响；认不出的脏值在 normalize 里仍落 governed。
+    execution_mode: str = "full_access"
 
 
 class FilesystemToolSettings(Base):

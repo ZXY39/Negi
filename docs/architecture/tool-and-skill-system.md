@@ -396,7 +396,7 @@ Current RBAC rules for surfaced tools:
 ### Exec Runtime Mode Contract
 
 - `exec` 是当前唯一带额外持久化模式字段的 surfaced 工具：`tools` 记录上的 `metadata.execution_mode`。
-- The resource manifest does not declare `settings.execution_mode`; the governance store's tool record (`metadata.execution_mode`) is the only persisted source, and a fresh install starts from `governed`. Resource refresh must preserve that record, otherwise Tool Admin would show one mode while runtime execution silently falls back to another.
+- The resource manifest does not declare `settings.execution_mode`; the governance store's tool record (`metadata.execution_mode`) is the only persisted source. Absent any explicit declaration the runtime defaults to `full_access` (`EXECUTION_MODE_DEFAULT` in `main/governance/exec_tool_policy.py`); an operator can still pin an instance back to `governed` from Tool Admin, and unrecognized values fail closed to `governed`. Resource refresh must preserve that record, otherwise Tool Admin would show one mode while runtime execution silently falls back to another.
 - `load_tool_context("exec")`、node dynamic contracts 与 frontdoor dynamic contracts 必须给出同一份 `exec_runtime_policy`。不一致时先查那条持久化的工具记录，再查合同注入路径。
 
 ### CEO Regulatory Governance Mode

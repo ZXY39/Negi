@@ -213,7 +213,7 @@ class ExecTool(Tool):
         restrict_to_workspace: bool = False,
         enable_safety_guard: bool = True,
         path_append: str = "",
-        execution_mode_default: str = "governed",
+        execution_mode_default: str = "full_access",
         content_store: Any = None,
         main_task_service: Any = None,
     ):
