@@ -198,6 +198,7 @@ class EnterWaitTool(Tool):
 
     `waiting_for` 是给运行时的**活性声明**，不改变唤醒判据（任何消息仍能叫醒）：
     声明了内部节点，停靠就成了等待图的一条边，两个节点互等会被环检测直接打破；
+    声明了 `session:<短标识>` 或 `frontdoor` 则是等外部消息，不成边；
     被等的节点终态或判停时，等待方立刻收到一条带原因的通知，而不是等到失速告警。
     那条通知只发给"这次确实收不到结果"的人：父节点由自己的 `child_final` /
     `child_abnormal_pause` 覆盖，豁免按投递回执算，在两个 sink 里定（见
@@ -220,8 +221,9 @@ class EnterWaitTool(Tool):
             'waiting, this does not park you — it injects that mail and the turn continues. '
             '`note` is echoed back to you once on wake so you remember what you were waiting for. '
             '`waiting_for` names who can wake you: a node id or list of ids (your parent, a '
-            'sibling, or a descendant deeper than your own children), `parent`, or `frontdoor` '
-            'when you are waiting on a human. Your own children need no declaration — their '
+            'sibling, or a descendant deeper than your own children), `parent`, `frontdoor`, or '
+            '`session:<short id>` when you are waiting on a human or a peer session. External '
+            'targets never become wait-graph edges. Your own children need no declaration — their '
             '`child_final` reaches you anyway. Declaring it lets the runtime break a mutual wait '
             'and lets you hear immediately when the node you wait for ends or gets paused instead '
             'of waiting for nothing; leaving it out keeps the old "any message wakes me" behaviour '
@@ -233,7 +235,7 @@ class EnterWaitTool(Tool):
     def model_description(self) -> str:
         return (
             'Park until a message wakes you. `note` is echoed once on wake. `waiting_for` names '
-            'who can wake you (node ids, `parent`, or `frontdoor` for a human).'
+            'who can wake you (node ids, `parent`, `frontdoor`, or `session:<short id>`).'
         )
 
     @property
@@ -249,8 +251,8 @@ class EnterWaitTool(Tool):
                     'type': ['string', 'array'],
                     'items': {'type': 'string'},
                     'description': (
-                        'Who can wake you: node ids you may receive from, `parent`, or `frontdoor` '
-                        '(a human). Omit when you genuinely wait for any message.'
+                        'Who can wake you: node ids you may receive from, `parent`, `frontdoor`, '
+                        'or `session:<short id>`. Omit when you genuinely wait for any message.'
                     ),
                 },
             },
@@ -485,8 +487,8 @@ class SendMessageTool(Tool):
     """给父节点、子节点/后代、同级节点、前门 agent、或操作员 chatbox 线程发一条消息。
 
     一次可发给多个目标；投递逐目标独立判定。发送本身不会让发送方停靠；需要等
-    回应时另行调用 `enter_wait`。工具不做寻址判定：合法目标集合与关系由运行时的
-    投递入口算，越址时回执里会带上可用的地址。
+    回应时另行调用 `enter_wait`。工具不做寻址判定：合法目标与关系由运行时的
+    投递入口算，越址时回执逐目标给 reason 并附一句重新定位提示。
     """
 
     hide_universal_timeout_parameter = True
@@ -510,7 +512,8 @@ class SendMessageTool(Tool):
             'a machine message (that is how it gets unstuck), a target awaiting acceptance queues a '
             'parent message without waking it (it is consumed only if the submission is rejected and '
             'the node is reactivated; the receipt says so), and an out-of-scope target is rejected '
-            'with the addresses you may use. Node ids may be written bare or with the `node:` prefix; '
+            'with a reason plus a hint to re-check ids in your context or re-locate them with '
+            'view_node_tree / view_message_history. Node ids may be written bare or with the `node:` prefix; '
             'spacing and full-width colons are normalized. A `task:` id is not a node address here, '
             'and a bare id is always a node — a session needs the `session:` prefix. '
             'Sending does not make you wait; call `enter_wait` when you need a reply. Large bodies '
@@ -588,9 +591,11 @@ class ViewMessageHistoryTool(Tool):
         return (
             'Read every message this node has received since it was created, as a JSON artifact '
             'reference you can open with content_open/content_search. Includes notices already '
-            'consumed and dropped from the live context. Each record carries the receive time, '
-            'sender relationship and node id, message id, content, status (delivered/'
-            'consumed/merged/superseded/pending_append) and source.'
+            'consumed and dropped from the live context. The artifact opens with a reply_guide; '
+            'each record carries reply_id (paste it into send_message(to=...) to reply), the '
+            'receive time, sender label, message id, content, status (delivered/consumed/'
+            'merged/superseded/pending_append) and source. An empty reply_id means that row has '
+            'no direct reply lane.'
         )
 
     @property

@@ -168,6 +168,7 @@ from main.runtime.node_background_jobs import (
     NodeBackgroundJobManager,
 )
 from main.runtime.node_mailbox import (
+    INVALID_TARGET_HINT,
     REJECT_TARGET_LIST_UNPARSED,
     TARGET_LIST_UNPARSED_HINT,
     TASK_TARGET_ROOT_NOTICE,
@@ -212,9 +213,6 @@ from main.runtime.node_relationships import (
 )
 from main.runtime.node_relationships import (
     message_relation as node_message_relation,
-)
-from main.runtime.node_relationships import (
-    messageable_target_ids as node_messageable_target_ids,
 )
 from main.runtime.node_runner import NodeRunner
 from main.runtime.node_seed_contracts import seed_drop_reason, trim_seed_contracts
@@ -7148,14 +7146,10 @@ class MainRuntimeService:
         normalized_task_id = self.normalize_task_id(task_id)
         sender = self.store.get_node(sender_node_id)
         if sender is None:
-            return {'ok': False, 'error': 'sender_missing', 'results': [], 'legal_targets': []}
+            return {'ok': False, 'error': 'sender_missing', 'results': []}
 
         records = list(self.store.list_nodes(normalized_task_id) or [])
         node_map = {str(item.node_id or '').strip(): item for item in records}
-        legal_targets, legal_truncated = self._messageable_targets(
-            sender=sender,
-            node_map=node_map,
-        )
 
         requested = normalize_targets(to)
         if not requested:
@@ -7163,8 +7157,7 @@ class MainRuntimeService:
                 'ok': False,
                 'error': 'no_targets',
                 'results': [],
-                'legal_targets': legal_targets,
-                'legal_targets_truncated': legal_truncated,
+                'hint': INVALID_TARGET_HINT,
             }
 
         results: list[dict[str, Any]] = []
@@ -7290,12 +7283,14 @@ class MainRuntimeService:
                 )
             )
 
-        return {
+        receipt: dict[str, Any] = {
             'ok': bool(results) and all(item.get('status') != 'rejected' for item in results),
             'results': results,
-            'legal_targets': legal_targets,
-            'legal_targets_truncated': legal_truncated,
         }
+        if not receipt['ok']:
+            # 越址只说不允许会让模型再猜一轮；统一给一句重新定位的入口。
+            receipt['hint'] = INVALID_TARGET_HINT
+        return receipt
 
     @staticmethod
     def _is_descendant_node(target: Any, ancestor_id: str, node_map: dict[str, Any]) -> bool:
@@ -7336,50 +7331,6 @@ class MainRuntimeService:
             return bool(execution_has_acceptance(sender, node_map))
         except Exception:  # noqa: BLE001 - 提示可缺，投递不可失败
             return False
-
-    def _messageable_targets(
-        self,
-        *,
-        sender: Any,
-        node_map: dict[str, Any],
-    ) -> tuple[list[str], bool]:
-        targets, truncated = node_messageable_target_ids(
-            sender=sender,
-            node_map=node_map,
-        )
-        task_id = str(getattr(sender, 'task_id', '') or '').strip()
-        for key in self._node_session_target_hints(task_id):
-            token = f'session:{self.session_short_id(key)}'
-            if not token.endswith(':') and token not in targets:
-                targets.append(token)
-        if len(targets) > 50:
-            return targets[:50], True
-        return targets, truncated
-
-    def _node_session_target_hints(self, task_id: str) -> list[str]:
-        """`legal_targets` 里给节点看的会话地址提示：任务归属会话 + 来信来源会话。
-
-        只是提示，不是白名单——节点可以给任意会话发消息，目标合法性由
-        `session_link_problem` 判（不存在 / internal: / china: / 隐藏 ext）。
-        读不到来源集合时退化成只剩归属会话。
-        """
-        normalized_task_id = self.normalize_task_id(task_id)
-        task = self.store.get_task(normalized_task_id)
-        keys: list[str] = []
-        owner = str(getattr(task, 'session_id', '') or '').strip()
-        if owner:
-            keys.append(owner)
-        reader = getattr(self.store, 'list_task_source_session_keys', None)
-        if not callable(reader):
-            return keys
-        try:
-            for key in list(reader(normalized_task_id) or []):
-                normalized = str(key or '').strip()
-                if normalized and normalized not in keys:
-                    keys.append(normalized)
-        except Exception:  # noqa: BLE001 - 提示可缺，投递不因此失败
-            pass
-        return keys
 
     async def deliver_node_session_message(
         self,

@@ -111,6 +111,10 @@ async def test_history_returns_artifact_and_shows_held_content(tmp_path, monkeyp
     assert 'held body' in text
     assert '"status": "held"' not in text
     assert '"status": "delivered"' in text
+    # reply_guide 在文件开头，reply_id 可直接粘进 send_message(to=...)。
+    assert text.index('"reply_guide"') < text.index('"messages"')
+    assert '"reply_id": "node:child"' in text
+    assert '"source_node_id"' not in text
 
 
 @pytest.mark.asyncio

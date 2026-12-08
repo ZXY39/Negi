@@ -4,9 +4,51 @@ from __future__ import annotations
 
 from main.runtime.append_notice_context import build_append_notice_tail_messages
 from main.runtime.node_message_text import (
+    notification_reply_id,
     render_node_message_text,
     strip_node_message_prefix,
 )
+
+
+class TestReplyId:
+    def test_chatbox_wins_over_other_markers(self):
+        row = {
+            'source_node_id': 'node:p',
+            'kind': 'chatbox_direct',
+            'payload': {
+                'reply_via': 'chatbox',
+                'reply_session_short_id': 'abcd1234',
+                'expects_reply': True,
+            },
+        }
+        assert notification_reply_id(row) == 'chatbox'
+
+    def test_cross_session_beats_node_and_frontdoor(self):
+        row = {
+            'source_node_id': 'node:p',
+            'kind': 'frontdoor_notice',
+            'payload': {'reply_session_short_id': 'a1b2c3d4', 'expects_reply': True},
+        }
+        assert notification_reply_id(row) == 'session:a1b2c3d4'
+
+    def test_node_source_and_frontdoor_fallback(self):
+        assert notification_reply_id(
+            {'source_node_id': 'node:c', 'kind': 'child_final', 'payload': {}}
+        ) == 'node:c'
+        assert notification_reply_id(
+            {'source_node_id': '', 'kind': 'frontdoor_notice', 'payload': {'expects_reply': True}}
+        ) == 'frontdoor'
+
+    def test_acceptance_verdict_and_legacy_rows_have_no_lane(self):
+        assert notification_reply_id(
+            {'source_node_id': 'node:v', 'kind': 'acceptance_verdict', 'payload': {}}
+        ) == ''
+        assert notification_reply_id({'source_node_id': '', 'kind': 'user_direct'}) == ''
+
+    def test_ledger_dict_without_payload_uses_source_node(self):
+        assert notification_reply_id(
+            {'source_node_id': 'node:c', 'kind': 'child_final'}
+        ) == 'node:c'
 
 
 class TestPrefix:

@@ -15,6 +15,7 @@ from loguru import logger
 
 from g3ku.agent.tools.base import Tool
 from g3ku.deployment.data_root import data_work_path
+from g3ku.runtime import session_link_policy
 from g3ku.runtime.memory_scope import normalize_memory_scope
 from g3ku.runtime.project_environment import current_project_environment
 from g3ku.runtime.wake_clock import describe_delay, iso_from_ms
@@ -84,7 +85,7 @@ from main.runtime.internal_tools import (
     ViewMessageHistoryTool,
 )
 from main.runtime.node_background_jobs import NodeToolJobHandle, node_tool_job_background_active
-from main.runtime.node_mailbox import notification_is_held
+from main.runtime.node_mailbox import INVALID_TARGET_HINT, notification_is_held
 from main.runtime.node_message_kind import (
     ACCEPTANCE_MIRROR_KINDS,
     KIND_ACCEPTANCE_VERDICT,
@@ -93,9 +94,11 @@ from main.runtime.node_message_kind import (
     RELATION_PARENT,
 )
 from main.runtime.node_message_text import (
+    MESSAGE_HISTORY_REPLY_GUIDE,
     message_label,
     notification_expects_reply,
     notification_mirrored_from,
+    notification_reply_id,
     notification_reply_session_id,
     notification_reply_via,
     notification_source_awaits_inspection,
@@ -1210,7 +1213,7 @@ class NodeRunner:
                 str(existing.get('status') or ''), 0
             ):
                 existing['status'] = str(item.get('status') or '')
-            for field in ('ref', 'kind', 'source_node_id', 'received_at', 'from'):
+            for field in ('ref', 'kind', 'reply_id', 'received_at', 'from'):
                 if not str(existing.get(field) or '').strip() and str(item.get(field) or '').strip():
                     existing[field] = item[field]
             sources = {
@@ -1232,7 +1235,7 @@ class NodeRunner:
                 {
                     'message_id': str(getattr(row, 'notification_id', '') or '').strip(),
                     'received_at': str(getattr(row, 'created_at', '') or '').strip(),
-                    'source_node_id': str(getattr(row, 'source_node_id', '') or '').strip(),
+                    'reply_id': notification_reply_id(row),
                     'from': message_label(kind, system_relay=is_system_relay_notice(row)),
                     'kind': kind,
                     'status': str(getattr(row, 'status', '') or '').strip(),
@@ -1262,7 +1265,7 @@ class NodeRunner:
                         or record.get('merged_at')
                         or ''
                     ).strip(),
-                    'source_node_id': str(record.get('source_node_id') or '').strip(),
+                    'reply_id': notification_reply_id(record),
                     'from': message_label(kind, system_relay=is_system_relay_notice(record)),
                     'kind': kind,
                     'status': (
@@ -1286,7 +1289,7 @@ class NodeRunner:
                 {
                     'message_id': str(record.get('notification_id') or '').strip(),
                     'received_at': str(record.get('created_at') or '').strip(),
-                    'source_node_id': str(record.get('source_node_id') or '').strip(),
+                    'reply_id': notification_reply_id(record),
                     'from': message_label('', system_relay=True),
                     'kind': '',
                     'status': 'pending_append',
@@ -1304,7 +1307,11 @@ class NodeRunner:
         if not items:
             return {'ok': True, 'count': 0, 'ref': '', 'summary': 'no messages received', 'latest_at': ''}
         artifact_text = json.dumps(
-            {'node_id': node.node_id, 'messages': items},
+            {
+                'node_id': node.node_id,
+                'reply_guide': MESSAGE_HISTORY_REPLY_GUIDE,
+                'messages': items,
+            },
             ensure_ascii=False,
             indent=2,
         )
@@ -3258,6 +3265,23 @@ class NodeRunner:
 
     NODE_WAIT_NOTE_KEY = 'node_wait_note'
 
+    def _resolve_wait_session(self, token: str) -> str:
+        """`waiting_for` 里的会话短标识 → 规范 key；规范 key 直接收。
+
+        节点道对会话没有 ACL（任何会话都能给节点发消息），所以这里只判地址认不认得，
+        不跑 `session_link_problem`。读不到别名表时 fail-closed 判 `session_missing`。
+        """
+        key = str(token or '').strip()
+        if not key:
+            return ''
+        reader = getattr(self._store, 'resolve_session_short_id', None)
+        resolved = str(reader(key) or '').strip() if callable(reader) else ''
+        if resolved:
+            return resolved
+        if key.startswith(session_link_policy.SESSION_ADDRESS_PREFIXES):
+            return key
+        return ''
+
     async def _enter_wait(
         self,
         *,
@@ -3288,6 +3312,7 @@ class NodeRunner:
                 waiter=node,
                 waiting_for=waiting_for,
                 node_map=node_map,
+                resolve_session=self._resolve_wait_session,
             )
             if problems:
                 return {
@@ -3295,8 +3320,9 @@ class NodeRunner:
                     'problems': problems,
                     'hint': (
                         'These targets can never wake you: one is missing from this task, already '
-                        'terminal, or is not allowed to message this node. Do the work now, fix the '
-                        'addresses, or omit `waiting_for` if any message should wake you.'
+                        'terminal, not allowed to message this node, or not a reachable session. '
+                        f'{INVALID_TARGET_HINT} Do the work now, fix the addresses, or omit '
+                        '`waiting_for` if any message should wake you.'
                     ),
                 }
 

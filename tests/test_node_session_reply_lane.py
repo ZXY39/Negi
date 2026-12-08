@@ -255,20 +255,13 @@ class TestNodeToSession:
         assert result['ok'] is False
         assert result['results'][0]['reason'] == 'acceptance_node_not_messageable'
 
-    def test_legal_targets_list_known_session_hints(self, service):
+    def test_unknown_session_receipt_has_no_legal_targets(self, service):
         _ask_from_session(service, ASKER)
         result = _send(service, CHILD, 'session:deadbeef')
-        targets = result['legal_targets']
-        assert f'session:{service.session_short_id(OWNER)}' in targets
-        assert f'session:{service.session_short_id(ASKER)}' in targets
-
-    def test_session_hints_fail_closed_to_the_owner(self, service, monkeypatch):
-        monkeypatch.setattr(
-            service.store,
-            'list_task_source_session_keys',
-            lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('boom')),
-        )
-        assert service._node_session_target_hints(TASK) == [OWNER]
+        assert result['ok'] is False
+        assert result['results'][0]['reason'] == 'session_missing'
+        assert 'legal_targets' not in result
+        assert 'view_message_history' in result['hint']
 
 
 class TestReceivingSession:

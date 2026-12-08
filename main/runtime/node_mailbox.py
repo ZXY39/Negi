@@ -37,6 +37,12 @@ REJECT_TARGET_LIST_UNPARSED: Final = 'target_list_unparsed'
 TARGET_LIST_UNPARSED_HINT: Final = (
     'Pass `to` as one node id, or as a real JSON list of node ids.'
 )
+# 地址类非法值的统一重定向提示：形状档有上面那句专属提示，其余拒收都告诉模型
+# 去核对上下文里的 id，或用节点自己的目录/台账工具重新定位，而不是再猜一轮。
+INVALID_TARGET_HINT: Final = (
+    'Check the ids in your context, or re-locate targets with view_node_tree / '
+    'view_message_history before retrying.'
+)
 TASK_TARGET_ROOT_NOTICE: Final = (
     'Task id accepted; delivered to the task root node. The root decides whether and '
     'how to carry it down to its children.'

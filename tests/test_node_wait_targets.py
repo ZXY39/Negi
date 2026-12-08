@@ -61,6 +61,45 @@ def test_frontdoor_is_external_and_never_an_edge():
     assert (targets, external, problems) == ([], True, [])
 
 
+def test_session_address_is_external_and_never_an_edge():
+    nodes = {'node:1': _node('node:1', parent='root')}
+    def resolver(token):
+        return 'web:peer' if token == 'a1b2c3d4' else ''
+
+    targets, external, problems = resolve_wait_targets(
+        waiter=nodes['node:1'],
+        waiting_for='session:a1b2c3d4',
+        node_map=nodes,
+        resolve_session=resolver,
+    )
+    assert (targets, external, problems) == ([], True, [])
+
+
+def test_session_address_without_resolver_is_accepted():
+    nodes = {'node:1': _node('node:1', parent='root')}
+    targets, external, problems = resolve_wait_targets(
+        waiter=nodes['node:1'], waiting_for='session:web:peer', node_map=nodes
+    )
+    assert (targets, external, problems) == ([], True, [])
+
+
+def test_unknown_session_is_a_problem():
+    nodes = {'node:1': _node('node:1', parent='root')}
+    def resolver(_token):
+        return ''
+
+    targets, external, problems = resolve_wait_targets(
+        waiter=nodes['node:1'],
+        waiting_for='session:deadbeef',
+        node_map=nodes,
+        resolve_session=resolver,
+    )
+    assert targets == []
+    assert problems == [
+        {'target': 'session:deadbeef', 'reason': 'wait_target_session_missing'}
+    ]
+
+
 def test_parent_resolves_to_the_parent_id():
     nodes = {
         'root': _node('root'),
@@ -481,6 +520,37 @@ async def test_declared_sibling_is_persisted_for_the_reverse_lookup():
     assert result['status'] == 'parked'
     assert result['waiting_for'] == {'targets': ['node:b'], 'external': False}
     assert runner._store.list_nodes('task:1')[1].metadata[NODE_WAIT_TARGETS_KEY] == ['node:b']
+
+
+@pytest.mark.asyncio
+async def test_session_target_parks_as_external():
+    root = _Record('root')
+    node = _Record('node:a', parent='root')
+    runner = _park_runner([root, node])
+    runner._store.resolve_session_short_id = lambda token: 'web:peer' if token == 'a1b2c3d4' else ''
+
+    result = await runner._enter_wait(
+        task_id='task:1', node=node, note='等会话', waiting_for='session:a1b2c3d4'
+    )
+
+    assert result['status'] == 'parked'
+    assert result['waiting_for'] == {'targets': [], 'external': True}
+    assert runner._store.list_nodes('task:1')[1].metadata[NODE_WAIT_EXTERNAL_KEY] is True
+
+
+@pytest.mark.asyncio
+async def test_invalid_target_hint_points_to_relocation_tools():
+    root = _Record('root')
+    node = _Record('node:a', parent='root')
+    runner = _park_runner([root, node])
+
+    result = await runner._enter_wait(
+        task_id='task:1', node=node, waiting_for='node:ghost'
+    )
+
+    assert result['status'] == 'not_parked_invalid_targets'
+    assert 'view_node_tree' in result['hint']
+    assert 'view_message_history' in result['hint']
 
 
 @pytest.mark.asyncio

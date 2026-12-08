@@ -155,6 +155,48 @@ def notification_reply_session_id(record: Any) -> str:
     return str(payload.get('reply_session_short_id') or '').strip()
 
 
+MESSAGE_HISTORY_REPLY_GUIDE = (
+    'To reply to a message below, call send_message(to=<reply_id>, content=...). '
+    'reply_id is node:<id>, session:<short id>, chatbox, or frontdoor. '
+    'An empty reply_id means there is no direct reply lane for that row; do not infer one '
+    'from the `from` label.'
+)
+
+
+def notification_reply_id(record: Any) -> str:
+    """Address to paste into ``send_message(to=...)`` when replying to a notice.
+
+    Priority matches the live reply tails in :func:`render_node_message_text`:
+    chatbox > cross-session session > node source > frontdoor. Acceptance verdicts
+    carry their verifier's node id but that node cannot be messaged, so they get
+    no address — rework goes through the acceptance loop, not ``send_message``.
+    Both mailbox rows (objects with ``payload``) and archived ledger records
+    (plain dicts) are accepted; the latter have no payload and fall back to
+    ``source_node_id``.
+    """
+    if isinstance(record, dict):
+        payload = record.get('payload')
+        source_node_id = str(record.get('source_node_id') or '').strip()
+        kind = str(record.get('kind') or '').strip()
+    else:
+        payload = getattr(record, 'payload', None)
+        source_node_id = str(getattr(record, 'source_node_id', '') or '').strip()
+        kind = str(getattr(record, 'kind', '') or '').strip()
+    data = payload if isinstance(payload, dict) else {}
+    if str(data.get('reply_via') or '').strip().lower() == 'chatbox':
+        return 'chatbox'
+    reply_session = str(data.get('reply_session_short_id') or '').strip()
+    if reply_session:
+        return f'session:{reply_session}'
+    if kind == KIND_ACCEPTANCE_VERDICT:
+        return ''
+    if source_node_id:
+        return source_node_id
+    if data.get('expects_reply'):
+        return 'frontdoor'
+    return ''
+
+
 def notification_source_awaits_inspection(record: Any) -> bool:
     """发送方是否「自己还挂着检验节点」：只读 payload，正文一个字都不参与判定。
 
@@ -218,7 +260,9 @@ def strip_node_message_prefix(text: Any) -> str:
 
 
 __all__ = [
+    'MESSAGE_HISTORY_REPLY_GUIDE',
     'message_label',
+    'notification_reply_id',
     'notification_reply_session_id',
     'notification_source_awaits_inspection',
     'notification_source_session_id',

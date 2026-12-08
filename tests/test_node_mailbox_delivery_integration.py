@@ -288,7 +288,8 @@ class TestAddressingRejectionArms:
         assert rejection['status'] == 'rejected'
         assert rejection['reason'] == 'target_not_in_task'
         assert 'hint' not in rejection
-        assert ROOT in result['legal_targets']
+        assert 'legal_targets' not in result
+        assert 'view_node_tree' in result['hint']
 
     @pytest.mark.asyncio
     async def test_container_text_that_did_not_parse_is_the_shape_arm(self, tmp_path, monkeypatch):
@@ -336,7 +337,8 @@ class TestAddressingRejectionArms:
         )
         rejection = result['results'][0]
         assert rejection['reason'] == 'target_not_in_task'
-        assert CHILD in result['legal_targets']
+        assert 'legal_targets' not in result
+        assert 'view_node_tree' in result['hint']
 
     @pytest.mark.asyncio
     async def test_repaired_list_shape_delivers_to_every_target(self, tmp_path, monkeypatch):

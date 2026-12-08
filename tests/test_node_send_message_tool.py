@@ -13,7 +13,7 @@ from main.runtime.tool_names import SEND_MESSAGE_TOOL_NAME
 def _tool(record: list[dict]):
     async def deliver(**payload):
         record.append(payload)
-        return {'ok': True, 'results': [{'target': 'parent', 'status': 'delivered'}], 'legal_targets': ['parent']}
+        return {'ok': True, 'results': [{'target': 'parent', 'status': 'delivered'}]}
 
     return SendMessageTool(deliver)
 
@@ -62,7 +62,7 @@ class TestExecution:
         ]
         payload = json.loads(raw)
         assert payload['ok'] is True
-        assert payload['legal_targets'] == ['parent']
+        assert payload['results'][0]['status'] == 'delivered'
 
     @pytest.mark.asyncio
     async def test_returns_rejections_verbatim(self):
@@ -70,11 +70,9 @@ class TestExecution:
             return {
                 'ok': False,
                 'results': [{'target': 'x', 'status': 'rejected', 'reason': 'not_messageable'}],
-                'legal_targets': ['parent', 'c1'],
             }
 
         raw = await SendMessageTool(deliver).execute(to='x', content='hi')
         payload = json.loads(raw)
         assert payload['ok'] is False
         assert payload['results'][0]['reason'] == 'not_messageable'
-        assert payload['legal_targets'] == ['parent', 'c1']

@@ -6,8 +6,9 @@ the id list the model sees and the targets the runtime accepts cannot drift.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
+from main.runtime.node_mailbox import split_address_target
 from main.runtime.node_message_kind import RELATION_CHILD, RELATION_PARENT, RELATION_PEER
 
 
@@ -121,6 +122,7 @@ def resolve_wait_targets(
     waiter: Any,
     waiting_for: Any,
     node_map: dict[str, Any],
+    resolve_session: Callable[[str], str] | None = None,
 ) -> tuple[list[str], bool, list[dict[str, str]]]:
     """Resolve one ``enter_wait.waiting_for`` declaration.
 
@@ -131,8 +133,8 @@ def resolve_wait_targets(
       address the waiter; a target that cannot is a guaranteed dead wait and is
       reported as a problem instead.
     * ``external`` — the declaration named ``frontdoor`` (or ``parent`` on a root
-      node). Waiting on a human is a legitimate unbounded wait and never becomes
-      an edge.
+      node), or a ``session:`` address. Waiting on a human/peer session is a
+      legitimate unbounded wait and never becomes an edge.
     * ``problems`` — one entry per rejected value. Non-empty means the caller must
       refuse the park and hand the reasons back to the model.
 
@@ -150,6 +152,16 @@ def resolve_wait_targets(
         if not value:
             continue
         if value == 'frontdoor':
+            external = True
+            continue
+        namespace, session_token = split_address_target(value)
+        if namespace == 'session':
+            if not session_token:
+                problems.append({'target': value, 'reason': 'wait_target_session_missing'})
+                continue
+            if resolve_session is not None and not resolve_session(session_token):
+                problems.append({'target': value, 'reason': 'wait_target_session_missing'})
+                continue
             external = True
             continue
         if value == 'parent':

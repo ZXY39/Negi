@@ -399,8 +399,8 @@ async def test_chatbox_is_a_listed_legal_target(tmp_path):
     )
 
     assert receipt['results'][0]['reason'] == 'target_not_in_task'
-    assert 'chatbox' in receipt['legal_targets']
-    assert 'frontdoor' in receipt['legal_targets']
+    assert 'legal_targets' not in receipt
+    assert 'view_message_history' in receipt['hint']
 
 
 @pytest.mark.asyncio
