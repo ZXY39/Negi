@@ -369,6 +369,70 @@ def _publish_ceo_session_patch(
     )
 
 
+_catalog_watchers: set[str] = set()
+_catalog_last_running: dict[str, bool] = {}
+
+
+def _ensure_ceo_catalog_watcher(
+    *,
+    agent,
+    transcript_store,
+    runtime_manager,
+    state_store,
+    session,
+    session_id: str,
+) -> None:
+    """Keep the session catalog in sync even when no browser is attached.
+
+    `ceo.sessions.patch` used to be published only from the websocket relay
+    (`message_end` / `state_snapshot`). A browser that switches away closes its
+    socket, so a background turn finishing after the switch had no relay
+    subscriber and the catalog kept `is_running=true` forever; only a later
+    reconnect/handshake rebuilt the row. The same gap left `message_count`
+    stale, which is why the unread badge never appeared until the user clicked
+    the session (and then it was already active, so the badge was zeroed).
+
+    This watcher is attached once per session and never unsubscribed with the
+    socket, so turn end always publishes the catalog patch.
+    """
+    key = str(session_id or '').strip()
+    if not key or key in _catalog_watchers:
+        return
+    _catalog_watchers.add(key)
+
+    async def _watch(event) -> None:
+        try:
+            event_type = str(getattr(event, 'type', '') or '')
+            if event_type not in {'message_end', 'state_snapshot'}:
+                return
+            running = _session_is_running(runtime_manager, key)
+            if event_type == 'state_snapshot':
+                state = dict((getattr(event, 'payload', None) or {}).get('state') or {})
+                if state:
+                    running = (
+                        bool(state.get('is_running'))
+                        or str(state.get('status') or '').strip().lower() == 'running'
+                    )
+                # message_end is the authoritative "this turn landed" frame and
+                # must always refresh preview/message_count; state snapshots are
+                # frequent, so only publish when the running bit actually flips.
+                if _catalog_last_running.get(key) == running:
+                    return
+            _catalog_last_running[key] = running
+            _publish_ceo_session_patch(
+                agent=agent,
+                transcript_store=transcript_store,
+                runtime_manager=runtime_manager,
+                state_store=state_store,
+                session_id=key,
+                is_running=running,
+            )
+        except Exception:
+            logger.debug('ceo catalog watcher failed for %s', key, exc_info=True)
+
+    session.subscribe(_watch)
+
+
 def _session_upload_dir(session_id: str) -> Path:
     return upload_dir_for_session(session_id)
 
@@ -1760,6 +1824,16 @@ async def ceo_websocket(websocket: WebSocket):
         chat_id=default_chat_id or 'shared',
         memory_channel=(str(memory_scope.get('channel') or 'web') if not is_channel_session else None),
         memory_chat_id=(str(memory_scope.get('chat_id') or 'shared') if not is_channel_session else None),
+    )
+    # 目录补丁不再只依赖这条 socket 的 relay：挂一次常驻 watcher，切走/关页面后
+    # 后台回合收尾仍会把 is_running、message_count、preview 广播给所有连接。
+    _ensure_ceo_catalog_watcher(
+        agent=agent,
+        transcript_store=transcript_store,
+        runtime_manager=runtime_manager,
+        state_store=state_store,
+        session=session,
+        session_id=session_id,
     )
     turn_payload = _build_live_turn_payload(session, session_id, persisted_session)
     queued_follow_up_turn_ids = _queued_follow_up_turn_ids(session)
