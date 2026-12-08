@@ -2567,9 +2567,6 @@ async def test_ceo_context_assembly_injects_memory_snapshot_without_legacy_memor
         user_content="记住这个规则",
     )
 
-    overlay = "\n\n".join(result["turn_overlay_parts"])
-    assert "2026/4/17-self：" not in overlay
-    assert "完成任务必须说明任务总耗时" not in overlay
     assert "完成任务必须说明任务总耗时" in str(result["memory_snapshot_text"] or "")
 
 
@@ -2613,9 +2610,7 @@ async def test_frontdoor_uses_frozen_memory_snapshot_only_once_per_turn() -> Non
         user_content="remember this rule",
     )
 
-    overlay = "\n\n".join(result["turn_overlay_parts"])
     assert len(snapshot_calls) == 1
-    assert "Use the first frozen snapshot" not in overlay
     assert "Use the first frozen snapshot" in str(result["memory_snapshot_text"] or "")
     assert "Do not hot-reload within the same turn" not in str(result["memory_snapshot_text"] or "")
 
@@ -3374,7 +3369,6 @@ def test_direct_continuation_reprints_the_system_head_only_at_a_reprint_boundary
             builder._inject_direct_request_body_continuation(
                 request_body_seed_messages=list(seed),
                 user_content="本轮问题",
-                turn_overlay_parts=[],
                 memory_snapshot_text="",
                 persona_text="",
                 query_text="本轮问题",

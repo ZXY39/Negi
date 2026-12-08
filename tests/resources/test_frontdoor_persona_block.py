@@ -126,7 +126,6 @@ def test_continuation_strips_and_reinserts_exactly_one_persona_block() -> None:
     model_messages, stable, _appendix, _overlay, _in_history = builder._inject_direct_request_body_continuation(
         request_body_seed_messages=seed,
         user_content="next",
-        turn_overlay_parts=[],
         memory_snapshot_text="new memory",
         persona_text="新的人设",
         query_text="next",

@@ -74,12 +74,6 @@ from main.runtime.tool_names import (
     SYNTHETIC_RESIDENT_TOOL_NAMES,
 )
 
-# 动态 overlay 块头（跨轮可比性投影按这些常量识别并剥离，禁止散文匹配）。
-# 长期记忆写入提示自 2026-12-08 起退役：关键词命中后往 assistant 尾部追加一条提示，
-# 模型会把这条"自己刚说的话"接着写完，整块被当成回复发给用户。存量块仍由
-# `main/runtime/mid_insert.py` 的 `_is_dynamic_overlay` 按同一块头识别并剥离。
-RETRIEVED_MEMORY_HINT_HEADER = "## 已检索记忆使用提示"
-
 # 长期记忆快照的会话级冻结载体。快照注入在 message index 1（system 之后、整段历史之前），
 # 所以它的字节变化等价于把身后全部历史重铺一遍；冻结值只在会话首请求采纳一次，
 # 之后的变化由修订流增量投递（见 `skill_roster_notice` 的 `memory_cursor`）。
@@ -606,17 +600,6 @@ class CeoMessageBuilder:
         if str(record.get("role") or "").strip().lower() != "assistant":
             return False
         return str(record.get("content") or "").strip().startswith("## 我的人设\n")
-
-    @staticmethod
-    def _retrieved_memory_resolution_hint_block() -> str:
-        return '\n'.join(
-            [
-                RETRIEVED_MEMORY_HINT_HEADER,
-                '- 下方已检索记忆中，已经包含与本轮相关、且此前确认过的用户默认值或偏好。',
-                '- 如果用户正在询问默认值是什么，请直接复述已检索到的默认值。',
-                '- 除非用户明确要求改规则，否则不要发明新的默认值、不要主动给出替代方案，也不要用通用最佳实践覆盖已检索到的默认值。',
-            ]
-        )
 
     @staticmethod
     def _skill_id(item: Any) -> str:
@@ -1276,11 +1259,6 @@ class CeoMessageBuilder:
         return items
 
     @staticmethod
-    def _join_turn_overlay_sections(parts: list[str] | None) -> str:
-        sections = [str(part or '').strip() for part in list(parts or []) if str(part or '').strip()]
-        return '\n\n'.join(sections).strip()
-
-    @staticmethod
     def _group_retrieved_records(records: list[dict[str, Any]] | None) -> dict[str, list[dict[str, Any]]]:
         grouped: dict[str, list[dict[str, Any]]] = {"memory": [], "resource": [], "skill": []}
         for record in list(records or []):
@@ -1561,7 +1539,6 @@ class CeoMessageBuilder:
             visible_tool_names=visible_tool_names,
         )
 
-        turn_overlay_parts: list[str] = []
         memory_snapshot_text = (
             adopted_memory_snapshot_text(session, memory_manager=memory_manager, memory_view=memory_view)
             if memory_manager is not None
@@ -1745,7 +1722,6 @@ class CeoMessageBuilder:
             'retrieval_scope': retrieval_scope,
             'retrieved_bundle': retrieved_bundle,
             'retrieved_markdown': retrieved_markdown,
-            'turn_overlay_parts': turn_overlay_parts,
             'split_prompt_builder': split_prompt_builder,
             'channel_session': channel_session,
             'master_sender_ids': master_sender_ids,
@@ -1910,8 +1886,6 @@ class CeoMessageBuilder:
         system_prompt: str,
         history_messages: list[dict[str, Any]],
         user_content: Any,
-        split_prompt_builder: bool,
-        turn_overlay_parts: list[str],
         memory_snapshot_text: str,
         persona_text: str,
         current_user_in_history: bool,
@@ -1920,7 +1894,7 @@ class CeoMessageBuilder:
         master_ids: frozenset[str] = frozenset(),
         sender_numbers: dict[str, int] | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], str]:
-        turn_overlay_text = self._join_turn_overlay_sections(turn_overlay_parts)
+        turn_overlay_text = ""
         system_prompt = merge_pinned_contract_into_system_text(system_prompt, pinned_contract_text)
         stable_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
         memory_snapshot_message = self._memory_snapshot_stable_message(memory_snapshot_text)
@@ -1946,21 +1920,8 @@ class CeoMessageBuilder:
                     ),
                 }
             )
-        dynamic_appendix_messages = [
-            {"role": "assistant", "content": part}
-            for part in turn_overlay_parts
-            if str(part or "").strip()
-        ]
-        if split_prompt_builder:
-            model_messages = list(stable_messages)
-        else:
-            model_messages = list(stable_messages)
-            if dynamic_appendix_messages:
-                model_messages = [
-                    stable_messages[0],
-                    *dynamic_appendix_messages,
-                    *stable_messages[1:],
-                ]
+        dynamic_appendix_messages: list[dict[str, Any]] = []
+        model_messages = list(stable_messages)
         return model_messages, stable_messages, dynamic_appendix_messages, turn_overlay_text
 
     def _inject_direct_request_body_continuation(
@@ -1968,7 +1929,6 @@ class CeoMessageBuilder:
         *,
         request_body_seed_messages: list[dict[str, Any]],
         user_content: Any,
-        turn_overlay_parts: list[str],
         memory_snapshot_text: str,
         persona_text: str,
         query_text: str,
@@ -1980,7 +1940,7 @@ class CeoMessageBuilder:
         fresh_system_prompt: str = "",
         memory_scope: dict[str, Any] | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], str, bool]:
-        turn_overlay_text = self._join_turn_overlay_sections(turn_overlay_parts)
+        turn_overlay_text = ""
         stable_messages = [
             dict(item)
             for item in self._request_body_seed_records(request_body_seed_messages)
@@ -2038,14 +1998,10 @@ class CeoMessageBuilder:
         )
         live_messages = list(stable_messages)
         has_user_content = bool(self._content_text(user_content).strip())
-        dynamic_appendix_messages = [
-            {"role": "assistant", "content": part}
-            for part in turn_overlay_parts
-            if str(part or "").strip()
-        ]
+        dynamic_appendix_messages: list[dict[str, Any]] = []
         # overlay/契约放在当前 user 之前，保证模型最后看到的是用户回合，
         # 而不是把工具契约/overlay 当“上一条发言”回显。
-        model_messages = [*live_messages, *dynamic_appendix_messages]
+        model_messages = list(live_messages)
         if not current_user_in_history and has_user_content:
             model_messages.append(
                 {
@@ -2080,7 +2036,6 @@ class CeoMessageBuilder:
             persisted_session=persisted_session,
             user_metadata=user_metadata,
         )
-        turn_overlay_parts = list(context_sources['turn_overlay_parts'])
 
         pinned_contract_text, pinned_skill_ids = self._frontdoor_pinned_contract(
             persisted_session=persisted_session,
@@ -2097,7 +2052,6 @@ class CeoMessageBuilder:
         ) = self._inject_direct_request_body_continuation(
             request_body_seed_messages=request_body_seed_messages,
             user_content=context_sources['user_content'],
-            turn_overlay_parts=turn_overlay_parts,
             memory_snapshot_text=str(context_sources.get('memory_snapshot_text') or ''),
             persona_text=str(context_sources.get('persona_text') or ''),
             query_text=query_text,
@@ -2249,7 +2203,7 @@ class CeoMessageBuilder:
             'stable_prefix_message_count': len(stable_messages),
             'dynamic_appendix_message_count': len(dynamic_appendix_messages),
             'turn_overlay_present': bool(turn_overlay_text),
-            'turn_overlay_section_count': len(turn_overlay_parts),
+            'turn_overlay_section_count': 0,
             'turn_overlay_character_count': len(turn_overlay_text),
             'attachment_reopen_targets': list(attachment_reopen_targets),
             'turn_overlay_text_hash': (
@@ -2410,7 +2364,6 @@ class CeoMessageBuilder:
         history_state['history_messages'] = staged_history_for_injection
         history_state['history_source'] = effective_history_source
         history_state['current_user_in_history'] = current_user_in_history
-        turn_overlay_parts = list(context_sources['turn_overlay_parts'])
         pinned_contract_text, pinned_skill_ids = self._frontdoor_pinned_contract(
             persisted_session=persisted_session,
             context_sources=context_sources,
@@ -2420,8 +2373,6 @@ class CeoMessageBuilder:
             system_prompt=str(context_sources['system_prompt'] or ''),
             history_messages=list(history_state['history_messages']),
             user_content=context_sources['user_content'],
-            split_prompt_builder=bool(context_sources['split_prompt_builder']),
-            turn_overlay_parts=turn_overlay_parts,
             memory_snapshot_text=str(context_sources.get('memory_snapshot_text') or ''),
             persona_text=str(context_sources.get('persona_text') or ''),
             current_user_in_history=bool(history_state['current_user_in_history']),
@@ -2534,7 +2485,7 @@ class CeoMessageBuilder:
             'stable_prefix_message_count': len(stable_messages),
             'dynamic_appendix_message_count': len(dynamic_appendix_messages),
             'turn_overlay_present': bool(turn_overlay_text),
-            'turn_overlay_section_count': len(turn_overlay_parts),
+            'turn_overlay_section_count': 0,
             'turn_overlay_character_count': len(turn_overlay_text),
             'attachment_reopen_targets': list(attachment_reopen_targets),
             'turn_overlay_text_hash': (
