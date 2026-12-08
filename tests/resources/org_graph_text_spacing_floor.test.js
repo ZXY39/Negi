@@ -38,9 +38,14 @@ test("文本控件档只钉 min-height，不钉固定 height", () => {
 });
 
 test("纯图标方块保留固定 height", () => {
-    for (const firstLine of ["#ceo-risk-btn {", ".pc-card-menu-trigger {", ".pc-topbar .pc-card-menu-trigger.pc-card-menu-trigger {"]) {
+    // 输入区那排控件共用一条 id 规则（列表首行是脑图标），风险键与关联键都在里面。
+    for (const firstLine of ["#ceo-context-usage-brain,", ".pc-card-menu-trigger {", ".pc-topbar .pc-card-menu-trigger.pc-card-menu-trigger {"]) {
         assert.match(ruleBody(firstLine), /(^|\n)\s*height: \d+px;/, `${firstLine} 图标方块失去固定尺寸`);
     }
+    // 这条共享档位是整排输入区控件的唯一尺寸出处，固定 width/height 必须成对在。
+    const iconTier = ruleBody("#ceo-context-usage-brain,");
+    assert.match(iconTier, /width: 40px/, "控件档缺固定 width");
+    assert.match(iconTier, /height: 40px/, "控件档缺固定 height");
 });
 
 test("composer 底留白走实测 band 变量，52px 仅作 fallback", () => {

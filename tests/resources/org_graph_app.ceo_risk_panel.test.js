@@ -260,10 +260,11 @@ test("风险按钮与语音按钮同尺寸，命令行设置入口排在两个�
     const iconRule = css.match(/#ceo-attach-btn svg,([^}]*)}/);
     assert.ok(iconRule, "composer 图标尺寸规则不见了");
     assert.match(iconRule[1], /#ceo-risk-btn svg/, "风险按钮的图标必须与附件/语音同一档尺寸");
-    // 40px 控件档那条按 id 压过基础类，风险按钮不登记进去就会长成基础类的 58px。
-    const controlTier = css.match(/#ceo-context-usage-brain,\s*#ceo-attach-btn,\s*#ceo-voice-btn,\s*#ceo-risk-btn \{([^}]*)}/);
-    assert.ok(controlTier, "风险按钮没进输入区 40px 控件档");
+    // 40px 控件档那条按 id 压过基础类，风险按钮与「已关联会话」那颗不登记进去就会长成基础类的 58px。
+    const controlTier = css.match(/#ceo-context-usage-brain,\s*#ceo-attach-btn,\s*#ceo-voice-btn,\s*#ceo-risk-btn,\s*#ceo-session-link-btn \{([^}]*)}/);
+    assert.ok(controlTier, "风险按钮/关联按钮没进输入区 40px 控件档");
     assert.match(controlTier[1], /width: 40px/);
+    assert.match(controlTier[1], /height: 40px/);
 
     const html = fs.readFileSync("g3ku/web/frontend/org_graph.html", "utf8");
     const voiceAt = html.indexOf('id="ceo-voice-btn"');
