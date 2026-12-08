@@ -298,6 +298,34 @@ function ceoFeedAnchoredScrollTop(feed, anchor = null) {
     return Math.max(0, elRect.top - feedRect.top + (feed.scrollTop || 0) + (anchor.offsetInElement || 0));
 }
 
+// 工具流程卡内部的滚动位置（参数框 / 输出框 / 详情面板都是封顶的独立滚动容器）：
+// 整页重建会把它们的 scrollTop 一并清成 0，外层锚点只到 .ceo-turn-message 级管不到。
+// 这里不另写一套量法——直接复用 turn 级重渲染与节点详情页共用的
+// captureNestedScrollState / applyNestedScrollState（同一个 NESTED_SCROLL_SELECTOR、
+// 同一套 kind+序号键），只在 key 前面加回合身份：traceKey 跨回合会重复。
+function ceoFeedNestedScrollTraceKey(identity = "", traceKey = "") {
+    const key = String(traceKey || "").trim();
+    return key ? `${identity}::${key}` : "";
+}
+
+function captureCeoFeedNestedScrolls(turnEl, identity = "", sink = null) {
+    if (!sink || typeof captureNestedScrollState !== "function") return;
+    if (!turnEl || typeof turnEl.querySelectorAll !== "function") return;
+    Array.from(turnEl.querySelectorAll(".task-trace-step") || []).forEach((stepEl) => {
+        const key = ceoFeedNestedScrollTraceKey(identity, stepEl?.dataset?.traceKey || "");
+        if (key) captureNestedScrollState(stepEl, key, sink);
+    });
+}
+
+function applyCeoFeedNestedScrolls(turnEl, identity = "", source = null) {
+    if (!source || typeof applyNestedScrollState !== "function") return;
+    if (!turnEl || typeof turnEl.querySelectorAll !== "function") return;
+    Array.from(turnEl.querySelectorAll(".task-trace-step") || []).forEach((stepEl) => {
+        const key = ceoFeedNestedScrollTraceKey(identity, stepEl?.dataset?.traceKey || "");
+        if (key) applyNestedScrollState(stepEl, key, source);
+    });
+}
+
 function captureCeoFeedViewState(sessionId = "") {
     const key = String(sessionId || "").trim();
     if (!key) return null;
@@ -313,6 +341,7 @@ function captureCeoFeedViewState(sessionId = "") {
         turnFlows: {},
         steps: {},
         roundTools: {},
+        scrolls: {},
         anchor: null,
     };
     state.anchor = ceoFeedNearScrollTop(feed, state.prevTop);
@@ -342,6 +371,11 @@ function captureCeoFeedViewState(sessionId = "") {
             const active = String(host.dataset?.activeToolKey || host.getAttribute?.("data-active-tool-key") || "").trim();
             if (active) state.roundTools[`${identity}::${hostIndex}`] = active;
         });
+        // 工具流程卡内部的滚动位置：重建后这些子容器的 scrollTop 归 0，必须一起带走。
+        // 走与 turn 级重渲染同一套 captureNestedScrollState；键里带回合身份，防止 traceKey 跨轮回撞。
+        const scrolls = {};
+        captureCeoFeedNestedScrolls(turnEl, identity, scrolls);
+        if (Object.keys(scrolls).length) state.scrolls[identity] = scrolls;
     });
     return state;
 }
@@ -352,6 +386,7 @@ function applyCeoFeedViewState(viewState = null) {
     if (String(viewState.sessionId || "").trim() !== String(activeSessionId() || "").trim()) return;
     const feed = U.ceoFeed;
     const turns = Array.from(feed.querySelectorAll(".ceo-turn-message") || []);
+    const pendingInnerScrolls = [];
     turns.forEach((turnEl, index) => {
         if (!turnEl) return;
         const identity = ceoFeedTurnIdentity(turnEl, turns.length - 1 - index);
@@ -384,11 +419,37 @@ function applyCeoFeedViewState(viewState = null) {
             const toolKey = viewState.roundTools ? viewState.roundTools[`${identity}::${hostIndex}`] : "";
             if (toolKey && typeof setTraceRoundActiveTool === "function") setTraceRoundActiveTool(host, toolKey);
         });
+        const savedNestedScrolls = viewState.scrolls && viewState.scrolls[identity];
+        if (savedNestedScrolls) {
+            applyCeoFeedNestedScrolls(turnEl, identity, savedNestedScrolls);
+            pendingInnerScrolls.push({ turnEl, identity, saved: savedNestedScrolls });
+        }
     });
     // 直接赋 open 属性不触发 toggle 事件,补一次懒加载副作用,与任务详情视图还原行为一致。
     Array.from(feed.querySelectorAll(".task-trace-step") || []).forEach((stepEl) => {
         if (stepEl?.open && typeof hydrateTraceOutputBlocks === "function") hydrateTraceOutputBlocks(stepEl);
     });
+    // 输出块是懒 hydrate 的：重建那一刻面板里还是短预览，浏览器会把偏移夹到 0，
+    // 内容落地后要把这份偏移再放一次；期间若又重建过一帧就不再补，
+    // 免得把用户刚滚到的位置拽回旧处（与 turn 级 appliedTraceViewState 同一套语义）。
+    if (pendingInnerScrolls.length) {
+        S.ceoFeedAppliedViewState = viewState;
+        const applyAll = () => pendingInnerScrolls.forEach(({ turnEl, identity, saved }) => {
+            applyCeoFeedNestedScrolls(turnEl, identity, saved);
+        });
+        if (typeof whenTraceHydrationSettled === "function") {
+            whenTraceHydrationSettled().then(() => {
+                if (S.ceoFeedAppliedViewState !== viewState) return;
+                applyAll();
+            });
+        } else {
+            const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => fn();
+            raf(() => {
+                applyAll();
+                raf(applyAll);
+            });
+        }
+    }
     restoreCeoFeedScroll(viewState);
 }
 
