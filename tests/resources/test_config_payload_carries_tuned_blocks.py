@@ -2,7 +2,8 @@
 
 `save_config` 用 `_runtime_config_payload` 整写 config.json（不是增量合并），白名单外
 的键会在任意一次保存后被抹回 schema 默认值。`agents.nodeParallelism`、
-`agents.toolDefaultTimeoutSeconds`、`mainRuntime.diskGuard` / `duplicatePrecheck` /
+`agents.toolDefaultTimeoutSeconds`、`mainRuntime.maxTaskNodes`、
+`mainRuntime.diskGuard` / `duplicatePrecheck` /
 `eventHistory` 与 `updateCheck` 都是运行期会读的旋钮，所以按"调过才落盘"写入：
 没调过的节不落盘（不给操作员文件加噪声），调过的必须能原样读回来。
 """
@@ -27,6 +28,7 @@ def _tuned_config() -> Config:
     cfg.agents.tool_default_timeout_seconds = 60.0
     cfg.agents.node_parallelism.enabled = False
     cfg.agents.node_parallelism.max_parallel_tool_calls_per_node = 4
+    cfg.main_runtime.max_task_nodes = 200
     cfg.update_check.enabled = False
     cfg.update_check.interval_hours = 9.0
     cfg.stickers.max_per_reply = 3
@@ -43,6 +45,7 @@ def test_tuned_optional_knobs_are_written_by_the_payload() -> None:
     }
     assert main_runtime["duplicatePrecheck"] == {"llmReviewEnabled": False}
     assert main_runtime["eventHistory"] == {"archiveEncoding": "plain"}
+    assert main_runtime["maxTaskNodes"] == 200
     assert payload["updateCheck"] == {"enabled": False, "intervalHours": 9.0}
     assert payload["stickers"] == {"maxPerReply": 3}
     assert payload["agents"]["toolDefaultTimeoutSeconds"] == 60.0
@@ -56,6 +59,7 @@ def test_untuned_optional_knobs_stay_out_of_the_file() -> None:
     assert "stickers" not in payload
     assert "nodeParallelism" not in payload["agents"]
     assert "toolDefaultTimeoutSeconds" not in payload["agents"]
+    assert "maxTaskNodes" not in payload["mainRuntime"]
     for block in ("diskGuard", "duplicatePrecheck", "eventHistory"):
         assert block not in payload["mainRuntime"]
 
@@ -75,6 +79,7 @@ def test_tuned_knobs_survive_a_saved_config_round_trip(tmp_path: Path, monkeypat
     assert reloaded.agents.tool_default_timeout_seconds == 60.0
     assert reloaded.agents.node_parallelism.enabled is False
     assert reloaded.agents.node_parallelism.max_parallel_tool_calls_per_node == 4
+    assert reloaded.main_runtime.max_task_nodes == 200
     assert reloaded.update_check.enabled is False
     assert reloaded.update_check.interval_hours == 9.0
     assert reloaded.stickers.max_per_reply == 3

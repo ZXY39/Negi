@@ -817,10 +817,11 @@ class MainRuntimeService:
         # 两者在配置里可能倒挂（默认 10 / 硬顶 4），取大者保持"硬顶不小于默认"的
         # 不变式；真正的裁剪只在 `_clamp_depth` 一处做，不在别处再抄一份。
         self._hard_max_depth = max(self._default_max_depth, int(hard_max_depth or self._default_max_depth))
+        # <=0 关闭派生节点总数闸门（不受限制）；显式正数才启用上限。
         self._max_task_nodes = max(
-            1,
+            0,
             int(
-                getattr(getattr(app_config, 'main_runtime', None), 'max_task_nodes', 200) or 200
+                getattr(getattr(app_config, 'main_runtime', None), 'max_task_nodes', 0) or 0
             ),
         )
         self._node_tool_timeout_ceiling_seconds = max(
@@ -10512,7 +10513,7 @@ class MainRuntimeService:
             self._chat_backend._config = config
         self._default_max_depth = max(0, int(getattr(config.main_runtime, 'default_max_depth', 1) or 0))
         self._hard_max_depth = max(self._default_max_depth, int(getattr(config.main_runtime, 'hard_max_depth', self._default_max_depth) or self._default_max_depth))
-        self._max_task_nodes = max(1, int(getattr(config.main_runtime, 'max_task_nodes', 200) or 200))
+        self._max_task_nodes = max(0, int(getattr(config.main_runtime, 'max_task_nodes', 0) or 0))
         self._node_tool_timeout_ceiling_seconds = max(
             1.0,
             float(

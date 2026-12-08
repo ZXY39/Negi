@@ -79,9 +79,34 @@ def _spec(goal: str) -> SpawnChildSpec:
 
 
 class TestCreationGates:
-    def _runner(self, service, max_nodes: int = 200):
+    def _runner(self, service, max_nodes: int = 0):
         service.node_runner._max_task_nodes = max_nodes
         return service.node_runner
+
+    def test_default_config_disables_node_total_gate(self, tmp_path):
+        from g3ku.config.schema import Config
+
+        assert Config().main_runtime.max_task_nodes == 0
+        service = _service(tmp_path)
+        assert service.node_runner._max_task_nodes == 0
+
+    def test_disabled_gate_allows_batch_without_a_budget(self, tmp_path):
+        service = _service(tmp_path)
+        _seed(service)  # root + 2 children = 3 nodes; each candidate costs 2.
+        task = service.store.get_task(TASK)
+        task = task.model_copy(update={'max_depth': 10})
+        root = service.store.get_node(ROOT)
+        runner = self._runner(service, max_nodes=0)
+        with_acceptance = _spec('a').model_copy(
+            update={'acceptance_prompt': 'check', 'requires_acceptance': True}
+        )
+        specs = [with_acceptance, with_acceptance.model_copy(update={'goal': 'b'})]
+        payload = {'entries': [{'goal': 'a'}, {'goal': 'b'}]}
+        kept = runner._apply_spawn_creation_gates(
+            task=task, parent=root, specs=specs, allowed_indexes=[0, 1], cached_payload=payload
+        )
+        assert kept == [0, 1]
+        assert all('creation_gate' not in item for item in payload['entries'])
 
     def test_depth_gate_rejects_the_whole_batch(self, tmp_path):
         service = _service(tmp_path)
@@ -102,7 +127,7 @@ class TestCreationGates:
         assert receipts[0].gate == 'depth'
         assert 'max_depth' in receipts[0].reject_reason
 
-    def test_max_nodes_budget_counts_acceptance_nodes(self, tmp_path):
+    def test_explicit_positive_max_nodes_still_enables_the_gate(self, tmp_path):
         service = _service(tmp_path)
         _seed(service)  # root + 2 children = 3 nodes
         task = service.store.get_task(TASK)

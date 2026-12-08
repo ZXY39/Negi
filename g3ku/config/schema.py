@@ -912,8 +912,8 @@ class MainRuntimeConfig(Base):
     default_max_depth: int = 10
     hard_max_depth: int = 4
     # 派生闸门：单任务节点总数上限（含验收节点）。验收节点是资源约束的一部分
-    # （不计入完成判据，但占节点额度）。
-    max_task_nodes: int = 200
+    # （不计入完成判据，但占节点额度）。<=0 关闭该闸门（节点总数不受限制）。
+    max_task_nodes: int = 0
     # H3：节点道单次工具调用的机器上限（秒）。模型请求更长的值时被夹紧到上限并在
     # 结果里说明；需要更久的工作应拆成子节点。数值需按实盘资源标定（设计 §16 开放点 3）。
     node_tool_timeout_ceiling_seconds: float = 900.0

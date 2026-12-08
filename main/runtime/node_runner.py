@@ -384,7 +384,8 @@ class NodeRunner:
         # 缺省 None 时节点保持纯前台，不注入交接边界。
         self._node_background_job_manager = None
         # 派生闸门：单任务节点总数上限（含验收节点），由 runtime_service 注入。
-        self._max_task_nodes = 200
+        # <=0 关闭该闸门：节点总数不受限制。
+        self._max_task_nodes = 0
         # H3：节点道单次工具调用的时长上限（秒），由 runtime_service 注入。
         self._node_tool_timeout_ceiling_seconds = 900.0
         self._adaptive_tool_budget_controller = getattr(react_loop, '_adaptive_tool_budget_controller', None)
@@ -4804,16 +4805,21 @@ class NodeRunner:
         不需要模型参与。被拒候选写入 entry 的 `creation_gate` / `creation_reject_reason`，
         由 `_spawn_creation_receipts` 转成 `rejected[]`；**不物化、不派发**。
         节点额度把验收节点算进去：它是资源约束的一部分，只是不参与完成判据。
+        节点总数闸门默认关闭（`_max_task_nodes <= 0`）：此时只判深度，不查节点数、
+        不受额度约束；显式配正数才启用上限。
         """
         if not allowed_indexes:
             return []
         entries = list(cached_payload.get('entries') or [])
-        try:
-            current_total = len(self._store.list_nodes(task.task_id) or [])
-        except Exception:
-            current_total = 0
-        max_nodes = max(1, int(getattr(self, '_max_task_nodes', 200) or 200))
-        budget = max_nodes - current_total
+        max_nodes = max(0, int(getattr(self, '_max_task_nodes', 0) or 0))
+        total_gate_enabled = max_nodes > 0
+        budget = 0
+        if total_gate_enabled:
+            try:
+                current_total = len(self._store.list_nodes(task.task_id) or [])
+            except Exception:
+                current_total = 0
+            budget = max_nodes - current_total
         depth_ok = self._depth_allows_spawn(parent.depth, int(getattr(task, 'max_depth', 0) or 0))
         depth_reason = (
             f'已达最大派生深度（max_depth={int(getattr(task, "max_depth", 0) or 0)}，'
@@ -4829,20 +4835,21 @@ class NodeRunner:
                 entry['creation_gate'] = 'depth'
                 entry['creation_reject_reason'] = depth_reason
                 continue
-            requires_acceptance = bool(
-                getattr(spec, 'requires_acceptance', None)
-                if getattr(spec, 'requires_acceptance', None) is not None
-                else str(getattr(spec, 'acceptance_prompt', '') or '').strip()
-            )
-            cost = 1 + (1 if requires_acceptance else 0)
-            if cost > budget:
-                entry['creation_gate'] = 'max_nodes'
-                entry['creation_reject_reason'] = (
-                    f'任务节点总数上限 {max_nodes} 已不足以容纳本批：'
-                    f'剩余额度 {max(budget, 0)}，本候选需要 {cost} 个节点（含验收节点）。'
+            if total_gate_enabled:
+                requires_acceptance = bool(
+                    getattr(spec, 'requires_acceptance', None)
+                    if getattr(spec, 'requires_acceptance', None) is not None
+                    else str(getattr(spec, 'acceptance_prompt', '') or '').strip()
                 )
-                continue
-            budget -= cost
+                cost = 1 + (1 if requires_acceptance else 0)
+                if cost > budget:
+                    entry['creation_gate'] = 'max_nodes'
+                    entry['creation_reject_reason'] = (
+                        f'任务节点总数上限 {max_nodes} 已不足以容纳本批：'
+                        f'剩余额度 {max(budget, 0)}，本候选需要 {cost} 个节点（含验收节点）。'
+                    )
+                    continue
+                budget -= cost
             kept.append(index)
         cached_payload['entries'] = entries
         return kept

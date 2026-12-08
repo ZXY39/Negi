@@ -74,7 +74,7 @@
 
 定义任务运行时存储与调度参数。其中 `main_runtime.duplicate_precheck.llm_review_enabled`（默认 `true`）控制 `create_async_task` 重复预检的第二层语义审查：关闭后只保留确定性精确匹配层，模糊重复与 `reject_use_append_notice` 识别随之消失，预检对放行结果 fail-open。字段契约与拒绝语义详见 `tool-and-skill-system.md`「fixed builtin tools」。
 
-`main_runtime.node_tool_timeout_ceiling_seconds`（默认 900）是节点道工具超时的机器上限；`main_runtime.max_task_nodes`（默认 200，验收节点计入额度）是单任务节点总数闸门。`main_runtime.node_watchdog_interval_seconds`（默认 30）与 `node_watchdog_stall_seconds`（默认 600）控制 P6 节点看门狗：扫描间隔与「无新事件」判停窗口（行为契约见 `main-task-runtime.md`「看门狗」）。
+`main_runtime.node_tool_timeout_ceiling_seconds`（默认 900）是节点道工具超时的机器上限；`main_runtime.max_task_nodes`（默认 `0`，即闸门关闭、单任务节点总数不受限制）是可选的单任务节点总额度闸门，显式配正数才启用，验收节点计入额度。`main_runtime.node_watchdog_interval_seconds`（默认 30）与 `node_watchdog_stall_seconds`（默认 600）控制 P6 节点看门狗：扫描间隔与「无新事件」判停窗口（行为契约见 `main-task-runtime.md`「看门狗」）。
 
 `main_runtime.node_dispatch_concurrency.execution` / `.inspection`（默认 8 / 4）是**节点回合闸共享池的地板**——池地板＝两者之和（默认 12），是空闲排空后的复位值，既不是任一角色的上限也不是下限保证。容量是一份共享池，角色只握保留格 `min(自己的地板, ceil(池地板/4))`：保留格只在该角色**有等待者**时挡住别的角色借走，没人等就可以被借走（各角色各自封顶时实盘 10% 的采样拍出现"一侧空 7 格、另一侧排队 11 个"）。池位由监控按**节拍**（`_ENTRY_BEAT_SECONDS`，实测一次模型调用 p50 37 s）发布的余量目标决定：本地积压轴（事件循环 lag、写入队列、SQLite 读写、回环连接条数）越过 warn 线只保持、越过 critical 线每节拍退一格，任何退让都止于地板（能一次踩到 0 的只有磁盘紧急硬闸）；机器内存余量与 1.5×池地板的硬顶只限制它往上长；**上游 429 限流不参与容量判断**，它的收口处是模型链自己的退避与换槽（见「角色路由：有序 fallback 与负载均衡组」）。界面上的「限」读的是活池位（`dispatch_pool` 与 `dispatch_limits`），不是这两个配置数。调数经一次配置刷新即打到活着的闸，无需重启：任一数被调小 ⇒ 池地板与保留格当场重算、当前池位钳到新地板；两数都不变 ⇒ 保留已抬到的位置；闸口排空后自动回到地板。worker 模式同样生效。完整判据与读数口径见 `runtime-overview.md`「节点回合闸」。
 
@@ -124,7 +124,7 @@ cron 调度器没有总时长派发预算：一次 dispatch 的 deadline 只来�
 
 `save_config()` 把 `config.json` **整份重写**（先写同目录临时文件再 `os.replace`），内容来自 `_runtime_config_payload(cfg)` 这一份显式白名单，不与磁盘上的旧文件合并。因此一条硬规则：**运行期会读的字段必须出现在白名单里，否则任何一次保存都会把它抹回 schema 默认**——操作员调过、界面改过、`G3KU_*` 覆盖过都算写过，而下一次保存就不见了。
 
-白名单对可选字段按「调过才落盘」写：与默认值相同的字段不落盘（不给操作员文件加噪声，存量文件也不会因此长出键），只有被改动的字段进文件，读侧由 pydantic 补回其余默认值。当前按该形状落盘的有 `agents.nodeParallelism`、`agents.toolDefaultTimeoutSeconds`、`agents.toolAutoBackgroundSeconds`、`mainRuntime.diskGuard`、`mainRuntime.duplicatePrecheck`、`mainRuntime.eventHistory`、`updateCheck`、非空时才落盘的 `models.loadBalanceGroups`，以及 `models.catalog[].reasoningContextEnabled`（这颗开关默认开，只有被操作员关掉的那一行写 `false`——它不落盘就等于下次保存把网关会 400 的那一行重新打开）。
+白名单对可选字段按「调过才落盘」写：与默认值相同的字段不落盘（不给操作员文件加噪声，存量文件也不会因此长出键），只有被改动的字段进文件，读侧由 pydantic 补回其余默认值。当前按该形状落盘的有 `agents.nodeParallelism`、`agents.toolDefaultTimeoutSeconds`、`agents.toolAutoBackgroundSeconds`、`mainRuntime.maxTaskNodes`、`mainRuntime.diskGuard`、`mainRuntime.duplicatePrecheck`、`mainRuntime.eventHistory`、`updateCheck`、非空时才落盘的 `models.loadBalanceGroups`，以及 `models.catalog[].reasoningContextEnabled`（这颗开关默认开，只有被操作员关掉的那一行写 `false`——它不落盘就等于下次保存把网关会 400 的那一行重新打开）。
 
 `agents.nodeParallelism` 里的机器压力读数分档是 `safe < warn < critical`，三条轴（cpu、memory、disk busy）同形，`tool_pressure_monitor` 按这个顺序把样本分成 `normal / warn / critical`，并要求连续 `safe` 采样才算机器侧恢复。写反的档位不会报错，只会静默失效：`machine_safe` 判的是 `读数 <= safe`，一旦 `safe` 高于 `warn`/`critical`，warn 与 critical 区间照样读成"已恢复"，机器侧那半条降档闸门就永远不落地。默认值由 `tests/resources/test_task_web_worker_runtime.py` 的分档用例钉住，改这三组数字要一起过它。
 

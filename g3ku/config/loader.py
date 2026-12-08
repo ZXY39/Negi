@@ -682,6 +682,9 @@ def _runtime_config_payload(cfg: Config) -> dict[str, object]:
     background_default = type(cfg.agents).model_fields["tool_auto_background_seconds"].default
     if cfg.agents.tool_auto_background_seconds != background_default:
         payload["agents"]["toolAutoBackgroundSeconds"] = cfg.agents.tool_auto_background_seconds
+    max_nodes_default = type(cfg.main_runtime).model_fields["max_task_nodes"].default
+    if cfg.main_runtime.max_task_nodes != max_nodes_default:
+        payload["mainRuntime"]["maxTaskNodes"] = cfg.main_runtime.max_task_nodes
     for block_key, block in (
         ("eventHistory", _tuned_block(cfg.main_runtime.event_history)),
         ("diskGuard", _tuned_block(cfg.main_runtime.disk_guard)),

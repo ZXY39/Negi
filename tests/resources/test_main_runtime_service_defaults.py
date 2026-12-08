@@ -14,6 +14,54 @@ class _DummyChatBackend:
         raise AssertionError(f"chat backend should not be called in this test: {kwargs!r}")
 
 
+def test_node_total_gate_is_off_from_default_config(tmp_path: Path):
+    config = Config()
+    assert config.main_runtime.max_task_nodes == 0
+
+    service = MainRuntimeService(
+        chat_backend=_DummyChatBackend(),
+        workspace_root=tmp_path,
+        app_config=config,
+        store_path=tmp_path / "runtime.sqlite3",
+        files_base_dir=tmp_path / "tasks",
+        artifact_dir=tmp_path / "artifacts",
+        governance_store_path=tmp_path / "governance.sqlite3",
+    )
+
+    assert service._max_task_nodes == 0
+    assert service.node_runner._max_task_nodes == 0
+
+
+def test_node_total_gate_follows_explicit_config_and_refresh(monkeypatch, tmp_path: Path):
+    initial = Config()
+    initial.main_runtime.max_task_nodes = 5
+    refreshed = Config()
+    refreshed.main_runtime.max_task_nodes = 7
+
+    service = MainRuntimeService(
+        chat_backend=_DummyChatBackend(),
+        workspace_root=tmp_path,
+        app_config=initial,
+        store_path=tmp_path / "runtime.sqlite3",
+        files_base_dir=tmp_path / "tasks",
+        artifact_dir=tmp_path / "artifacts",
+        governance_store_path=tmp_path / "governance.sqlite3",
+    )
+    assert service._max_task_nodes == 5
+    assert service.node_runner._max_task_nodes == 5
+
+    monkeypatch.setattr(
+        runtime_service_module,
+        "get_runtime_config",
+        lambda force=False: (refreshed, 42, True),
+    )
+    changed = service.ensure_runtime_config_current(force=False, reason="test")
+
+    assert changed is True
+    assert service._max_task_nodes == 7
+    assert service.node_runner._max_task_nodes == 7
+
+
 def test_main_runtime_service_normalizes_default_iteration_sentinels(tmp_path: Path):
     service = MainRuntimeService(
         chat_backend=_DummyChatBackend(),

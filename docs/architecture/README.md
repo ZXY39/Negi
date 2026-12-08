@@ -74,6 +74,7 @@ Start here when you are new to the repository or when a change crosses subsystem
 - 点「清除历史文件」没反应、两次确认里第二张一闪而没、清除请求根本没发到后端，或清除报 `session_busy` 这类裸码 → `web-and-admin.md`「External Access Page Contract」（串联确认的收尾只认自己那一张、进度与失败回执、不设客户端超时）
 - 父节点在验收节点仍非终态时提前进入 `before_model`、或出现意外 `superseded by newer spawn round`（含节点被 resume 后白跑一段再落该原因）、或 `resume` 返回 `entry_settled`、或工具行是 `Error executing spawn_child_nodes` 而它绑定的子节点还在跑、或同一个执行节点在任务树上挂出两颗检验节点（其中一颗的 FAILED 只是清扫疤、从没下过判词）、或一批子节点在存储抖动时刻整批被记成 `Error: CancelledError`（其中有的其实早已成功）、或节点 `failure_reason` 写着 `orphan reaped at task resume` → `operations-and-maintenance.md`「spawn 轮次过早完成或子节点被意外 supersede」+ `main-task-runtime.md`「Node-Level Pause and Recovery」「验收节点：提前创建、激活与握手重派发」+ `tool-hydration-and-callable-chain.md`「统一工具 Timeout 合同」「验收节点：提前创建、激活与握手重派发」
 - 派生评审把整批候选全拦下来、把带验收节点的候选判成"验收内嵌/自产自销"、或想知道评审请求本身有多大/重发过几次 → `main-task-runtime.md`「任务树深度上限」（送审候选的解析结构、派生审查的 fail-closed 默认结果与 `review_attempts` / `review_request_chars`）
+- 派生记录里出现「任务节点总数上限 N 已不足以容纳本批」、想知道节点总额度闸门怎样配置或关闭 → `main-task-runtime.md`「任务树深度上限」（可选的 `max_task_nodes` 总额度闸门，默认关闭、不受限制）
 - 任务已终态但仍有节点显示处理中（`in_progress`）→ `operations-and-maintenance.md`「残留节点自愈」+ `main-task-runtime.md`「Node-Level Pause and Recovery」
 - 连续节点空闲却持续收到「任务可能停滞」、任务卡显示运行而节点都在等消息、或想确认长期待命为什么不算失速 → `main-task-runtime.md`「连续（待命）节点」+ `heartbeat-system.md`「Task Stall Detection」
 - 连续子节点带验收要求却被软拒绝（spawn 回执说明不允许验收）、连续节点工具面里没有 `submit_final_result`、或连续节点提示词里提交协议被换成常驻职责块 → `main-task-runtime.md`「连续（待命）节点」
