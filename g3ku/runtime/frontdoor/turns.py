@@ -8,6 +8,13 @@ from g3ku.runtime.tool_impulse import CONTRACT_DELIVERY_FIELD
 
 FRONTDOOR_TURNS_MAX = 200
 
+# 还开着（没有拿到终态帧）的状态。`background`/`background_running` 不在此列：
+# 它们是交棒给后台作业后的正常在途态，终态由作业自己回写。
+TOOL_OPEN_STATUSES = ("running", "queued")
+# 兜底落终态时写进 `finish_reason` 的取值。留它不是为了好看：排查「哪类工具不回写」
+# 时，这一格就是唯一能把兜底行与真实终态区分开的证据。
+TOOL_INTERRUPTED_FINISH_REASON = "no_terminal_frame"
+
 
 def _now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="microseconds")
@@ -30,6 +37,7 @@ def _normalized_tool(raw: Any) -> dict[str, Any] | None:
         "output_ref": str(raw.get("output_ref") or ""),
         "started_at": str(raw.get("started_at") or ""),
         "finished_at": str(raw.get("finished_at") or ""),
+        "finish_reason": str(raw.get("finish_reason") or ""),
         "elapsed_seconds": (
             float(raw.get("elapsed_seconds"))
             if isinstance(raw.get("elapsed_seconds"), (int, float))
@@ -201,6 +209,58 @@ def find_frontdoor_turn_tool(turns: Any, tool_call_id: str) -> dict[str, Any] | 
     return None
 
 
+def interrupt_open_tools(
+    tools: Any,
+    *,
+    finished_at: str = "",
+    reason: str = TOOL_INTERRUPTED_FINISH_REASON,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """把仍停在 `running`/`queued` 的工具落成 `interrupted`，其余行原样保留。
+
+    收尾兜底只做一件事：不给任何一行留下"永远在跑"。返回的第二项是被兜底的那些行，
+    供调用侧打日志定位「哪类工具不回写终态」（实盘是网络/外部安装类）。
+    """
+    normalized: list[dict[str, Any]] = []
+    settled: list[dict[str, Any]] = []
+    target_finished_at = str(finished_at or "").strip() or _now_iso()
+    for raw in list(tools or []):
+        tool = _normalized_tool(raw)
+        if tool is None:
+            continue
+        if str(tool.get("status") or "").strip().lower() in TOOL_OPEN_STATUSES:
+            tool["status"] = "interrupted"
+            if not tool.get("finished_at"):
+                tool["finished_at"] = target_finished_at
+            tool["finish_reason"] = str(reason or TOOL_INTERRUPTED_FINISH_REASON)
+            settled.append(dict(tool))
+        normalized.append(tool)
+    return normalized, settled
+
+
+def interrupt_open_tools_in_turns(
+    turns: Any,
+    *,
+    turn_id: str = "",
+    finished_at: str = "",
+    reason: str = TOOL_INTERRUPTED_FINISH_REASON,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """按回合收尾同一件事：只兜底指定回合（`turn_id` 为空时兜底账本里所有回合）。"""
+    normalized = normalize_frontdoor_turns(turns)
+    wanted = str(turn_id or "").strip()
+    settled: list[dict[str, Any]] = []
+    for turn in normalized:
+        if wanted and str(turn.get("turn_id") or "").strip() != wanted:
+            continue
+        tools, turn_settled = interrupt_open_tools(
+            turn.get("tools"),
+            finished_at=finished_at,
+            reason=reason,
+        )
+        turn["tools"] = tools
+        settled.extend(turn_settled)
+    return normalized, settled
+
+
 def apply_frontdoor_turn_tool_terminal(
     turns: Any,
     *,
@@ -242,10 +302,14 @@ def apply_frontdoor_turn_tool_terminal(
 
 __all__ = [
     "FRONTDOOR_TURNS_MAX",
+    "TOOL_INTERRUPTED_FINISH_REASON",
+    "TOOL_OPEN_STATUSES",
     "append_frontdoor_turn",
     "apply_frontdoor_turn_tool_terminal",
     "build_frontdoor_turn_tools",
     "find_frontdoor_turn_tool",
     "frontdoor_turns_for_turn",
+    "interrupt_open_tools",
+    "interrupt_open_tools_in_turns",
     "normalize_frontdoor_turns",
 ]

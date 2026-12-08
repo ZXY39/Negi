@@ -36,8 +36,10 @@ from g3ku.runtime.frontdoor.message_builder import (
 )
 from g3ku.runtime.frontdoor.state_models import CeoFrontdoorInterrupted
 from g3ku.runtime.frontdoor.turns import (
+    TOOL_INTERRUPTED_FINISH_REASON,
     apply_frontdoor_turn_tool_terminal,
     frontdoor_turns_for_turn,
+    interrupt_open_tools_in_turns,
     normalize_frontdoor_turns,
 )
 from g3ku.runtime.reasoning_clock import ReasoningSecondsClock
@@ -3536,6 +3538,60 @@ class RuntimeAgentSession:
         }
         return call_id
 
+    def _settle_unfinished_inflight_tool_calls(
+        self,
+        *,
+        reason: str = TOOL_INTERRUPTED_FINISH_REASON,
+    ) -> list[dict[str, Any]]:
+        """回合收尾兜底：没拿到终态帧的在飞工具一律落成 `interrupted` 并释放。
+
+        这一跳治的是"脏状态只活在进程内存里"：`_pending_tool_call_details` 只在暂停与
+        重建路径上被清空，正常/异常/被打断的收尾都留着它，于是那条工具在内存里永远
+        `running`，每轮重建都被挂成新的加载行，直到重启进程——刷新治不了、它也不报错。
+        收尾时按回合把它落终态，并同步盖回账本里同一次调用那一行，用户看到的是
+        「未收尾」而不是凭空消失。
+        """
+        now = str(self._now())
+        leftovers: list[dict[str, Any]] = []
+        for call_id, detail in list((self._pending_tool_call_details or {}).items()):
+            if not isinstance(detail, dict):
+                continue
+            status = str(detail.get("status") or "").strip().lower()
+            if status not in {"running", "queued"}:
+                continue
+            leftovers.append(
+                {
+                    **dict(detail),
+                    "status": "interrupted",
+                    "finished_at": str(detail.get("finished_at") or "") or now,
+                    "finish_reason": str(reason or TOOL_INTERRUPTED_FINISH_REASON),
+                }
+            )
+            # 留痕：不写日志的话，兜底只会把"某类工具不回写终态"这个缺陷一直盖住。
+            logger.warning(
+                "Frontdoor turn settled a tool call without a terminal frame "
+                "(session_key={}, turn_id={}, tool_call_id={}, tool_name={}, previous_status={})",
+                self._state.session_key,
+                str(self._current_turn_id() or ""),
+                call_id,
+                str(detail.get("tool_name") or ""),
+                status,
+            )
+        if leftovers:
+            turn_id = str(self._current_turn_id() or "").strip()
+            settled_turns, _ = interrupt_open_tools_in_turns(
+                getattr(self, "_frontdoor_turns", None),
+                turn_id=turn_id,
+                finished_at=now,
+                reason=reason,
+            )
+            self._frontdoor_turns = settled_turns
+        self._state.pending_tool_calls.clear()
+        self._pending_tool_call_names.clear()
+        self._pending_tool_name_calls.clear()
+        self._pending_tool_call_details.clear()
+        return leftovers
+
     def _resolve_completed_tool_call(self, tool_name: str, data: dict[str, Any] | None = None) -> tuple[str, str]:
         normalized = self._normalize_tool_name(tool_name)
         explicit_call_id = self._event_tool_call_id(data)
@@ -4507,6 +4563,9 @@ class RuntimeAgentSession:
             self._state.paused = True
             self._state.status = "paused"
             self._archive_interrupted_turn_body_before_cancel()
+            # 打断同样是一次收尾：被掐掉的工具再也等不到终态帧，不在这里落终态，
+            # 它们会跟着会话一起留在内存里当僵尸行。
+            self._settle_unfinished_inflight_tool_calls(reason="turn_cancelled")
             if not already_paused:
                 # 与手动暂停同一条确认帧：带 turn_id 前端才认领得到「已暂停」那一回合。
                 cancelled_turn_id = str(self._active_turn_id or "").strip()
@@ -4550,6 +4609,8 @@ class RuntimeAgentSession:
                 self._state.status = "completed"
                 self._state.last_error = None
                 self._state.pending_tool_calls.clear()
+                # 走恢复分支的这一轮也已经结束，别把在飞工具留成僵尸行。
+                self._settle_unfinished_inflight_tool_calls()
                 self._last_verified_task_ids = list(task_ids)
                 self._last_dispatched_task_ids = list(task_ids)
                 silent_reply = self._resolve_silent_reply()
@@ -4619,6 +4680,8 @@ class RuntimeAgentSession:
             self._state.status = "error"
             self._cancel_assistant_stream_flush_task()
             self._assistant_stream_pending_text = ""
+            # 抛异常结束同样是收尾：这一轮不会再有工具终态帧，兜底落终态并释放。
+            self._settle_unfinished_inflight_tool_calls(reason="turn_failed")
             error_message = str(exc).strip()
             if not error_message:
                 if isinstance(exc, MemoryError):
@@ -4743,6 +4806,9 @@ class RuntimeAgentSession:
             self._state.is_running = False
             self._state.status = "completed"
             self._state.pending_tool_calls.clear()
+            # 收尾最后一件事：把没拿到终态帧的在飞工具落终态并释放。放在这里而不是
+            # 只放在暂停路径，是因为实盘僵尸行来自"正常结束但某条工具没回写"。
+            self._settle_unfinished_inflight_tool_calls()
             user_text = self._history_text(user_input.content)
             interaction_flow = self._interaction_flow_snapshot()
             if getattr(self._loop, "prompt_trace", False):
