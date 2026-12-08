@@ -8,7 +8,11 @@ mechanism this module adds: a delivered message reaches a parked node.
 Three things are deliberately *not* done here:
 
 * a running node is not woken a second time — its in-flight notice refresh folds
-  new messages into the turn already in progress (single-flight);
+  new messages into the turn already in progress (single-flight). "Running" here
+  means *an executor is driving the turn in this process*, not "the persisted
+  frame says in-flight": the frame outlives the executor (process restart, engine
+  level interruption), and treating that leftover phase as single-flight strands
+  the message forever (task:93f215c1db72 node:3820faa6df41, 26 minutes);
 * a terminal node is not woken and not messaged (terminal is absorbing);
 * nothing here decides *whether* the message should wake: any injectable unread
   wakes; ``priority=high`` is the unconditional bypass. Batch holds are a
@@ -82,6 +86,10 @@ class WakeDeps:
     resume_node_entry: Callable[[str, str], Awaitable[str]]
     enqueue_task: Callable[[str], Awaitable[None]]
     clear_pause: Callable[[str, str], Awaitable[None]] | None = None
+    # 单飞的活性判据（三态，与 `TaskNodeDispatcher.node_is_being_driven` 同义）：
+    # True=有执行器在跑这一回合；False=有 entry 但协程已结束；None=本进程没有
+    # 这条 entry（重启后整张表是空的）。不给这个判据时退回旧行为（一律单飞）。
+    node_is_being_driven: Callable[[str, str], bool | None] | None = None
 
 
 async def wake_parked_node(
@@ -92,6 +100,11 @@ async def wake_parked_node(
     allow_pause_clear: bool = False,
 ) -> str:
     """Wake ``node_id`` if it is parked. Returns an outcome string for logs/tests.
+
+    A node whose frame says in-flight is only skipped while something is actually
+    driving that turn (``deps.node_is_being_driven`` → ``True``). With no executor
+    the leftover phase is treated as parked: the message would otherwise never be
+    picked up.
 
     A paused node is left untouched unless ``allow_pause_clear`` is set: the
     message lands in the mailbox and the pause flag stays. Only the explicit
@@ -119,9 +132,22 @@ async def wake_parked_node(
         # here; this is the structural backstop.
         return OUTCOME_TERMINAL
     if state == 'running':
-        # P7 single-flight: the in-flight notice refresh folds this message into
-        # the turn already running. Waking would start a second one.
-        return OUTCOME_IN_FLIGHT
+        # P7 单飞的依据是"这一回合真的有执行体在跑"，不是"相位写着在飞"。相位是持久
+        # 证据：进程重启、引擎级中断之后它还在，执行体却已经不在了。那种形态继续单飞
+        # 会让消息永远躺在信箱里——投递回执还报着 `wake=in_flight`，等于告诉发送方
+        # "它在忙"，而其实没人在忙（实盘 task:93f215c1db72 node:3820faa6df41）。
+        getter = deps.node_is_being_driven
+        if not callable(getter):
+            # 没注入活性判据（旧调用方/纯单测）：保持原来的单飞语义，不冒险起第二回合。
+            return OUTCOME_IN_FLIGHT
+        try:
+            driving = getter(normalized_task_id, normalized_node_id)
+        except Exception:
+            driving = None
+        if driving is True:
+            return OUTCOME_IN_FLIGHT
+        # False = 本进程有 entry 但协程已结束；None = 本进程根本没有这条 entry
+        # （重启后整张表是空的）。两者都表示没人跑这一回合，按停靠处理。
 
     task = deps.get_task(normalized_task_id)
     if task is not None:

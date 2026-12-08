@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
@@ -47,6 +48,11 @@ _ROOT_INFLIGHT_PHASES = frozenset({'before_model', 'waiting_tool_results', 'afte
 # 同一个 run_task 内最多就地重派根几次；用完仍回到同一形态就 park 给人看，
 # 避免"启动→消失→再启动"每次烧一轮模型的热循环。
 _ROOT_STRANDED_REVIVAL_ATTEMPTS = 2
+# 兄弟节点还活着时，悬空根的探针节拍（秒）。调度循环稳态拍是 0.5s，而判悬空要读
+# 节点行 + 运行帧 + 信箱，逐拍读没有收益：悬空根的事实不会在 30 秒里改变，等它
+# 们跑完再判只会让根陪着等到最后一个兄弟收尾（实盘 task:93f215c1db72
+# node:3820faa6df41：13:44 工具中断，14:10 兄弟收尾才复活，26 分钟）。
+_STRANDED_ROOT_PROBE_INTERVAL_SECONDS = 30.0
 # 根回合在飞期间结算拍的兜底节拍（秒）：活动事件一置位立即开拍，超时只防
 # clear-then-wait 的竞态漏拍，不是轮询节奏。取值高于调度循环 0.5s 的稳态拍，
 # 保证结算拍比既有循环更轻。
@@ -753,6 +759,8 @@ class TaskActorService:
         self.interrupted_task_requeue_callback = None
         # A3：释放后校验清扫任务（每任务替换式单飞，run_task finally 取消）。
         self._release_sweeps: dict[str, asyncio.Task[None]] = {}
+        # 悬空根探针的上次读数时刻（monotonic 秒）：兄弟节点还在跑时节流用。
+        self._stranded_root_probe_at: dict[str, float] = {}
         self._node_runner.nested_node_executor = self._execute_nested_node
         self._node_runner.cancel_node_subtree_executor = self._cancel_node_subtree
         self._node_runner.node_liveness_probe = self._node_is_being_driven
@@ -1826,7 +1834,8 @@ class TaskActorService:
         1. 等终局消息投递完（父节点的唤醒由投递完成触发）；
         2. 收验收裁决（可能复活执行节点或给执行节点签发终态）；
         3. 把"该跑却没人在跑"的节点交给调度器（含刚创建的子节点）；
-        4. 有活执行器就等一次现场变化；全都静止再看根节点与任务状态。
+        4. 有活执行器就等一次现场变化——但先按节流判一次"根是不是悬空"
+           （兄弟在跑也可能根没人跑）；全都静止再看根节点与任务状态。
         """
         task_snapshot = None
         root_revivals = 0
@@ -1844,6 +1853,22 @@ class TaskActorService:
             # 事件循环被独占后那个 entry 永远拿不到 CPU——实盘
             # task:fae072c92fb6 同一对日志重复 291,777 次、持续 5.8 小时。
             if dispatcher.has_live_entries():
+                # "兄弟还活着"不等于"根有执行器"：根的回合可能在兄弟跑之前就没了
+                # （进程重启 / 引擎级中断），而它停在在飞相位上。旧写法靠下面这条
+                # `wait_activity` 一直等到最后一个兄弟收尾，根只能陪等——实盘
+                # task:93f215c1db72 node:3820faa6df41：13:44:26 的 exec 被退出中断，
+                # 14:10 最后一个兄弟结束才复活，26 分钟。探针按 30s 节流，成本有界。
+                if (
+                    root_revivals < _ROOT_STRANDED_REVIVAL_ATTEMPTS
+                    and self._stranded_root_probe_due(task_id)
+                    and self._root_stranded_without_executor(task_id, dispatcher, root_node_id)
+                ):
+                    root_revivals += 1
+                    outcome = await self._try_revive_stranded_root(
+                        task_id, root_node_id, attempt=root_revivals
+                    )
+                    if outcome in {'resumed', 'deferred'}:
+                        continue
                 await dispatcher.wait_activity()
                 continue
             # 只剩停靠节点时哨一次等待图：成环就强制唤醒最靠近根的节点。
@@ -1891,28 +1916,51 @@ class TaskActorService:
             if self._root_stranded_without_executor(task_id, dispatcher, root_node_id):
                 if root_revivals < _ROOT_STRANDED_REVIVAL_ATTEMPTS:
                     root_revivals += 1
-                    phase = self._frame_phase(task_id, root_node_id)
-                    try:
-                        outcome = await self.resume_node_entry(
-                            task_id, root_node_id, arm_verification=False
-                        )
-                    except Exception as exc:  # noqa: BLE001 - 复活失败也必须落到 park，不能穿透
-                        outcome = f'error:{exc!r}'
-                    try:
-                        logger.warning(
-                            'stranded root revival: task={} node={} phase={} attempt={} outcome={}',
-                            task_id,
-                            root_node_id,
-                            phase,
-                            root_revivals,
-                            outcome,
-                        )
-                    except Exception:
-                        pass
+                    outcome = await self._try_revive_stranded_root(
+                        task_id, root_node_id, attempt=root_revivals
+                    )
                     if outcome in {'resumed', 'deferred'}:
                         continue
                 self._park_stranded_root(task_id, root_node_id)
             return current_result, True
+
+    def _stranded_root_probe_due(self, task_id: str) -> bool:
+        """兄弟节点还活着时的悬空根探针节流：真值表示"这一拍可以判一次"。
+
+        稳态拍是 0.5s，而判悬空要读节点行 + 运行帧 + 信箱；悬空这件事不会在 30 秒里
+        改变，逐拍读只是白烧读车道。判据本身幂等，节流不改变结论，只改变读数频率。
+        """
+        normalized_task_id = str(task_id or '').strip()
+        now = time.monotonic()
+        last = self._stranded_root_probe_at.get(normalized_task_id, 0.0)
+        if last and (now - last) < _STRANDED_ROOT_PROBE_INTERVAL_SECONDS:
+            return False
+        self._stranded_root_probe_at[normalized_task_id] = now
+        return True
+
+    async def _try_revive_stranded_root(self, task_id: str, root_node_id: str, *, attempt: int) -> str:
+        """就地重派悬空根，返回 `resume_node_entry` 的 outcome（失败也不穿透）。
+
+        调用方负责"这是不是悬空根"的判定与次数预算：这里只负责点一次火并留下读数，
+        因为点不着火之后的处置（兄弟都跑完后 park，或继续陪等兄弟）取决于调用现场。
+        """
+        phase = self._frame_phase(task_id, root_node_id)
+        try:
+            outcome = await self.resume_node_entry(task_id, root_node_id, arm_verification=False)
+        except Exception as exc:  # noqa: BLE001 - 复活失败也必须落到可解释的 outcome，不能穿透
+            outcome = f'error:{exc!r}'
+        try:
+            logger.warning(
+                'stranded root revival: task={} node={} phase={} attempt={} outcome={}',
+                task_id,
+                root_node_id,
+                phase,
+                attempt,
+                outcome,
+            )
+        except Exception:
+            pass
+        return str(outcome or '')
 
     def _root_stranded_without_executor(
         self,
@@ -1929,8 +1977,13 @@ class TaskActorService:
         根也不在派发扫描的范围内（`_dispatch_runnable_nodes` 对根只处理"有未读"）。
         `run_task` 若照旧返回 control_only 并关闭 dispatcher，任务会静默悬空到
         下一次 worker 启动（实盘 task:d82fca788a41：工具行 running 悬空 12 分钟）。
+
+        判据是"**根自己**有没有执行器"，不是"整个任务还有没有活 entry"：兄弟子节点
+        在跑的时候根同样可能是悬空的，而旧写法让这里一律返回 False，于是根只能等到
+        最后一个兄弟收尾（实盘 task:93f215c1db72 node:3820faa6df41：13:44 工具中断，
+        14:10 兄弟跑完才复活，26 分钟）。
         """
-        if dispatcher.has_live_entries():
+        if dispatcher.node_is_being_driven(root_node_id) is True:
             return False
         root = self._store.get_node(str(root_node_id or '').strip())
         if root is None:

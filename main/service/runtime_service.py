@@ -6533,6 +6533,11 @@ class MainRuntimeService:
                 remark='',
             )
 
+        def _node_is_being_driven(task_id: str, node_id: str) -> bool | None:
+            # 单飞的活性判据：本进程有没有一条协程在驱动这个节点。None 表示本进程
+            # 说不出结论（重启后 dispatcher 是空的），唤醒侧据此按"没人跑"处理。
+            return self.task_actor_service._node_is_being_driven(task_id, node_id)
+
         return WakeDeps(
             get_node=self.store.get_node,
             get_phase=self._frame_phase,
@@ -6541,6 +6546,7 @@ class MainRuntimeService:
             resume_node_entry=_resume,
             enqueue_task=_enqueue,
             clear_pause=_clear_pause,
+            node_is_being_driven=_node_is_being_driven,
         )
 
     async def wake_node_on_message(

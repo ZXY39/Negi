@@ -47,6 +47,7 @@ def _deps(
     task=None,
     dispatcher=object(),
     recorder=None,
+    node_is_being_driven=None,
 ):
     record = recorder or _Recorder()
     task_obj = task if task is not None else SimpleNamespace(status='in_progress', is_paused=False)
@@ -69,6 +70,7 @@ def _deps(
         resume_node_entry=resume,
         enqueue_task=enqueue,
         clear_pause=clear_pause,
+        node_is_being_driven=node_is_being_driven,
     )
     return deps, record
 
@@ -108,9 +110,54 @@ class TestWakeParkedNode:
 
     @pytest.mark.asyncio
     async def test_running_node_is_not_woken_twice(self):
-        deps, record = _deps(node=_node(), phase='before_model')
+        deps, record = _deps(
+            node=_node(),
+            phase='before_model',
+            node_is_being_driven=lambda task_id, node_id: True,
+        )
         assert await wake_parked_node(task_id='task:1', node_id='n', deps=deps) == OUTCOME_IN_FLIGHT
         assert record.resumed == [] and record.enqueued == []
+
+    @pytest.mark.asyncio
+    async def test_leftover_inflight_phase_without_executor_is_woken(self):
+        """相位写着在飞、本进程却没有这条 entry（重启后）⇒ 按停靠处理。"""
+        deps, record = _deps(
+            node=_node(),
+            phase='waiting_tool_results',
+            node_is_being_driven=lambda task_id, node_id: None,
+        )
+        assert await wake_parked_node(task_id='task:1', node_id='n', deps=deps) == OUTCOME_RESUMED
+        assert record.resumed == [('task:1', 'n')]
+
+    @pytest.mark.asyncio
+    async def test_leftover_inflight_phase_with_finished_entry_is_woken(self):
+        """entry 还在但协程已经结束 ⇒ 同样没人跑这一回合。"""
+        deps, record = _deps(
+            node=_node(),
+            phase='before_model',
+            node_is_being_driven=lambda task_id, node_id: False,
+        )
+        assert await wake_parked_node(task_id='task:1', node_id='n', deps=deps) == OUTCOME_RESUMED
+        assert record.resumed == [('task:1', 'n')]
+
+    @pytest.mark.asyncio
+    async def test_inflight_phase_without_liveness_probe_keeps_single_flight(self):
+        """没注入活性判据的调用方退回旧语义：宁可不动，也不起第二个回合。"""
+        deps, record = _deps(node=_node(), phase='waiting_tool_results')
+        assert await wake_parked_node(task_id='task:1', node_id='n', deps=deps) == OUTCOME_IN_FLIGHT
+        assert record.resumed == [] and record.enqueued == []
+
+    @pytest.mark.asyncio
+    async def test_leftover_inflight_phase_in_paused_task_is_not_woken(self):
+        """任务暂停优先于"没人跑"：先落箱，等显式恢复。"""
+        deps, record = _deps(
+            node=_node(),
+            phase='waiting_tool_results',
+            task=SimpleNamespace(status='in_progress', is_paused=True),
+            node_is_being_driven=lambda task_id, node_id: None,
+        )
+        assert await wake_parked_node(task_id='task:1', node_id='n', deps=deps) == OUTCOME_TASK_PAUSED
+        assert record.resumed == []
 
     @pytest.mark.asyncio
     async def test_waiting_node_resumes_through_the_dispatcher(self):

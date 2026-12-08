@@ -300,6 +300,100 @@ async def test_live_entry_is_waited_before_the_wait_graph(
 
 
 @pytest.mark.asyncio
+async def test_stranded_root_is_revived_while_a_sibling_is_still_running(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """兄弟节点还在跑，不等于根有执行器。
+
+    旧写法在 `has_live_entries()` 为真时直接去等现场变化，悬空根只能陪等到最后一个
+    兄弟收尾（实盘 task:93f215c1db72 node:3820faa6df41：13:44:26 的工具被退出中断，
+    14:10 兄弟跑完才复活，26 分钟）。这里锁定：根自己没人驱动时，先复活它，再等别人。
+    """
+    service = _build_service(tmp_path, chat_backend=_QueuedChatBackend([]))
+    sibling_task = asyncio.create_task(asyncio.sleep(3600))
+    events: list[str] = []
+    try:
+        record = await service.create_task("stranded with live sibling", session_id="web:shared")
+        task_id, root_id = record.task_id, record.root_node_id
+        _write_inflight_frame(service, task_id, root_id, "waiting_tool_results")
+        dispatcher = service.task_actor_service._create_dispatcher(task_id)
+        service.task_actor_service._dispatchers[task_id] = dispatcher
+        dispatcher._entries["node:sibling"] = SimpleNamespace(
+            node_id="node:sibling",
+            task=sibling_task,
+            future=asyncio.get_running_loop().create_future(),
+        )
+
+        async def _resume(_task_id: str, node_id: str, **_kwargs) -> str:
+            events.append("revive")
+            return "resumed"
+
+        async def _fake_wait(timeout: float = 0.5) -> None:
+            events.append("wait")
+            dispatcher._entries.pop("node:sibling", None)
+
+        monkeypatch.setattr(service.task_actor_service, "resume_node_entry", _resume)
+        monkeypatch.setattr(dispatcher, "wait_activity", _fake_wait)
+
+        _result, _control_only = await service.task_actor_service._drive_scheduler_loop(
+            task_id=task_id,
+            dispatcher=dispatcher,
+            root_node_id=root_id,
+            current_result=_control_only_result(),
+        )
+
+        assert events[:1] == ["revive"], f"悬空根必须在自己没人驱动时先复活，而不是先等兄弟：{events}"
+    finally:
+        sibling_task.cancel()
+        await asyncio.gather(sibling_task, return_exceptions=True)
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_root_with_live_executor_is_not_revived(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """根自己在跑（有活 entry）时不得重派：那会起第二个回合。"""
+    service = _build_service(tmp_path, chat_backend=_QueuedChatBackend([]))
+    root_task = asyncio.create_task(asyncio.sleep(3600))
+    events: list[str] = []
+    try:
+        record = await service.create_task("root driven", session_id="web:shared")
+        task_id, root_id = record.task_id, record.root_node_id
+        _write_inflight_frame(service, task_id, root_id, "waiting_tool_results")
+        dispatcher = service.task_actor_service._create_dispatcher(task_id)
+        service.task_actor_service._dispatchers[task_id] = dispatcher
+        dispatcher._entries[root_id] = SimpleNamespace(
+            node_id=root_id,
+            task=root_task,
+            future=asyncio.get_running_loop().create_future(),
+        )
+
+        async def _resume(_task_id: str, node_id: str, **_kwargs) -> str:
+            events.append("revive")
+            return "resumed"
+
+        async def _fake_wait(timeout: float = 0.5) -> None:
+            events.append("wait")
+            dispatcher._entries.pop(root_id, None)
+
+        monkeypatch.setattr(service.task_actor_service, "resume_node_entry", _resume)
+        monkeypatch.setattr(dispatcher, "wait_activity", _fake_wait)
+
+        await service.task_actor_service._drive_scheduler_loop(
+            task_id=task_id,
+            dispatcher=dispatcher,
+            root_node_id=root_id,
+            current_result=_control_only_result(),
+        )
+
+        assert events[:1] == ["wait"], f"根自己有执行器时必须先等它跑，而不是重派：{events}"
+    finally:
+        root_task.cancel()
+        await asyncio.gather(root_task, return_exceptions=True)
+        await service.close()
+
+
+@pytest.mark.asyncio
 async def test_stranded_root_is_parked_when_revival_cannot_start_executor(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
