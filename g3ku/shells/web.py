@@ -611,7 +611,11 @@ def _ensure_tray_icon_running() -> None:
         import subprocess
         import sys
 
-        port = int(get_runtime_config()[0].web.port)
+        # 端口以本进程实际绑定的为准：命令行 --port 与 config.web.port 不一致时
+        # （同一台机器并存两个 checkout 很常见），读配置会让托盘指向另一个实例。
+        from g3ku.web.launcher import active_web_port
+
+        port = active_web_port() or int(get_runtime_config()[0].web.port)
         _global_tray_process = subprocess.Popen(
             [sys.executable, "-m", "g3ku", "tray", "--port", str(port)],
             cwd=os.getcwd(),

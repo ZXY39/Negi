@@ -50,6 +50,21 @@ _LOOPBACK_BIND_HOST = "127.0.0.1"
 # 管理面没有鉴权，所以通配地址不能靠配置自动生效：只有命令行显式 `--host` 才外露。
 _WILDCARD_BIND_HOSTS = frozenset({"0.0.0.0", "::", "[::]", "*"})
 
+# 本进程实际绑定的端口。托盘、回调地址这类"指向自己"的派生件必须用它，不能用
+# `config.web.port`：命令行 `--port` 与配置不一致时（同机并存两个 checkout 很常见），
+# 读配置会把托盘指到另一个实例的页面上。
+_ACTIVE_WEB_PORT = 0
+
+
+def active_web_port() -> int:
+    """``run_web_server_entrypoint`` 解析出的绑定端口；0 表示还没解析。"""
+    return int(_ACTIVE_WEB_PORT or 0)
+
+
+def _remember_active_web_port(port: int) -> None:
+    global _ACTIVE_WEB_PORT
+    _ACTIVE_WEB_PORT = int(port or 0)
+
 
 def _resolve_web_bind(host: str | None, port: int | None) -> tuple[str, int]:
     cfg = load_config()
@@ -341,6 +356,7 @@ def run_web_server_entrypoint(
         reload=reload,
         with_worker=with_worker,
     )
+    _remember_active_web_port(resolved_port)
     _print_update_reminder()
     try:
         from g3ku.deployment.entry_repair import repair_entries
