@@ -38,7 +38,11 @@ from g3ku.runtime.ceo_catalog_offload import (
     run_off_event_loop,
 )
 from g3ku.runtime.external_sessions import ExternalSessionEntry, get_external_session_registry
-from g3ku.runtime.frontdoor.turns import frontdoor_turns_for_turn
+from g3ku.runtime.frontdoor.turns import (
+    TOOL_INTERRUPTED_FINISH_REASON,
+    TOOL_OPEN_STATUSES,
+    frontdoor_turns_for_turn,
+)
 from g3ku.runtime.sender_stamp import (
     WEB_COMPOSER_SOURCE,
     resolve_sender_number,
@@ -648,6 +652,69 @@ def _append_tools_turn(
     return existing
 
 
+def _turn_snapshot_is_live(session: Any, snapshot: dict[str, Any] | None) -> bool:
+    """这份在飞快照背后还有没有活着的回合。
+
+    只看 `status == "running"` 不够：回合结束那一刻这个字段可能留在原地，于是"没有活跃
+    请求"的会话照样下发一条 `running` 的在飞快照，前端每轮都照它重画一组永不收尾的
+    转圈行。判据改用会话自己的 `is_running`，再用回合号对齐——两条都不成立就是残留。
+    """
+    if not isinstance(snapshot, dict):
+        return False
+    for key in ("finished_at", "ended_at", "completed_at"):
+        if str(snapshot.get(key) or "").strip():
+            return False
+    state = getattr(session, "_state", None)
+    if state is None:
+        # 拿不到会话状态（纯快照投影的场景）时按在飞处理，宁可多画一行也不误删真活的行。
+        return True
+    if not bool(getattr(state, "is_running", False)):
+        return False
+    active_turn_id = str(getattr(session, "_active_turn_id", "") or "").strip()
+    snapshot_turn_id = str(snapshot.get("turn_id") or "").strip()
+    if active_turn_id and snapshot_turn_id and active_turn_id != snapshot_turn_id:
+        return False
+    return True
+
+
+def _settle_stale_inflight_turn(session: Any, snapshot: dict[str, Any] | None) -> dict[str, Any] | None:
+    """残留在飞快照的出站闸门：回合已结束就只留账本轨迹，不留纯工具尾巴。
+
+    账本行在收尾时已经被落成终态（见 `session_agent` 的收尾兜底），所以在飞尾巴到了这
+    一步没有任何新信息：留着它只会让同一批工具在每轮末尾重画成 `running`。
+    """
+    if not isinstance(snapshot, dict):
+        return None
+    if _turn_snapshot_is_live(session, snapshot):
+        return snapshot
+    stale_tools = [
+        dict(item)
+        for item in list(snapshot.get("inflight_tools") or [])
+        if isinstance(item, dict)
+    ]
+    settled = {
+        **dict(snapshot),
+        "status": "completed",
+        "inflight_tools": [],
+        "settled_inflight_tools": [
+            {
+                **tool,
+                "status": "interrupted",
+                "finish_reason": str(tool.get("finish_reason") or TOOL_INTERRUPTED_FINISH_REASON),
+            }
+            for tool in stale_tools
+            if str(tool.get("status") or "").strip().lower() in TOOL_OPEN_STATUSES
+        ]
+        if stale_tools
+        else [],
+    }
+    snapshot_turns = list(settled.get("turns") or [])
+    if not snapshot_turns and not str(settled.get("assistant_text") or "").strip():
+        # 除了那批残留在飞工具之外什么都没有：整条不下发，否则前端照样会铺出一组空壳。
+        return None
+    return settled
+
+
 def _build_live_turn_payload(
     session: Any,
     session_id: str,
@@ -664,6 +731,12 @@ def _build_live_turn_payload(
         selected = frontdoor_turns_for_turn(session_turns, turn_snapshot.get("turn_id"))
         if selected:
             turn_snapshot["turns"] = copy.deepcopy(selected)
+    # 闸门夹在两步之间：账本已经挂上，工具尾巴还没拼。回合已结束就只留账本，
+    # 残留在飞工具不许再被拼成一条 `running` 尾巴。
+    inflight_turn = _settle_stale_inflight_turn(session, inflight_turn)
+    for turn_snapshot in (inflight_turn, preserved_turn):
+        if not isinstance(turn_snapshot, dict):
+            continue
         inflight_tools = turn_snapshot.get("inflight_tools")
         if isinstance(inflight_tools, list) and inflight_tools:
             turn_snapshot["turns"] = _append_tools_turn(
