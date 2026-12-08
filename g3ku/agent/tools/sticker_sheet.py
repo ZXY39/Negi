@@ -88,7 +88,15 @@ class StickerSheetTool(Tool):
 
         pack_key = str(pack or "").strip()
         category_key = str(category or "").strip()
-        target = find_pack(safe_scan_packs(), pack_key)
+        packs = safe_scan_packs()
+        if not packs:
+            # 空库时"按契约头里的包键重试"是条死路：头部只有预算行、没有清单，模型会照这句
+            # 反复试不存在的包。直接把"这里没有表情包"说清楚，并叫停这一轮的重试。
+            return self._refusal(
+                "本实例图库为空：没有安装任何表情包，契约头里也不会有包键。"
+                "不要发表情包标记，也不要再调本工具；等图库导入或注册后再用。"
+            )
+        target = find_pack(packs, pack_key)
         if target is None:
             return self._refusal(f"图库里没有包 {pack_key!r}；按契约头里的包键重试或直接按类别发送。")
         if category_key.startswith("_") or target.category(category_key) is None:

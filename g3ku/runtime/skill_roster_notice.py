@@ -56,7 +56,10 @@ QQ_IDENTITY_NOTICE_HEADING = '### QQ 身份'
 # 上一轮没发出去的表情包：键与原因各一行，整表只投一次就清。与 QQ 身份同一先例，
 # 模型可见文案用中文——键与原因本身就是中文短句，抬头混英文反而割裂。
 STICKER_FAILURE_NOTICE_HEADING = '### 上一轮未发出的表情包'
-STICKER_FAILURE_NOTICE_HINT = '按头部 sticker_packs 目录改成可解析的键后重发即可。'
+STICKER_FAILURE_NOTICE_HINT = (
+    '按头部 sticker_packs 目录改成可解析的键后重发即可；'
+    '图库为空（收到 sticker_packs_empty 通知）时不要发表情包。'
+)
 _STICKER_FAILURE_MAX_ROWS = 8
 # 渠道回复里引用过、却没发出去的本地媒体（文件不存在/在允许目录之外）。与表情包
 # 失败同一条通知、同一处清账；模型可见文案英文。

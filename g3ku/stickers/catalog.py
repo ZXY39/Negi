@@ -350,12 +350,26 @@ def sticker_sections_from_pinned_text(pinned_text: Any) -> dict[str, str]:
 # 只有真变化的包会进下一次通知。
 STICKER_SECTION_PREFIX = "sticker_pack:"
 
+# 空库占一节。头部只钉预算行、不写包清单（`render_catalog_lines` 对空集合直接不出段），
+# 空库若什么都不发，模型手里就只剩「每轮最多 N 张」这条指令、没有任何可用键，只能照记忆里的
+# 包键瞎试，而取图工具的拒绝文案又在催它「按契约头里的包键重试」。投递时机由
+# `record_contract_sections` 的 diff 管住：新会话首次投一次，库从空变有包时投 `none`，
+# 再变空时重新投。
+STICKER_EMPTY_SECTION_KEY = "sticker_packs_empty"
+STICKER_EMPTY_SECTION_TEXT = (
+    "(none installed) 本实例没有任何表情包：不要发 `[[sticker:...]]` 标记，也不要调 "
+    "`show_sticker_category`；等图库导入或注册之后，这一条会被真实的包清单替换。"
+)
+
 
 def sticker_contract_sections(packs: Iterable[Pack]) -> dict[str, str]:
-    return {
+    sections = {
         f"{STICKER_SECTION_PREFIX}{key}": value
         for key, value in sticker_pack_sections(packs).items()
     }
+    if sections:
+        return sections
+    return {STICKER_EMPTY_SECTION_KEY: STICKER_EMPTY_SECTION_TEXT}
 
 
 def sticker_contract_sections_from_text(pinned_text: Any) -> dict[str, str]:
@@ -374,6 +388,8 @@ __all__ = [
     "PACK_KEY_RE",
     "RESERVED_PACK_DIRS",
     "STICKERS_DIRNAME",
+    "STICKER_EMPTY_SECTION_KEY",
+    "STICKER_EMPTY_SECTION_TEXT",
     "STICKER_HEADER",
     "STICKER_INJECTED_CHAR_WARN",
     "STICKER_SECTION_PREFIX",
