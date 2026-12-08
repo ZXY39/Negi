@@ -173,14 +173,6 @@
                     </aside>
 
                     <div class="chat-wrapper">
-                        <div id="ceo-model-retry-toast" class="model-retry-toast ceo-model-retry-toast" role="status"
-                            aria-live="polite" aria-hidden="true" hidden>
-                            <span class="model-retry-toast-dot" aria-hidden="true"></span>
-                            <span class="model-retry-toast-copy">
-                                <span class="model-retry-toast-label">模型自动重试中</span>
-                                <span id="ceo-model-retry-toast-text" class="model-retry-toast-text"></span>
-                            </span>
-                        </div>
                         <div id="ceo-bg-jobs" class="ceo-bg-jobs" hidden>
                             <button id="ceo-bg-jobs-toggle" class="ceo-bg-jobs-toggle" type="button"
                                 aria-expanded="false" aria-controls="ceo-bg-jobs-popover">
@@ -204,6 +196,19 @@
                         </div>
 
                         <div class="chat-input-area">
+                            <div id="ceo-model-retry-float" class="ceo-retry-float" hidden>
+                                <button id="ceo-model-retry-pill" class="ceo-retry-pill" type="button"
+                                    aria-live="polite" aria-expanded="false"
+                                    aria-controls="ceo-model-retry-popover" title="点击查看重试详情">
+                                    <span class="ceo-retry-pill-dot" aria-hidden="true"></span>
+                                    <span class="ceo-retry-pill-label">请求自动重试中</span>
+                                </button>
+                                <div id="ceo-model-retry-popover" class="ceo-retry-popover" role="dialog"
+                                    aria-label="自动重试详情" hidden>
+                                    <div id="ceo-model-retry-popover-meta" class="ceo-retry-popover-meta"></div>
+                                    <div id="ceo-model-retry-popover-detail" class="ceo-retry-popover-detail"></div>
+                                </div>
+                            </div>
                             <button id="ceo-scroll-to-latest-btn" class="ceo-scroll-to-latest-btn" type="button"
                                 hidden aria-label="滑动到最新输出" title="滑动到最新输出">
                                 <i data-lucide="chevrons-down"></i>

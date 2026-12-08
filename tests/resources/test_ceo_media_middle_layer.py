@@ -651,3 +651,65 @@ def test_webp_is_classified_as_an_image_descriptor(tmp_path):
     assert descriptor["mime_type"] == "image/webp"
     assert descriptor["kind"] == "image"
 
+
+def test_bare_relative_path_in_body_becomes_a_viewer_link(monkeypatch, tmp_path):
+    """正文里裸写的产物路径（`output/x.md` / output/x.md）要能点开。
+
+    模型经常不写 markdown 链接，只把路径打在正文里；这些引用以前在气泡里只是
+    一段灰字，用户看得到却打不开。行内代码那一份连反引号一起换成 chip。
+    """
+    monkeypatch.chdir(tmp_path)
+    plan = tmp_path / "output" / "ceo_zombie_tool_fix_plan.md"
+    plan.parent.mkdir()
+    plan.write_text("# plan", encoding="utf-8")
+
+    rewritten = ceo_media.rewrite_assistant_media_content(
+        "sess_bare",
+        "计划见 output/ceo_zombie_tool_fix_plan.md 与 `output/ceo_zombie_tool_fix_plan.md`。",
+    )
+
+    links = re.findall(r"\[([^\]]+)\]\(([^)]+)\)", rewritten)
+    assert [label for label, _ in links] == [
+        "output/ceo_zombie_tool_fix_plan.md",
+        "output/ceo_zombie_tool_fix_plan.md",
+    ]
+    assert all(url.startswith(ceo_media.VIEWER_ROUTE + "?token=") for _, url in links)
+    assert "`output/ceo_zombie_tool_fix_plan.md`" not in rewritten
+
+
+def test_bare_path_rewrite_only_touches_existing_files(monkeypatch, tmp_path):
+    """路径不存在就原样留着；围栏代码块里的路径是示例，网页 URL 也不是本地引用。"""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output" / "real.md").write_text("ok", encoding="utf-8")
+
+    content = (
+        "看 output/real.md 与 output/missing.md。\n\n"
+        "```\noutput/real.md\n```\n\n"
+        "网页 https://example.com/a/output/real.md 不动。"
+    )
+    rewritten = ceo_media.rewrite_assistant_media_content("sess_bare2", content)
+
+    assert rewritten.count("[output/real.md](") == 1
+    assert "output/missing.md" in rewritten
+    assert "```\noutput/real.md\n```" in rewritten
+    assert "https://example.com/a/output/real.md" in rewritten
+
+
+def test_bare_path_scan_does_not_eat_existing_links(monkeypatch, tmp_path):
+    """已经改写成签名链接的那一条不该被裸路径那一遍再啃一口。"""
+    monkeypatch.chdir(tmp_path)
+    note = tmp_path / "output" / "note.md"
+    note.parent.mkdir()
+    note.write_text("hi", encoding="utf-8")
+
+    rewritten = ceo_media.rewrite_assistant_media_content(
+        "sess_bare3", "[报告](output/note.md)"
+    )
+
+    assert rewritten.count("](") == 1
+    assert re.search(
+        r"^\[报告\]\(/api/ceo/media/original\?token=[^)]+\)$", rewritten
+    ), rewritten
+
+

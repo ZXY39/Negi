@@ -106,6 +106,23 @@ _EXCESS_BLANK_LINES_RE = re.compile(r"\n{3,}")
 _TITLE_RE = re.compile(r'\s+"([^"]*)"$')
 _PLACEHOLDER_RE = re.compile(r"\x00(\d+)\x00")
 
+# 正文里原样写出来的产物引用：模型常直接写 `output/x.md`（行内代码）或
+# output/x.md（裸文本），而不是 `[x](output/x.md)`。这类裸路径以前原样留在气泡里，
+# 用户看得到名字却点不开。识别只认「至少带一级目录或盘符 + 带扩展名」的形状，
+# 且只在解析出来的目标确实存在时改写：不存在的路径保持原文，普通词组与网页
+# URL（`https://host/a/b.md` 的左侧被 `:`/`/` 挡住）都不会被误变成坏链接。
+_BARE_FILE_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_/.:\\-])"
+    r"("
+    r"(?:[A-Za-z]:[\\/])(?:[\w@~.%+\\-]+[\\/])*[\w@~.%+\\-]+\.[A-Za-z0-9]{1,10}"
+    r"|(?:[\w@~.%+\\-]+[\\/])+[\w@~.%+\\-]+\.[A-Za-z0-9]{1,10}"
+    r")"
+    r"(?![A-Za-z0-9_/\\-])"
+)
+_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+# 围栏代码块里的路径是示例，不是引用：整块先收进占位符，避免被当成可点文件。
+_FENCED_CODE_RE = re.compile(r"```.*?```", re.S)
+
 # 渠道车道把「语法像本地引用、这一发却没出去」的原因带回给模型：下一轮由
 # `[RUNTIME_NOTICE]` 点名（台账见 `g3ku/runtime/skill_roster_notice.py`）。
 MEDIA_REF_MISSING = "file not found"
@@ -442,10 +459,33 @@ def rewrite_assistant_media_content(session_id: str, content: Any) -> Any:
         source = _resolve_local_source(raw_src, None)
         if source is None or not source.is_file():
             return match.group(0)
-        return f"[{label}]({original_view_url(source)})"
+        # 和图片一样收进占位符：裸路径那一遍不该再看见链接里的 URL。
+        return stash(f"[{label}]({original_view_url(source)})")
 
-    text = _MD_IMAGE_RE.sub(replace_image, content)
+    def signed_file_link(raw: str) -> str:
+        # 门槛先按形状挡一次：行内代码里大量是命令/标识符，没必要为它们碰磁盘。
+        candidate = str(raw or "").strip()
+        if not candidate or not _BARE_FILE_PATH_RE.fullmatch(candidate):
+            return ""
+        source = _resolve_local_source(candidate, None)
+        if source is None or not source.is_file():
+            return ""
+        return f"[{candidate}]({original_view_url(source)})"
+
+    def replace_inline_code(match: re.Match[str]) -> str:
+        # `` `output/x.md` `` → chip：反引号连同内容一起换掉，不再留代码样式。
+        # 生成的链接先收进占位符，否则下一遍裸路径扫描会把 label 里的路径又包一层。
+        link = signed_file_link(match.group(1))
+        return stash(link) if link else match.group(0)
+
+    def replace_bare_path(match: re.Match[str]) -> str:
+        return signed_file_link(match.group(1)) or match.group(0)
+
+    text = _FENCED_CODE_RE.sub(lambda m: stash(m.group(0)), content)
+    text = _MD_IMAGE_RE.sub(replace_image, text)
     text = _MD_LINK_RE.sub(replace_link, text)
+    text = _INLINE_CODE_RE.sub(replace_inline_code, text)
+    text = _BARE_FILE_PATH_RE.sub(replace_bare_path, text)
     return _PLACEHOLDER_RE.sub(lambda m: placeholders[int(m.group(1))], text)
 
 

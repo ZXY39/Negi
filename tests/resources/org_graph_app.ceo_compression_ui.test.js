@@ -92,11 +92,16 @@ function loadApp() {
     vm.createContext(context);
     vm.runInContext(
         `${APP_CODE}
-        this.__testExports = { S, U, syncCeoCompressionDivider, syncCeoModelRetryToast, setCeoSessionSnapshotCache, handleCeoError, syncCeoPrimaryButton, normalizeCeoSnapshotCompressionMarker, ceoCompressionDividerInner, syncCeoCompressionRetryAffordances, convertCeoRunningDividerToTerminal };`,
+        this.__testExports = { S, U, syncCeoCompressionDivider, syncCeoModelRetryToast, toggleCeoModelRetryFloat, setCeoModelRetryFloatOpen, ceoModelRetryPopoverParts, setCeoSessionSnapshotCache, handleCeoError, syncCeoPrimaryButton, normalizeCeoSnapshotCompressionMarker, ceoCompressionDividerInner, syncCeoCompressionRetryAffordances, convertCeoRunningDividerToTerminal };`,
         context
     );
-    context.__testExports.U.ceoModelRetryToast = new StubHTMLElement();
-    context.__testExports.U.ceoModelRetryToastText = new StubHTMLElement();
+    context.__testExports.U.ceoModelRetryFloat = new StubHTMLElement();
+    context.__testExports.U.ceoModelRetryFloat.hidden = true;
+    context.__testExports.U.ceoModelRetryPill = new StubHTMLElement("BUTTON");
+    context.__testExports.U.ceoModelRetryPopover = new StubHTMLElement();
+    context.__testExports.U.ceoModelRetryPopover.hidden = true;
+    context.__testExports.U.ceoModelRetryPopoverMeta = new StubHTMLElement();
+    context.__testExports.U.ceoModelRetryPopoverDetail = new StubHTMLElement();
     context.__testExports.U.ceoInput = new StubHTMLTextAreaElement();
     context.__testExports.U.ceoSend = new StubHTMLButtonElement();
     context.__testExports.S.ceoUploads = [];
@@ -123,7 +128,18 @@ test("压缩进度改由会话流区分线承载，输入区不再保留压缩 t
     assert.match(html, /<span id="ceo-context-usage-brain-hint"[^>]*>长按压缩上下文<\/span>/);
 });
 
-test("model retry toast shows retry count and provider error from live inflight state", () => {
+test("model retry status lives in a composer pill, not a chat banner", () => {
+    const html = fs.readFileSync("g3ku/web/frontend/org_graph.html", "utf8");
+
+    // 旧横幅整块撤掉；浮标与浮窗都挂在输入区里，浮标在输入框左上方。
+    assert.equal(html.includes("ceo-model-retry-toast"), false);
+    assert.match(html, /<div class="chat-input-area">\s*<div id="ceo-model-retry-float"/);
+    assert.match(html, /id="ceo-model-retry-popover-meta"/);
+    assert.match(html, /id="ceo-model-retry-popover-detail"/);
+    assert.match(html, /class="ceo-retry-pill-label">请求自动重试中</);
+});
+
+test("model retry status shows as a floating pill with the provider error in its popover", () => {
     const { S, U, setCeoSessionSnapshotCache, syncCeoModelRetryToast } = loadApp();
     S.activeSessionId = "web:test";
     setCeoSessionSnapshotCache("web:test", {
@@ -140,12 +156,14 @@ test("model retry toast shows retry count and provider error from live inflight 
 
     syncCeoModelRetryToast();
 
-    assert.equal(U.ceoModelRetryToast.hidden, false);
-    assert.match(U.ceoModelRetryToastText.textContent, /第 4 次重试/);
-    assert.match(U.ceoModelRetryToastText.textContent, /Error code: 429/);
+    // 状态本身落在小浮标上；错误原文不再铺在横幅里，点开才展开。
+    assert.equal(U.ceoModelRetryFloat.hidden, false);
+    assert.equal(U.ceoModelRetryPopover.hidden, true);
+    assert.match(U.ceoModelRetryPopoverMeta.textContent, /第 4 次重试/);
+    assert.match(U.ceoModelRetryPopoverDetail.textContent, /Error code: 429/);
 });
 
-test("model retry toast shows last and next retry clock times", () => {
+test("model retry popover carries last and next retry clock times in the meta line", () => {
     const { S, U, setCeoSessionSnapshotCache, syncCeoModelRetryToast } = loadApp();
     S.activeSessionId = "web:test";
     setCeoSessionSnapshotCache("web:test", {
@@ -164,13 +182,37 @@ test("model retry toast shows last and next retry clock times", () => {
 
     syncCeoModelRetryToast();
 
-    const text = U.ceoModelRetryToastText.textContent;
-    assert.match(text, /第 2 次重试/);
-    assert.match(text, /最新 14:53:07/);
-    assert.match(text, /下次 14:55:07/);
+    const meta = U.ceoModelRetryPopoverMeta.textContent;
+    assert.match(meta, /第 2 次重试/);
+    assert.match(meta, /最新 14:53:07/);
+    assert.match(meta, /下次 14:55:07/);
+    // 节奏与错误原文分两行摆：长栈留在 detail，不把时间挤掉。
+    assert.equal(U.ceoModelRetryPopoverDetail.textContent, "Error code: 429 - Server is busy");
 });
 
-test("model retry toast hides when live inflight retry state clears", () => {
+test("clicking the retry pill toggles the popover open and closed", () => {
+    const { S, U, setCeoSessionSnapshotCache, syncCeoModelRetryToast, toggleCeoModelRetryFloat, setCeoModelRetryFloatOpen } = loadApp();
+    S.activeSessionId = "web:test";
+    setCeoSessionSnapshotCache("web:test", {
+        inflight_turn: {
+            status: "running",
+            turn_id: "turn:retry",
+            model_retry_status: { state: "retrying", retry_count: 1 },
+        },
+    });
+    syncCeoModelRetryToast();
+    assert.equal(U.ceoModelRetryPopover.hidden, true);
+
+    toggleCeoModelRetryFloat();
+    assert.equal(U.ceoModelRetryPopover.hidden, false);
+    assert.equal(U.ceoModelRetryPill.attributes["aria-expanded"], "true");
+
+    setCeoModelRetryFloatOpen(false);
+    assert.equal(U.ceoModelRetryPopover.hidden, true);
+    assert.equal(U.ceoModelRetryPill.attributes["aria-expanded"], "false");
+});
+
+test("model retry pill hides when live inflight retry state clears", () => {
     const { S, U, setCeoSessionSnapshotCache, syncCeoModelRetryToast } = loadApp();
     S.activeSessionId = "web:test";
     setCeoSessionSnapshotCache("web:test", {
@@ -183,8 +225,8 @@ test("model retry toast hides when live inflight retry state clears", () => {
 
     syncCeoModelRetryToast();
 
-    assert.equal(U.ceoModelRetryToast.hidden, true);
-    assert.equal(U.ceoModelRetryToastText.textContent, "");
+    assert.equal(U.ceoModelRetryFloat.hidden, true);
+    assert.equal(U.ceoModelRetryPopoverDetail.textContent, "");
 });
 
 test("primary button stays in pause state while compression is running", () => {
@@ -238,8 +280,8 @@ test("model retry toast 在载荷静默时显示等待上游的秒数与分片�
 
     syncCeoModelRetryToast();
 
-    const text = U.ceoModelRetryToastText.textContent;
-    assert.equal(U.ceoModelRetryToast.hidden, false);
+    const text = U.ceoModelRetryPopoverMeta.textContent;
+    assert.equal(U.ceoModelRetryFloat.hidden, false);
     assert.match(text, /等待上游响应 61 秒/);
     assert.match(text, /已收 1284 分片/);
     assert.equal(/次重试/.test(text), false);
@@ -258,8 +300,8 @@ test("model retry toast 不把未知状态当成等待上游", () => {
 
     syncCeoModelRetryToast();
 
-    assert.equal(U.ceoModelRetryToast.hidden, true);
-    assert.equal(U.ceoModelRetryToastText.textContent, "");
+    assert.equal(U.ceoModelRetryFloat.hidden, true);
+    assert.equal(U.ceoModelRetryPopoverMeta.textContent, "");
 });
 test("压缩失败线与暂停线一致：行内重新压缩，外部原话落到线下同宽一块", () => {
     const app = loadApp();

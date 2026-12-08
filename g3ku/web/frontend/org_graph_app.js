@@ -581,8 +581,11 @@ const U = {
     ceoComposerUsageBrainFill: document.getElementById("ceo-context-usage-brain-fill"),
     ceoComposerUsageBrainRing: document.getElementById("ceo-context-usage-brain-ring"),
     ceoComposerUsageBrainHint: document.getElementById("ceo-context-usage-brain-hint"),
-    ceoModelRetryToast: document.getElementById("ceo-model-retry-toast"),
-    ceoModelRetryToastText: document.getElementById("ceo-model-retry-toast-text"),
+    ceoModelRetryFloat: document.getElementById("ceo-model-retry-float"),
+    ceoModelRetryPill: document.getElementById("ceo-model-retry-pill"),
+    ceoModelRetryPopover: document.getElementById("ceo-model-retry-popover"),
+    ceoModelRetryPopoverMeta: document.getElementById("ceo-model-retry-popover-meta"),
+    ceoModelRetryPopoverDetail: document.getElementById("ceo-model-retry-popover-detail"),
     ceoBgJobs: document.getElementById("ceo-bg-jobs"),
     ceoBgJobsToggle: document.getElementById("ceo-bg-jobs-toggle"),
     ceoBgJobsCount: document.getElementById("ceo-bg-jobs-count"),
@@ -2226,28 +2229,73 @@ function activeCeoSessionModelRetryStatus() {
     return normalizeCeoModelRetryStatus(inflightTurn?.model_retry_status);
 }
 
-function modelRetryToastText(status = null, label = "") {
+// 浮标点开后详情分两块：上行是重试节奏（第几次、退避、时间），下行是错误原文。
+// 分开摆是因为错误原文经常是长栈，混在一行里会把节奏挤到看不见。
+function ceoModelRetryPopoverParts(status = null) {
     const normalized = normalizeCeoModelRetryStatus(status);
-    if (!normalized) return "";
+    if (!normalized) return { meta: "", detail: "" };
     if (normalized.state === "waiting_upstream") {
         // 上游还在滴分片、只是没有任何可显示的产出：报秒数与分片数，不谎称在重试。
         const parts = [`等待上游响应 ${Math.max(0, Number(normalized.waiting_seconds || 0))} 秒`];
         const chunks = Math.max(0, Number(normalized.chunk_count || 0));
         if (chunks) parts.push(`已收 ${chunks} 分片`);
-        return parts.join(" · ");
+        return { meta: parts.join(" · "), detail: "" };
     }
-    label = String(label || "").trim();
+    const parts = [];
     const count = Math.max(0, Number(normalized.retry_count || 0));
-    const countText = count > 0 ? `第 ${count} 次重试` : "自动重试";
-    const parts = [label, countText];
+    parts.push(count > 0 ? `第 ${count} 次重试` : "自动重试");
+    if (normalized.chain_round) parts.push(`第 ${normalized.chain_round} 轮`);
+    if (normalized.delay_seconds) parts.push(`退避 ${normalized.delay_seconds}s`);
     // 时间戳后端已按本地带偏移下发，这里只取 HH:MM:SS 钟点显示。
     const lastClock = (String(normalized.last_retry_at || "").match(/T(\d{2}:\d{2}:\d{2})/) || [])[1] || "";
     if (lastClock) parts.push(`最新 ${lastClock}`);
     const nextClock = (String(normalized.next_retry_at || "").match(/T(\d{2}:\d{2}:\d{2})/) || [])[1] || "";
     if (nextClock) parts.push(`下次 ${nextClock}`);
-    const errorText = String(normalized.error_message || "").trim();
-    if (errorText) parts.push(errorText);
-    return parts.filter(Boolean).join(" · ");
+    return {
+        meta: parts.join(" · "),
+        detail: String(normalized.error_message || "").trim(),
+    };
+}
+
+// 浮窗是 fixed 定位，锚点是浮标本身：先按浮标左沿摆，右边界撞到视口就回收，
+// 默认放在浮标上方（输入框上沿到消息区之间那块空白），顶部放不下才翻到下方。
+// 坐标写回 body 子树前按 body 的 CSS zoom 反除（bodyUiZoomFactor），否则开了
+// 界面缩放浮窗会按倍数飞走。
+function positionCeoModelRetryPopover() {
+    const pill = U.ceoModelRetryPill;
+    const popover = U.ceoModelRetryPopover;
+    if (!pill || !popover || popover.hidden) return;
+    const zoom = typeof bodyUiZoomFactor === "function" ? bodyUiZoomFactor() : 1;
+    const innerWidth = Number(window.innerWidth);
+    if (!Number.isFinite(innerWidth) || innerWidth <= 0) return;
+    const rect = pill.getBoundingClientRect();
+    const box = popover.getBoundingClientRect();
+    const width = box.width / zoom;
+    const height = box.height / zoom;
+    const edge = 12;
+    const viewportWidth = innerWidth / zoom;
+    const left = Math.max(edge, Math.min(rect.left / zoom, viewportWidth - width - edge));
+    const above = rect.top / zoom - height - 8;
+    const top = above >= edge ? above : rect.bottom / zoom + 8;
+    popover.style.left = `${Math.round(left)}px`;
+    popover.style.top = `${Math.round(top)}px`;
+}
+
+function setCeoModelRetryFloatOpen(open) {
+    const pill = U.ceoModelRetryPill;
+    const popover = U.ceoModelRetryPopover;
+    if (!pill || !popover) return;
+    const next = !!open;
+    popover.hidden = !next;
+    pill.setAttribute("aria-expanded", next ? "true" : "false");
+    pill.title = next ? "点击收起重试详情" : "点击查看重试详情";
+    if (next) positionCeoModelRetryPopover();
+}
+
+function toggleCeoModelRetryFloat() {
+    const popover = U.ceoModelRetryPopover;
+    if (!popover) return;
+    setCeoModelRetryFloatOpen(popover.hidden);
 }
 
 // 错误全文进 DOM，折叠态由 CSS line-clamp 截断；点击/回车展开靠 is-expanded 切换。
@@ -2285,18 +2333,26 @@ function toggleModelRetryToastExpanded(toastEl) {
     toastEl.title = expanded ? "点击收起" : "点击展开完整错误信息";
 }
 
+// 名字沿用旧称（调用点在 ceo/session-store.js 的快照落地处），承载的已经是
+// 输入框左上方的状态浮标，不再是聊天流里的横幅。
 function syncCeoModelRetryToast() {
-    const toastEl = U.ceoModelRetryToast;
-    const textEl = U.ceoModelRetryToastText;
-    if (!toastEl || !textEl) return;
+    const floatEl = U.ceoModelRetryFloat;
+    const pill = U.ceoModelRetryPill;
+    if (!floatEl || !pill) return;
     const status = activeCeoSessionModelRetryStatus();
     const visible = !!status;
-    const text = modelRetryToastText(status);
-    textEl.textContent = text;
-    toastEl.hidden = !visible;
-    if (toastEl.classList?.toggle) toastEl.classList.toggle("is-visible", visible);
-    toastEl.setAttribute("aria-hidden", visible ? "false" : "true");
-    refreshModelRetryToastClamp(toastEl, textEl);
+    floatEl.hidden = !visible;
+    pill.setAttribute("aria-hidden", visible ? "false" : "true");
+    if (!visible) {
+        setCeoModelRetryFloatOpen(false);
+        return;
+    }
+    const { meta, detail } = ceoModelRetryPopoverParts(status);
+    if (U.ceoModelRetryPopoverMeta) U.ceoModelRetryPopoverMeta.textContent = meta;
+    if (U.ceoModelRetryPopoverDetail) U.ceoModelRetryPopoverDetail.textContent = detail;
+    // 没有可解释的内容（旧后端只给了 state）就别留一个空浮窗。
+    if (!meta && !detail) setCeoModelRetryFloatOpen(false);
+    else if (U.ceoModelRetryPopover && !U.ceoModelRetryPopover.hidden) positionCeoModelRetryPopover();
 }
 
 function ceoSnapshotHasEquivalentUserMessage(messages = [], candidate = null) {
@@ -12661,6 +12717,31 @@ function toggleTheme() {
     writeStoredUiPreference(THEME_KEY, theme);
 }
 
+function bindCeoModelRetryFloat() {
+    document.addEventListener("click", (event) => {
+        if (!(event.target instanceof Element)) return;
+        if (event.target.closest("#ceo-model-retry-pill")) {
+            // 浮标是 button，但父级是 pointer-events:none 的浮层容器，默认聚焦路径
+            // 不变；这里只接管显隐，别让点击顺手提交表单。
+            event.preventDefault();
+            toggleCeoModelRetryFloat();
+            return;
+        }
+        // 点浮窗自己（选文字、滚动）不收起，点别处才收。
+        if (event.target.closest("#ceo-model-retry-popover")) return;
+        setCeoModelRetryFloatOpen(false);
+    });
+    document.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        if (U.ceoModelRetryPopover?.hidden) return;
+        setCeoModelRetryFloatOpen(false);
+    });
+    // 视口变了浮窗还开着：重新按浮标锚一次，别让它挂在旧坐标上。
+    window.addEventListener("resize", () => {
+        if (U.ceoModelRetryPopover && !U.ceoModelRetryPopover.hidden) positionCeoModelRetryPopover();
+    });
+}
+
 function bindModelRetryToastExpansion() {
     document.addEventListener("click", (event) => {
         if (!(event.target instanceof Element)) return;
@@ -13092,6 +13173,7 @@ function bind() {
 function bindProjectSettings() {
     U.theme?.addEventListener("click", toggleTheme);
     bindModelRetryToastExpansion();
+    bindCeoModelRetryFloat();
     bindScaleRows();
     bindProjectSettingsQr();
     U.projectSettings?.addEventListener("click", () => openProjectSettingsDialog());
