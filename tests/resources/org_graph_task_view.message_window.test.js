@@ -232,7 +232,7 @@ test("收发两个方向的翻页各自记账，切 tab 互不传染", async () 
     assert.ok(!inboxHtml.includes("data-message-more"));
 });
 
-test("收件箱不显示后台工具作业终态与进程退出通知", () => {
+test("收件箱只列真正的消息：定时唤醒与后台工具/进程通知都不出行、也不计数", () => {
     const api = loadApp();
     const node = {
         node_id: "node:msg",
@@ -284,15 +284,15 @@ test("收件箱不显示后台工具作业终态与进程退出通知", () => {
     api.renderMessageList(node, { viewState: { messageScrollTop: 0, messageItems: [] } });
 
     const html = listHTML(api);
-    assert.equal(countRows(html, "message:"), 3);
+    assert.equal(countRows(html, "message:"), 2);
     assert.match(html, /data-trace-key="message:notif:user"/);
     assert.match(html, /data-trace-key="message:notif:legacy"/);
-    // 定时唤醒不是后台工具/进程通知，仍留在收件箱。
-    assert.match(html, /data-trace-key="message:notif:wake"/);
     assert.ok(!html.includes("notif:job"));
     assert.ok(!html.includes("notif:proc"));
+    // 定时唤醒同样不是消息：它不是节点/会话/操作员说出来的话，既不出行也不计数。
+    assert.ok(!html.includes("notif:wake"));
     // 标题计数读过滤后的可见条数：被隐藏的通知不再计入收件箱。
-    assert.match(api.U.adMessagesHeading.innerHTML, />3</);
+    assert.match(api.U.adMessagesHeading.innerHTML, />2</);
 });
 
 test("任务暂停时抽屉胶囊靠 data-paused 换灰，运行令牌本身不动", () => {

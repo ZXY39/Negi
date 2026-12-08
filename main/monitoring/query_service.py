@@ -53,7 +53,7 @@ from main.runtime.append_notice_context import (
     normalize_pending_append_notice_records,
 )
 from main.runtime.execution_trace_compaction import build_execution_trace_summary
-from main.runtime.node_message_kind import KIND_FRONTDOOR_NOTICE
+from main.runtime.node_message_kind import KIND_FRONTDOOR_NOTICE, NON_MESSAGE_KINDS
 from main.token_usage import aggregate_node_token_usage
 
 _CONTROL_TOOL_NAMES = {'wait_tool_execution', 'stop_tool_execution'}
@@ -250,12 +250,15 @@ class TaskQueryService:
     def _delivered_notice_counts_by_node(self, task_id: str) -> dict[str, int]:
         """整任务「后代转上来的待处理通知」按节点计数：一次查询，不逐节点回表。
 
-        转述族不抬高徽标，所以只在这一层过滤；delivered 行本就稀少（实盘一个 1227 节点的
+        转述族与非消息档（定时唤醒、后台进程/工具作业终态）不抬高徽标，所以只在
+        这一层过滤；delivered 行本就稀少（实盘一个 1227 节点的
         任务里 1288 条通知全是 consumed），一次读的代价可以忽略。
         """
         counts: dict[str, int] = {}
         for item in list(self._store.list_task_delivered_notifications(task_id) or []):
             if is_system_relay_notice(item):
+                continue
+            if str(getattr(item, 'kind', '') or '').strip() in NON_MESSAGE_KINDS:
                 continue
             node_id = str(getattr(item, 'node_id', '') or '').strip()
             if not node_id:
@@ -497,7 +500,17 @@ class TaskQueryService:
         ):
             _store_entry(entry)
 
-        entries = list(entries_by_id.values())
+        # 只列真正的消息（节点 / 会话·前门 / 操作员输入）：运行时自投的三档机械通知
+        # ——定时唤醒、后台进程退出、后台工具作业终态——内容里没有发送方要说的话，
+        # 一并不列行。过滤放在这里而不是渲染层：`message_list_total`、「加载更多」的
+        # 剩余数与 `/message-page` 的分页都从这一份列表算，只过滤展示会让徽标永远比
+        # 行数大、剩余数永远翻不干净。账本行、模型上下文与 append_notice_messages
+        # 仍照常带这三档，唤醒与落账语义不受影响。
+        entries = [
+            entry
+            for entry in entries_by_id.values()
+            if str(entry.get('kind') or '').strip() not in NON_MESSAGE_KINDS
+        ]
         # 前门来信的会话地址：任务归属会话就是发信的那条会话（投递侧按
         # `task.session_id` 校验发送方），消息行据此挂「会话」药丸并跳会话页。
         # 其余来源（节点 / 操作员输入框 / 运行时自投）没有会话地址。

@@ -74,6 +74,18 @@ SYSTEM_KINDS: Final = frozenset(
     }
 )
 
+# 节点信箱里的「非消息」档：定时唤醒、后台进程退出、后台工具作业终态。三者都是
+# 运行时的机械通知，内容里没有发送方要说的话，只服务唤醒与落账。节点详情的消息
+# 列表只列真正的消息（节点、会话/前门、操作员输入），这三档既不列行也不计入条数
+# 徽标——账本行、模型上下文与 append_notice_messages 仍照常带它们。
+NON_MESSAGE_KINDS: Final = frozenset(
+    {
+        KIND_WAKE_TIMER,
+        KIND_PROCESS_EXIT,
+        KIND_TOOL_JOB_FINISHED,
+    }
+)
+
 # 无条件唤醒的 kind：收件人必须动作，否则系统或发送方无法推进（P6）。
 # `process_exit` 由操作者本轮指定为 always-waking：节点起的进程退出后，运行时不
 # 替它判断"要不要在意"；暂停闸仍在投递侧优先。`tool_job_finished` 同理：交出去

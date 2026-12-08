@@ -74,6 +74,7 @@ from main.runtime.append_notice_context import (
 from main.runtime.chat_backend import build_actual_request_diagnostics
 from main.runtime.continuous_node import CONTINUOUS_METADATA_KEY
 from main.runtime.designed_idle import task_has_active_node_tool_jobs, task_is_designed_idle
+from main.runtime.node_message_kind import NON_MESSAGE_KINDS
 from main.runtime.send_token_preflight import (
     build_runtime_estimated_input_truth,
     build_runtime_observed_input_truth,
@@ -5037,7 +5038,9 @@ class TaskLogService:
     def _node_pending_notice_badge_count(self, *, task_id: str, node: NodeRecord) -> int:
         """树上未读徽标：待处理根通知 + 子节点转上来的 delivered 行。
 
-        与 tree-snapshot 的 pending_notice_count 同口径（转述族不抬徽标）。
+        与 tree-snapshot 的 pending_notice_count 同口径（转述族与非消息档不抬
+        徽标：定时唤醒、后台进程退出、后台工具作业终态在节点详情的消息列表里
+        既不列行也不计数，徽标必须同口径，否则会出现点开看不见的读数）。
         `(task_id, node_id)` 索引下每条 node.patch 只读本节点自己的少量通知行。
         """
         pending_root = len(
@@ -5050,6 +5053,8 @@ class TaskLogService:
             if str(item.status or '').strip() != 'delivered':
                 continue
             if is_system_relay_notice(item):
+                continue
+            if str(getattr(item, 'kind', '') or '').strip() in NON_MESSAGE_KINDS:
                 continue
             delivered += 1
         return pending_root + delivered

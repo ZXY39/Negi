@@ -1415,10 +1415,12 @@ function taskMessageServerTotal(node, mode) {
     return Number.isFinite(total) ? total : 0;
 }
 
-// 后台工具作业终态与进程退出通知只服务运行时唤醒与落账，不占收件箱：
-// 这两档 kind 由后端派生，过滤只发生在列表展示层（存储、模型上下文、
-// 发出列表与 append_notice_messages 均不动）。
-const TASK_MESSAGE_HIDDEN_KINDS = new Set(["process_exit", "tool_job_finished"]);
+// 消息列表只列真正的消息（节点、会话/前门、操作员输入）。运行时自投的三档机械
+// 通知——定时唤醒、后台进程退出、后台工具作业终态——内容里没有发送方要说的话，
+// 既不出行也不计入标题角标。权威过滤在服务端 `_node_message_list`（它同时决定
+// `message_list_total` 与分页，所以徽标与「还剩 N 条」不会与行数打架）；这里保留
+// 同一份词表作展示层兜底，账本与模型上下文不受影响。
+const TASK_MESSAGE_HIDDEN_KINDS = new Set(["wake_timer", "process_exit", "tool_job_finished"]);
 
 function isHiddenTaskMessageEntry(entry) {
     return TASK_MESSAGE_HIDDEN_KINDS.has(String(entry?.kind || "").trim().toLowerCase());
