@@ -164,6 +164,10 @@ const S = {
     ceoComposerUsageRequestSeq: 0,
     ceoComposerUsageBusy: false,
     ceoComposerUsageNeedsRefresh: false,
+    // 脑图标读数的按会话记忆（切回去先画上次那份）与"最后一次真的发过预检"的时刻
+    // （帧驱动的自动刷新按它退避，读不出来的会话不再每帧重排一发 2–4 秒的预检）。
+    ceoComposerUsageBySession: {},
+    ceoComposerUsageAttempts: {},
     // 手动上下文压缩：本机按住脑图标满 2 秒后由服务端起跑。按会话记账
     // （sessionId → {status, pollId, pollFails}），服务端本来就每条会话各跑一个压缩任务。
     ceoContextCompression: {},
@@ -10434,6 +10438,9 @@ function resetCeoComposerForSessionChange(previousSessionId, nextSessionId) {
     if (previousId && previousId === nextId) return false;
     closeCeoModelModePanel();
     resetCeoModelSelection(nextId);
+    // 新会话的读数先按上次记的那份画出来：真读数要等一发 2–4 秒的预检，
+    // 空着会被读成"上下文为空 / 还没准备好"。
+    restoreCeoComposerUsageForSession(nextId);
     void refreshCeoModelSelection(nextId);
     void refreshCeoSessionLinkSummary(nextId);
     return switchCeoComposerDraft(previousId, nextId);

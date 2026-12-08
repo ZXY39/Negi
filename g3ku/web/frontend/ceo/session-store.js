@@ -338,12 +338,15 @@ function setCeoSessionSnapshotCache(sessionId, entry = {}) {
     syncCeoModelRetryToast();
     syncCeoComposerUsageOutline();
     const inflightRunning = ceoInflightTurnReportingRunning(normalized?.inflight_turn);
-    if (!inflightRunning && !hasActiveCeoComposerUsageEstimate(key)) {
-        scheduleCeoComposerUsageRefresh();
-    } else if (wasRunning && !inflightRunning && key === String(activeSessionId() || "").trim()) {
-        // 回合从运行中落到空闲：runtime 读数（其中含压缩后的新水位）随 inflight 一起离场，
-        // 空闲车道必须按新基线重估一次，否则脑图标会退回回合前的旧读数，只有刷新页面才纠正。
-        scheduleCeoComposerUsageRefresh();
+    if (key && key === String(activeSessionId() || "").trim() && !inflightRunning) {
+        if (wasRunning) {
+            // 回合从运行中落到空闲：runtime 读数（其中含压缩后的新水位）随 inflight 一起离场，
+            // 空闲车道必须按新基线重估一次，否则脑图标会退回回合前的旧读数，只有刷新页面才纠正。
+            // 这是一回合一次的边界，按强制档走，不被退避吞掉。
+            scheduleCeoComposerUsageAutoRefresh(key, { force: true });
+        } else {
+            scheduleCeoComposerUsageAutoRefresh(key);
+        }
     }
     return cloneCeoSessionSnapshotCacheEntry(normalized);
 }
@@ -376,7 +379,7 @@ function clearCeoSessionSnapshotCache(sessionId) {
     syncCeoModelRetryToast();
     syncCeoComposerUsageOutline();
     const idleTransition = wasRunning && key === String(activeSessionId() || "").trim();
-    if (idleTransition || !hasActiveCeoComposerUsageEstimate(key)) scheduleCeoComposerUsageRefresh();
+    if (idleTransition) scheduleCeoComposerUsageAutoRefresh(key, { force: true });
     return true;
 }
 

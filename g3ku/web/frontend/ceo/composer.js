@@ -155,7 +155,9 @@ function restoreCeoComposerDraftForSession(sessionId) {
     renderPendingCeoUploads();
     renderQueuedCeoFollowUps(key);
     syncCeoInputHeight();
-    scheduleCeoComposerUsageRefresh({ immediate: true });
+    // 切会话也是一次"重算读数"的时机，但不该每个会话都无条件付一发 2–4 秒的预检：
+    // 同一个会话 30 秒内只算一次，读数由 restoreCeoComposerUsageForSession 先顶上。
+    scheduleCeoComposerUsageAutoRefresh(key);
 }
 
 function switchCeoComposerDraft(previousSessionId, nextSessionId) {
@@ -200,6 +202,58 @@ function clearCeoComposerUsageEstimate() {
     syncCeoComposerUsageOutline();
 }
 
+// 脑图标读数按会话记一份：切回去先把它画出来，再等真正的预检。空着不等于「上下文为空」，
+// 只是在等一条 2–4 秒的 REST（实测这份会话重建请求体 2.5 MB），而这段时间里界面读起来
+// 像是「没准备好、发不出去」。
+const CEO_COMPOSER_USAGE_CACHE_LIMIT = 6;
+// 帧驱动的自动刷新按会话退避：读数刷不出来的会话（模型没配上下文窗口）以前会每帧重排一次，
+// 实测连成 20 发 2.5–4.2 秒的串，把整条事件循环连带堵死。
+const CEO_COMPOSER_USAGE_AUTO_REFRESH_MIN_INTERVAL_MS = 30000;
+
+function rememberCeoComposerUsageEstimate(sessionId, estimate) {
+    const key = String(sessionId || "").trim();
+    if (!key) return null;
+    if (!estimate) {
+        if (S.ceoComposerUsageBySession?.[key]) {
+            const next = { ...(S.ceoComposerUsageBySession || {}) };
+            delete next[key];
+            S.ceoComposerUsageBySession = next;
+        }
+        return null;
+    }
+    const kept = Object.entries(S.ceoComposerUsageBySession || {})
+        .filter(([entryKey]) => entryKey !== key)
+        .slice(-(CEO_COMPOSER_USAGE_CACHE_LIMIT - 1));
+    S.ceoComposerUsageBySession = { ...Object.fromEntries(kept), [key]: estimate };
+    return estimate;
+}
+
+function restoreCeoComposerUsageForSession(sessionId) {
+    const key = String(sessionId || "").trim();
+    const remembered = key ? (S.ceoComposerUsageBySession || {})[key] || null : null;
+    S.ceoComposerUsageEstimate = remembered ? { ...remembered, session_id: key } : null;
+    syncCeoComposerUsageOutline();
+    return S.ceoComposerUsageEstimate;
+}
+
+// 每个会话最后一次「真的发过预检」的时刻。成功但读不出值（模型没配上下文窗口）也要记：
+// 不记的话「有读数吗」永远为假，每一帧都会再排一次，而每次要 2–4 秒。
+function markCeoComposerUsageAttempt(sessionId) {
+    const key = String(sessionId || "").trim();
+    if (!key) return;
+    S.ceoComposerUsageAttempts = { ...(S.ceoComposerUsageAttempts || {}), [key]: Date.now() };
+}
+
+function ceoComposerUsageAttemptIsFresh(
+    sessionId,
+    minIntervalMs = CEO_COMPOSER_USAGE_AUTO_REFRESH_MIN_INTERVAL_MS
+) {
+    const key = String(sessionId || "").trim();
+    if (!key) return false;
+    const attemptedAt = Number((S.ceoComposerUsageAttempts || {})[key] || 0);
+    return !!attemptedAt && (Date.now() - attemptedAt) < minIntervalMs;
+}
+
 function setCeoComposerUsageEstimate(sessionId, payload) {
     const key = String(sessionId || "").trim();
     if (!key) {
@@ -208,6 +262,7 @@ function setCeoComposerUsageEstimate(sessionId, payload) {
     }
     const normalized = normalizeCeoComposerUsageEstimate(key, payload);
     S.ceoComposerUsageEstimate = normalized;
+    rememberCeoComposerUsageEstimate(key, normalized);
     syncCeoComposerUsageOutline();
     return normalized;
 }
@@ -374,6 +429,8 @@ async function refreshCeoComposerUsageEstimate() {
                 })),
             })),
         });
+        // 这一发已经付过账：不论读不读得出值都记一次，帧驱动的自动刷新据此退避。
+        markCeoComposerUsageAttempt(sessionId);
         if (requestSeq !== S.ceoComposerUsageRequestSeq || sessionId !== String(activeSessionId() || "").trim()) {
             return null;
         }
@@ -382,6 +439,7 @@ async function refreshCeoComposerUsageEstimate() {
         const name = String(error?.name || "").trim();
         const message = String(error?.message || "").trim();
         if (name === "AbortError" || message === "Stale request" || message === "Request aborted") return null;
+        markCeoComposerUsageAttempt(sessionId);
         if (requestSeq === S.ceoComposerUsageRequestSeq) clearCeoComposerUsageEstimate();
         return null;
     }
@@ -412,13 +470,19 @@ function scheduleCeoComposerUsageRefresh({ immediate = false } = {}) {
     }, immediate ? 0 : 600);
 }
 
-function hasActiveCeoComposerUsageEstimate(sessionId = activeSessionId()) {
-    const key = String(sessionId || "").trim();
-    if (!key) return false;
-    return !!(
-        S.ceoComposerUsageEstimate
-        && String(S.ceoComposerUsageEstimate.session_id || "").trim() === key
-    );
+// 帧驱动的自动刷新：只为当前会话、只在没在跑、且这个会话最近没发过预检时排。
+// 帧本身不是"读数需要重算"的理由 —— 以前它被当成理由，于是切换/回合期间每一帧都排一发，
+// 而每发要重建 2.5 MB 请求体（实测 2.5–4.2 秒），连发时整条事件循环一起堵住。
+// 用户改了草稿/模型那条路仍走 scheduleCeoComposerUsageRefresh，不受这里的退避影响。
+function scheduleCeoComposerUsageAutoRefresh(triggerSessionId = "", { immediate = false, force = false } = {}) {
+    const triggerKey = String(triggerSessionId || "").trim();
+    const activeKey = String(activeSessionId() || "").trim();
+    // 别的会话的帧不驱动这块屏的读数：算出来也不是这里要显示的值。
+    if (triggerKey && activeKey && triggerKey !== activeKey) return null;
+    if (!activeKey) return null;
+    if (S.ceoTurnActive) return null;
+    if (!force && ceoComposerUsageAttemptIsFresh(activeKey)) return null;
+    return scheduleCeoComposerUsageRefresh({ immediate });
 }
 
 function syncCeoComposerReadonlyState() {

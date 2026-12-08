@@ -80,7 +80,13 @@ function loadApp() {
         URL,
         AbortController,
         fetch: async () => ({ ok: true, json: async () => ({}) }),
-        ApiClient: class ApiClient {},
+        // 快照缓存写入要问一句"这是不是当前会话"（只有当前会话才排读数刷新），
+        // 而 activeSessionId() 读的就是这个方法：桩里不给会在读之前抛。这里没有"当前会话"。
+        ApiClient: class ApiClient {
+            static getActiveSessionId() {
+                return "";
+            }
+        },
         lucide: { createIcons() {} },
         marked: { parse: (value) => String(value) },
         DOMPurify: { sanitize: (value) => String(value) },

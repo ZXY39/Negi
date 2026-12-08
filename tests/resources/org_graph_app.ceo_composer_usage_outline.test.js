@@ -138,6 +138,9 @@ function loadApp() {
             syncCeoComposerUsageOutline,
             applyCeoState,
             setCeoSessionSnapshotCache,
+            setCeoComposerUsageEstimate,
+            restoreCeoComposerUsageForSession,
+            scheduleCeoComposerUsageAutoRefresh,
         };`,
         context
     );
@@ -722,6 +725,86 @@ test("snapshot refresh does not force another composer estimate once token mode 
     });
 
     assert.equal(scheduled, 0);
+});
+
+test("snapshot cache writes for another session never enqueue a composer preflight", () => {
+    const { S, __context } = loadApp();
+    S.activeSessionId = "web:here";
+    let scheduled = 0;
+    __context.scheduleCeoComposerUsageRefresh = () => {
+        scheduled += 1;
+    };
+
+    __context.setCeoSessionSnapshotCache("web:elsewhere", {
+        messages: [{ role: "assistant", content: "hi", turn_id: "t1" }],
+    });
+
+    // 别处的帧算出来的不是这块屏上的读数，排了就是白付一发 2–4 秒的预检。
+    assert.equal(scheduled, 0);
+});
+
+test("a readingless preflight backs off instead of refiring on every frame", async () => {
+    const { S, U, __context } = loadApp();
+    S.activeSessionId = "web:test";
+    S.ceoTurnActive = false;
+    S.ceoComposerUsageEstimate = null;
+    S.ceoSessions = [{ session_id: "web:test", message_count: 5 }];
+    U.ceoInput = new StubHTMLTextAreaElement();
+    U.ceoInput.value = "";
+    let callCount = 0;
+    __context.ApiClient = {
+        estimateCeoComposerPreflight: async () => {
+            callCount += 1;
+            // 模型没配上下文窗口：归一化会丢掉这份读数，"有读数吗"因此永远为假。
+            return {
+                estimated_total_tokens: 12000,
+                context_window_tokens: 0,
+                provider_model: "openai:gpt-5.2",
+                missing_context_window: true,
+            };
+        },
+    };
+
+    __context.scheduleCeoComposerUsageAutoRefresh("web:test", { immediate: true });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(callCount, 1);
+    assert.equal(S.ceoComposerUsageEstimate, null);
+
+    for (let index = 0; index < 4; index += 1) {
+        __context.setCeoSessionSnapshotCache("web:test", {
+            messages: [{ role: "user", content: `m${index}` }],
+        });
+        __context.scheduleCeoComposerUsageAutoRefresh("web:test", { immediate: true });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    // 帧不是刷新理由：同一个会话 30 秒内只付一发。
+    assert.equal(callCount, 1);
+});
+
+test("switching sessions repaints the remembered reading before the refresh lands", () => {
+    const { S, U, __context } = loadApp();
+    U.ceoComposerUsageBrain = new StubHTMLElement();
+    U.ceoComposerUsageBrainFill = new StubHTMLElement();
+    S.ceoTurnActive = false;
+
+    S.activeSessionId = "web:a";
+    __context.setCeoComposerUsageEstimate("web:a", {
+        estimated_total_tokens: 21000,
+        context_window_tokens: 64000,
+        provider_model: "openai:gpt-5.2",
+    });
+    assert.equal(U.ceoComposerUsageBrain.dataset.usageState, "active");
+
+    S.activeSessionId = "web:b";
+    __context.restoreCeoComposerUsageForSession("web:b");
+    assert.equal(S.ceoComposerUsageEstimate, null);
+    assert.equal(U.ceoComposerUsageBrain.dataset.usageState, "idle");
+
+    S.activeSessionId = "web:a";
+    __context.restoreCeoComposerUsageForSession("web:a");
+    assert.equal(S.ceoComposerUsageEstimate.session_id, "web:a");
+    assert.equal(U.ceoComposerUsageBrain.dataset.usageState, "active");
 });
 
 test("active turn does not enqueue composer-preflight refreshes while runtime request size is unavailable", async () => {
