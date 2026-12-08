@@ -553,21 +553,27 @@ function traceToolStatusIconName(status) {
     if (normalized === "success") return "check";
     if (normalized === "error") return "alert-circle";
     if (normalized === "paused") return "pause";
+    // 收尾了却没拿到终态帧：这一行不是"在跑"，是"没跑完就没了"。它必须和
+    // running 画成两个东西，否则脏数据与真在飞在界面上分不开。
+    if (normalized === "interrupted") return "alert-circle";
     if (normalized === "background" || normalized === "background_running") return "clock-3";
     if (normalized === "running" || normalized === "queued") return "loader";
     return "";
 }
 
 function renderTraceToolStatusIcon(status) {
+    const normalized = String(status || "").trim().toLowerCase();
     const name = traceToolStatusIconName(status);
     if (!name) return "";
-    const tone = name === "check"
-        ? "is-success"
-        : name === "alert-circle"
-            ? "is-error"
-            : name === "pause"
-                ? "is-paused"
-                : "is-running";
+    const tone = normalized === "interrupted"
+        ? "is-interrupted"
+        : name === "check"
+            ? "is-success"
+            : name === "alert-circle"
+                ? "is-error"
+                : name === "pause"
+                    ? "is-paused"
+                    : "is-running";
     return `<span class="tool-status-icon ${tone}" aria-hidden="true"><i data-lucide="${name}"></i></span>`;
 }
 
@@ -612,11 +618,14 @@ function toolDisplayTitle(toolName, purposeText) {
 function renderExecutionRoundToolChip(round, step, toolIndex) {
     const toolKey = buildExecutionRoundToolKey(round, step, toolIndex);
     const status = String(step?.status || "info").trim() || "info";
+    const normalizedStatus = status.toLowerCase();
     const contextLoad = contextLoadDisplayFor(step);
     const purposeText = contextLoad ? "" : execPurposeFromStep(step);
-    const titleText = contextLoad
+    const baseTitleText = contextLoad
         ? contextLoad.title
         : toolDisplayTitle(step?.tool_name, purposeText);
+    // 文案也要说清"这不是在跑"：图标之外再给一句话，用户不用点开就知道这一行没收尾。
+    const titleText = normalizedStatus === "interrupted" ? `${baseTitleText} · 未收尾` : baseTitleText;
     // 加载器卡保留类型图标（风险度配色在那颗图标上），只有跑挂了才让位给 ！；
     // 普通工具卡没有类型图标，整格就是状态位。
     const contextLoadIconHtml = renderContextLoadIcon(contextLoad);
@@ -632,6 +641,7 @@ function renderExecutionRoundToolChip(round, step, toolIndex) {
             class="task-trace-round-chip ${esc(status)}${contextLoad ? ` is-context-load is-${esc(contextLoad.kind)}` : ""}${purposeText ? " has-purpose" : ""}"
             data-tool-key="${esc(toolKey)}"
             data-tool-call-id="${esc(String(step?.tool_call_id || "").trim())}"
+            data-trace-status="${esc(normalizedStatus)}"
             aria-pressed="false"${titleAttr}
         >
             <span class="task-trace-round-chip-label">
@@ -688,7 +698,9 @@ function renderExecutionRoundToolPanel(round, step, toolIndex) {
                     step?.output_ref,
                     String(step?.status || "").trim().toLowerCase() === "paused"
                         ? "已暂停"
-                        : String(step?.status || "") === "running" ? "等待工具输出..." : "暂无工具输出",
+                        : String(step?.status || "").trim().toLowerCase() === "interrupted"
+                            ? "未收尾（这一跳没收到工具终态帧）"
+                            : String(step?.status || "") === "running" ? "等待工具输出..." : "暂无工具输出",
                     { decodeEscapes: true, copyable: true },
                 ),
                 recoveryFields,
@@ -921,11 +933,39 @@ function bindTaskTraceListInteractions(traceList) {
     });
 }
 
+// 回合已经收尾（账本写的就是终态）时，工具行还挂在 running/queued 只有一个来源：
+// 这一跳没拿到终态帧。判据用回合自己的 status——进行中的在飞快照写 running，收尾的
+// 账本行写 completed/paused/error。同一份脏数据在两种回合状态下必须画成两个样子。
+const TRACE_OPEN_TOOL_STATUSES = ["running", "queued"];
+const TRACE_SETTLED_TURN_STATUSES = ["completed", "paused", "error", "failed", "interrupted"];
+
+function traceTurnIsSettled(turn) {
+    const status = String(turn?.status || "").trim().toLowerCase();
+    return TRACE_SETTLED_TURN_STATUSES.includes(status);
+}
+
+function settleTraceToolsForRender(tools, settled) {
+    const list = Array.isArray(tools) ? tools : [];
+    if (!settled) return list;
+    return list.map((tool) => {
+        const status = String(tool?.status || "").trim().toLowerCase();
+        if (!TRACE_OPEN_TOOL_STATUSES.includes(status)) return tool;
+        return {
+            ...tool,
+            status: "interrupted",
+            finish_reason: String(tool?.finish_reason || "").trim() || "no_terminal_frame",
+        };
+    });
+}
+
 function buildTurnGroupDescriptors(turns) {
     const entries = [];
     (Array.isArray(turns) ? turns : []).forEach((turn) => {
         const text = String(turn?.text || "").trim();
-        const tools = Array.isArray(turn?.tools) ? turn.tools : [];
+        const tools = settleTraceToolsForRender(
+            Array.isArray(turn?.tools) ? turn.tools : [],
+            traceTurnIsSettled(turn),
+        );
         if (text) {
             entries.push({
                 kind: "text",

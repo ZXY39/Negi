@@ -4664,6 +4664,11 @@ textarea {
     color: var(--status-paused-text, var(--text-secondary));
 }
 
+/* 收尾了却没拿到终态帧：既不是在跑（不许转），也不是失败（不改红），用警告色区分。 */
+.tool-status-icon.is-interrupted {
+    color: var(--status-warning-text, #f59e0b);
+}
+
 @keyframes tool-status-spin {
     to { transform: rotate(360deg); }
 }
