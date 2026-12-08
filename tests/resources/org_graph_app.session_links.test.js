@@ -430,6 +430,39 @@ test("管理窗恢复原样：不再自带已关联区，只留候选列表；�
     assert.ok(renderCeoSessionCard(SESSIONS[0], { allowActions: true }).includes('data-session-link="web:ceo-a"'));
 });
 
+test("关联途中先给一条进行中的 toast，结果出来再顶掉它", async () => {
+    const seen = [];
+    let releasePut;
+    const app = loadApp({
+        getSessionLinks: async () => ({ ok: true, linked: [] }),
+        putSessionLinks: async (id, links) => {
+            await new Promise((resolve) => { releasePut = resolve; });
+            return { ok: true, linked: links, added: ["web:ceo-b"] };
+        },
+    });
+    app.__context.showToast = (payload) => seen.push({
+        title: String(payload?.title || ""),
+        spin: !!payload?.spin,
+        persistent: !!payload?.persistent,
+    });
+    app.S.ceoSessions = SESSIONS;
+    app.S.activeSessionId = "web:ceo-a";
+
+    const inflight = app.linkCeoSessionPair("web:ceo-b", "web:ceo-a");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // 请求还挂在 PUT 上时，屏幕上必须已经有一条转圈的进行中提示。
+    assert.equal(seen.at(-1).title, "正在关联会话");
+    assert.equal(seen.at(-1).spin, true);
+    assert.equal(seen.at(-1).persistent, true);
+
+    releasePut();
+    await inflight;
+
+    assert.equal(seen.at(-1).title, "会话已关联");
+    assert.equal(seen.at(-1).spin, false);
+});
+
 test("拖到对话区：拖动状态已被清掉也照样按拖动载荷给回执", async () => {
     const toasts = [];
     const puts = [];

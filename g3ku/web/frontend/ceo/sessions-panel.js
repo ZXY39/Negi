@@ -804,6 +804,15 @@ async function linkCeoSessionPair(sourceId, targetId) {
     }
     const labelOf = (id) => String((S.ceoSessions || []).find((item) => String(item?.session_id || "").trim() === id)?.title || id);
     const shortLabel = (id) => Array.from(labelOf(id)).slice(0, 8).join("");
+    // 先落一条进行中的回执：读 + 写两趟网络，冷的时候能到几秒，中间不显示会被当成"没反应"。
+    // 全站只有一颗 toast，结果出来时直接把它顶掉，不需要额外的收尾。
+    showToast({
+        title: "正在关联会话",
+        text: `正在把「${shortLabel(source)}」关联到「${shortLabel(target)}」…`,
+        kind: "info",
+        spin: true,
+        persistent: true,
+    });
     try {
         // 先读后写的整集替换：PUT 只收完整集合，差集由服务端算（并双向生效）。
         const payload = await ApiClient.getSessionLinks(target);
