@@ -808,6 +808,7 @@ async function linkCeoSessionPair(sourceId, targetId) {
         if (linked.some((id) => String(id || "").trim() === source)) {
             // 已经关联也要给回执：否则拖了一次什么都没发生，操作员只会怀疑落点没生效。
             applyCeoSessionLinkSummary(target, linked);
+            refreshCeoSessionLinkedDialogIfOpen();
             showToast({
                 title: "两个会话已关联",
                 text: `「${shortLabel(source)}」与「${shortLabel(target)}」本来就可以互相发消息。`,
@@ -818,8 +819,10 @@ async function linkCeoSessionPair(sourceId, targetId) {
         }
         const saved = await ApiClient.putSessionLinks(target, [...linked, source]);
         const nextLinked = Array.isArray(saved?.linked) ? saved.linked : [...linked, source];
-        // 服务端回的是整集，直接当权威读数：输入框旁边那颗图标靠它显隐。
+        // 服务端回的是整集，直接当权威读数：输入框旁边那颗图标靠它显隐，
+        // 开着的「已关联的会话」窗也要换名单。
         applyCeoSessionLinkSummary(target, nextLinked);
+        refreshCeoSessionLinkedDialogIfOpen();
         showToast({
             title: "会话已关联",
             text: `「${shortLabel(source)}」已关联到「${shortLabel(target)}」，两者现在可以互相发消息。`,

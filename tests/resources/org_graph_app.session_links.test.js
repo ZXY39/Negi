@@ -26,10 +26,15 @@ function loadApp({ getSessionLinks, putSessionLinks, storedSort = null } = {}) {
         "ceo-session-link-error",
         "ceo-session-link-save-btn",
         "ceo-session-link-close-btn",
-        "ceo-session-link-current",
-        "ceo-session-link-current-list",
         "ceo-session-link-btn",
         "ceo-session-link-btn-count",
+        "ceo-session-linked-backdrop",
+        "ceo-session-linked-dialog",
+        "ceo-session-linked-list",
+        "ceo-session-linked-error",
+        "ceo-session-linked-save-btn",
+        "ceo-session-linked-manage-btn",
+        "ceo-session-linked-close-btn",
     ]) {
         document._byId[id] = new StubHTMLElement("DIV");
     }
@@ -85,7 +90,7 @@ function loadApp({ getSessionLinks, putSessionLinks, storedSort = null } = {}) {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${APP_CODE}\nthis.__testExports = { S, U, renderCeoSessionCard, openCeoSessionLinkDialog, closeCeoSessionLinkDialog, saveCeoSessionLinks, renderCeoSessionLinkList, renderCeoSessionLinkCurrent, readCheckedSessionLinkIds, setCeoSessionLinkTab, setCeoSessionLinkSort, syncCeoSessionLinkSortButtons, ceoSessionLinkState, ceoSessionLinkDropAllowed, linkCeoSessionPair, handleCeoSessionLinkDrop, applyCeoSessionLinkSummary, syncCeoSessionLinkButton, syncCeoSessionLinkDraftFromDom, syncCeoSessionLinkCheckbox };`,
+        `${APP_CODE}\nthis.__testExports = { S, U, renderCeoSessionCard, openCeoSessionLinkDialog, closeCeoSessionLinkDialog, saveCeoSessionLinks, renderCeoSessionLinkList, readCheckedSessionLinkIds, setCeoSessionLinkTab, setCeoSessionLinkSort, syncCeoSessionLinkSortButtons, ceoSessionLinkState, ceoSessionLinkDropAllowed, linkCeoSessionPair, handleCeoSessionLinkDrop, applyCeoSessionLinkSummary, syncCeoSessionLinkButton, syncCeoSessionLinkDraftFromDom, openCeoSessionLinkedDialog, closeCeoSessionLinkedDialog, saveCeoSessionLinkedChanges, renderCeoSessionLinkedList, ceoSessionLinkedState };`,
         context
     );
     vm.runInContext(
@@ -383,10 +388,10 @@ test("只有当前会话真的有关联时，输入框旁边那颗图标才出�
     assert.equal(U.ceoSessionLinkBtn.hidden, true);
 });
 
-test("弹窗顶部单列已关联会话，取消勾选后保存即解除关联", async () => {
+test("已关联会话是独立窗口：开窗即列出对端，取消勾选后保存即解除关联", async () => {
     const puts = [];
-    const { S, U, openCeoSessionLinkDialog, saveCeoSessionLinks, readCheckedSessionLinkIds, syncCeoSessionLinkCheckbox, syncCeoSessionLinkDraftFromDom } = loadApp({
-        getSessionLinks: async () => ({ ok: true, linked: ["web:ceo-b"] }),
+    const { S, U, openCeoSessionLinkedDialog, saveCeoSessionLinkedChanges, ceoSessionLinkedState } = loadApp({
+        getSessionLinks: async () => ({ ok: true, linked: ["web:ceo-b"], short_ids: { "web:ceo-b": "a1b2c3d4" } }),
         putSessionLinks: async (id, links) => {
             puts.push([id, links]);
             return { ok: true, linked: links, added: [], removed: ["web:ceo-b"] };
@@ -395,30 +400,34 @@ test("弹窗顶部单列已关联会话，取消勾选后保存即解除关联",
     S.ceoSessions = SESSIONS;
     S.activeSessionId = "web:ceo-a";
 
-    await openCeoSessionLinkDialog("web:ceo-a");
+    await openCeoSessionLinkedDialog("web:ceo-a");
 
-    assert.equal(U.ceoSessionLinkCurrent.hidden, false);
-    const html = String(U.ceoSessionLinkCurrentList.innerHTML);
+    assert.equal(U.ceoSessionLinkedBackdrop.hidden, false, "独立窗口要打开");
+    const html = String(U.ceoSessionLinkedList.innerHTML);
     assert.ok(html.includes('data-link-session-id="web:ceo-b"'));
     assert.match(html, /data-link-session-id="web:ceo-b"[^>]*checked/);
-    // 弹窗一开，输入框旁边那颗图标也跟着亮起来（同一次读数的两个消费者）。
+    assert.ok(html.includes("a1b2c3d4"), "窗里也带模型面短标识");
+    // 开窗同时校准输入框旁边那颗图标（同一份读数的第二个消费者）。
     assert.equal(U.ceoSessionLinkBtn.hidden, false);
 
-    // 取消勾选：窗顶与候选列表两处投影都要跟上，再回读草稿。
-    const currentInput = { getAttribute: () => "web:ceo-b", checked: false };
-    const listInput = { getAttribute: () => "web:ceo-b", checked: true };
-    U.ceoSessionLinkCurrentList.querySelectorAll = () => [currentInput];
-    U.ceoSessionLinkList.querySelectorAll = () => [listInput];
-    syncCeoSessionLinkCheckbox("web:ceo-b", false);
-    assert.equal(listInput.checked, false, "另一处投影必须同步取消勾选");
-    syncCeoSessionLinkDraftFromDom();
-    assert.deepEqual(Array.from(readCheckedSessionLinkIds()), []);
-
-    await saveCeoSessionLinks();
+    // 取消勾选：窗口里的勾选框直接改草稿，保存只提交仍勾着的集合。
+    ceoSessionLinkedState.draft.delete("web:ceo-b");
+    await saveCeoSessionLinkedChanges();
 
     assert.equal(JSON.stringify(puts), JSON.stringify([["web:ceo-a", []]]));
-    // 保存后的整集为空 → 图标隐藏。
+    assert.match(String(U.ceoSessionLinkedList.innerHTML), /empty-state/);
     assert.equal(U.ceoSessionLinkBtn.hidden, true);
+});
+
+test("管理窗恢复原样：不再自带已关联区，只留候选列表；新窗口底部那颗键才通向它", () => {
+    const fs = require("node:fs");
+    const htmlFile = fs.readFileSync("g3ku/web/frontend/org_graph.html", "utf8");
+    assert.ok(!htmlFile.includes("ceo-session-link-current"), "管理窗里不再有已关联区");
+    assert.ok(htmlFile.includes('id="ceo-session-linked-dialog"'), "已关联独立窗口存在");
+    assert.ok(htmlFile.includes('id="ceo-session-linked-manage-btn"'), "独立窗口底部有「关联其他会话」键");
+    // 打开管理窗的既有入口（卡片 ⋯ 菜单）保持不动。
+    const { renderCeoSessionCard } = loadApp();
+    assert.ok(renderCeoSessionCard(SESSIONS[0], { allowActions: true }).includes('data-session-link="web:ceo-a"'));
 });
 
 test("拖到对话区：自关联给劝阻、成功给回执，都不静默", async () => {

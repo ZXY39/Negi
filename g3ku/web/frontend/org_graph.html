@@ -270,7 +270,7 @@
                                         </button>
                                         <button id="ceo-session-link-btn" class="ceo-session-link-btn" type="button"
                                             aria-haspopup="dialog" aria-expanded="false"
-                                            aria-controls="ceo-session-link-backdrop" aria-label="已关联会话"
+                                            aria-controls="ceo-session-linked-backdrop" aria-label="已关联会话"
                                             title="已关联会话" hidden>
                                             <i data-lucide="link-2"></i>
                                             <span id="ceo-session-link-btn-count" class="ceo-session-link-btn-count"
@@ -1897,6 +1897,25 @@
                 </section>
             </div>
 
+            <div id="ceo-session-linked-backdrop" class="confirm-backdrop" hidden>
+                <section id="ceo-session-linked-dialog" class="confirm-dialog ceo-session-linked-dialog" role="dialog"
+                    aria-modal="true" aria-labelledby="ceo-session-linked-title" tabindex="-1">
+                    <div class="confirm-header">
+                        <h2 id="ceo-session-linked-title">已关联的会话</h2>
+                    </div>
+                    <p class="ceo-risk-whitelist-hint">这些会话与当前会话可以互相发消息（模型面用短标识寻址）。取消勾选后保存即解除关联；关联变化只随下一轮通知，不唤醒会话。</p>
+                    <div id="ceo-session-linked-list" class="ceo-session-linked-list" aria-live="polite"></div>
+                    <p id="ceo-session-linked-error" class="ceo-risk-whitelist-hint" hidden></p>
+                    <div class="confirm-actions ceo-session-linked-actions">
+                        <button id="ceo-session-linked-manage-btn" class="toolbar-btn ghost" type="button">关联其他会话</button>
+                        <span class="ceo-session-linked-actions-spacer" aria-hidden="true"></span>
+                        <button id="ceo-session-linked-save-btn" class="toolbar-btn success" type="button">保存</button>
+                        <button id="ceo-session-linked-close-btn" class="toolbar-btn ghost" type="button"
+                            data-modal-close>关闭</button>
+                    </div>
+                </section>
+            </div>
+
             <div id="ceo-session-link-backdrop" class="confirm-backdrop" hidden>
                 <section id="ceo-session-link-dialog" class="confirm-dialog ceo-risk-whitelist-dialog" role="dialog"
                     aria-modal="true" aria-labelledby="ceo-session-link-dialog-title" tabindex="-1">
@@ -1904,10 +1923,6 @@
                         <h2 id="ceo-session-link-dialog-title">关联其他会话</h2>
                     </div>
                     <p class="ceo-risk-whitelist-hint">保存后双方会话可互发消息（模型面用短标识寻址）；向一个会话 id 发消息也会自动建立关联。关联变化只随下一轮通知，不唤醒会话。</p>
-                    <div id="ceo-session-link-current" class="ceo-session-link-current" hidden>
-                        <p class="ceo-session-link-current-title">已关联的会话（取消勾选并保存即解除关联）</p>
-                        <div id="ceo-session-link-current-list" class="ceo-session-link-current-list" aria-live="polite"></div>
-                    </div>
                     <div class="ceo-session-link-toolbar">
                         <div id="ceo-session-link-tabs" class="ceo-session-link-tabs" role="tablist" aria-label="会话类型">
                             <button type="button" class="ceo-session-link-tab" data-link-tab="local" aria-pressed="true">本地</button>
