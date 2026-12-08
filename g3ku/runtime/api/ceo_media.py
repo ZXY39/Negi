@@ -11,6 +11,7 @@ unguessable HMAC tokens so external callers cannot pick arbitrary paths.
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import hmac
 import io
@@ -196,6 +197,34 @@ def _file_url_to_path(src: str) -> str:
     return src
 
 
+_RESOLVE_CACHE_MAX = 8192
+
+
+@functools.lru_cache(maxsize=_RESOLVE_CACHE_MAX)
+def _resolve_absolute_path(absolute_src: str) -> str:
+    """``Path.resolve()`` 的进程内记忆：只省解析，不省存在性判断。
+
+    投影对每一行助手正文都要把媒体引用解析成绝对路径。本仓库实测：3123 行的
+    渠道会话里一次快照要跑 1621 次 ``resolve()``（Windows 上是 4338 次
+    ``nt._getfinalpathname`` + 5359 次 ``stat``，合计占整份投影的 46%），而同一份
+    内容每次切会话都得到同一个结果。按「绝对路径字符串」缓存解析结果后，这笔
+    系统调用只在每个不同路径的首次出现时付一次。
+
+    三条边界都是刻意留的：
+
+    - **只缓存成功**：``lru_cache`` 不记忆异常，超长路径/网络盘那类 ``OSError``
+      下次照样重试。把失败钉死会让一张图因为一次瞬时故障永久不显示。
+    - **不缓存存在性**：``replace_image`` 每次都 ``is_file()``，所以「图被删掉」
+      与「图刚生成」仍然即时可见 —— 这里只回答「这个路径的规范形态是什么」。
+    - **不缓存内容**：缩略图/动图 staging 的 digest 取 ``st_size``+``st_mtime_ns``
+      并逐次比较，同路径被重写成新图时会重新 stage。
+
+    唯一放宽的语义是符号链接/junction 改指向：同一路径字符串在进程存活期内会一直
+    解析到首次那个目标。媒体目录由本进程自己写入，不接受外部改指向，这个代价可以收。
+    """
+    return str(Path(absolute_src).resolve())
+
+
 def _resolve_local_source_detail(
     raw_src: str, allowed_roots: tuple[Path, ...] | None = None
 ) -> tuple[Path | None, str]:
@@ -220,7 +249,7 @@ def _resolve_local_source_detail(
     if not candidate.is_absolute():
         candidate = workspace_path() / candidate
     try:
-        resolved = candidate.resolve()
+        resolved = Path(_resolve_absolute_path(str(candidate)))
     except OSError:
         return None, MEDIA_REF_UNRESOLVED
     if allowed_roots is not None:

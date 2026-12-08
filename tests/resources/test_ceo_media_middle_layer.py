@@ -133,6 +133,73 @@ def test_first_thumbnail_render_still_creates_the_directory(monkeypatch, tmp_pat
     assert any("inline_media" in call for call in mkdir_calls), mkdir_calls
 
 
+def test_path_resolution_is_memoized_across_reprojections(monkeypatch, tmp_path):
+    """同一路径只解析一次：整份投影每行都解析，重投影不该再付这笔系统调用。"""
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "shared.png"
+    _write_noisy_png(source, size=(320, 240), seed=21)
+    content = f"![p]({source})\n\n![again]({source})"
+
+    ceo_media._resolve_absolute_path.cache_clear()
+    resolve_calls: list[str] = []
+    real_resolve = Path.resolve
+
+    def counting_resolve(self, *args, **kwargs):
+        resolve_calls.append(str(self))
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", counting_resolve)
+    ceo_media.rewrite_assistant_media_content("sess_memo", content)
+    first_pass = len(resolve_calls)
+    assert first_pass >= 1
+    # 同一行里两次引用同一份文件也只解析一次（缓存落在绝对路径字符串上）。
+    assert resolve_calls.count(str(source)) == 1
+
+    ceo_media.rewrite_assistant_media_content("sess_memo", content)
+    assert len(resolve_calls) == first_pass
+
+
+def test_path_resolution_failure_is_not_memoized(monkeypatch, tmp_path):
+    """解析失败不落缓存：一次瞬时 I/O 故障不能让这张图永久消失。"""
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "flaky.png"
+    _write_noisy_png(source, size=(64, 64), seed=22)
+
+    ceo_media._resolve_absolute_path.cache_clear()
+    real_resolve = Path.resolve
+    failures = {"left": 1}
+
+    def flaky_resolve(self, *args, **kwargs):
+        if failures["left"] > 0:
+            failures["left"] -= 1
+            raise OSError("transient")
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", flaky_resolve)
+    path, reason = ceo_media._resolve_local_source_detail(str(source))
+    assert path is None
+    assert reason == ceo_media.MEDIA_REF_UNRESOLVED
+
+    path_after, reason_after = ceo_media._resolve_local_source_detail(str(source))
+    assert reason_after == ""
+    assert path_after == real_resolve(source)
+
+
+def test_rewrite_still_drops_the_image_after_the_source_is_deleted(monkeypatch, tmp_path):
+    """解析缓存不接管存在性判断：源文件删掉后重投影必须退化成原样文本。"""
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "gone.png"
+    _write_noisy_png(source, size=(64, 64), seed=23)
+    content = f"![p]({source})"
+
+    first = ceo_media.rewrite_assistant_media_content("sess_gone", content)
+    assert first != content
+
+    source.unlink()
+    second = ceo_media.rewrite_assistant_media_content("sess_gone", content)
+    assert second == content
+
+
 def test_original_endpoint_inline_attachment_and_tamper(monkeypatch, tmp_path, client):
     monkeypatch.chdir(tmp_path)
     image = tmp_path / "pic.png"
