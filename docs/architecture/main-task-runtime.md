@@ -164,6 +164,8 @@
 - 闸内那一层还有一段自己的排队：节点过了闸之后要先取得**回合权**（`NodeTurnController.acquire_turn`）。判"卡在闸内还是卡在回合"就看 `node_queue_running_count` 与 `node_queue_waiting_count` 是否背离——两者背离且 `entry_gate_running` 顶格，说明执行器都活着但拿不到回合权。
 - 回合队列是**全 worker 共享的一条**（不是每任务一条），所以一条永远拿不到授予的请求会把所有任务的节点一起按住。队头读数就是为这一眼准备的：`node_queue_head_pinned_seconds`（队头独占多久）、`node_queue_head_busy_reason`（为什么不给：`no_capacity` 还是 `no_candidate`/`unknown_group`/`group_disabled`）、`node_queue_head_node_id`、`node_queue_head_required_window`。三个数同时成立才读成"队头钉住"：`running=0`、`waiting>0` 且独占时长在涨、而模型侧全员空闲（`model_route_groups` 的 `running/reserved/waiting` 全 0 且 `selectable=true`）——那时既不是容量、也不是限流、更不是压力闸门。
 - 取消路径必须把队列项一起摘掉：`acquire_turn` 的收尾清理接的是 `BaseException`，`CancelledError` 不是 `Exception`，漏掉它会在共享队列里留一条无人应答的幽灵项。
+- 入口等待与压力态迁移必须留痕。`acquire_entry_slot` 等过 60 秒（`_ENTRY_SLOT_WAIT_WARN_SECONDS`）落一条 `entry slot wait <秒>s: role=… running=n/limit queued=… running_by_role=… reserved=… pressure_state=…` WARNING，之后每 300 秒复报一次，拿到格子即静默；`pressure_state` 进出 `throttled`/`critical` 各落一行（收紧 `entry gate tightened` WARNING、放开 `entry gate released` INFO，带前后态与池读数，同态重复不刷）。没有这两行，"某个回合卡在准入里几十分钟"只能靠节点行、帧相位、唤醒回执三样互相矛盾的读数去猜（实盘 `task:93f215c1db72` `node:3820faa6df41`：13:45:31 被 resume、帧停在 `waiting_tool_results`、四次唤醒全部 `in_flight`，26 分钟里没有任何一行指向等待本身）。
+- 调度循环序言里等终局消息投递（`wait_pending_terminal_messages`）是**有界等待**：默认 30 秒（`_PENDING_TERMINAL_WAIT_TIMEOUT_SECONDS`），超时落一条 `pending terminal messages still undelivered after Ns: count=… names=…` WARNING（同批 60 秒只报一次）后返回 `False` 并继续跑循环。超时只放弃"等"，收工判定不变——`has_pending_terminal_messages()` 仍是同一判据，投递还在路上时任务不会被当成"全员停靠"收工。
 
 ### 恢复重放的顺序保证
 

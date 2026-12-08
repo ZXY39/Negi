@@ -5,6 +5,7 @@ import copy
 import json
 import os
 import platform
+import time
 import traceback
 from collections import deque
 from datetime import datetime, timedelta
@@ -208,6 +209,13 @@ def node_message_body(text: str, *, ref: str = '') -> str:
 
 
 _SUPERSEDED_SPAWN_REASON_PREFIX = 'superseded by newer spawn round'
+# 终局消息投递的等待上限：调度循环第一步就等这批投递，投递体里是外部形状的 await。
+# 不设上限时"一件投递挂住"等于整个派发循环永久停摆，且零日志（见
+# `wait_pending_terminal_messages`）。超时只放弃"等"，任务收工仍由
+# `has_pending_terminal_messages()` 挡住。
+_PENDING_TERMINAL_WAIT_TIMEOUT_SECONDS = 30.0
+# 同一条超时读数的最小间隔：循环稳态拍是 0.5s，不节流会把日志刷满。
+_PENDING_TERMINAL_WARN_INTERVAL_SECONDS = 60.0
 # 派生轮自身抛异常、但本轮仍绑着非终态节点时的滞留节拍：每片检查一次节点状态，
 # 每满 report 秒补一条可检索的告警。不设上限——交付"派生失败"会让父节点重发新轮，
 # 新轮开局就把这棵还在飞的子树按 superseded 清扫掉。
@@ -8345,12 +8353,54 @@ class NodeRunner:
     def has_pending_terminal_messages(self) -> bool:
         return any(not task.done() for task in list(self._pending_terminal_messages))
 
-    async def wait_pending_terminal_messages(self) -> None:
+    async def wait_pending_terminal_messages(
+        self,
+        *,
+        timeout_seconds: float = _PENDING_TERMINAL_WAIT_TIMEOUT_SECONDS,
+    ) -> bool:
+        """等终局消息送出；返回 `True` 表示已排空，`False` 表示等超时。
+
+        超时必须存在：调度循环的第一步就是等这批投递，而投递体是外部形状的 await
+        （信箱落箱、投影刷新、唤醒链）。只要有一件永久挂住，整个派发循环就永久停在
+        这一步，**没有日志、没有任何心跳**——表现为"任务不动了，但每个相位都正常"。
+        实盘 `task:93f215c1db72` `node:3820faa6df41` 的 26 分钟里，节点行、帧相位、
+        唤醒回执三样读数互相矛盾，缺的就是这一条读数。
+
+        超时返回不会让任务被误收工：`has_pending_terminal_messages()` 仍是同一判据，
+        循环的"静止"分支照样被它挡住。所以这里只放弃"等"，不放弃"拦"。
+        """
+        budget = float(timeout_seconds or 0.0)
+        deadline = time.monotonic() + max(0.0, budget)
         while True:
             pending = [task for task in list(self._pending_terminal_messages) if not task.done()]
             if not pending:
-                return
-            await asyncio.gather(*pending, return_exceptions=True)
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._warn_pending_terminal_wait(pending, waited_seconds=max(0.0, budget))
+                return False
+            await asyncio.wait(pending, timeout=remaining)
+
+    def _warn_pending_terminal_wait(self, pending: list[asyncio.Task[None]], *, waited_seconds: float) -> None:
+        """等终局消息超时的读数（同批只报一次，避免 0.5s 一拍刷屏）。"""
+        now = time.monotonic()
+        last = float(getattr(self, '_pending_terminal_warn_at', 0.0) or 0.0)
+        if last and (now - last) < _PENDING_TERMINAL_WARN_INTERVAL_SECONDS:
+            return
+        self._pending_terminal_warn_at = now
+        try:
+            names = [str(task.get_name() or '') for task in list(pending or [])]
+        except Exception:
+            names = []
+        try:
+            logger.warning(
+                'pending terminal messages still undelivered after {:.0f}s: count={} names={}',
+                waited_seconds,
+                len(pending),
+                names[:6],
+            )
+        except Exception:
+            pass
 
     def finalize_inspected_execution_node(
         self,

@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from loguru import logger
+
 
 def _now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec='seconds')
@@ -23,6 +25,12 @@ _ENTRY_STEP_DOWN_SLOTS = 1
 _ENTRY_POOL_KEY = 'pool'
 # 每角色保留格 = min(该角色地板, 池地板 / 这个除数)。保留格只保证"饿不死"。
 _ENTRY_RESERVATION_DIVISOR = 4
+# 入口等待多久开始留痕（秒），以及之后的复报间隔。入口闸的等待期原本完全不可见：
+# `entry_gate_queued` 只统计真正入队的人，卡在"准入之前/之中"的形态两不当，日志里
+# 一行也没有。实盘 task:93f215c1db72 node:3820faa6df41 的 26 分钟里，节点行、帧相位、
+# 唤醒回执三样读数互相矛盾，缺的就是"某个回合在等入口"这一条。
+_ENTRY_SLOT_WAIT_WARN_SECONDS = 60.0
+_ENTRY_SLOT_WAIT_REWARN_SECONDS = 300.0
 
 
 @dataclass(slots=True)
@@ -308,6 +316,42 @@ class AdaptiveToolBudgetController:
                 _QueuedEntryRequest(future=future, role=normalized_role, queued_mono=time.perf_counter())
             )
             pool['queued_by_role'][normalized_role] = int(pool['queued_by_role'].get(normalized_role) or 0) + 1
+        loop = asyncio.get_running_loop()
+        queued_mono = time.perf_counter()
+
+        def _report_entry_wait() -> None:
+            # 等到就停：`future` 已解析说明这一格已经拿到，迟到的读数只会误导。
+            if future.done():
+                return
+            try:
+                readings = self._entry_wait_readings(normalized_role, queued_mono)
+            except Exception:
+                return
+            try:
+                logger.warning(
+                    'entry slot wait {:.0f}s: role={} running={}/{} queued={} '
+                    'running_by_role={} queued_by_role={} reserved={} target={} '
+                    'pressure_state={} disk_emergency={}',
+                    readings['waited_seconds'],
+                    normalized_role,
+                    readings['running'],
+                    readings['limit'],
+                    readings['queued'],
+                    readings['running_by_role'],
+                    readings['queued_by_role'],
+                    readings['reserved'],
+                    readings['target'],
+                    readings['pressure_state'],
+                    readings['disk_emergency'],
+                )
+            except Exception:
+                return
+            try:
+                loop.call_later(_ENTRY_SLOT_WAIT_REWARN_SECONDS, _report_entry_wait)
+            except Exception:
+                pass
+
+        warn_handle = loop.call_later(_ENTRY_SLOT_WAIT_WARN_SECONDS, _report_entry_wait)
         try:
             await future
         except BaseException:
@@ -327,6 +371,68 @@ class AdaptiveToolBudgetController:
                         0, int(pool['queued_by_role'].get(normalized_role) or 0) - 1
                     )
             raise
+        finally:
+            warn_handle.cancel()
+
+    def _entry_pool_readings_locked(self) -> dict[str, Any]:
+        """入口池的三个事实读数（调用方需持 `_lock`）。"""
+        pool = self._pool_locked()
+        waiters = [item for item in (pool.get('waiters') or ()) if not item.future.cancelled()]
+        return {
+            'running': int(pool.get('running') or 0),
+            'limit': int(pool.get('limit') or 0),
+            'queued': len(waiters),
+        }
+
+    def _entry_wait_readings(self, role: str, queued_mono: float) -> dict[str, Any]:
+        """一次入口等待的现场：等多久、池子什么形状、压力态是什么。"""
+        with self._lock:
+            pool = self._pool_locked()
+            readings: dict[str, Any] = {
+                'waited_seconds': max(0.0, time.perf_counter() - float(queued_mono or 0.0)),
+                'running_by_role': dict(pool.get('running_by_role') or {}),
+                'queued_by_role': dict(pool.get('queued_by_role') or {}),
+                'reserved': dict(pool.get('reserved') or {}),
+                'target': pool.get('target'),
+                'pressure_state': str(self._pressure_state or ''),
+                'disk_emergency': bool(self._disk_emergency_active),
+            }
+            readings.update(self._entry_pool_readings_locked())
+        _ = role
+        return readings
+
+    def _note_pressure_transition(
+        self,
+        previous_state: str,
+        current_state: str,
+        *,
+        at: str,
+        readings: dict[str, Any],
+    ) -> None:
+        """压力态迁移的可检索读数（只记真变化）。
+
+        留痕的理由是"入口被冻结过"这件事原本只存在于采样快照里：收紧时没人知道是
+        谁在什么时候收的，放开时也没有任何一行日志。排"某节点几十分钟没动"必须先能
+        看到闸什么时候收、什么时候放，否则只能靠节点行、帧相位、唤醒回执三样互相矛
+        盾的读数去猜（实盘 task:93f215c1db72 node:3820faa6df41）。
+        """
+        normalized_previous = str(previous_state or 'normal').strip().lower() or 'normal'
+        normalized_current = str(current_state or 'normal').strip().lower() or 'normal'
+        if normalized_previous == normalized_current:
+            return
+        text = (
+            f'previous={normalized_previous} current={normalized_current} at={at} '
+            f'running={readings.get("running")} limit={readings.get("limit")} '
+            f'queued={readings.get("queued")}'
+        )
+        restricting = {'throttled', 'critical'}
+        try:
+            if normalized_current in restricting:
+                logger.warning('entry gate tightened: {}', text)
+            elif normalized_previous in restricting:
+                logger.info('entry gate released: {}', text)
+        except Exception:
+            pass
 
     def release_entry_slot(self, *, role: str) -> None:
         normalized_role = str(role or '').strip().lower() or 'execution'
@@ -540,6 +646,7 @@ class AdaptiveToolBudgetController:
     def set_budget_state(self, state: str, *, at: str | None = None, target_limit: int | None = None) -> None:
         timestamp = str(at or _now_iso()).strip() or _now_iso()
         with self._lock:
+            previous_state = self._pressure_state
             normalized_state = str(state or 'normal').strip().lower() or 'normal'
             if normalized_state == 'recovering':
                 normalized_state = 'easing'
@@ -578,16 +685,31 @@ class AdaptiveToolBudgetController:
                 self._reset_idle_locked()
             ready = self._drain_waiters_locked()
             entry_ready = self._sync_entry_dims_locked()
+            pool_readings = self._entry_pool_readings_locked()
         self._resolve_waiters(ready)
         self._resolve_entry_waiters(entry_ready)
+        self._note_pressure_transition(
+            previous_state,
+            normalized_state,
+            at=timestamp,
+            readings=pool_readings,
+        )
 
     def begin_easing(self, *, at: str | None = None) -> None:
         timestamp = str(at or _now_iso()).strip() or _now_iso()
         with self._lock:
+            previous_state = self._pressure_state
             self._pressure_state = 'easing'
             self._last_transition_at = timestamp
             entry_ready = self._sync_entry_dims_locked()
+            pool_readings = self._entry_pool_readings_locked()
         self._resolve_entry_waiters(entry_ready)
+        self._note_pressure_transition(
+            previous_state,
+            'easing',
+            at=timestamp,
+            readings=pool_readings,
+        )
 
     def begin_recovery(self, *, at: str | None = None) -> None:
         self.begin_easing(at=at)
