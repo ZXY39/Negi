@@ -698,6 +698,9 @@ function toolKindDisplay(step) {
     if (name === "filesystem_edit") {
         return { icon: "pencil", title: fileActionTitle("编辑", toolArgumentPath(step, ["path"])) };
     }
+    if (name === "filesystem_write") {
+        return { icon: "file-pen", title: fileActionTitle("写入", toolArgumentPath(step, ["path"])) };
+    }
     if (name === "filesystem_delete") {
         return { icon: "trash-2", title: fileActionTitle("删除", toolArgumentPath(step, ["paths", "path"])) };
     }
