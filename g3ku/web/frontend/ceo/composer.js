@@ -1266,9 +1266,12 @@ function discardCeoQueuedFollowUp(entryId) {
 }
 
 function maybeDispatchQueuedCeoFollowUps() {
-    if (S.ceoQueuedFollowUpDispatching || S.ceoTurnActive || S.ceoSessionBusy || S.ceoSessionCatalogBusy) return false;
+    if (S.ceoQueuedFollowUpDispatching || S.ceoSessionBusy || S.ceoSessionCatalogBusy) return false;
     const sessionId = activeSessionId();
     if (!sessionId) return false;
+    // 这一轮还没走完就不能派发：切会话会把 S.ceoTurnActive 清零、快照恢复又不置回，
+    // 只看它会提前把队列发成新回合。
+    if (ceoSessionHasLiveTurn(sessionId)) return false;
     const current = getCeoQueuedFollowUps(sessionId);
     const queued = current.filter((item) => !String(item?.runtime_sent_at || "").trim());
     if (!queued.length) return false;

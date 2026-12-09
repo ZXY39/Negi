@@ -11851,7 +11851,10 @@ function sendCeoMessage() {
         exitCeoEditResendMode({ restoreDraft: false });
     }
     try {
-        if (S.ceoTurnActive) {
+        // 用「这条会话是否还有没走完的一轮」判定，而不是逐帧布尔量：
+        // 切会话会把 S.ceoTurnActive 清零、快照恢复又不置回，只看它就会把
+        // 中途输入直接发成新回合，而不是留在上方等待。
+        if (ceoSessionHasLiveTurn(activeSessionId())) {
             // 默认只留在浏览器队列里，等本轮最终输出后由 maybeDispatchQueuedCeoFollowUps
             // 按顺序起新回合；要现在就并进正在跑的这一轮，点条目上的"立即发送"。
             enqueueCeoFollowUp(activeSessionId(), { text, uploads });

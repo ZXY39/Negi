@@ -112,7 +112,7 @@ function baseContext() {
             return 1;
         },
         cancelAnimationFrame: () => {},
-        WebSocket: function WebSocket() {},
+        WebSocket: Object.assign(function WebSocket() {}, { OPEN: 1 }),
         addEventListener() {},
         removeEventListener() {},
     };
@@ -134,6 +134,8 @@ function loadApp() {
             renderQueuedCeoFollowUps,
             syncCeoSessionUnreadState,
             noteCeoSelfSentMessages,
+            sendCeoMessage,
+            maybeDispatchQueuedCeoFollowUps,
             addCeoUserMessage,
             restoreCeoInflightTurn,
             resetCeoFeed,
@@ -272,8 +274,7 @@ test("addCeoUserMessage: 不同 key 各画一条", () => {
     assert.equal(feed.children.length, 2);
 });
 
-test("restoreCeoInflightTurn: 同一快照恢复两次只画一条用户气泡", () => {
-    const api = loadApp();
+test("restoreCeoInflightTurn: 同一快照恢复两次只画一条用户气泡", () => {    const api = loadApp();
     const feed = new StubHTMLElement("DIV");
     api.U.ceoFeed = feed;
     api.S.activeSessionId = "web:a";
@@ -288,6 +289,54 @@ test("restoreCeoInflightTurn: 同一快照恢复两次只画一条用户气泡",
     api.restoreCeoInflightTurn(snapshot, { sessionId: "web:a" });
     const bubbles = feed.children.filter((child) => String(child.className || "").split(/\s+/).includes("user"));
     assert.equal(bubbles.length, 1);
+});
+
+test("sendCeoMessage: 快照 running 但 S.ceoTurnActive=false 时回车入队而不是直发", () => {
+    const api = loadApp();
+    api.S.activeSessionId = "web:a";
+    api.S.ceoSessions = [{ session_id: "web:a", can_message: true }];
+    api.S.ceoTurnActive = false;
+    api.S.ceoSessionBusy = false;
+    api.S.ceoSessionCatalogBusy = false;
+    api.S.ceoUploads = [];
+    api.U.ceoInput = { value: "中途输入", style: {}, scrollHeight: 0 };
+    api.U.ceoFeed = new StubHTMLElement("DIV");
+    api.setCeoSessionSnapshotCache("web:a", {
+        inflight_turn: {
+            status: "running",
+            source: "user",
+            turn_id: "t1",
+            user_message: { content: "跑着的那一问", timestamp: "2026-12-09T06:00:00Z" },
+        },
+    });
+    const sent = [];
+    api.S.ceoWs = { readyState: 1, send: (payload) => sent.push(payload), close() {} };
+    api.sendCeoMessage();
+    assert.equal(api.getCeoQueuedFollowUps("web:a").length, 1);
+    assert.equal(sent.length, 0);
+});
+
+test("maybeDispatchQueuedCeoFollowUps: 快照 running 时不提前派发队列", () => {
+    const api = loadApp();
+    api.S.activeSessionId = "web:a";
+    api.S.ceoSessions = [{ session_id: "web:a", can_message: true }];
+    api.S.ceoTurnActive = false;
+    api.S.ceoSessionBusy = false;
+    api.S.ceoSessionCatalogBusy = false;
+    api.setCeoSessionSnapshotCache("web:a", {
+        inflight_turn: {
+            status: "running",
+            source: "user",
+            turn_id: "t1",
+            user_message: { content: "跑着的那一问", timestamp: "2026-12-09T06:00:00Z" },
+        },
+    });
+    api.setCeoQueuedFollowUps("web:a", [{ id: "q1", text: "排队的一条", uploads: [] }]);
+    const sent = [];
+    api.S.ceoWs = { readyState: 1, send: (payload) => sent.push(payload), close() {} };
+    assert.equal(api.maybeDispatchQueuedCeoFollowUps(), false);
+    assert.equal(api.getCeoQueuedFollowUps("web:a").length, 1);
+    assert.equal(sent.length, 0);
 });
 
 
