@@ -64,7 +64,7 @@ test("session_not_found 报的是会话没了，不是连接失败", () => {
     assert.equal(toasts.length, 1);
     assert.equal(toasts[0].title, "会话已不存在");
     assert.equal(toasts[0].kind, "warn");
-    assert.equal(toasts[0].text, "这条会话已经不在了（被删除，或作为渠道会话隐了身）。");
+    assert.equal(toasts[0].text, "会话不存在或已被删除。");
     assert.notEqual(toasts[0].text, toasts[0].title);
 });
 
@@ -77,13 +77,17 @@ test("没见过的码仍落到连接失败这一档", () => {
     assert.equal(toasts[0].text, "连接失败");
 });
 
-test("已配置的码自带文案时以服务端那句为准", () => {
+test("已知码按统一文案，未知码才回退到服务端那句", () => {
     const { context, toasts } = buildHarness();
     context.handleCeoWsErrorFrame(frame({ code: "no_model_configured" }));
     assert.equal(toasts[0].title, "未配置模型");
     assert.match(toasts[0].text, /模型配置/);
+    // 已知码：映射文案优先，服务端 message 不直接上屏。
     context.handleCeoWsErrorFrame(frame({ code: "session_not_found", message: "服务端写的那句" }));
-    assert.equal(toasts[1].text, "服务端写的那句");
+    assert.equal(toasts[1].text, "会话不存在或已被删除。");
+    // 未知码：没有映射时才用服务端那句。
+    context.handleCeoWsErrorFrame(frame({ code: "brand_new_fault", message: "服务端写的那句" }));
+    assert.equal(toasts[2].text, "服务端写的那句");
 });
 
 test("同一个码连到两次只报一次，换码再报", () => {

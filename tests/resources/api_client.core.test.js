@@ -103,14 +103,15 @@ test("同一 requestKey 的新请求会中止在途旧请求", async () => {
     assert.deepEqual(await second, { ok: true, seq: 2 });
 });
 
-test("非 2xx 响应把 detail 与错误码归一成 Error", async () => {
+test("非 2xx 响应把 detail 与错误码归一成 Error，已知码用统一文案", async () => {
     const { ApiClient } = buildHarness({
         fetchImpl: async () => jsonResponse({ detail: { code: "session_not_found", message: "会话不存在" } }, 404),
     });
     await assert.rejects(ApiClient.get("/api/example"), (error) => {
         assert.equal(error.code, "session_not_found");
         assert.equal(error.status, 404);
-        assert.equal(error.message, "会话不存在");
+        // 已知码走统一文案（服务端那句只留在 data 里，不再直接上屏）。
+        assert.equal(error.message, "会话不存在或已被删除。");
         assert.deepEqual(error.data, { code: "session_not_found", message: "会话不存在" });
         return true;
     });
