@@ -11,6 +11,12 @@ let ceoFeedProgrammaticScrollUntil = 0;
 let ceoFeedLastMutationAt = 0;
 let ceoFeedBatchDepth = 0;
 
+// 还原目标（视口位置）的单一真值：bottom = 跟随最新，anchor = 钉在某个元素内的偏移。
+// 只在目标**当前可达**时写入；可达前一律挂起等高度回涨——写一个被夹小的值不只是当场
+// 跳位，还会被下一次 capture 当成新基准，把错误固化下来（"重置置顶"就是这么留下的）。
+let ceoFeedViewportTarget = null;
+let ceoFeedViewportHoldSeq = 0;
+
 function loadOlderCeoFeedMessages({ upToKey = "", maxPages = 1 } = {}) {
     const source = S.ceoFeedWindowSource;
     if (!source || !U || !U.ceoFeed) return false;
@@ -37,6 +43,9 @@ function loadOlderCeoFeedMessages({ upToKey = "", maxPages = 1 } = {}) {
             markCeoFeedProgrammaticScroll();
             U.ceoFeed.scrollTop = Math.max(0, (Number(U.ceoFeed.scrollTop || 0) + grew));
         }
+        // 有挂起的还原目标时以目标为准：补页那一刻的 scrollTop 可能还是被夹小的中间态，
+        // 像素补偿会把这个错误位置固化下来。
+        if (ceoFeedViewportTarget) applyCeoFeedViewportTarget(ceoFeedViewportTarget);
         source.start = newStart;
         S.ceoFeedRenderedMessageKeys = source.keys.slice(newStart);
         updateCeoScrollToLatestButton();
@@ -83,6 +92,85 @@ function markCeoFeedProgrammaticScroll() {
     ceoFeedProgrammaticScrollUntil = Date.now() + 1000;
 }
 
+function ceoFeedMaxScrollTop(feed = U?.ceoFeed) {
+    return Math.max(0, Number(feed?.scrollHeight || 0) - Number(feed?.clientHeight || 0));
+}
+
+function ceoFeedViewportTargetFromSnapshot(snapshot = null) {
+    if (!snapshot) return null;
+    if (snapshot.atBottom) return { kind: "bottom" };
+    return { kind: "anchor", anchor: snapshot.anchor || null, prevTop: Number(snapshot.prevTop || 0) };
+}
+
+// 落位：目标可达才写。不可达（重建中途内容塌陷、异步输出块还没 hydrate）时返回 false，
+// 由 holdCeoFeedViewportTarget 挂起等待——旧实现的 clamp(wanted, maxTop) 在 maxTop≈0 时
+// 就是「跳回顶部」那一下。
+function applyCeoFeedViewportTarget(target = null) {
+    if (!target) return true;
+    const feed = U?.ceoFeed;
+    if (!feed) return true;
+    if (target.kind === "bottom") {
+        // 跟随位已经脱离（用户上翻过）就不再钉底，免得把刚离开的用户拽回去。
+        if (S.ceoFeedFollowLatest === false) return true;
+        markCeoFeedProgrammaticScroll();
+        feed.scrollTop = feed.scrollHeight;
+        updateCeoScrollToLatestButton();
+        return true;
+    }
+    const anchored = ceoFeedAnchoredScrollTop(feed, target.anchor);
+    const wanted = Math.max(0, Number.isFinite(anchored) ? anchored : Number(target.prevTop || 0));
+    if (wanted > ceoFeedMaxScrollTop(feed) + 1) return false;
+    markCeoFeedProgrammaticScroll();
+    feed.scrollTop = wanted;
+    updateCeoScrollToLatestButton();
+    return true;
+}
+
+const CEO_FEED_VIEWPORT_HOLD_MAX_FRAMES = 60;
+const CEO_FEED_VIEWPORT_HOLD_STABLE_FRAMES = 3;
+
+function stopCeoFeedViewportHold() {
+    ceoFeedViewportHoldSeq += 1;
+    ceoFeedViewportTarget = null;
+}
+
+// 突变后守住目标位置：每帧重试落位，连续几帧高度稳定就收工；一直长不回来就退到当前
+// 可达的最远位置（不是 0）。用户手势会通过 stopCeoFeedViewportHold 直接撤掉。
+function holdCeoFeedViewportTarget(target = null) {
+    if (!target || !U?.ceoFeed) return;
+    ceoFeedViewportTarget = target;
+    const seq = ++ceoFeedViewportHoldSeq;
+    const feed = U.ceoFeed;
+    let frames = 0;
+    let lastHeight = -1;
+    let stableFrames = 0;
+    const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+    const tick = () => {
+        if (seq !== ceoFeedViewportHoldSeq || !ceoFeedViewportTarget) return;
+        const applied = applyCeoFeedViewportTarget(target);
+        const height = Number(feed.scrollHeight || 0);
+        stableFrames = applied && height === lastHeight ? stableFrames + 1 : 0;
+        lastHeight = height;
+        frames += 1;
+        if (stableFrames >= CEO_FEED_VIEWPORT_HOLD_STABLE_FRAMES) {
+            stopCeoFeedViewportHold();
+            return;
+        }
+        if (frames >= CEO_FEED_VIEWPORT_HOLD_MAX_FRAMES) {
+            const maxTop = ceoFeedMaxScrollTop(feed);
+            if (maxTop > 0) {
+                markCeoFeedProgrammaticScroll();
+                feed.scrollTop = maxTop;
+            }
+            updateCeoScrollToLatestButton();
+            stopCeoFeedViewportHold();
+            return;
+        }
+        raf(tick);
+    };
+    raf(tick);
+}
+
 function setCeoFeedFollowLatest(on) {
     S.ceoFeedFollowLatest = !!on;
     updateCeoScrollToLatestButton();
@@ -90,14 +178,17 @@ function setCeoFeedFollowLatest(on) {
 
 function handleCeoFeedUserGesture(event = null) {
     ceoFeedUserScrollIntentAt = Date.now();
-    // 直播钉底在下一帧就覆盖掉滚轮产生的滚动量，被派发的 scroll 事件读到的仍是底部，
-    // 所以「上翻」必须在手势本身上脱离跟随，否则流式期间用户被按住无法滚动。
-    if (S.ceoFeedFollowLatest === false) return;
     const type = String(event?.type || "");
     const scrollingUp = type === "wheel"
         ? Number(event?.deltaY || 0) < 0
         : (type === "keydown" && CEO_FEED_SCROLL_UP_KEYS.has(String(event?.key || "")));
-    if (scrollingUp && ceoFeedGestureReachesFeed(event, true)) setCeoFeedFollowLatest(false);
+    const reachesFeed = scrollingUp && ceoFeedGestureReachesFeed(event, true);
+    // 用户一上翻就撤掉挂起的还原：程序永远不跟用户抢滚动位置。
+    if (reachesFeed) stopCeoFeedViewportHold();
+    // 直播钉底在下一帧就覆盖掉滚轮产生的滚动量，被派发的 scroll 事件读到的仍是底部，
+    // 所以「上翻」必须在手势本身上脱离跟随，否则流式期间用户被按住无法滚动。
+    if (S.ceoFeedFollowLatest === false) return;
+    if (reachesFeed) setCeoFeedFollowLatest(false);
 }
 
 function handleCeoFeedScrollEvent() {
@@ -132,6 +223,7 @@ function updateCeoScrollToLatestButton() {
 
 function scrollCeoFeedToBottom() {
     if (!U.ceoFeed) return;
+    stopCeoFeedViewportHold();
     S.ceoFeedFollowLatest = true;
     ceoFeedLastMutationAt = Date.now();
     const applyBottom = () => {
@@ -184,26 +276,17 @@ function captureCeoFeedScrollSnapshot() {
 
 function restoreCeoFeedScrollSnapshot(snapshot = null) {
     if (!U || !U.ceoFeed) return;
-    const feed = U.ceoFeed;
     ceoFeedLastMutationAt = Date.now();
     if (!snapshot) {
         updateCeoScrollToLatestButton();
         return;
     }
-    if (snapshot.atBottom) {
-        // 直播跟随直接钉底,不走 scrollCeoFeedToBottom 的异步 re-pin:流式期间每次
-        // mutation 都会重新判定,而挂起的 rAF 会在用户上滚离开后把视口拽回底部。
-        markCeoFeedProgrammaticScroll();
-        feed.scrollTop = feed.scrollHeight;
-        updateCeoScrollToLatestButton();
-        return;
-    }
-    const maxTop = Math.max(0, (feed.scrollHeight || 0) - (feed.clientHeight || 0));
-    const anchored = ceoFeedAnchoredScrollTop(feed, snapshot.anchor);
-    const nextTop = Number.isFinite(anchored) ? anchored : Number(snapshot.prevTop || 0);
-    markCeoFeedProgrammaticScroll();
-    feed.scrollTop = Math.max(0, Math.min(nextTop, maxTop));
-    updateCeoScrollToLatestButton();
+    // 跟随最新：直接钉底（不走 scrollCeoFeedToBottom 的异步 re-pin:流式期间每次
+    // mutation 都会重新判定,而挂起的 rAF 会在用户上滚离开后把视口拽回底部）。
+    // 其余按锚点还原；目标当前不可达就挂起，等高度回涨再落位。
+    const target = ceoFeedViewportTargetFromSnapshot(snapshot);
+    applyCeoFeedViewportTarget(target);
+    holdCeoFeedViewportTarget(target);
 }
 
 function withCeoFeedBatch(mutator, { scrollMode = "preserve" } = {}) {
@@ -214,27 +297,32 @@ function withCeoFeedBatch(mutator, { scrollMode = "preserve" } = {}) {
         ? captureCeoFeedScrollSnapshot()
         : null;
     ceoFeedBatchDepth += 1;
-    let result = null;
     try {
-        result = mutator();
+        return mutator();
     } finally {
         ceoFeedBatchDepth = Math.max(0, ceoFeedBatchDepth - 1);
+        // 批次收尾放在 finally：mutator 中途抛错时 feed 已经重建到一半，
+        // 不还原就是「整页被清空还停在顶部」，比异常本身更难查。
+        if (ceoFeedBatchDepth === 0) {
+            try {
+                // 批次内只排队一次；把 live-only 的 running 线放到所有消息之后，再算滚动。
+                if (ceoCompressionSyncQueued) {
+                    ceoCompressionSyncQueued = false;
+                    syncCeoCompressionDivider();
+                }
+                // 静默回合分组是纯派生态：一轮 DOM 落定后重算一次。压缩线增删、回合被丢、
+                // 翻页补插都会改变相邻关系；成员整条隐藏还会改高度，所以必须在还原滚动之前算。
+                if (typeof syncCeoSilentTurnGroups === "function") syncCeoSilentTurnGroups();
+                if (scrollMode === "bottom") {
+                    scrollCeoFeedToBottom();
+                } else {
+                    restoreCeoFeedScrollSnapshot(snapshot);
+                }
+            } catch (error) {
+                void error;
+            }
+        }
     }
-    if (ceoFeedBatchDepth > 0) return result;
-    // 批次内只排队一次；把 live-only 的 running 线放到所有消息之后，再算滚动。
-    if (ceoCompressionSyncQueued) {
-        ceoCompressionSyncQueued = false;
-        syncCeoCompressionDivider();
-    }
-    // 静默回合分组是纯派生态：一轮 DOM 落定后重算一次。压缩线增删、回合被丢、
-    // 翻页补插都会改变相邻关系；成员整条隐藏还会改高度，所以必须在还原滚动之前算。
-    if (typeof syncCeoSilentTurnGroups === "function") syncCeoSilentTurnGroups();
-    if (scrollMode === "bottom") {
-        scrollCeoFeedToBottom();
-    } else {
-        restoreCeoFeedScrollSnapshot(snapshot);
-    }
-    return result;
 }
 
 function mutateCeoFeed(mutator, { scrollMode = "preserve" } = {}) {
@@ -242,14 +330,21 @@ function mutateCeoFeed(mutator, { scrollMode = "preserve" } = {}) {
     if (!U.ceoFeed) return mutator();
     if (ceoFeedBatchDepth > 0) return mutator();
     const snapshot = scrollMode === "bottom" ? null : captureCeoFeedScrollSnapshot();
-    const result = mutator();
-    if (typeof syncCeoSilentTurnGroups === "function") syncCeoSilentTurnGroups();
-    if (scrollMode === "bottom") {
-        scrollCeoFeedToBottom();
-    } else {
-        restoreCeoFeedScrollSnapshot(snapshot);
+    try {
+        return mutator();
+    } finally {
+        // 同 withCeoFeedBatch：异常路径也必须把位置放回去。
+        try {
+            if (typeof syncCeoSilentTurnGroups === "function") syncCeoSilentTurnGroups();
+            if (scrollMode === "bottom") {
+                scrollCeoFeedToBottom();
+            } else {
+                restoreCeoFeedScrollSnapshot(snapshot);
+            }
+        } catch (error) {
+            void error;
+        }
     }
-    return result;
 }
 
 function ceoFeedElementDataKey(el = null) {
@@ -460,21 +555,13 @@ function restoreCeoFeedScroll(viewState = null) {
         scrollCeoFeedToBottom();
         return;
     }
-    const applyAnchored = () => {
-        if (!U || !U.ceoFeed) return;
-        const feed = U.ceoFeed;
-        const maxTop = Math.max(0, (feed.scrollHeight || 0) - (feed.clientHeight || 0));
-        const anchored = ceoFeedAnchoredScrollTop(feed, viewState.anchor);
-        const nextTop = Number.isFinite(anchored) ? anchored : Number(viewState.prevTop || 0);
-        markCeoFeedProgrammaticScroll();
-        feed.scrollTop = Math.max(0, Math.min(nextTop, maxTop));
-        updateCeoScrollToLatestButton();
+    // 异步资源(图片/输出块)稍后撑开高度会改变几何：落位交给 hold，
+    // 连续几帧高度稳定才收工，比固定补两帧 rAF 更稳。
+    const target = {
+        kind: "anchor",
+        anchor: viewState.anchor || null,
+        prevTop: Number(viewState.prevTop || 0),
     };
-    applyAnchored();
-    // 异步资源(图片/输出块)稍后撑开高度会改变几何,双重 rAF 再校正两次,与任务详情视图一致。
-    const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => fn();
-    raf(() => {
-        applyAnchored();
-        raf(applyAnchored);
-    });
+    applyCeoFeedViewportTarget(target);
+    holdCeoFeedViewportTarget(target);
 }

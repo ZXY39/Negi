@@ -1,0 +1,193 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const { readFrontendSources } = require("./support/frontend_sources.js");
+
+// 会话流「重建不重置阅读位置」的契约：
+// 1) 重建中途内容塌陷时不许把 scrollTop 写成被夹小的值，高度回涨后要回到原位；
+// 2) 渲染中途抛错也必须走还原（try/finally），否则 feed 停在顶部。
+// 桩在这里**模拟浏览器的夹取语义**：内容高度撑不住时读到的 scrollTop 就是被夹过的值，
+// 且 replaceChildren 会把夹取结果落盘——这正是线上丢位置的那一下。
+
+const APP_CODE = readFrontendSources(["app"]).join("\n");
+const TASK_VIEW_CODE = readFrontendSources(["task_view"]).join("\n");
+
+class TestNode {
+    constructor(key = "", height = 1000) {
+        this.dataset = key ? { ceoKey: key } : {};
+        this.attributes = {};
+        this.className = "";
+        this.hidden = false;
+        this._height = height;
+        this._parent = null;
+        this.classList = { add() {}, remove() {}, contains() { return false; }, toggle() {} };
+    }
+    setAttribute(name, value) {
+        this.attributes[name] = String(value);
+        if (name === "data-ceo-key") this.dataset.ceoKey = String(value);
+    }
+    getAttribute(name) {
+        return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
+    }
+    getBoundingClientRect() {
+        const feed = this._parent;
+        if (!feed) return { top: 0, height: this._height };
+        return { top: feed.contentTopOf(this) - feed.scrollTop, height: this._height };
+    }
+}
+
+class TestFeed extends TestNode {
+    constructor() {
+        super("", 0);
+        this.clientHeight = 500;
+        this.children = [];
+        this._scrollTop = 0;
+    }
+    get scrollTop() {
+        return Math.max(0, Math.min(this._scrollTop, this.maxTop));
+    }
+    set scrollTop(value) {
+        this._scrollTop = Math.max(0, Number(value) || 0);
+    }
+    get maxTop() {
+        return Math.max(0, this.scrollHeight - this.clientHeight);
+    }
+    get scrollHeight() {
+        return this.children.reduce((sum, child) => sum + (child._height || 0), 0);
+    }
+    contentTopOf(node) {
+        let top = 0;
+        for (const child of this.children) {
+            if (child === node) return top;
+            top += child._height || 0;
+        }
+        return top;
+    }
+    getBoundingClientRect() {
+        return { top: 0, height: this.clientHeight };
+    }
+    appendChild(child) {
+        child._parent = this;
+        this.children.push(child);
+        return child;
+    }
+    replaceChildren(...nodes) {
+        this.children.forEach((child) => { child._parent = null; });
+        this.children = [];
+        nodes.forEach((node) => this.appendChild(node));
+        // 浏览器在布局时把 scrollTop 夹到新的 maxTop；这一步必须落盘。
+        this._scrollTop = this.scrollTop;
+    }
+    querySelector() { return null; }
+    querySelectorAll() { return []; }
+}
+
+let rafQueue = [];
+
+function flushRaf() {
+    for (let round = 0; round < 200 && rafQueue.length; round += 1) {
+        const batch = rafQueue.splice(0, rafQueue.length);
+        batch.forEach((callback) => callback(Date.now()));
+    }
+}
+
+function loadApp() {
+    rafQueue = [];
+    const feed = new TestFeed();
+    const context = {
+        console,
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        queueMicrotask,
+        structuredClone: global.structuredClone,
+        navigator: { clipboard: { writeText: async () => {} } },
+        location: { protocol: "http:", host: "localhost", pathname: "/org_graph.html" },
+        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        document: {
+            getElementById: () => null,
+            querySelector: () => null,
+            querySelectorAll: () => [],
+            createElement: () => new TestNode(),
+            addEventListener: () => {},
+        },
+        Element: TestNode,
+        HTMLElement: TestNode,
+        URLSearchParams,
+        URL,
+        AbortController,
+        fetch: async () => ({ ok: true, json: async () => ({}) }),
+        lucide: { createIcons() {} },
+        marked: { parse: (value) => String(value) },
+        DOMPurify: { sanitize: (value) => String(value) },
+        performance: { now: () => Date.now() },
+        requestAnimationFrame: (callback) => { rafQueue.push(callback); return rafQueue.length; },
+        cancelAnimationFrame: () => {},
+        WebSocket: function WebSocket() {},
+        addEventListener() {},
+        removeEventListener() {},
+    };
+    context.window = context;
+    vm.createContext(context);
+    vm.runInContext(
+        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { mutateCeoFeed, S, U };`,
+        context
+    );
+    const api = context.__testExports;
+    api.U.ceoFeed = feed;
+    api.U.ceoScrollToLatestBtn = { hidden: true, classList: { toggle() {} } };
+    // 静默分组会改高度，但它依赖深 DOM；这里只验滚动契约。
+    vm.runInContext("syncCeoSilentTurnGroups = () => {};", context);
+    return { api, feed };
+}
+
+function seedFeed(feed) {
+    feed.replaceChildren(
+        new TestNode("k:1", 1000),
+        new TestNode("k:2", 1000),
+        new TestNode("k:3", 1000)
+    );
+}
+
+function rebuiltNodes() {
+    return [new TestNode("k:1", 1000), new TestNode("k:2", 1000), new TestNode("k:3", 1000)];
+}
+
+test("重建把内容清空时不得写 0：挂起到内容回涨后回到原位", () => {
+    const { api, feed } = loadApp();
+    api.S.ceoFeedFollowLatest = false;
+    seedFeed(feed);
+    feed.scrollTop = 1200;
+
+    api.mutateCeoFeed(() => {
+        // resetCeoFeed() 等价动作：内容高度归零，浏览器把 scrollTop 夹到 0。
+        // 还原这一刻内容还没回来（异步 hydrate / 分片渲染的中间态）。
+        feed.replaceChildren();
+    }, { scrollMode: "preserve" });
+
+    feed.replaceChildren(...rebuiltNodes());
+    flushRaf();
+
+    assert.equal(feed.scrollTop, 1200, "内容回涨后应回到原来的锚点位置，而不是停在顶部");
+});
+
+test("渲染中途抛错也要还原位置", () => {
+    const { api, feed } = loadApp();
+    api.S.ceoFeedFollowLatest = false;
+    seedFeed(feed);
+    feed.scrollTop = 1200;
+
+    assert.throws(() => {
+        api.mutateCeoFeed(() => {
+            feed.replaceChildren();
+            feed.replaceChildren(...rebuiltNodes());
+            throw new Error("render boom");
+        }, { scrollMode: "preserve" });
+    }, /render boom/);
+
+    flushRaf();
+
+    assert.equal(feed.scrollTop, 1200, "异常路径同样不能把位置丢在顶部");
+});
