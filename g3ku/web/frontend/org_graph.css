@@ -1731,7 +1731,7 @@ textarea {
    `.memory-browser-edit-dialog` 1200、`#confirm-backdrop` 1300）——按抽屉族的 112 写就会
    整块沉到叫它起来的那张弹窗后面。toast 1400 与审批浮层 1450 仍必须在它之上。 */
 #media-viewer-drawer.media-viewer-drawer {
-    width: min(1180px, calc(calc(100vw / var(--ui-zoom, 1)) - 32px));
+    width: min(1770px, calc(calc(100vw / var(--ui-zoom, 1)) - 32px));
     height: min(86vh, calc(calc(100dvh / var(--ui-zoom, 1)) - 48px));
     z-index: 1360;
 }
@@ -1739,7 +1739,7 @@ textarea {
 /* Markdown 档按阅读栏收窗：正文栏 920 + 正文区左右内边距 16×2 + 边框 1×2。
    不收的话正文只有 920 宽、在 1180 的窗里居中，两侧各留一百多像素空白。 */
 #media-viewer-drawer.media-viewer-drawer.is-markdown {
-    width: min(954px, calc(calc(100vw / var(--ui-zoom, 1)) - 32px));
+    width: min(1431px, calc(calc(100vw / var(--ui-zoom, 1)) - 32px));
 }
 
 /* 音频与信息卡按内容收窗：固定 1180 宽会让一条播放器/一张文件卡悬在空窗里。
@@ -1798,8 +1798,14 @@ textarea {
 .media-viewer-body {
     display: flex;
     flex-direction: column;
+    align-items: center;
     gap: var(--space-4);
     min-height: 0;
+}
+
+/* 正文档（节点详情「查看完整」）要撑满正文区并自己滚动，不跟着内容居中收窄。 */
+#media-viewer-drawer.media-viewer-drawer.is-content .media-viewer-body {
+    align-items: stretch;
 }
 
 .media-viewer-image {
@@ -1867,6 +1873,41 @@ textarea {
     white-space: pre-wrap;
     font-family: "Fira Code", "SFMono-Regular", ui-monospace, monospace;
     font-size: 13px;
+}
+
+/* 有读取范围的源码文本档：按行铺开，命中行/字符给一层品牌色底。 */
+.media-viewer-text {
+    align-self: stretch;
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 0;
+    overflow: auto;
+    padding: 4px 12px 28px;
+}
+
+.media-viewer-text-pre {
+    margin: 0;
+    font-family: "Fira Code", "SFMono-Regular", ui-monospace, monospace;
+    font-size: calc(13px * var(--reading-font-scale));
+    line-height: 1.55;
+    tab-size: 4;
+    white-space: pre;
+}
+
+.media-viewer-text-line {
+    display: block;
+    padding: 0 6px;
+    border-radius: 4px;
+}
+
+.media-viewer-text-line.is-highlight {
+    background: color-mix(in srgb, var(--brand-primary) 14%, transparent);
+}
+
+.media-viewer-text-line mark {
+    background: color-mix(in srgb, var(--brand-primary) 28%, transparent);
+    color: inherit;
+    border-radius: 3px;
 }
 
 @media (max-width: 960px) {
@@ -2233,7 +2274,8 @@ textarea {
 
 .ceo-shell.is-session-panel-expanded .ceo-session-tabs {
     --ceo-session-tab-gap: 8px;
-    --ceo-session-tab-pad: 4px;
+    /* 3px + 36px tab = 42px，与左侧 42×42 的展开/新建按钮同高。 */
+    --ceo-session-tab-pad: 3px;
     --ceo-session-tab-index: 0;
     position: relative;
     display: grid;
@@ -2264,7 +2306,7 @@ textarea {
 .ceo-session-bulk-toggle {
     display: none;
     min-width: 56px;
-    height: 36px;
+    height: 42px;
     padding: 0 12px;
     align-items: center;
     justify-content: center;
@@ -4530,6 +4572,34 @@ textarea {
     align-items: stretch;
 }
 
+/* 横向滚动条只在悬停/键盘聚焦这一行时出现：常驻的灰条会把每一行工具都切出一条
+   多余的横线。scrollbar-gutter 仍保留，出现时不挤压 chip、不改变行高。 */
+.task-trace-round-strip,
+.task-trace-live-steps {
+    scrollbar-width: none;
+}
+
+.task-trace-round-strip::-webkit-scrollbar,
+.task-trace-live-steps::-webkit-scrollbar {
+    height: 0;
+}
+
+.task-trace-round-strip:hover,
+.task-trace-live-steps:hover,
+.task-trace-round-strip:focus-within,
+.task-trace-live-steps:focus-within {
+    scrollbar-width: thin;
+}
+
+.task-trace-round-strip:hover::-webkit-scrollbar,
+.task-trace-live-steps:hover::-webkit-scrollbar,
+.task-trace-round-strip:focus-within::-webkit-scrollbar,
+.task-trace-live-steps:focus-within::-webkit-scrollbar {
+    height: 8px;
+}
+
+
+
 /* 工具行就是一行「图标 + 名字」，无框无底：静态和悬停都不画描边，点开才在名字上落一层淡底。 */
 .task-trace-round-chip {
     appearance: none;
@@ -5291,7 +5361,7 @@ textarea {
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: calc(11px * var(--reading-font-scale));
     line-height: 1.4;
 }
 
@@ -5377,7 +5447,7 @@ textarea {
     border: 1px solid color-mix(in srgb, var(--brand-primary) 34%, transparent);
     background: color-mix(in srgb, var(--brand-primary) 12%, var(--bg-panel));
     color: color-mix(in srgb, var(--brand-primary) 74%, var(--text-primary));
-    font-size: 0.68rem;
+    font-size: calc(0.68rem * var(--reading-font-scale));
     line-height: 1.5;
 }
 
@@ -5405,7 +5475,7 @@ textarea {
 
 .ceo-model-mode-usage-text {
     color: var(--text-muted);
-    font-size: 0.72rem;
+    font-size: calc(0.72rem * var(--reading-font-scale));
     line-height: 1.4;
 }
 
@@ -5423,7 +5493,7 @@ textarea {
 .ceo-model-chain-empty {
     margin: 0;
     color: var(--text-muted);
-    font-size: 0.72rem;
+    font-size: calc(0.72rem * var(--reading-font-scale));
     line-height: 1.4;
 }
 
@@ -5432,7 +5502,7 @@ textarea {
 }
 
 .ceo-model-chain-list {
-    --ceo-model-chain-row-height: 34px;
+    --ceo-model-chain-row-height: calc(34px * var(--reading-font-scale));
     --ceo-model-chain-row-gap: 2px;
     display: flex;
     flex-direction: column;
@@ -5498,7 +5568,7 @@ textarea {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 0.8rem;
+    font-size: calc(0.8rem * var(--reading-font-scale));
     line-height: 1.25;
 }
 
@@ -5515,7 +5585,7 @@ textarea {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 0.72rem;
+    font-size: calc(0.72rem * var(--reading-font-scale));
     color: var(--text-muted);
 }
 
@@ -5523,14 +5593,14 @@ textarea {
     flex: none;
     padding: 1px 7px;
     border-radius: 999px;
-    font-size: 0.68rem;
+    font-size: calc(0.68rem * var(--reading-font-scale));
     color: var(--text-muted);
     background: var(--bg-hover);
 }
 
 .ceo-model-picker-section {
     padding: 8px 10px 4px;
-    font-size: 0.7rem;
+    font-size: calc(0.7rem * var(--reading-font-scale));
     font-weight: 600;
     letter-spacing: 0.02em;
     color: var(--text-muted);
@@ -5716,7 +5786,7 @@ textarea {
     border-radius: 9px;
     background: transparent;
     color: var(--text-secondary);
-    font-size: 0.78rem;
+    font-size: calc(0.78rem * var(--reading-font-scale));
     line-height: 1.2;
     transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
 }
@@ -5837,7 +5907,7 @@ textarea {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 0.8rem;
+    font-size: calc(0.8rem * var(--reading-font-scale));
     line-height: 1.25;
 }
 
@@ -5846,7 +5916,7 @@ textarea {
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--text-muted);
-    font-size: 0.7rem;
+    font-size: calc(0.7rem * var(--reading-font-scale));
     line-height: 1.2;
 }
 
@@ -5868,14 +5938,14 @@ textarea {
     border-radius: 999px;
     background: var(--bg-surface-inner);
     color: var(--text-muted);
-    font-size: 0.66rem;
+    font-size: calc(0.66rem * var(--reading-font-scale));
     line-height: 1.2;
 }
 
 .ceo-model-picker-empty {
     padding: 12px 6px;
     color: var(--text-muted);
-    font-size: 0.74rem;
+    font-size: calc(0.74rem * var(--reading-font-scale));
     text-align: center;
 }
 
@@ -5889,7 +5959,7 @@ textarea {
     border-radius: 11px;
     background: color-mix(in srgb, #f59e0b 9%, var(--bg-panel));
     color: var(--text-secondary);
-    font-size: 0.72rem;
+    font-size: calc(0.72rem * var(--reading-font-scale));
     line-height: 1.4;
 }
 
@@ -7463,6 +7533,70 @@ textarea {
 .task-node-model-retry-toast {
     flex: 0 0 auto;
     margin-top: 0;
+}
+
+/* 节点详情的执行流程标题行：h4 在左，自动重试浮标靠右。
+   pill 不放进 h4 内部——renderFlowHeading() 会重写 h4.innerHTML。 */
+.agent-detail-section-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.agent-detail-section-title-row > h4 {
+    min-width: 0;
+}
+
+.task-node-model-retry-float {
+    position: relative;
+    flex: none;
+    margin-left: auto;
+}
+
+.task-node-model-retry-float[hidden] {
+    display: none !important;
+}
+
+.task-node-model-retry-pill {
+    pointer-events: auto;
+}
+
+.task-node-model-retry-popover {
+    z-index: 30;
+}
+
+/* 工具参数里的本地文件路径：整块可点，点开走本地只读文件通道；打不开时回退复制。 */
+.task-trace-path-field .trace-path-open {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    padding: 6px 10px;
+    border: 1px solid color-mix(in srgb, var(--brand-primary) 26%, var(--border-color));
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--brand-primary) 8%, var(--bg-panel));
+    color: var(--text-primary);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+.task-trace-path-field .trace-path-open:hover {
+    border-color: color-mix(in srgb, var(--brand-primary) 48%, var(--border-color));
+    background: color-mix(in srgb, var(--brand-primary) 12%, var(--bg-panel));
+}
+
+.task-trace-path-field .trace-path-open:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--brand-primary) 48%, transparent);
+    outline-offset: 1px;
+}
+
+.task-trace-path-field .trace-path-open code {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: calc(0.76rem * var(--reading-font-scale));
 }
 
 @keyframes model-retry-toast-pulse {
@@ -18969,7 +19103,7 @@ a.artifact-item-link:focus-visible {
     align-items: center;
     justify-content: center;
     width: 100%;
-    min-height: 40px;
+    min-height: 42px;
     padding: 0;
     border: 1px solid var(--ui-border);
     border-radius: var(--ui-radius-control);
@@ -18978,23 +19112,23 @@ a.artifact-item-link:focus-visible {
 }
 
 .ceo-shell.is-session-panel-expanded .ceo-session-panel-toggle {
-    width: 40px;
+    width: 42px;
 }
 
 .ceo-session-panel .ceo-new-session-btn {
     width: 100%;
-    height: 40px;
+    height: 42px;
     border: 1px solid var(--ui-border);
     border-radius: var(--ui-radius-control);
     background: var(--ui-bg-surface);
     box-shadow: none;
 }
 
-/* 展开态两枚按钮同为 40px 见方，图标跟 .icon-btn 的 18px 对齐。 */
+/* 展开态两枚按钮同为 42px 见方，与页签行、多选键同高。 */
 .ceo-shell.is-session-panel-expanded .ceo-new-session-btn {
-    width: 40px;
-    min-width: 40px;
-    min-height: 40px;
+    width: 42px;
+    min-width: 42px;
+    min-height: 42px;
     padding: 0;
 }
 
@@ -19019,16 +19153,16 @@ a.artifact-item-link:focus-visible {
 }
 
 .ceo-shell:not(.is-session-panel-expanded) .ceo-session-tab {
-    height: 40px;
+    height: 42px;
 }
 
-/* 展开态首行同样锁到 40px，两态的首按钮才落在同一条基线上。 */
+/* 展开态首行同样锁到 42px，两态的首按钮才落在同一条基线上。 */
 .ceo-shell.is-session-panel-expanded .ceo-session-panel-header {
-    height: 40px;
+    height: 42px;
 }
 
 .ceo-shell.is-session-panel-expanded .ceo-session-tabs {
-    height: 40px;
+    height: 42px;
 }
 
 .ceo-session-tab {
@@ -19042,7 +19176,7 @@ a.artifact-item-link:focus-visible {
 }
 
 .ceo-shell.is-session-panel-expanded .ceo-session-bulk-toggle {
-    min-height: 40px;
+    min-height: 42px;
 }
 
 /* 拖动中：来源卡压暗，落位卡亮一圈品牌环；拖动态关掉文字选择。 */
@@ -21974,6 +22108,12 @@ a.artifact-item-link:focus-visible {
     label:has([type="radio"]) {
         min-block-size: 44px !important;
         min-inline-size: 44px !important;
+    }
+
+    /* 触屏没有 hover：工具条保留细滚动条，别把「还能横滑」的提示藏掉。 */
+    .task-trace-round-strip,
+    .task-trace-live-steps {
+        scrollbar-width: thin;
     }
 }
 

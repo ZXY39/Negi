@@ -95,7 +95,7 @@ function syncMediaViewerImageSize() {
     const bodyStyle = bodyEl && typeof getComputedStyle === "function" ? getComputedStyle(bodyEl) : null;
     const padX = bodyStyle ? (parseFloat(bodyStyle.paddingLeft) || 0) + (parseFloat(bodyStyle.paddingRight) || 0) : 0;
     const padY = bodyStyle ? (parseFloat(bodyStyle.paddingTop) || 0) + (parseFloat(bodyStyle.paddingBottom) || 0) : 0;
-    const maxWidth = Math.min(1180, window.innerWidth - 32);
+    const maxWidth = Math.min(1770, window.innerWidth - 32);
     const maxHeight = Math.min(window.innerHeight * 0.86, window.innerHeight - 48);
     const availWidth = Math.max(160, maxWidth - padX);
     // 头部标题会随窗宽折行：先在临时窗宽上量一次头部/底部，再按算出的最终窗宽复量。
@@ -365,6 +365,65 @@ function renderMediaViewerMarkdown(url, title, openToken = 0) {
     return article;
 }
 
+function renderHighlightedTextHtml(text, highlight = null) {
+    const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
+    const rawStartLine = Number(highlight?.startLine) || 0;
+    const rawEndLine = Number(highlight?.endLine) || 0;
+    const rawStartChar = Number(highlight?.startChar) || 0;
+    const rawEndChar = Number(highlight?.endChar) || 0;
+    const hasLineRange = rawStartLine > 0 || rawEndLine > 0;
+    const hasCharRange = rawStartChar > 0 || rawEndChar > 0;
+    const startLine = Math.max(1, rawStartLine || 1);
+    const endLine = Math.max(startLine, Math.min(lines.length, rawEndLine || lines.length));
+    const charLine = rawStartLine || 1;
+    return `<pre class="media-viewer-text-pre">${lines.map((line, index) => {
+        const lineNo = index + 1;
+        const inLineRange = hasLineRange && lineNo >= startLine && lineNo <= endLine;
+        const inCharRange = hasCharRange && !hasLineRange && lineNo === charLine;
+        let body = esc(line);
+        if (inCharRange) {
+            const chars = Array.from(line);
+            const from = Math.max(0, rawStartChar ? rawStartChar - 1 : 0);
+            const to = Math.min(chars.length, rawEndChar || chars.length);
+            body = `${esc(chars.slice(0, from).join(""))}<mark>${esc(chars.slice(from, to).join(""))}</mark>${esc(chars.slice(to).join(""))}`;
+        }
+        const highlighted = inLineRange || inCharRange;
+        return `<span class="media-viewer-text-line${highlighted ? " is-highlight" : ""}" data-line="${lineNo}">${body || " "}</span>`;
+    }).join("\n")}</pre>`;
+}
+
+// 有读取范围时走源码文本档：iframe 无法只高亮某几行，先把文本取回来按行渲染。
+function renderMediaViewerHighlightedText(url, title, openToken = 0, highlight = null) {
+    const article = document.createElement("article");
+    article.className = "media-viewer-text";
+    article.textContent = "正在加载…";
+    mediaViewerState.body.appendChild(article);
+    const isCurrent = () => mediaViewerState.open === true && mediaViewerState.openToken === openToken;
+    const fallbackToRaw = () => {
+        if (!isCurrent()) return;
+        mediaViewerState.body.replaceChildren();
+        renderMediaViewerEmbed(url, title);
+        resetMediaViewerSize();
+        if (typeof icons === "function") icons(true);
+    };
+    if (typeof fetch !== "function") {
+        fallbackToRaw();
+        return article;
+    }
+    fetch(url, { credentials: "same-origin" })
+        .then((response) => {
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            return response.text();
+        })
+        .then((text) => {
+            if (!isCurrent()) return;
+            article.innerHTML = renderHighlightedTextHtml(text, highlight);
+            if (typeof icons === "function") icons(true);
+        })
+        .catch(() => fallbackToRaw());
+    return article;
+}
+
 function renderMediaViewerContent(outputRef, title) {
     // 与节点详情轨迹字段同形：.task-trace-field + .task-trace-output-value + .task-trace-more，
     // 这样首屏与续读都走既有的取数车道，本层不复刻行窗数学。
@@ -390,15 +449,16 @@ function renderMediaViewerContent(outputRef, title) {
     return block;
 }
 
-function openMediaViewer({ mode = "image", url = "", title = "内容预览", subtitle = "", outputRef = "", downloadName = "" } = {}) {
+function openMediaViewer({ mode = "image", url = "", title = "内容预览", subtitle = "", outputRef = "", downloadName = "", highlight = null } = {}) {
     ensureMediaViewerSurface();
+    const hasHighlight = !!highlight && (mode === "markdown" || mode === "embed");
     // Markdown 档按阅读栏宽收窗（CSS .is-markdown），音频/信息卡按内容收窗（.is-compact），
     // 不让固定大窗在内容两侧留白；正文档（.is-content）保持固定窗，正文盒撑满窗口正文区、
     // 自己滚动，不套详情页那条 260px 封顶；图片档仍由 syncMediaViewerImageSize 逐像素定宽。
     // 这里只负责摘掉旧档位的标记。
-    mediaViewerState.drawer.classList.toggle("is-markdown", mode === "markdown");
+    mediaViewerState.drawer.classList.toggle("is-markdown", mode === "markdown" && !hasHighlight);
     mediaViewerState.drawer.classList.toggle("is-compact", mode === "audio" || mode === "file");
-    mediaViewerState.drawer.classList.toggle("is-content", mode === "content");
+    mediaViewerState.drawer.classList.toggle("is-content", mode === "content" || hasHighlight);
     // 上一条关闭动画还没走完就重新打开：先撤掉延迟拆除，别把新内容一起清掉。
     if (mediaViewerState.closeTimer) {
         window.clearTimeout(mediaViewerState.closeTimer);
@@ -441,7 +501,8 @@ function openMediaViewer({ mode = "image", url = "", title = "内容预览", sub
         if (Number(video.videoWidth) > 0) reveal();
         return true;
     }
-    if (mode === "embed") renderMediaViewerEmbed(url, title);
+    if (hasHighlight) renderMediaViewerHighlightedText(url, title, openToken, highlight);
+    else if (mode === "embed") renderMediaViewerEmbed(url, title);
     else if (mode === "audio") renderMediaViewerAudio(url, title);
     else if (mode === "file") renderMediaViewerFileCard(mediaViewerState.name || title);
     else if (mode === "markdown") renderMediaViewerMarkdown(url, title, openToken);
@@ -483,12 +544,12 @@ function triggerMediaDownload(url, name = "") {
     return true;
 }
 
-function openMediaAnchor({ url = "", name = "", kind = "", title = "" } = {}) {
+function openMediaAnchor({ url = "", name = "", kind = "", title = "", highlight = null } = {}) {
     if (!url || url === "#") return false;
     const mode = resolveMediaViewerMode({ kind, name });
     // name 决定模式与下载文件名（要带扩展名），title 只是给人看的标题（可以是不带扩展名的描述）。
     // 不可预览的类型也进这一层（信息卡），点文件不再直接触发下载。
-    return openMediaViewer({ mode, url, title: title || name || "内容预览", downloadName: name });
+    return openMediaViewer({ mode, url, title: title || name || "内容预览", downloadName: name, highlight });
 }
 
 function bindMediaViewer() {
