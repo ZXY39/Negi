@@ -121,3 +121,18 @@ test("the same data inside a live turn still renders the loader", () => {
     assert.match(preamble.bodyHtml, /data-lucide="loader"/);
     assert.doesNotMatch(preamble.bodyHtml, /未收尾/);
 });
+
+test("文件类工具 chip 只显示类型图标，状态交给颜色", () => {
+    const { renderExecutionRoundToolChip } = load();
+
+    const chip = renderExecutionRoundToolChip(
+        { round_id: "r1" },
+        { tool_name: "filesystem_edit", status: "success", arguments_text: '{"path":"C:/x/app.py"}' },
+        0,
+    );
+
+    assert.doesNotMatch(chip, /tool-status-icon/);
+    assert.match(chip, /task-trace-round-chip-kind/);
+    assert.match(chip, /data-lucide="pencil"/);
+    assert.match(chip, /task-trace-round-chip success/);
+});

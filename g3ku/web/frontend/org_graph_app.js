@@ -8302,9 +8302,14 @@ function applyCeoToolStepState(item, { status = "running", toolName = "tool", pu
     if (statusEl) statusEl.textContent = statusLabel;
     setCeoToolStepOutput(item, allowEmptyOutput ? detail : (detail || `${ceoFriendlyToolName(toolName)}${statusLabel}`));
     if (iconWrap) {
-        const statusIcon = ceoToolStatusIcon(status);
-        iconWrap.className = `tool-status-icon ${statusIcon.tone}`;
-        renderCeoToolIcon(iconWrap, statusIcon.name);
+        // 文件类工具的独有图标已经承担状态（颜色区分），不再显示 √ / ！ / loader。
+        const hideStatusIcon = !!kindDisplay;
+        iconWrap.hidden = hideStatusIcon;
+        if (!hideStatusIcon) {
+            const statusIcon = ceoToolStatusIcon(status);
+            iconWrap.className = `tool-status-icon ${statusIcon.tone}`;
+            renderCeoToolIcon(iconWrap, statusIcon.name);
+        }
     }
 }
 

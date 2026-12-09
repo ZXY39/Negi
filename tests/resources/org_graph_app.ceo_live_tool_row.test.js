@@ -18,6 +18,7 @@ const LIVE_ROW_SELECTORS = [
     ".interaction-step-started",
     ".interaction-step-status",
     ".tool-status-icon",
+    ".interaction-step-kind",
     ".interaction-step-detail",
 ];
 
@@ -614,6 +615,11 @@ test("arguments_path 让实时行显示真实扩展名，完整参数仍按 tool
 
     assert.equal(item.querySelector(".interaction-step-title").textContent, "编辑 .py 文件");
     assert.equal(item.dataset.argumentsPath, "C:/x/app.py");
+    // 文件类工具不再显示 √/！/loader，只留类型图标；状态由颜色表达。
+    assert.equal(item.querySelector(".tool-status-icon").hidden, true);
+    const kindEl = item.querySelector(".interaction-step-kind");
+    assert.equal(kindEl.hidden, false);
+    assert.ok(kindEl.innerHTML.includes("pencil"));
     // 参数框不再塞完整参数，只保留截断 hint；展开时才按 tool_call_id 回取。
     assert.equal(item.dataset.argumentsText, "filesystem_edit (new_text=..., old_text=..., path=C:\\Users\\...");
 });

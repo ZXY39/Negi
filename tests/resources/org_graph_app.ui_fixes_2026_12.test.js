@@ -152,4 +152,6 @@ test("CSS 合同：滚动条、工具栏高度、文件窗口宽度与模型字�
     assert.match(cssRule(".ceo-model-picker-item-title"), /calc\(0\.8rem \* var\(--reading-font-scale\)\)/);
     assert.match(cssRule(".media-viewer-text-line.is-highlight"), /brand-primary/);
     assert.match(cssRule(".task-trace-round-chip-kind,\n.interaction-step-kind"), /width: 14px/);
+    assert.match(cssRule(".task-trace-round-chip.success .task-trace-round-chip-kind,\n.interaction-step.success .interaction-step-kind"), /status-success-text/);
+    assert.match(cssRule(".task-trace-round-chip.error .task-trace-round-chip-kind,\n.interaction-step.error .interaction-step-kind"), /status-failed-text/);
 });

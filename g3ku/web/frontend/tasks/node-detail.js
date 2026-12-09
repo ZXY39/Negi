@@ -758,14 +758,14 @@ function renderExecutionRoundToolChip(round, step, toolIndex) {
         : "";
     // 文案也要说清"这不是在跑"：图标之外再给一句话，用户不用点开就知道这一行没收尾。
     const titleText = normalizedStatus === "interrupted" ? `${baseTitleText} · 未收尾` : baseTitleText;
-    // 加载器卡保留类型图标（风险度配色在那颗图标上），只有跑挂了才让位给 ！；
-    // 普通工具卡没有类型图标，整格就是状态位。
+    // 这三类文件工具左边只留自己的类型图标（看/编辑/删除），状态用颜色表达；
+    // 其他工具仍用 √ / ！ / loader 状态位。
     const contextLoadIconHtml = renderContextLoadIcon(contextLoad);
     const iconHtml = contextLoad
         ? (String(status).trim().toLowerCase() === "success"
             ? contextLoadIconHtml
             : (renderTraceToolStatusIcon(status) || contextLoadIconHtml))
-        : renderTraceToolStatusIcon(status);
+        : (kind ? "" : renderTraceToolStatusIcon(status));
     const titleAttr = contextLoad?.targetId && contextLoad.kind !== "note" ? ` title="${esc(contextLoad.targetId)}"` : "";
     return `
         <button
