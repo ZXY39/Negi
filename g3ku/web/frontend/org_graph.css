@@ -7732,6 +7732,43 @@ textarea {
     color: var(--brand-primary);
 }
 
+/* 引用块右上角的悬浮复制：默认透明、不占正文布局，鼠标移入或键盘聚焦才出现。 */
+.md-block {
+    position: relative;
+}
+
+.md-block-copy {
+    position: absolute;
+    top: 4px;
+    right: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-muted);
+    opacity: 0;
+    pointer-events: none;
+    cursor: pointer;
+    transition: opacity 140ms ease, color 140ms ease;
+}
+
+.md-block:hover .md-block-copy,
+.md-block:focus-within .md-block-copy {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.md-block-copy:hover,
+.md-block-copy:focus-visible {
+    color: var(--brand-primary);
+    background: transparent;
+}
+
 .msg-file-chip:hover {
     color: var(--brand-primary);
 }

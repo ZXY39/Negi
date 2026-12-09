@@ -3540,7 +3540,11 @@ function renderMarkdownBlocks(value) {
                 quoteLines.push(current.replace(/^ {0,3}> ?/, ""));
                 index += 1;
             }
-            blocks.push(`<blockquote>${renderMarkdownBlocks(quoteLines.join("\n")).join("")}</blockquote>`);
+            // 引用块整体作为一个可复制单元：右上角悬浮按钮只在鼠标移入/聚焦时出现。
+            blocks.push(
+                `<div class="md-block md-quote"><blockquote>${renderMarkdownBlocks(quoteLines.join("\n")).join("")}</blockquote>`
+                + `<button type="button" class="md-block-copy" data-md-block-copy="1" aria-label="复制引用" title="复制引用"><i data-lucide="copy"></i></button></div>`
+            );
             continue;
         }
 
@@ -3785,6 +3789,25 @@ function ceoUserMessageKey(sessionId, message = {}, index = 0) {
 function buildCeoBubbleCopyMarkup(label = "复制内容") {
     const safeLabel = esc(label);
     return `<button type="button" class="msg-copy-btn" data-ceo-copy="1" title="${safeLabel}" aria-label="${safeLabel}"><i data-lucide="copy"></i></button>`;
+}
+
+// 引用块右上角的悬浮复制：取整块的可见文本，不复制按钮自己。
+async function copyCeoMarkdownBlock(button) {
+    const block = button?.closest?.(".md-block");
+    const text = String(block?.textContent || "").trim();
+    if (!text) return false;
+    let copied = false;
+    try {
+        copied = await copyTextToClipboard(text);
+    } catch (error) {
+        void error;
+    }
+    showToast({
+        title: copied ? "已复制引用" : "复制失败",
+        text: copied ? "引用内容已复制到剪贴板。" : "请手动选中引用内容后复制。",
+        kind: copied ? "success" : "error",
+    });
+    return copied;
 }
 
 // 正文里的文件路径：点击把路径抄到剪贴板，不跳转（本地路径没有可打开的 URL）。
@@ -13874,6 +13897,13 @@ function bindCeoComposerAndFeedActions() {
             e.preventDefault();
             e.stopPropagation();
             void copyCeoPathText(pathCopy);
+            return;
+        }
+        const mdBlockCopy = e.target.closest("[data-md-block-copy]");
+        if (mdBlockCopy) {
+            e.preventDefault();
+            e.stopPropagation();
+            void copyCeoMarkdownBlock(mdBlockCopy);
             return;
         }
         const copyBtn = e.target.closest("[data-ceo-copy]");
