@@ -1628,6 +1628,8 @@ class ConfigChatBackend:
             model_index = 0
             slot_tried_refs: set[str] = set()
             last_slot_index = -1
+            # 退避按模型独立记账：换到没失败过的成员时从 1s 重新起步，不继承前一个成员的等待。
+            model_attempt_counts: dict[str, int] = {}
             while True:
                 if model_index != last_slot_index:
                     # 每个路由槽位独立记账：别的槽位试过的成员不应让这个槽位消失。
@@ -2055,6 +2057,7 @@ class ConfigChatBackend:
                     if advance_to_next_model:
                         break
                     rounds_used += 1
+                    model_attempt_counts[ref] = model_attempt_counts.get(ref, 0) + 1
                     # 每一轮之前先看活配置：槽位表（组预算、成员名册、声明窗口）无条件采纳，
                     # 只有链的成员列表真的变了才重启整条链。判据刻意放在预算比较之前——旧的
                     # 预算小时那扇门根本进不去（调大追不上），旧预算大时会按旧值一路烧完。
@@ -2088,7 +2091,9 @@ class ConfigChatBackend:
                         else budget_rounds
                     )
                     if round_retryable_failed and rounds_used < effective_round_budget:
-                        delay_seconds = model_retry_backoff_seconds(rounds_used)
+                        delay_seconds = model_retry_backoff_seconds(
+                            model_attempt_counts.get(ref, 1)
+                        )
                         logger.warning(
                             "Stream truncated for {} (round {}/{}); discarded partial reply, retrying in {:.1f}s: {}"
                             if last_failure_was_stream_truncation

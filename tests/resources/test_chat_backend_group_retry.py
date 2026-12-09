@@ -333,10 +333,85 @@ def test_direct_chain_still_falls_back_after_retries() -> None:
     assert calls == ["primary", "primary", "secondary"]
 
 
+def test_group_retry_backoff_restarts_per_member() -> None:
+    """Switching to a member that has not failed yet must start its backoff at 1s,
+    instead of inheriting the previous member's growing delay."""
+
+    calls: list[str] = []
+    backoff_attempts: list[int] = []
+    members = ["m0", "m1", "m2", "m3"]
+    providers = {member: _RateLimitedProvider(member, calls) for member in members}
+
+    original_builder = chat_backend_module.build_provider_from_model_key
+    original_backoff = chat_backend_module.model_retry_backoff_seconds
+    chat_backend_module.build_provider_from_model_key = _provider_builder(providers)
+    chat_backend_module.model_retry_backoff_seconds = (
+        lambda attempt: (backoff_attempts.append(attempt), 0.0)[1]
+    )
+    try:
+        backend = chat_backend_module.ConfigChatBackend(config=SimpleNamespace())
+        response = asyncio.run(
+            backend.chat(
+                messages=[{"role": "user", "content": "demo"}],
+                tools=None,
+                model_refs=list(members),
+                model_routes=_group_plan(members, 4),
+                node_turn_controller=_RotatingController(members),
+                node_turn_lease=_FakeLease(),
+            )
+        )
+    finally:
+        chat_backend_module.build_provider_from_model_key = original_builder
+        chat_backend_module.model_retry_backoff_seconds = original_backoff
+
+    assert response.finish_reason == "error"
+    assert backoff_attempts == [1, 1, 1], (
+        f"expected each newly selected member to start at 1s, got {backoff_attempts}"
+    )
+
+
+def test_group_retry_backoff_grows_for_same_member() -> None:
+    """Repeated failures of the same member still grow 1s, 2s, 3s."""
+
+    calls: list[str] = []
+    backoff_attempts: list[int] = []
+    members = ["m0"]
+    providers = {member: _RateLimitedProvider(member, calls) for member in members}
+
+    original_builder = chat_backend_module.build_provider_from_model_key
+    original_backoff = chat_backend_module.model_retry_backoff_seconds
+    chat_backend_module.build_provider_from_model_key = _provider_builder(providers)
+    chat_backend_module.model_retry_backoff_seconds = (
+        lambda attempt: (backoff_attempts.append(attempt), 0.0)[1]
+    )
+    try:
+        backend = chat_backend_module.ConfigChatBackend(config=SimpleNamespace())
+        response = asyncio.run(
+            backend.chat(
+                messages=[{"role": "user", "content": "demo"}],
+                tools=None,
+                model_refs=list(members),
+                model_routes=_group_plan(members, 4),
+                node_turn_controller=_RotatingController(members),
+                node_turn_lease=_FakeLease(),
+            )
+        )
+    finally:
+        chat_backend_module.build_provider_from_model_key = original_builder
+        chat_backend_module.model_retry_backoff_seconds = original_backoff
+
+    assert response.finish_reason == "error"
+    assert backoff_attempts == [1, 2, 3], (
+        f"expected same-member backoff to grow, got {backoff_attempts}"
+    )
+
+
 if __name__ == "__main__":
     test_group_retry_budget_counts_once_per_group_call()
     test_group_retry_reselects_member_on_each_attempt()
     test_group_retry_budget_one_makes_single_attempt()
     test_route_slots_after_the_first_group_are_still_attempted()
     test_direct_chain_still_falls_back_after_retries()
+    test_group_retry_backoff_restarts_per_member()
+    test_group_retry_backoff_grows_for_same_member()
     print("ok")
