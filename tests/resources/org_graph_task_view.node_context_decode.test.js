@@ -21,6 +21,7 @@ class StubHTMLElement extends StubElement {
         this.attributes = {};
         this.children = [];
         this.parentElement = null;
+        this._qs = {};
         this.classList = {
             add() {},
             remove() {},
@@ -29,8 +30,8 @@ class StubHTMLElement extends StubElement {
         };
     }
 
-    querySelector() {
-        return null;
+    querySelector(selector) {
+        return this._qs[selector] || null;
     }
 
     querySelectorAll() {
@@ -125,9 +126,18 @@ function loadApp() {
         context
     );
     context.__testExports.U.artifactContent = artifactContent;
-    context.__testExports.U.taskNodeModelRetryToast = new StubHTMLElement();
-    context.__testExports.U.taskNodeModelRetryToastText = new StubHTMLElement();
-    return { ...context.__testExports, artifactContent };
+    const retryFloat = new StubHTMLElement();
+    const retryPill = new StubHTMLElement();
+    const retryLabel = new StubHTMLElement();
+    retryPill._qs[".ceo-retry-pill-label"] = retryLabel;
+    const retryPopover = new StubHTMLElement();
+    retryPopover.hidden = true;
+    context.__testExports.U.taskNodeModelRetryFloat = retryFloat;
+    context.__testExports.U.taskNodeModelRetryPill = retryPill;
+    context.__testExports.U.taskNodeModelRetryPopover = retryPopover;
+    context.__testExports.U.taskNodeModelRetryPopoverMeta = new StubHTMLElement();
+    context.__testExports.U.taskNodeModelRetryPopoverDetail = new StubHTMLElement();
+    return { ...context.__testExports, artifactContent, retryFloat, retryPill, retryLabel, retryPopover };
 }
 
 test("renderNodeContextPlaceholder decodes escaped display text for node context", () => {
@@ -149,16 +159,17 @@ test("task node retry toast renders live frame retry count and error", () => {
         },
     });
 
-    assert.equal(U.taskNodeModelRetryToast.hidden, false);
-    assert.match(U.taskNodeModelRetryToastText.textContent, /第 8 次重试/);
-    assert.match(U.taskNodeModelRetryToastText.textContent, /Error code: 502/);
+    assert.equal(U.taskNodeModelRetryFloat.hidden, false);
+    assert.match(U.taskNodeModelRetryPill.querySelector(".ceo-retry-pill-label").textContent, /第 8 次/);
+    assert.match(U.taskNodeModelRetryPopoverMeta.textContent, /第 8 次重试/);
+    assert.match(U.taskNodeModelRetryPopoverDetail.textContent, /Error code: 502/);
 });
 
 test("task node retry toast skips DOM writes when the retry text is unchanged", () => {
     const { renderTaskNodeModelRetryToast, U } = loadApp();
     let writes = 0;
     let value = "";
-    Object.defineProperty(U.taskNodeModelRetryToastText, "textContent", {
+    Object.defineProperty(U.taskNodeModelRetryPopoverMeta, "textContent", {
         configurable: true,
         get: () => value,
         set: (next) => {
@@ -190,10 +201,10 @@ test("task node retry toast shows last and next retry clock times", () => {
         },
     });
 
-    const text = U.taskNodeModelRetryToastText.textContent;
-    assert.match(text, /第 3 次重试/);
-    assert.match(text, /最新 14:53:07/);
-    assert.match(text, /下次 14:56:07/);
+    assert.match(U.taskNodeModelRetryPopoverMeta.textContent, /第 3 次重试/);
+    assert.match(U.taskNodeModelRetryPopoverMeta.textContent, /最新 14:53:07/);
+    assert.match(U.taskNodeModelRetryPopoverMeta.textContent, /下次 14:56:07/);
+    assert.match(U.taskNodeModelRetryPopoverDetail.textContent, /Error code: 502/);
 });
 
 test("task node retry toast keeps full error text for click-to-expand", () => {
@@ -208,8 +219,8 @@ test("task node retry toast keeps full error text for click-to-expand", () => {
         },
     });
 
-    const text = U.taskNodeModelRetryToastText.textContent;
-    assert.equal(text, `第 4 次重试 · ${longError.trim()}`);
+    assert.match(U.taskNodeModelRetryPopoverMeta.textContent, /第 4 次重试/);
+    assert.equal(U.taskNodeModelRetryPopoverDetail.textContent, longError.trim());
 });
 
 test("task node retry toast hides when live frame status is cleared", () => {
@@ -217,8 +228,9 @@ test("task node retry toast hides when live frame status is cleared", () => {
 
     renderTaskNodeModelRetryToast({ model_retry_status: null });
 
-    assert.equal(U.taskNodeModelRetryToast.hidden, true);
-    assert.equal(U.taskNodeModelRetryToastText.textContent, "");
+    assert.equal(U.taskNodeModelRetryFloat.hidden, true);
+    assert.equal(U.taskNodeModelRetryPopoverMeta.textContent, "");
+    assert.equal(U.taskNodeModelRetryPopoverDetail.textContent, "");
 });
 
 test("task node retry toast renders upstream wait seconds and chunk count", () => {
@@ -234,20 +246,22 @@ test("task node retry toast renders upstream wait seconds and chunk count", () =
         },
     });
 
-    const text = U.taskNodeModelRetryToastText.textContent;
-    assert.equal(U.taskNodeModelRetryToast.hidden, false);
+    const text = U.taskNodeModelRetryPopoverMeta.textContent;
+    assert.equal(U.taskNodeModelRetryFloat.hidden, false);
     assert.match(text, /等待上游响应 95 秒/);
     assert.match(text, /已收 42 分片/);
     assert.equal(/次重试/.test(text), false);
+    assert.equal(U.taskNodeModelRetryPopoverDetail.textContent, "");
 });
 
 test("task node retry toast hides upstream wait state once the frame clears", () => {
     const { renderTaskNodeModelRetryToast, U } = loadApp();
 
     renderTaskNodeModelRetryToast({ model_retry_status: { state: "waiting_upstream", waiting_seconds: 61 } });
-    assert.equal(U.taskNodeModelRetryToast.hidden, false);
+    assert.equal(U.taskNodeModelRetryFloat.hidden, false);
 
     renderTaskNodeModelRetryToast({ model_retry_status: null });
-    assert.equal(U.taskNodeModelRetryToast.hidden, true);
-    assert.equal(U.taskNodeModelRetryToastText.textContent, "");
+    assert.equal(U.taskNodeModelRetryFloat.hidden, true);
+    assert.equal(U.taskNodeModelRetryPopoverMeta.textContent, "");
+    assert.equal(U.taskNodeModelRetryPopoverDetail.textContent, "");
 });
