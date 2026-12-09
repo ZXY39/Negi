@@ -23,6 +23,7 @@ from collections import OrderedDict
 from typing import Any
 
 from g3ku.runtime.frontdoor.skill_roster import normalize_skill_roster_item
+from main.runtime.injection_meta import injection_kind, new_injection_metadata
 
 RUNTIME_NOTICE_MARKER = '[RUNTIME_NOTICE]'
 SKILL_ROSTER_NOTICE_MARKER = RUNTIME_NOTICE_MARKER
@@ -30,6 +31,8 @@ SKILL_ROSTER_NOTICE_MARKER = RUNTIME_NOTICE_MARKER
 SKILL_ROSTER_NOTICE_MARKER_ALIASES = ('[SKILL_ROSTER_NOTICE_V1]',)
 SKILL_ROSTER_NOTICE_MARKERS = (RUNTIME_NOTICE_MARKER, *SKILL_ROSTER_NOTICE_MARKER_ALIASES)
 SKILL_ROSTER_NOTICE_ROLE = 'user'
+# 注入来源标记的家族名；剥离与折叠只认它，不再认正文前缀。
+RUNTIME_NOTICE_KIND = 'runtime_notice'
 # 模型可见文案一律英文：这条提示会长期留在可复用前缀里，措辞只写"该做什么"
 # （名字 + 一句描述 + 取正文的入口），并限定作用域在本会话，不写运行时承诺。
 SKILL_ROSTER_NOTICE_HEADING = 'Skills newly readable in this session:'
@@ -1254,12 +1257,18 @@ def reset_contract_sections_for_compaction(scope_key: str, *, now: str = '') -> 
 
 
 def is_runtime_notice_message(message: Any) -> bool:
+    """来源标记优先；存量通知没有标记，仍按旧前缀识别。
+
+    通知车道内部用这个判据做去重与定位（`deliver_for_scope` 的历史扫描），
+    在把那条扫描一起改成按标记之前，前缀兜底不能撤。
+    """
     if not isinstance(message, dict):
         return False
+    if injection_kind(message) == RUNTIME_NOTICE_KIND:
+        return True
     if str(message.get('role') or '').strip() != SKILL_ROSTER_NOTICE_ROLE:
         return False
-    content = str(message.get('content') or '').strip()
-    return content.startswith(SKILL_ROSTER_NOTICE_MARKERS)
+    return str(message.get('content') or '').strip().startswith(SKILL_ROSTER_NOTICE_MARKERS)
 
 
 def strip_runtime_notice_messages(messages: list[Any] | None) -> list[dict[str, Any]]:
@@ -1491,14 +1500,22 @@ def build_notice_message(
             else '\n\n'
         )
         body = f'{SKILL_ROSTER_NOTICE_MARKER}{separator}{body}'
-    return {'role': SKILL_ROSTER_NOTICE_ROLE, 'content': body}
+    return {
+        'role': SKILL_ROSTER_NOTICE_ROLE,
+        'content': body,
+        **new_injection_metadata(RUNTIME_NOTICE_KIND),
+    }
 
 
 def build_carried_message(records: list[Any]) -> dict[str, Any] | None:
     text = render_carried_text(records)
     if len(text.splitlines()) <= 2:
         return None
-    return {'role': SKILL_ROSTER_NOTICE_ROLE, 'content': text}
+    return {
+        'role': SKILL_ROSTER_NOTICE_ROLE,
+        'content': text,
+        **new_injection_metadata(RUNTIME_NOTICE_KIND),
+    }
 
 
 def carry_records_for_compression(

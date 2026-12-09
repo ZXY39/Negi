@@ -17,6 +17,7 @@ from g3ku.runtime.skill_roster_notice import (
 )
 from g3ku.runtime.tool_contract_block import contract_pairs_from_value
 from g3ku.runtime.tool_history import extract_call_id
+from main.runtime.injection_meta import injection_kind, new_injection_metadata
 from main.runtime.append_notice_context import (
     SYSTEM_RELAY_NOTICE_PREFIXES,
     append_notice_tail_prefix_match,
@@ -149,8 +150,7 @@ def _is_memory_snapshot(message: dict[str, Any]) -> bool:
 
 
 def _is_dynamic_overlay(message: dict[str, Any]) -> bool:
-    content = _content_text(message).strip()
-    return content.startswith(MEMORY_WRITE_HINT_HEADER) or content.startswith(RETRIEVED_MEMORY_HINT_HEADER)
+    return injection_kind(message) == KIND_RETRIEVAL_OVERLAY
 
 
 def _is_hidden_internal_event(message: dict[str, Any]) -> bool:
@@ -159,14 +159,11 @@ def _is_hidden_internal_event(message: dict[str, Any]) -> bool:
         return True
     if str(metadata.get("source") or "").strip().lower() in {"heartbeat", "cron"} and metadata.get("ui_visible") is False:
         return True
-    content = _content_text(message).lstrip()
-    return content.startswith(_HIDDEN_INTERNAL_CONTENT_PREFIXES)
+    return False
 
 
 def _is_system_relay_notice_message(message: dict[str, Any]) -> bool:
-    if _message_role(message) != "user":
-        return False
-    return _content_text(message).strip().startswith(SYSTEM_RELAY_NOTICE_PREFIXES)
+    return injection_kind(message) == KIND_SYSTEM_RELAY_NOTICE
 
 
 def _is_legacy_runtime_contract(message: dict[str, Any]) -> bool:
@@ -175,9 +172,7 @@ def _is_legacy_runtime_contract(message: dict[str, Any]) -> bool:
 
 
 def is_silent_trace_ledger_message(message: Any) -> bool:
-    if _message_role(message) != "user":
-        return False
-    return _content_text(message).lstrip().startswith(SILENT_TRACE_LEDGER_PREFIX)
+    return injection_kind(message) == KIND_SILENT_TRACE
 
 
 def render_silent_trace_ledger(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -203,7 +198,7 @@ def render_silent_trace_ledger(entries: list[dict[str, Any]]) -> dict[str, Any] 
         "role": "user",
         "content": "\n".join([SILENT_TRACE_LEDGER_PREFIX, SILENT_TRACE_LEDGER_HEADING, *lines]),
         # 机器记录只给模型看；界面既不是消息也不该是气泡。
-        "metadata": {"ui_visible": False},
+        "metadata": {"ui_visible": False, **new_injection_metadata(KIND_SILENT_TRACE)},
     }
 
 
@@ -264,7 +259,7 @@ MID_INSERT_FAMILIES: tuple[MidInsertFamily, ...] = (
         kind=KIND_APPEND_NOTICE,
         level=LEVEL_MESSAGE,
         priority=20,
-        classify=lambda message: bool(append_notice_tail_prefix_match(message)),
+        classify=lambda message: injection_kind(message) == KIND_APPEND_NOTICE,
         identity=_append_notice_identity,
         position=POSITION_AFTER_BOOTSTRAP_USER,
         durability="compression_immune",
@@ -274,7 +269,7 @@ MID_INSERT_FAMILIES: tuple[MidInsertFamily, ...] = (
         kind=KIND_NOTICE_INDEX,
         level=LEVEL_MESSAGE,
         priority=25,
-        classify=is_notice_index_message,
+        classify=lambda message: injection_kind(message) == KIND_NOTICE_INDEX,
         identity=_content_identity,
         position=POSITION_TAIL,
         durability="turn_only",

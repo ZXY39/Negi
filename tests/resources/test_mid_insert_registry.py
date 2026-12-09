@@ -18,14 +18,27 @@ NODE_CONTRACT = {
     "content": "## Runtime Tool Contract\nkind: node_runtime_tool_contract\ncallable_tools: `exec`",
 }
 TURN_ONLY = build_turn_only_system_note_message("stale overlay")
-NOTICE = {"role": "user", "content": "[RUNTIME_NOTICE]\n\n### Skills newly readable\n- `x`"}
+NOTICE = {
+    "role": "user",
+    "content": "[RUNTIME_NOTICE]\n\n### Skills newly readable\n- `x`",
+    "metadata": {"mid_insert": {"id": "fixture", "kind": "runtime_notice"}},
+}
 APPEND = {
     "role": "user",
     "content": '[NOTICE_TAIL]\n{"kind":"raw_notice_window","notice_count":1,"notices":[{"message":"keep"}]}',
+    "metadata": {"mid_insert": {"id": "fixture", "kind": "append_notice"}},
 }
 MEMORY = {"role": "assistant", "content": "## 长期记忆\n- preference"}
-HINT = {"role": "assistant", "content": "## 长期记忆写入提示\n- write it"}
-RELAY = {"role": "user", "content": "【任务收到用户定向通知】do it"}
+HINT = {
+    "role": "assistant",
+    "content": "## 长期记忆写入提示\n- write it",
+    "metadata": {"mid_insert": {"id": "fixture", "kind": "retrieval_overlay"}},
+}
+RELAY = {
+    "role": "user",
+    "content": "【任务收到用户定向通知】do it",
+    "metadata": {"mid_insert": {"id": "fixture", "kind": "system_relay_notice"}},
+}
 USER = {"role": "user", "content": "real user text"}
 ASSISTANT = {"role": "assistant", "content": "a"}
 TOOL = {"role": "tool", "tool_call_id": "c1", "name": "filesystem_stat", "content": '{"ok":true}'}
@@ -60,18 +73,18 @@ def test_legacy_contract_frontdoor_and_node_share_one_family() -> None:
     assert mi.classify_message(NODE_CONTRACT) == mi.KIND_LEGACY_RUNTIME_CONTRACT
 
 
-def test_hidden_event_metadata_wins_over_prefix() -> None:
+def test_hidden_event_classifies_by_metadata_not_prefix() -> None:
     hidden = {
         "role": "user",
         "content": "ordinary looking text",
         "metadata": {"internal_prompt_kind": "heartbeat_rule", "ui_visible": False},
     }
     assert mi.classify_message(hidden) == mi.KIND_HIDDEN_INTERNAL_EVENT
+    # 正文前缀不再参与归属：用户贴同样的文字不会被折叠成内部事件。
     fallback = {"role": "user", "content": "# Heartbeat Rules\n- ping"}
-    assert mi.classify_message(fallback) == mi.KIND_HIDDEN_INTERNAL_EVENT
+    assert mi.classify_message(fallback) is None
     cron = {"role": "user", "content": "[CRON INTERNAL EVENT]\n{}"}
-    assert mi.classify_message(cron) == mi.KIND_HIDDEN_INTERNAL_EVENT
-
+    assert mi.classify_message(cron) is None
 
 def test_tool_contract_marker_is_not_a_message_family() -> None:
     block = (
@@ -124,7 +137,11 @@ def test_marker_scan_ignores_plain_assistant_text() -> None:
 
 
 def test_strip_matrix_keeps_append_notice_and_system_relay_everywhere() -> None:
-    hidden = {"role": "user", "content": "# Heartbeat Rules\n- ping"}
+    hidden = {
+        "role": "user",
+        "content": "# Heartbeat Rules\\n- ping",
+        "metadata": {"internal_prompt_kind": "heartbeat_rule"},
+    }
     fixture = [
         {"role": "system", "content": "system"},
         MEMORY,
@@ -207,15 +224,15 @@ def test_strip_matrix_family_presence_per_stage() -> None:
     }
 
 
-def test_retrieval_overlay_heading_classification() -> None:
+def test_retrieval_overlay_classifies_by_source_marker() -> None:
     retrieved_hint = {
         "role": "assistant",
         "content": "## 已检索记忆使用提示\n- use it",
     }
     assert mi.classify_message(HINT) == mi.KIND_RETRIEVAL_OVERLAY
-    assert mi.classify_message(retrieved_hint) == mi.KIND_RETRIEVAL_OVERLAY
+    # 存量 overlay 没有标记：不再按块头剥离，用户复制这段文本不会被吞。
+    assert mi.classify_message(retrieved_hint) is None
     assert mi.classify_message(MEMORY) == mi.KIND_RETRIEVAL_MEMORY_SNAPSHOT
-
 
 def test_tool_contract_marker_survives_message_strips() -> None:
     block = (

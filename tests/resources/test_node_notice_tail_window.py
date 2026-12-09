@@ -329,17 +329,26 @@ def test_token_compaction_block_omits_retired_span_without_archive() -> None:
     assert 'oldest_retired_notice_at' not in payload
 
 
-def test_legacy_notice_index_message_is_stripped_from_prompt_tail() -> None:
-    # 索引行不再由任何写入侧产出；存量消息按前缀识别后照旧在 prompt_tail 剥离。
-    message = {
+def test_notice_index_strips_only_with_source_marker() -> None:
+    # 索引行已无写入侧：带来源标记的存量行照旧剥离，用户拼这个前缀不再被吞。
+    marked = {
         'role': 'user',
         'content': f'{NOTICE_INDEX_PREFIX}\nOlder consumed notices outside the live window: 2',
-        'metadata': {'ui_visible': False},
+        'metadata': {'ui_visible': False, 'mid_insert': {'id': 'fixture', 'kind': 'notice_index'}},
     }
-    assert is_notice_index_message(message)
-    assert mi.classify_message(message) == mi.KIND_NOTICE_INDEX
+    assert mi.classify_message(marked) == mi.KIND_NOTICE_INDEX
     assert mi.strip_for_stage(
-        [message],
+        [marked],
         stage=mi.STAGE_PROMPT_TAIL,
         lane=mi.LANE_NODE,
     ) == []
+    user_like = {
+        'role': 'user',
+        'content': f'{NOTICE_INDEX_PREFIX}\n我刚看到这行，是什么意思？',
+    }
+    assert mi.classify_message(user_like) is None
+    assert mi.strip_for_stage(
+        [user_like],
+        stage=mi.STAGE_PROMPT_TAIL,
+        lane=mi.LANE_NODE,
+    ) == [user_like]

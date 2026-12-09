@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+
+from main.runtime.injection_meta import new_injection_metadata
 from typing import Any
 
 from main.runtime.node_message_text import strip_node_message_prefix
@@ -674,6 +676,7 @@ def build_append_notice_tail_messages(
             {
                 'role': 'user',
                 'content': f'{APPEND_NOTICE_TAIL_PREFIX}\n{json.dumps(payload, ensure_ascii=False, sort_keys=True)}',
+                **new_injection_metadata('append_notice'),
             }
         )
     raw_notices = [
@@ -691,6 +694,7 @@ def build_append_notice_tail_messages(
             {
                 'role': 'user',
                 'content': f'{APPEND_NOTICE_TAIL_PREFIX}\n{json.dumps(payload, ensure_ascii=False, sort_keys=True)}',
+                **new_injection_metadata('append_notice'),
             }
         )
     return messages
