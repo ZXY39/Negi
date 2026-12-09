@@ -164,6 +164,12 @@ async def lifespan(_app: FastAPI):
         try:
             if frontend_assets_available():
                 asset_refresh_task = asyncio.create_task(_refresh_frontend_assets_in_background())
+                # 端口 bind 前等它收尾（最多 5s）：资源刷新会占事件循环/CPU，
+                # 第一条 WS 连接正好落在它上面时，连 accept 都要排队数百毫秒。
+                try:
+                    await asyncio.wait_for(asyncio.shield(asset_refresh_task), timeout=5.0)
+                except asyncio.TimeoutError:
+                    logger.info('frontend asset refresh still running after 5s; continuing in background')
             else:
                 await asyncio.to_thread(ensure_frontend_vendor_assets)
         except Exception as exc:
