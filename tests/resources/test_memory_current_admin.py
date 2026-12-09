@@ -6,6 +6,7 @@ import importlib
 import importlib.util
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -183,6 +184,14 @@ def stub_env(tmp_path: Path, monkeypatch):
     (workspace / "memory").mkdir(parents=True, exist_ok=True)
     manager = _StubMemoryManager(workspace)
     monkeypatch.setattr(admin_rest, "_runtime_memory_manager", lambda scope="": manager)
+    # 聚合页会先问 get_agent() 有没有记忆路由；锁定态下它抛 project is locked，
+    # 这个用例只验单域回落，所以把入口替成一个没有 router 的 agent。
+    monkeypatch.setattr(
+        admin_rest,
+        "get_agent",
+        lambda: SimpleNamespace(memory_scope_router=None),
+        raising=False,
+    )
     app = FastAPI()
     app.include_router(admin_rest.router, prefix="/api")
     client = TestClient(app)

@@ -59,6 +59,25 @@ def _resource_app_config(*, poll_interval_ms: int = 200) -> SimpleNamespace:
     )
 
 
+def _force_governed_exec(workspace: Path) -> None:
+    """把临时工作区里的 exec 档位钉成 governed。
+
+    产品默认档位是 full_access：三层守卫（路径策略、工作区边界、只读/黑名单形态）
+    只有非 full_access 才执行。验证那些守卫的用例必须显式声明档位，不能靠默认值。
+    """
+    manifest = workspace / 'tools' / 'exec' / 'resource.yaml'
+    text = manifest.read_text(encoding='utf-8')
+    if 'execution_mode: governed' in text:
+        return
+    manifest.write_text(
+        text.replace(
+            'enable_safety_guard: true',
+            'enable_safety_guard: true\n  execution_mode: governed',
+        ),
+        encoding='utf-8',
+    )
+
+
 def _wait_until(predicate, *, timeout: float = 5.0, interval: float = 0.1):
     deadline = time.monotonic() + timeout
     last_value = None
@@ -1788,6 +1807,7 @@ async def test_exec_tool_blocks_skill_file_creation_side_effects(tmp_path: Path)
     (workspace / 'skills').mkdir(parents=True, exist_ok=True)
     (workspace / 'tools').mkdir(parents=True, exist_ok=True)
     shutil.copytree(REPO_ROOT / 'tools' / 'exec', workspace / 'tools' / 'exec')
+    _force_governed_exec(workspace)
 
     manager = ResourceManager(workspace, app_config=_resource_app_config())
     service = _ResourceSyncService()
@@ -1945,6 +1965,7 @@ async def test_exec_tool_blocks_mutating_commands_on_windows_and_posix(tmp_path:
     (workspace / 'skills').mkdir(parents=True, exist_ok=True)
     (workspace / 'tools').mkdir(parents=True, exist_ok=True)
     shutil.copytree(REPO_ROOT / 'tools' / 'exec', workspace / 'tools' / 'exec')
+    _force_governed_exec(workspace)
 
     manager = ResourceManager(workspace, app_config=_resource_app_config())
     manager.reload_now(trigger='test-bind')
@@ -1985,6 +2006,7 @@ async def test_exec_tool_blocks_paths_outside_workspace_when_restricted(tmp_path
     (workspace / 'skills').mkdir(parents=True, exist_ok=True)
     (workspace / 'tools').mkdir(parents=True, exist_ok=True)
     shutil.copytree(REPO_ROOT / 'tools' / 'exec', workspace / 'tools' / 'exec')
+    _force_governed_exec(workspace)
 
     manifest = workspace / 'tools' / 'exec' / 'resource.yaml'
     manifest.write_text(
