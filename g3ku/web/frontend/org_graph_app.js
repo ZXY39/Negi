@@ -5708,6 +5708,9 @@ function flushCeoReplyDeltaBuffers() {
                     if (turnId) turn.turnId = turnId;
                     if (source) turn.source = source;
                     turn.liveStreamText = text;
+                    // 新的一段正文开始 = 上一批工具已经说完，下一批工具另起宿主。
+                    turn.liveToolBatchOpen = false;
+                    turn.liveToolBatchGroupIndex = null;
                     // 全文档 lucide 扫描只在真要新建气泡（带未实例化图标）的这一帧付；
                     // 每帧都扫一遍会把这一车道压到出帧节奏以下，表现为整页卡住不能滚。
                     if (isNewTurnBubble) icons();
@@ -6226,7 +6229,26 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false } 
     const railTurns = typeof ceoBgJobsDecorateTurns === "function"
         ? ceoBgJobsDecorateTurns(stickerSplit.railTurns)
         : stickerSplit.railTurns;
-    const descriptors = buildTurnGroupDescriptors(railTurns);
+    // 账本帧的 exec 参数可能被压平成 48 字摘要（purpose 不在里面）：把开跑帧
+    // 按 call id 记下的 purpose 补进 step，chip 标题就不会回落成裸 exec。
+    const purposeByCallId = turn.liveToolPurposeByCallId && typeof turn.liveToolPurposeByCallId === "object"
+        ? turn.liveToolPurposeByCallId
+        : {};
+    const railTurnsWithPurpose = railTurns.map((item) => {
+        const tools = Array.isArray(item?.tools) ? item.tools : [];
+        if (!tools.length) return item;
+        return {
+            ...item,
+            tools: tools.map((tool) => {
+                if (String(tool?.tool_name || "").trim() !== "exec") return tool;
+                if (String(tool?.tool_purpose || "").trim()) return tool;
+                const key = ceoToolCallKey(tool?.tool_call_id);
+                const purpose = key ? purposeByCallId[key] : "";
+                return purpose ? { ...tool, tool_purpose: purpose } : tool;
+            }),
+        };
+    });
+    const descriptors = buildTurnGroupDescriptors(railTurnsWithPurpose);
     if (!descriptors.length) {
         // 整轮只有表情工具时轨道画不出任何组：气泡里的流式正文仍要吐回去（收尾与后续帧同源）。
         renderCeoLiveStreamTextIntoTurn(turn);
@@ -8190,8 +8212,9 @@ function ceoCommittedToolCallKeys(summary = null) {
     return keys;
 }
 
-// 在飞工具行的家：最后一个文本组的体内。画在组外面时，它对应的工具一进账本，
-// 整帧重建就把它从组外搬进组里——同一条工具在界面上跳一次位置。
+// 在飞工具行的家：同一批工具共用一个宿主。批次开跑时锁定当时那一组，
+// 账本帧重建出更多组也不搬家——否则「同一条 assistant 消息里的第二个工具」
+// 会被挂到下一组去，界面上就是一上一下。
 // 卡片开合是用户的选择：这里只挂行，不替他展开（收起时行随卡一起藏起来）。
 function ceoLiveToolStepHost(turn) {
     if (!turn?.listEl) return null;
@@ -8203,7 +8226,21 @@ function ceoLiveToolStepHost(turn) {
         turn.liveToolStepsEl = container;
     }
     const host = turn.liveToolStepsEl;
-    const stepEl = ceoLastTraceStepEl(turn);
+    const steps = typeof turn.listEl.querySelectorAll === "function"
+        ? Array.from(turn.listEl.querySelectorAll(".task-trace-step") || [])
+        : [];
+    let stepEl = null;
+    if (turn.liveToolBatchOpen) {
+        if (Number.isInteger(turn.liveToolBatchGroupIndex) && steps[turn.liveToolBatchGroupIndex]) {
+            stepEl = steps[turn.liveToolBatchGroupIndex];
+        } else {
+            stepEl = steps.length ? steps[steps.length - 1] : null;
+            turn.liveToolBatchGroupIndex = steps.length ? steps.length - 1 : -1;
+        }
+    } else {
+        stepEl = steps.length ? steps[steps.length - 1] : null;
+        turn.liveToolBatchGroupIndex = null;
+    }
     const body = stepEl instanceof HTMLElement && typeof stepEl.querySelector === "function"
         ? stepEl.querySelector(".task-trace-body")
         : null;
@@ -8233,6 +8270,8 @@ function pruneCeoLiveToolSteps(turn, summary = null) {
 }
 
 function clearCeoLiveToolSteps(turn) {
+    turn.liveToolBatchOpen = false;
+    turn.liveToolBatchGroupIndex = null;
     const host = turn?.liveToolStepsEl;
     if (host && typeof host.children !== "undefined") {
         Array.from(host.children).forEach((item) => {
@@ -8336,12 +8375,27 @@ function applyCeoToolEventToTurn(turn, event = {}) {
         return null;
     }
     const eventKind = String(event.kind || "").trim().toLowerCase();
+    // 同一条 assistant 消息的多个 tool_calls 共享一个实时行宿主：第一跳开跑时
+    // 打开批次并锁定当时那一组，后续 tool_start 不再跟着「最后一组」换位置。
+    if (eventKind === "tool_start" && !turn.liveToolBatchOpen) {
+        turn.liveToolBatchOpen = true;
+        turn.liveToolBatchGroupIndex = null;
+    }
     const detail = status === "running" && eventKind === "tool_start"
         ? ""
         : ceoFriendlyToolDetail(toolName, rawText, status, event.kind);
     const outputRef = normalizeTraceOutputRef(event.output_ref || "");
     const toolCallId = String(event.tool_call_id || "").trim();
     const callKey = ceoToolCallKey(toolCallId);
+    // 开跑帧带的 purpose 比账本帧可靠（账本参数会被截断）：按 call id 记在回合上，
+    // 等账本 chip 渲染时补进 step，标题就不会回落成裸 exec。
+    const incomingPurpose = normalizeToolPurposeText(event.tool_purpose);
+    if (callKey && incomingPurpose) {
+        if (!turn.liveToolPurposeByCallId || typeof turn.liveToolPurposeByCallId !== "object") {
+            turn.liveToolPurposeByCallId = {};
+        }
+        turn.liveToolPurposeByCallId[callKey] = incomingPurpose;
+    }
     // 账本已经画上这次调用（补丁按帧先到、工具帧后到）就不再建行，
     // 否则分组卡里会同时挂着正式轮次和一条实时行。
     if (callKey && ceoCommittedToolCallKeys(turn.lastExecutionTraceSummary).has(callKey)) return null;

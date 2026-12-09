@@ -620,7 +620,10 @@ function renderExecutionRoundToolChip(round, step, toolIndex) {
     const status = String(step?.status || "info").trim() || "info";
     const normalizedStatus = status.toLowerCase();
     const contextLoad = contextLoadDisplayFor(step);
-    const purposeText = contextLoad ? "" : execPurposeFromStep(step);
+    // 账本帧可能只带被压平截断的一行 arguments（48 字上限会把 purpose 砍掉）；
+    // 前端把开跑帧的 tool_purpose 按 call id 补回 step，这里优先用它。
+    const explicitPurpose = normalizeToolPurposeText(step?.tool_purpose);
+    const purposeText = contextLoad ? "" : (explicitPurpose || execPurposeFromStep(step));
     const baseTitleText = contextLoad
         ? contextLoad.title
         : toolDisplayTitle(step?.tool_name, purposeText);

@@ -129,7 +129,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { ceoFriendlyToolName, applyCeoToolEventToTurn, resolveCeoToolEventStatus, toggleCeoToolStepOutput, setCeoToolStepOutput, syncPendingLedgerPanelKeys, activatePendingLedgerToolPanels, HTMLElement };`,
+        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { ceoFriendlyToolName, applyCeoToolEventToTurn, resolveCeoToolEventStatus, toggleCeoToolStepOutput, setCeoToolStepOutput, syncPendingLedgerPanelKeys, activatePendingLedgerToolPanels, ceoLiveToolStepHost, HTMLElement };`,
         context
     );
     return context.__testExports;
@@ -500,4 +500,49 @@ test("collapsing the live row before the ledger frame keeps the ledger panel clo
 
     assert.equal(panel.hidden, true);
     assert.equal(pending.size, 0);
+});
+
+test("同批工具行在账本带来新组后仍留在开启批次时那一组，不搬家", () => {
+    const { ceoLiveToolStepHost } = loadApp();
+    const turn = makeTurn();
+    const body0 = new StubHTMLElement();
+    const body1 = new StubHTMLElement();
+    const step0 = new StubHTMLElement();
+    step0.querySelector = (selector) => (selector === ".task-trace-body" ? body0 : null);
+    const step1 = new StubHTMLElement();
+    step1.querySelector = (selector) => (selector === ".task-trace-body" ? body1 : null);
+    const steps = [step0];
+    turn.listEl.querySelectorAll = (selector) => (selector === ".task-trace-step" ? steps : []);
+
+    turn.liveToolBatchOpen = true;
+    const host = ceoLiveToolStepHost(turn);
+    assert.equal(host.parentElement, body0);
+
+    // 账本帧带来第二个组：批次没结束，行不能跟着「最后一组」搬过去
+    steps.push(step1);
+    ceoLiveToolStepHost(turn);
+    assert.equal(host.parentElement, body0);
+});
+
+test("批次关闭后新一批工具行挂到当前最后一组", () => {
+    const { ceoLiveToolStepHost } = loadApp();
+    const turn = makeTurn();
+    const body0 = new StubHTMLElement();
+    const body1 = new StubHTMLElement();
+    const step0 = new StubHTMLElement();
+    step0.querySelector = (selector) => (selector === ".task-trace-body" ? body0 : null);
+    const step1 = new StubHTMLElement();
+    step1.querySelector = (selector) => (selector === ".task-trace-body" ? body1 : null);
+    const steps = [step0];
+    turn.listEl.querySelectorAll = (selector) => (selector === ".task-trace-step" ? steps : []);
+
+    turn.liveToolBatchOpen = true;
+    const host = ceoLiveToolStepHost(turn);
+    assert.equal(host.parentElement, body0);
+
+    steps.push(step1);
+    turn.liveToolBatchOpen = false;
+    turn.liveToolBatchGroupIndex = null;
+    ceoLiveToolStepHost(turn);
+    assert.equal(host.parentElement, body1);
 });

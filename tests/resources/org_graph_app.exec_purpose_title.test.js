@@ -153,6 +153,24 @@ test("摘要档把入参压平成一行后，purpose 仍然读得出来", () => 
     );
 });
 
+test("账本 chip 只有截断摘要时，tool_purpose 字段仍能把标题画成动机", () => {
+    const { renderExecutionRoundToolChip } = loadApp();
+    const html = renderExecutionRoundToolChip(
+        { round_id: "r1" },
+        {
+            tool_call_id: "call-truncated",
+            tool_name: "exec",
+            status: "success",
+            // 账本帧只带被压平截断的一行，purpose 不在里面
+            arguments_text: "exec (command=python -m http.server 8000, background=true, ...)",
+            tool_purpose: PURPOSE,
+        },
+        0,
+    );
+    assert.ok(html.includes(`<span class="task-trace-round-chip-title">${PURPOSE}</span>`), html);
+    assert.ok(html.includes("has-purpose"), html);
+});
+
 test("没有 purpose 的 exec、以及别的工具，标题保持原样", () => {
     const { execPurposeFromStep, renderExecutionRoundToolChip } = loadApp();
     assert.equal(execPurposeFromStep({ tool_name: "exec", arguments_text: '{"command": "ls"}' }), "");
