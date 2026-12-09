@@ -20,6 +20,8 @@ class CardStub extends StubHTMLElement {
         super("DIV");
         this.dataset.ceoSessionCard = sessionId;
         this.expanded = true;
+        this.selected = false;
+        this.active = false;
         this.replacedHtml = "";
         this._replaced = false;
     }
@@ -126,12 +128,16 @@ test("patch 只更新命中卡片，其余卡片的节点/展开状态与滚动�
     const ids = app.S.ceoLocalSessions.map((item) => item.session_id);
     const { list, cards } = installCards(app, ids);
     const cardById = (id) => cards[ids.indexOf(id)];
+    cardById("web:a").selected = true;
+    cardById("web:a").active = true;
 
     app.applyCeoSessionPatch({ item: { session_id: "web:b", preview_text: "patched-preview" } });
 
     assert.equal(app.counts.card, 1, "patch 重建了不止一张卡片");
     assert.equal(cardById("web:a")._replaced, false);
     assert.equal(cardById("web:a").expanded, true);
+    assert.equal(cardById("web:a").selected, true, "非命中卡片的选中态被重建抹掉");
+    assert.equal(cardById("web:a").active, true, "非命中卡片的 active 态被重建抹掉");
     assert.equal(cardById("web:c")._replaced, false);
     assert.equal(cardById("web:c").expanded, true);
     assert.equal(cardById("web:b")._replaced, true, "命中的卡片未被替换");
