@@ -8001,7 +8001,9 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                 ) if staged_entries else "",
                 reuse_flag_ignored=True,
             )
-            executed_text, _executed_status = await execute_one(dict(plan.get('arguments') or {}))
+            executed_text, executed_status = await execute_one(dict(plan.get('arguments') or {}))
+            # 这一跳真的跑过工具：把状态交接给收尾那一层，它据此补终态帧。
+            self._record_frontdoor_reuse_execution(runtime_context, call_id, executed_status)
             self._consume_frontdoor_stash_entries(
                 session=session,
                 runtime_context=runtime_context,
@@ -8037,6 +8039,12 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             }
             item['error' if item['ok'] is False else 'result'] = text
             items.append(item)
+        # 整批跑完才收尾：一项失败则这一行的终态是 error（与聚合回执的 ok 同一判据）。
+        self._record_frontdoor_reuse_execution(
+            runtime_context,
+            call_id,
+            "success" if all(bool(item.get('ok')) for item in items) else "error",
+        )
         self._consume_frontdoor_stash_entries(
             session=session,
             runtime_context=runtime_context,
@@ -8048,6 +8056,90 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             hop=hop,
         )
         return aggregate_reuse_results(tool_name=name, items=items)
+
+    def _record_frontdoor_reuse_execution(
+        self,
+        runtime_context: dict[str, Any],
+        call_id: str,
+        status: str,
+    ) -> None:
+        """记下"这次复用调用真的执行过工具"以及执行结果状态。
+
+        复用车道自己会发 `tool_start`（执行走的是 `_execute_tool_call_with_raw_result`），
+        但收尾帧由调用方按普通分支的规矩补——那一层看不到 `execute_one` 的返回值，所以
+        这里按 call id 交接一次。没执行过工具的复用分支（没有暂存、契约缺失）不记，
+        调用方据此不发帧，避免凭空长出一行没有开头的结果行。
+        """
+        key = str(call_id or "").strip()
+        if not key:
+            return
+        rows = runtime_context.get("tool_reuse_executions")
+        if not isinstance(rows, dict):
+            rows = {}
+            runtime_context["tool_reuse_executions"] = rows
+        rows[key] = str(status or "success").strip().lower() or "success"
+
+    def _frontdoor_reuse_execution_status(self, runtime_context: dict[str, Any], call_id: str) -> str:
+        rows = runtime_context.get("tool_reuse_executions")
+        if not isinstance(rows, dict):
+            return ""
+        return str(rows.get(str(call_id or "").strip()) or "").strip()
+
+    async def _emit_frontdoor_reuse_tool_end(
+        self,
+        on_progress: Any,
+        *,
+        tool_name: str,
+        tool_call_id: str,
+        status: str,
+        result_text: str,
+    ) -> None:
+        """复用车道的终态帧：形状与普通分支逐字同源。"""
+        normalized = str(status or "success").strip().lower() or "success"
+        event_kind = (
+            "tool_result"
+            if normalized == "success"
+            else "tool_background"
+            if normalized == "background"
+            else "tool_error"
+        )
+        await self._emit_progress(
+            on_progress,
+            result_text,
+            event_kind=event_kind,
+            event_data=self._tool_result_progress_event_data(
+                tool_name=tool_name,
+                result_text=result_text,
+                tool_call_id=str(tool_call_id or "").strip() or None,
+            ),
+        )
+
+    async def _conclude_frontdoor_reuse_call(
+        self,
+        on_progress: Any,
+        *,
+        runtime_context: dict[str, Any],
+        tool_name: str,
+        tool_call_id: str,
+        result_text: str,
+    ) -> str:
+        """复用调用的收尾：执行过的补一条终态帧，并把同一个状态交给账本行。
+
+        实盘缺陷（2026-12-09，会话 web:ceo-ae8892674768）：模型带 `reuse_args` 又给显式
+        入参，复用分支执行完只返回结果文本、不发 `tool_result`，于是浏览器只收到 start、
+        收不到 end，那一行转到回合收尾才被兜底。这里补上，两处状态取同一个值。
+        """
+        executed_status = self._frontdoor_reuse_execution_status(runtime_context, tool_call_id)
+        if not executed_status:
+            return str(self._tool_status(result_text) or "success").strip() or "success"
+        await self._emit_frontdoor_reuse_tool_end(
+            on_progress,
+            tool_name=tool_name,
+            tool_call_id=tool_call_id,
+            status=executed_status,
+            result_text=result_text,
+        )
+        return executed_status
 
     def _record_frontdoor_execution_path(
         self,
@@ -11268,10 +11360,19 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             if reuse_content is not None:
                 # 复用调用与冲动投递同形：一条 call id 恰好一个结果块，宽限提醒不再叠加
                 # （预算仍按本轮一次计，批次内部的 N 份不额外占轮）。
+                # 复用分支执行过工具却没发收尾帧，会让浏览器那行永远转圈（实盘 2026-12-09），
+                # 所以终态帧与账本状态在这里一次取齐。
+                reuse_status = await self._conclude_frontdoor_reuse_call(
+                    on_progress,
+                    runtime_context=runtime_context,
+                    tool_name=tool_name,
+                    tool_call_id=str(payload.get("id") or "").strip(),
+                    result_text=reuse_content,
+                )
                 return {
                     "tool_call_id": str(payload.get("id") or "").strip(),
                     "tool_name": tool_name,
-                    "status": self._tool_status(reuse_content),
+                    "status": reuse_status,
                     "raw_result": reuse_content,
                     "result_text": reuse_content,
                     **_impulse_ledger_fields(),
