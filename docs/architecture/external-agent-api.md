@@ -221,6 +221,8 @@ Content-Type: application/json
 
 请求只能提供 `type`、`occurred_at`、`text`、`data`；`text` 与 `data` 至少一个，`data` 必须是 object，序列化正文上限 256 KiB，幂等键 trim 后 1–128 字符。目标、处理指令、信任级和去重键都不能由调用方覆盖。
 
+`occurred_at` 是**消息自己的发生时刻**，不是调用方读到它的时刻。缺失时存储层为空串，展示层由 `external_event_service` 与 `heartbeat/prompt_lane` 渲染成 `not supplied`；判「字段缺失」一律用 falsy（`not s.strip()`），不按字符串 `not supplied` 判断。该字段不参与任何时间解析，缺失不退化成 epoch 0。
+
 - `(subscription_id, Idempotency-Key)` 有持久唯一约束。新事件落库后返回 202 + `event_id` / `status:"pending"`；重复键返回 200、原 `event_id` 与当前状态，派发只发生在首次落库那一次。
 - 401 = secret 缺失/错误；403 = 总开关或订阅停用；404 = 订阅不存在/已退休；413 = 正文超限；503 = web 事件服务尚未就绪。外部程序对网络错误、429、5xx 用同一幂等键退避重试。
 - HTTP 接收不等于模型已处理。外部事件不提供 callback、逐事件回复或结果流；需要平台回复的桥接仍走本文件前述会话回合与 SSE/outbound 车道。
