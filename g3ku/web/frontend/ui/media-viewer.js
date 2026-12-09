@@ -392,6 +392,24 @@ function renderHighlightedTextHtml(text, highlight = null) {
     }).join("\n")}</pre>`;
 }
 
+function scrollMediaViewerHighlightIntoView(container) {
+    if (!container) return;
+    const first = container.querySelector?.(".media-viewer-text-line.is-highlight");
+    if (!first) return;
+    const run = () => {
+        if (typeof container.getBoundingClientRect !== "function" || typeof first.getBoundingClientRect !== "function") return;
+        const containerRect = container.getBoundingClientRect();
+        const lineRect = first.getBoundingClientRect();
+        const delta = lineRect.top - containerRect.top;
+        const maxScroll = Math.max(0, (container.scrollHeight || 0) - (container.clientHeight || 0));
+        const target = container.scrollTop + delta - Math.max(0, (container.clientHeight - lineRect.height) / 2);
+        container.scrollTop = Math.max(0, Math.min(maxScroll, target));
+    };
+    // 等这一帧把行盒排完再量，否则 clientHeight/scrollHeight 还是 0。
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
+    else run();
+}
+
 // 有读取范围时走源码文本档：iframe 无法只高亮某几行，先把文本取回来按行渲染。
 function renderMediaViewerHighlightedText(url, title, openToken = 0, highlight = null) {
     const article = document.createElement("article");
@@ -418,6 +436,7 @@ function renderMediaViewerHighlightedText(url, title, openToken = 0, highlight =
         .then((text) => {
             if (!isCurrent()) return;
             article.innerHTML = renderHighlightedTextHtml(text, highlight);
+            scrollMediaViewerHighlightIntoView(article);
             if (typeof icons === "function") icons(true);
         })
         .catch(() => fallbackToRaw());

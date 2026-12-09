@@ -606,56 +606,61 @@ function execPurposeFromStep(step) {
     );
 }
 
-const CONTENT_OPEN_FORMAT_LABELS = {
-    md: "Markdown 文件",
-    markdown: "Markdown 文件",
-    txt: "文本文件",
-    log: "文本文件",
-    rst: "文本文件",
-    json: "JSON 文件",
-    jsonl: "JSON 文件",
-    yaml: "YAML 文件",
-    yml: "YAML 文件",
-    toml: "配置文件",
-    ini: "配置文件",
-    cfg: "配置文件",
-    conf: "配置文件",
-    xml: "XML 文件",
-    py: "Python 文件",
-    js: "JavaScript 文件",
-    ts: "TypeScript 文件",
-    tsx: "TypeScript 文件",
-    jsx: "JavaScript 文件",
-    png: "图片",
-    jpg: "图片",
-    jpeg: "图片",
-    gif: "图片",
-    webp: "图片",
-    bmp: "图片",
-    svg: "图片",
-    pdf: "PDF 文件",
-    docx: "Word 文档",
-    xlsx: "Excel 表格",
-    pptx: "演示文稿",
-};
-
-function contentOpenTarget(step) {
+function toolArgumentsObject(step) {
     const rawValue = step?.arguments_full ?? step?.arguments_text;
-    let parsed = null;
-    if (rawValue && typeof rawValue === "object") {
-        parsed = rawValue;
-    } else {
-        const raw = String(rawValue || "").trim();
-        if (!raw) return null;
-        try {
-            parsed = JSON.parse(raw);
-        } catch (error) {
-            return null;
+    if (rawValue && typeof rawValue === "object") return rawValue;
+    const raw = String(rawValue || "").trim();
+    if (!raw) return null;
+    try {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === "object" ? parsed : null;
+    } catch (error) {
+        return null;
+    }
+}
+
+// 参数被截断时仍尽量把 path/paths 抠出来：标题要显示真实扩展名，不能退回裸工具名。
+function looseArgumentString(step, keys = []) {
+    const raw = String(step?.arguments_full ?? step?.arguments_text ?? "");
+    for (const key of keys) {
+        const match = raw.match(new RegExp(`"${key}"\\s*:\\s*(?:\\[\\s*)?\"((?:[^\"\\\\]|\\\\.)*)\"`));
+        if (match) return match[1].replace(/\\(.)/g, "$1").trim();
+    }
+    return "";
+}
+
+function toolArgumentPath(step, keys = ["path"]) {
+    const args = toolArgumentsObject(step);
+    if (args) {
+        for (const key of keys) {
+            const value = args[key];
+            if (Array.isArray(value)) {
+                const first = value.find((item) => typeof item === "string" && item.trim());
+                if (first) return first.trim();
+            } else if (typeof value === "string" && value.trim()) {
+                return value.trim();
+            }
         }
     }
-    if (!parsed || typeof parsed !== "object") return null;
-    const path = String(parsed.path || "").trim();
-    const ref = String(parsed.ref || "").trim();
+    return looseArgumentString(step, keys);
+}
+
+function fileExtensionLabel(path = "") {
+    const base = String(path || "").split(/[\\/]/).pop() || "";
+    const dot = base.lastIndexOf(".");
+    if (dot <= 0 || dot === base.length - 1) return "";
+    return `.${base.slice(dot + 1).toLowerCase()}`;
+}
+
+function fileActionTitle(verb, path = "") {
+    const extension = fileExtensionLabel(path);
+    return extension ? `${verb} ${extension} 文件` : `${verb}文件`;
+}
+
+function contentOpenTarget(step) {
+    const parsed = toolArgumentsObject(step) || {};
+    const path = String(parsed.path || "").trim() || toolArgumentPath(step, ["path"]);
+    const ref = String(parsed.ref || "").trim() || looseArgumentString(step, ["ref"]);
     if (!path && !ref) return null;
     const numberOrZero = (value) => {
         const number = Number(value);
@@ -671,20 +676,28 @@ function contentOpenTarget(step) {
     };
 }
 
-function contentOpenFormatLabel(path = "") {
-    const base = String(path || "").split(/[\\/]/).pop() || "";
-    const dot = base.lastIndexOf(".");
-    const suffix = dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
-    return CONTENT_OPEN_FORMAT_LABELS[suffix] || "文件";
-}
-
-// content_open 的标题别再裸奔工具名：按参数里的目标文件说「打开 Markdown 文件」。
+// content_open 的标题别再裸奔工具名：按参数里的真实扩展名说「打开 .md 文件」。
 function contentOpenDisplayTitle(step) {
     if (String(step?.tool_name || "").trim() !== "content_open") return "";
     const target = contentOpenTarget(step);
-    if (!target) return "打开内容";
+    if (!target) return "打开文件";
     if (!target.path && target.ref) return "打开引用内容";
-    return `打开${contentOpenFormatLabel(target.path)}`;
+    return fileActionTitle("打开", target.path);
+}
+
+// 工具类型图标 + 人话标题：content_open 看文件、filesystem_edit 编辑、filesystem_delete 删除。
+function toolKindDisplay(step) {
+    const name = String(step?.tool_name || "").trim();
+    if (name === "content_open") {
+        return { icon: "eye", title: contentOpenDisplayTitle(step) };
+    }
+    if (name === "filesystem_edit") {
+        return { icon: "pencil", title: fileActionTitle("编辑", toolArgumentPath(step, ["path"])) };
+    }
+    if (name === "filesystem_delete") {
+        return { icon: "trash-2", title: fileActionTitle("删除", toolArgumentPath(step, ["paths", "path"])) };
+    }
+    return null;
 }
 
 function renderContentOpenPathField(step) {
@@ -706,7 +719,7 @@ function renderContentOpenPathField(step) {
                 data-path-href="${href}" data-path-copy="${esc(target.path)}"
                 data-media-open="auto" data-media-name="${esc(name)}"
                 data-media-title="${esc(target.path)}"${rangeAttrs}
-                title="点击查看文件；打不开时复制路径">
+                title="点击查看文件">
                 <code>${esc(target.path)}</code>
             </button>
         </div>
@@ -731,9 +744,14 @@ function renderExecutionRoundToolChip(round, step, toolIndex) {
     // 前端把开跑帧的 tool_purpose 按 call id 补回 step，这里优先用它。
     const explicitPurpose = normalizeToolPurposeText(step?.tool_purpose);
     const purposeText = contextLoad ? "" : (explicitPurpose || execPurposeFromStep(step));
+    const kind = typeof toolKindDisplay === "function" ? toolKindDisplay(step) : null;
     const baseTitleText = contextLoad
         ? contextLoad.title
-        : (contentOpenDisplayTitle(step) || toolDisplayTitle(step?.tool_name, purposeText));
+        : (kind?.title || toolDisplayTitle(step?.tool_name, purposeText));
+    // 类型图标放在状态图标与标题之间：看文件 / 编辑 / 删除一眼可分。
+    const kindIconHtml = kind
+        ? `<span class="task-trace-round-chip-kind" aria-hidden="true"><i data-lucide="${esc(kind.icon)}"></i></span>`
+        : "";
     // 文案也要说清"这不是在跑"：图标之外再给一句话，用户不用点开就知道这一行没收尾。
     const titleText = normalizedStatus === "interrupted" ? `${baseTitleText} · 未收尾` : baseTitleText;
     // 加载器卡保留类型图标（风险度配色在那颗图标上），只有跑挂了才让位给 ！；
@@ -756,6 +774,7 @@ function renderExecutionRoundToolChip(round, step, toolIndex) {
         >
             <span class="task-trace-round-chip-label">
                 ${iconHtml}
+                ${kindIconHtml}
                 <span class="task-trace-round-chip-title">${esc(titleText)}</span>
             </span>
         </button>

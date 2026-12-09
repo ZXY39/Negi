@@ -67,18 +67,29 @@ function loadContentOpen() {
     };
     vm.createContext(context);
     vm.runInContext([
-        sliceBetween(DETAIL_CODE, "const CONTENT_OPEN_FORMAT_LABELS", "// 实时工具行与账本工具卡共用"),
-        "this.__contentOpen = { contentOpenTarget, contentOpenDisplayTitle, renderContentOpenPathField };",
+        sliceBetween(DETAIL_CODE, "function toolArgumentsObject(", "// 实时工具行与账本工具卡共用"),
+        "this.__contentOpen = { contentOpenTarget, contentOpenDisplayTitle, renderContentOpenPathField, toolKindDisplay };",
     ].join("\n"), context);
     return context.__contentOpen;
 }
 
-test("content_open 标题按目标文件类型本地化", () => {
+test("content_open 标题按真实扩展名本地化", () => {
     const api = loadContentOpen();
-    assert.equal(api.contentOpenDisplayTitle({ tool_name: "content_open", arguments_text: '{"path":"README.md"}' }), "打开Markdown 文件");
-    assert.equal(api.contentOpenDisplayTitle({ tool_name: "content_open", arguments_text: '{"path":"C:/tmp/app.py"}' }), "打开Python 文件");
+    assert.equal(api.contentOpenDisplayTitle({ tool_name: "content_open", arguments_text: '{"path":"README.md"}' }), "打开 .md 文件");
+    assert.equal(api.contentOpenDisplayTitle({ tool_name: "content_open", arguments_text: '{"path":"C:/tmp/app.py"}' }), "打开 .py 文件");
     assert.equal(api.contentOpenDisplayTitle({ tool_name: "content_open", arguments_text: '{"ref":"artifact:abc"}' }), "打开引用内容");
     assert.equal(api.contentOpenDisplayTitle({ tool_name: "exec", arguments_text: '{"path":"README.md"}' }), "");
+});
+
+test("文件编辑/删除工具显示图标与真实扩展名", () => {
+    const api = loadContentOpen();
+    const edit = api.toolKindDisplay({ tool_name: "filesystem_edit", arguments_text: '{"path":"C:/tmp/app.py"}' });
+    assert.equal(edit.icon, "pencil");
+    assert.equal(edit.title, "编辑 .py 文件");
+    const remove = api.toolKindDisplay({ tool_name: "filesystem_delete", arguments_text: '{"paths":["C:/tmp/a.md","C:/tmp/b.txt"]}' });
+    assert.equal(remove.icon, "trash-2");
+    assert.equal(remove.title, "删除 .md 文件");
+    assert.equal(api.toolKindDisplay({ tool_name: "exec", arguments_text: "{}" }), null);
 });
 
 test("content_open 参数区给出可点的文件按钮并带上读取范围", () => {
@@ -91,6 +102,8 @@ test("content_open 参数区给出可点的文件按钮并带上读取范围", (
     assert.match(html, /data-read-start-line="10"/);
     assert.match(html, /data-read-end-line="20"/);
     assert.match(html, /\/api\/ceo\/local-file\?path=/);
+    assert.match(html, /title="点击查看文件"/);
+    assert.doesNotMatch(html, /复制/);
 });
 
 function loadHighlight() {
@@ -134,4 +147,5 @@ test("CSS 合同：滚动条、工具栏高度、文件窗口宽度与模型字�
     assert.match(cssRule(".ceo-model-live-badge"), /calc\(11px \* var\(--reading-font-scale\)\)/);
     assert.match(cssRule(".ceo-model-picker-item-title"), /calc\(0\.8rem \* var\(--reading-font-scale\)\)/);
     assert.match(cssRule(".media-viewer-text-line.is-highlight"), /brand-primary/);
+    assert.match(cssRule(".task-trace-round-chip-kind,\n.interaction-step-kind"), /width: 14px/);
 });
