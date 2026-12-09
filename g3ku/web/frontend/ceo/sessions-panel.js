@@ -534,7 +534,7 @@ function renderCeoSessionCard(item, { allowActions = false, index = -1, channelG
         item?.is_readonly && !item?.can_message ? '<span class="ceo-session-pill readonly">只读</span>' : "",
     ].filter(Boolean).join("");
     return `
-        <div class="ceo-session-card${isActive ? " is-active" : ""}${unreadCount > 0 ? " has-unread" : ""}${isRunning ? " is-running" : ""}${isAttention ? " is-attention" : ""}${isBulkMode ? " is-bulk-mode" : ""}${isSelected ? " is-bulk-selected" : ""}${isPinned ? " is-pinned" : ""}" role="listitem"${dragAttrs}>
+        <div class="ceo-session-card${isActive ? " is-active" : ""}${unreadCount > 0 ? " has-unread" : ""}${isRunning ? " is-running" : ""}${isAttention ? " is-attention" : ""}${isBulkMode ? " is-bulk-mode" : ""}${isSelected ? " is-bulk-selected" : ""}${isPinned ? " is-pinned" : ""}" role="listitem" data-ceo-session-card="${esc(sessionId)}"${dragAttrs}>
             ${isBulkMode ? `
                 <label class="ceo-session-checkbox" aria-label="${esc(`选择会话 ${title}`)}">
                     <input type="checkbox" data-session-bulk-checkbox="${esc(sessionId)}" ${isSelected ? "checked" : ""}>
@@ -588,8 +588,58 @@ function renderCeoSessionCard(item, { allowActions = false, index = -1, channelG
     `;
 }
 
-function renderCeoSessions() {
+function ceoSessionCardSelector(sessionId) {
+    const escaped = String(sessionId || "").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    return `[data-ceo-session-card="${escaped}"]`;
+}
+
+function ceoSessionCardIdsInDom(list) {
+    return [...(list?.querySelectorAll?.("[data-ceo-session-card]") || [])]
+        .map((card) => String(card?.dataset?.ceoSessionCard || "").trim());
+}
+
+function ceoSessionIncrementalPatchAllowed() {
+    // 渠道页签是分组排序、批量模式整卡是勾选区、拖动期间节点位置在变：这三类
+    // 一律整表重建；本地页签的普通补丁才可以只替换命中的那张卡。
+    return S.ceoSessionTab !== "channel" && !S.ceoBulkMode && !S.ceoSessionDrag;
+}
+
+function patchCeoSessionCard(sessionId) {
+    const list = U.ceoSessionList;
+    if (!list) return false;
+    const sessions = visibleCeoSessions();
+    const index = sessions.findIndex((item) => String(item?.session_id || "").trim() === sessionId);
+    if (index < 0) return false;
+    const existing = list.querySelector?.(ceoSessionCardSelector(sessionId));
+    if (!existing) return false;
+    const domIds = ceoSessionCardIdsInDom(list);
+    if (domIds.length !== sessions.length) return false;
+    if (domIds.some((id, position) => id !== String(sessions[position]?.session_id || "").trim())) {
+        return false;
+    }
+    const preservedScrollTop = Number(list.scrollTop || 0);
+    const preservedScrollLeft = Number(list.scrollLeft || 0);
+    // 只替换这一张卡：其余卡片的节点、展开态、勾选态与滚动位置都不动。
+    existing.outerHTML = renderCeoSessionCard(sessions[index], { allowActions: true, index });
+    icons();
+    if (preservedScrollTop > 0) {
+        if (typeof setElementScrollTop === "function") setElementScrollTop(list, preservedScrollTop);
+        else list.scrollTop = preservedScrollTop;
+    }
+    if (preservedScrollLeft > 0) list.scrollLeft = preservedScrollLeft;
+    return true;
+}
+
+function renderCeoSessions(options = {}) {
     if (!U.ceoSessionList) return;
+    const patchSessionId = String(options?.patchSessionId || "").trim();
+    if (patchSessionId && ceoSessionIncrementalPatchAllowed() && patchCeoSessionCard(patchSessionId)) {
+        syncCeoComposerReadonlyState();
+        syncCeoAttachButton();
+        syncCeoSessionActions();
+        syncCeoCompressionDivider();
+        return;
+    }
     const sessions = visibleCeoSessions();
     // 会话列表自身是封顶滚动容器，而这一帧在每个 CEO 快照帧上都会整段重建：用户往下翻着
     // 找会话时，任何一次新消息/状态帧都会把位置拽回顶。先记下两个轴的偏移，重建后放回去。

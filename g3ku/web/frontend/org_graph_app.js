@@ -10992,7 +10992,9 @@ function applyCeoSessionPatch(payload = {}) {
     syncCeoSessionTabToActiveFamily();
     if (activeId) ApiClient.setActiveSessionId(activeId);
     resetCeoComposerForSessionChange(previousActiveId, activeId);
-    renderCeoSessions();
+    // 普通运行态/预览补丁（active 未变）只替换命中那张卡；切会话、批量、拖拽、
+    // 渠道分组时 renderCeoSessions 内部会回退整表重建。
+    renderCeoSessions({ patchSessionId: activeId === previousActiveId ? sessionId : "" });
     if (activeId) {
         const approvalSnapshotEntry = getCeoSessionSnapshotCache(activeId);
         syncCeoApprovalFromSnapshotEntry(activeId, approvalSnapshotEntry, {
