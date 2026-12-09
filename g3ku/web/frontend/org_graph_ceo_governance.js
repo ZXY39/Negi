@@ -21,6 +21,7 @@ function ensureCeoGovernanceState() {
     if (!S.ceoGovernanceMode || typeof S.ceoGovernanceMode !== "object") {
         S.ceoGovernanceMode = {
             enabled: false,
+            draftEnabled: null,
             loading: false,
             saving: false,
             loaded: false,
@@ -67,6 +68,9 @@ function ensureCeoGovernanceState() {
     if (!U.ceoRiskToolsResetBtn) U.ceoRiskToolsResetBtn = document.getElementById("ceo-risk-tools-reset-btn");
     if (!U.ceoRiskToolsCloseBtn) U.ceoRiskToolsCloseBtn = document.getElementById("ceo-risk-tools-close-btn");
     if (!U.ceoRiskModeNote) U.ceoRiskModeNote = document.getElementById("ceo-risk-mode-note");
+    if (!U.ceoRiskModeDraft) U.ceoRiskModeDraft = document.getElementById("ceo-risk-mode-draft");
+    if (!U.ceoRiskModeDraftText) U.ceoRiskModeDraftText = document.getElementById("ceo-risk-mode-draft-text");
+    if (!U.ceoRiskModeSaveBtn) U.ceoRiskModeSaveBtn = document.getElementById("ceo-risk-mode-save-btn");
     if (!U.ceoRiskWhitelistBackdrop) U.ceoRiskWhitelistBackdrop = document.getElementById("ceo-risk-whitelist-backdrop");
     if (!U.ceoRiskWhitelistDialog) U.ceoRiskWhitelistDialog = document.getElementById("ceo-risk-whitelist-dialog");
     if (!U.ceoRiskWhitelistList) U.ceoRiskWhitelistList = document.getElementById("ceo-risk-whitelist-list");
@@ -440,6 +444,8 @@ function normalizeGovernanceToolIds(values) {
 function applyGovernanceModeItem(state, item) {
     const source = item && typeof item === "object" ? item : {};
     state.enabled = !!source.enabled;
+    // 服务端回来的档位就是新基线：草稿要么已经落库，要么被覆盖。
+    state.draftEnabled = null;
     state.whitelistTools = normalizeGovernanceToolIds(source.whitelist_tools);
     state.whitelistCustomized = !!source.whitelist_customized;
     state.updatedAt = String(source.updated_at || "").trim();
@@ -484,6 +490,17 @@ async function saveToolGovernanceMode({ enabled = null, whitelistTools = null } 
     renderCeoRiskPanel();
     try {
         applyGovernanceModeItem(state, await ApiClient.updateToolGovernanceMode(payload));
+        // 档位是全局的：保存后要说清这次改动波及所有会话与任务，不只是当前这个会话。
+        if (enabled !== null) {
+            showToast({
+                title: "审批档位已保存",
+                text: state.enabled
+                    ? "当前所有会话以及任务中的工具调用将按「条件放行」执行，白名单外的调用逐条送审。"
+                    : "当前所有会话以及任务中的工具调用将按「全部放行」执行。",
+                kind: "success",
+                durationMs: 2800,
+            });
+        }
         return true;
     } catch (error) {
         showToast({
@@ -541,6 +558,26 @@ function openExecToolSettings() {
     void openTool("exec");
 }
 
+// 面板里的档位选择先落草稿：点一下不等于改全局设置，点「保存」才提交。
+function ceoRiskModeDraftVisible(state = governanceModeState()) {
+    return state.draftEnabled !== null && !!state.draftEnabled !== !!state.enabled;
+}
+
+function setCeoRiskModeDraft(nextEnabled) {
+    const state = governanceModeState();
+    if (state.loading || state.saving) return;
+    const next = !!nextEnabled;
+    // 选回当前已保存的那一档就是放弃修改，不必留一条"没改也算改"的提示。
+    state.draftEnabled = next === !!state.enabled ? null : next;
+    renderCeoRiskPanel();
+}
+
+async function saveCeoRiskModeDraft() {
+    const state = governanceModeState();
+    if (state.saving || state.draftEnabled === null) return;
+    await saveToolGovernanceMode({ enabled: !!state.draftEnabled });
+}
+
 function renderCeoRiskPanel() {
     ensureCeoGovernanceState();
     const state = governanceModeState();
@@ -551,13 +588,27 @@ function renderCeoRiskPanel() {
     button?.setAttribute?.("aria-expanded", state.panelOpen ? "true" : "false");
     button?.classList?.toggle("is-panel-open", !!state.panelOpen);
     const conditional = !!state.enabled;
+    const draftVisible = ceoRiskModeDraftVisible(state);
+    // 选择态跟草稿走（用户要看到自己刚点的），按钮黄灯与白名单入口跟已保存档位走。
+    const selectedConditional = draftVisible ? !!state.draftEnabled : conditional;
     const busy = !!state.loading || !!state.saving;
     // 黄色指的是"这一档不拦任何工具调用"，所以亮在全部放行上。
     button?.classList?.toggle("is-all-pass", !conditional);
-    U.ceoRiskModeAll?.setAttribute?.("aria-checked", conditional ? "false" : "true");
-    U.ceoRiskModeConditional?.setAttribute?.("aria-checked", conditional ? "true" : "false");
+    U.ceoRiskModeAll?.setAttribute?.("aria-checked", selectedConditional ? "false" : "true");
+    U.ceoRiskModeConditional?.setAttribute?.("aria-checked", selectedConditional ? "true" : "false");
     if (U.ceoRiskModeAll) U.ceoRiskModeAll.disabled = busy;
     if (U.ceoRiskModeConditional) U.ceoRiskModeConditional.disabled = busy;
+    if (U.ceoRiskModeDraft) {
+        U.ceoRiskModeDraft.hidden = !draftVisible;
+        // 与资源详情抽屉同款：显示即脏，实线高亮 + 绿点。
+        U.ceoRiskModeDraft.classList?.toggle?.("is-dirty", draftVisible);
+    }
+    if (U.ceoRiskModeDraftText) {
+        U.ceoRiskModeDraftText.textContent = state.saving
+            ? "正在保存…"
+            : "有未保存的修改，请点击「保存」。";
+    }
+    if (U.ceoRiskModeSaveBtn) U.ceoRiskModeSaveBtn.disabled = busy;
     if (U.ceoRiskWhitelistButton) U.ceoRiskWhitelistButton.hidden = !conditional;
     if (U.ceoRiskWhitelistHint) {
         U.ceoRiskWhitelistHint.textContent = conditional
@@ -565,7 +616,7 @@ function renderCeoRiskPanel() {
             : "";
     }
     if (U.ceoRiskModeNote) {
-        U.ceoRiskModeNote.textContent = conditional ? CEO_RISK_MODE_NOTE_CONDITIONAL : CEO_RISK_MODE_NOTE_ALL_PASS;
+        U.ceoRiskModeNote.textContent = selectedConditional ? CEO_RISK_MODE_NOTE_CONDITIONAL : CEO_RISK_MODE_NOTE_ALL_PASS;
         U.ceoRiskModeNote.hidden = !state.panelOpen;
     }
     if (state.panelOpen) {
@@ -1422,8 +1473,9 @@ function bindCeoRiskUi() {
             event.stopPropagation?.();
             const target = event.target instanceof Element ? event.target : null;
             if (!target) return;
-            if (target.closest("#ceo-risk-mode-all")) void saveToolGovernanceMode({ enabled: false });
-            else if (target.closest("#ceo-risk-mode-conditional")) void saveToolGovernanceMode({ enabled: true });
+            if (target.closest("#ceo-risk-mode-all")) setCeoRiskModeDraft(false);
+            else if (target.closest("#ceo-risk-mode-conditional")) setCeoRiskModeDraft(true);
+            else if (target.closest("#ceo-risk-mode-save-btn")) void saveCeoRiskModeDraft();
             else if (target.closest("#ceo-risk-whitelist-btn")) void openCeoReviewWhitelistDialog();
             else if (target.closest("#ceo-risk-tools-btn")) void openCeoRiskToolsDialog();
             else if (target.closest("#ceo-risk-sandbox-btn")) void toggleCeoRiskSandboxMode();

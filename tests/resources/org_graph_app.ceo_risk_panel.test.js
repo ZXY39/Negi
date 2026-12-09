@@ -116,6 +116,9 @@ function loadGovernance({ governanceItem, tools = [], extraIds = [] } = {}) {
         "ceo-risk-whitelist-hint",
         "ceo-risk-exec-settings-btn",
         "ceo-risk-mode-note",
+        "ceo-risk-mode-draft",
+        "ceo-risk-mode-draft-text",
+        "ceo-risk-mode-save-btn",
         "ceo-approval-viewport",
     ];
     const document = new StubDocument([...panelIds, ...extraIds]);
@@ -230,13 +233,110 @@ test("风险面板按服务端档位渲染，条件放行才出现白名单入�
     // 黄色指的是"这一档不拦任何工具调用"：条件放行下按钮不着色。
     assert.equal(ctx.elements.get("ceo-risk-btn").classList.contains("is-all-pass"), false);
 
-    // 全部放行那档没有免审名单可言，白名单入口收掉、按钮转黄。
+    // 切到全部放行只是草稿：真实档位没变，白名单入口与黄灯都还跟着服务端走。
     ctx.calls.length = 0;
     ctx.elements.get("ceo-risk-panel").dispatch("click", { target: all });
     await settle();
-    assert.deepEqual(plain(ctx.calls.map((call) => call.payload)), [{ enabled: false }]);
+    assert.deepEqual(plain(ctx.calls.map((call) => call.payload)), []);
+    assert.equal(ctx.elements.get("ceo-risk-whitelist-btn").hidden, false);
+    assert.equal(ctx.elements.get("ceo-risk-btn").classList.contains("is-all-pass"), false);
+
+    // 点「保存」才落库：全部放行那档没有免审名单可言，白名单入口收掉、按钮转黄。
+    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: ctx.elements.get("ceo-risk-mode-save-btn") });
+    await settle();
+    const savedPayloads = ctx.calls
+        .filter((call) => call.api === "updateToolGovernanceMode")
+        .map((call) => call.payload);
+    assert.deepEqual(plain(savedPayloads), [{ enabled: false }]);
     assert.equal(ctx.elements.get("ceo-risk-whitelist-btn").hidden, true);
     assert.equal(ctx.elements.get("ceo-risk-btn").classList.contains("is-all-pass"), true);
+});
+
+test("切档先落草稿并提示保存，保存后才 toast 当前所有会话与任务全部放行", async () => {
+    const ctx = loadGovernance({
+        governanceItem: {
+            enabled: true,
+            mode: "conditional",
+            whitelist_tools: ["content_search"],
+            whitelist_customized: true,
+        },
+    });
+    ctx.elements.get("ceo-risk-btn").dispatch("click");
+    await settle();
+
+    const all = ctx.elements.get("ceo-risk-mode-all");
+    const conditional = ctx.elements.get("ceo-risk-mode-conditional");
+    const draft = ctx.elements.get("ceo-risk-mode-draft");
+    assert.equal(draft.hidden, true, "没动过档位就不该提示保存");
+
+    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: all });
+    await settle();
+
+    assert.equal(ctx.calls.some((call) => call.api === "updateToolGovernanceMode"), false, "切档不该偷偷提交");
+    assert.equal(all.attrs["aria-checked"], "true", "高亮跟着用户这次的选择");
+    assert.equal(conditional.attrs["aria-checked"], "false");
+    assert.equal(draft.hidden, false);
+    assert.equal(
+        ctx.elements.get("ceo-risk-mode-draft-text").textContent,
+        "有未保存的修改，请点击「保存」。",
+    );
+
+    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: ctx.elements.get("ceo-risk-mode-save-btn") });
+    await settle();
+
+    const saved = ctx.calls.find((call) => call.api === "updateToolGovernanceMode");
+    assert.deepEqual(plain(saved.payload), { enabled: false });
+    assert.equal(draft.hidden, true, "保存完提示收起");
+    const toast = ctx.calls.find((call) => call.api === "toast" && call.options?.kind === "success");
+    assert.match(toast.options.text, /当前所有会话以及任务中的工具调用将按「全部放行」执行/);
+});
+
+test("保存条件放行后 toast 说明当前所有会话与任务条件放行", async () => {
+    const ctx = loadGovernance({
+        governanceItem: { enabled: false, mode: "all_pass", whitelist_tools: [], whitelist_customized: false },
+    });
+    ctx.elements.get("ceo-risk-btn").dispatch("click");
+    await settle();
+
+    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: ctx.elements.get("ceo-risk-mode-conditional") });
+    await settle();
+    assert.equal(ctx.elements.get("ceo-risk-mode-draft").hidden, false);
+    assert.equal(ctx.calls.some((call) => call.api === "updateToolGovernanceMode"), false);
+
+    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: ctx.elements.get("ceo-risk-mode-save-btn") });
+    await settle();
+
+    const toast = ctx.calls.find((call) => call.api === "toast");
+    assert.match(toast.options.text, /当前所有会话以及任务中的工具调用将按「条件放行」执行/);
+});
+
+test("切回已保存档位即撤销草稿，不提示保存也不提交", async () => {
+    const ctx = loadGovernance({
+        governanceItem: { enabled: true, mode: "conditional", whitelist_tools: [], whitelist_customized: false },
+    });
+    ctx.elements.get("ceo-risk-btn").dispatch("click");
+    await settle();
+
+    const draft = ctx.elements.get("ceo-risk-mode-draft");
+    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: ctx.elements.get("ceo-risk-mode-all") });
+    await settle();
+    assert.equal(draft.hidden, false);
+
+    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: ctx.elements.get("ceo-risk-mode-conditional") });
+    await settle();
+    assert.equal(draft.hidden, true);
+    assert.equal(ctx.elements.get("ceo-risk-mode-conditional").attrs["aria-checked"], "true");
+    assert.equal(ctx.calls.some((call) => call.api === "updateToolGovernanceMode"), false);
+});
+
+test("审批标题挂在切换按钮上方，面板顶部不再重复一份", () => {
+    const html = fs.readFileSync("g3ku/web/frontend/org_graph.html", "utf8");
+    const titleAt = html.indexOf('<span class="ceo-risk-title">');
+    const settingsAt = html.indexOf('id="ceo-risk-exec-settings-btn"');
+    const modeAt = html.indexOf('id="ceo-risk-mode-all"');
+    assert.ok(titleAt > 0, "标题不见了");
+    assert.ok(titleAt > settingsAt && titleAt < modeAt, "标题要落在设置入口与切换按钮之间");
+    assert.equal(html.split('<span class="ceo-risk-title">').length - 1, 1, "标题只能有一份");
 });
 
 test("命令行风险拦截设置在会话页就地弹出 exec 工具详情", () => {

@@ -5918,11 +5918,13 @@ textarea {
     display: none !important;
 }
 
+/* 标题挂在档位切换上方：与上面的设置入口稍微拉开，和下面两个按钮贴住当组标题。 */
 .ceo-risk-headline {
     display: flex;
     align-items: center;
     gap: 8px;
     min-width: 0;
+    margin: 2px 0 -4px;
 }
 
 .ceo-risk-title {
@@ -5965,6 +5967,48 @@ textarea {
 .ceo-risk-mode-option:focus-visible {
     outline: 0;
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-primary) 18%, transparent);
+}
+
+/* 档位草稿提示：视觉与资源详情抽屉里的未保存提示同源，按面板宽度收紧一档。 */
+.ceo-risk-panel .resource-draft-hint.ceo-risk-mode-draft {
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 11px;
+    font-size: 0.72rem;
+    line-height: 1.4;
+}
+
+.ceo-risk-mode-draft[hidden] {
+    display: none !important;
+}
+
+.ceo-risk-mode-draft > span {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.ceo-risk-mode-save-btn {
+    flex: 0 0 auto;
+    padding: 4px 10px;
+    border: 1px solid color-mix(in srgb, var(--brand-primary) 44%, transparent);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--brand-primary) 16%, var(--bg-panel));
+    color: color-mix(in srgb, var(--brand-primary) 76%, var(--text-primary));
+    font-size: 0.72rem;
+    font-weight: 700;
+    line-height: 1.2;
+    cursor: pointer;
+    transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.ceo-risk-mode-save-btn:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--brand-primary) 60%, transparent);
+    background: color-mix(in srgb, var(--brand-primary) 26%, var(--bg-panel));
+}
+
+.ceo-risk-mode-save-btn:disabled {
+    opacity: 0.6;
+    cursor: default;
 }
 
 .ceo-risk-entry {
