@@ -418,7 +418,13 @@ def _ensure_ceo_catalog_watcher(
                 # frequent, so only publish when the running bit actually flips.
                 if _catalog_last_running.get(key) == running:
                     return
-            _catalog_last_running[key] = running
+                _catalog_last_running[key] = running
+            else:
+                # message_end：转录落盘与事件投递的先后不保证，这一帧的
+                # message_count 可能还差最后一条。故意不更新 _catalog_last_running，
+                # 让紧随其后的 state_snapshot（running True→False）再补一帧，
+                # 把落盘后的计数推给前端；否则去重会把这一帧吞掉，角标永远少一条。
+                pass
             _publish_ceo_session_patch(
                 agent=agent,
                 transcript_store=transcript_store,
