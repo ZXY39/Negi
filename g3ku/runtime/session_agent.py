@@ -2109,18 +2109,32 @@ class RuntimeAgentSession:
         if str(snapshot.get("status") or "").strip().lower() != "paused":
             return "skipped"
         source = str(snapshot.get("source") or "").strip().lower()
-        if source in {"heartbeat", "cron", "approval"}:
+        if source == "approval":
+            # 审批轮是可见用户轮的续跑段，用户侧已有自己的行；再归档一行会画成两条。
             return "skipped"
+        # 内部轮的用户行（规则行 + 事件束）不可见、也不参与重投，归档行只需要
+        # turn_id 与工具轨道；可见用户轮仍要求提问行在场，避免给空气泡补壳。
+        internal_turn = source in {"heartbeat", "cron"}
         user_message = snapshot.get("user_message") if isinstance(snapshot.get("user_message"), dict) else None
-        if not isinstance(user_message, dict):
-            return "skipped"
-        if not str(user_message.get("content") or "").strip() and not list(user_message.get("attachments") or []):
-            return "skipped"
+        if not internal_turn:
+            if not isinstance(user_message, dict):
+                return "skipped"
+            if not str(user_message.get("content") or "").strip() and not list(user_message.get("attachments") or []):
+                return "skipped"
         turn_id = str(snapshot.get("turn_id") or "").strip()
         if not turn_id:
             return "skipped"
-        assistant_text = str(snapshot.get("assistant_text") or "").strip() or "已暂停"
+        raw_assistant_text = str(snapshot.get("assistant_text") or "").strip()
         snapshot_turns = normalize_frontdoor_turns(snapshot.get("frontdoor_turns"))
+        inflight_tools = [
+            dict(item)
+            for item in list(snapshot.get("inflight_tools") or [])
+            if isinstance(item, dict) and str(item.get("tool_call_id") or "").strip()
+        ]
+        if internal_turn and not raw_assistant_text and not snapshot_turns and not inflight_tools:
+            # 内部轮没有可见用户行可依赖：空暂停只会给安静的后台轮加一条「已暂停」。
+            return "skipped"
+        assistant_text = raw_assistant_text or "已暂停"
         compression = (
             copy.deepcopy(snapshot.get("compression"))
             if isinstance(snapshot.get("compression"), dict)
@@ -2133,11 +2147,7 @@ class RuntimeAgentSession:
         }
         # 被暂停掐掉的那几条工具永远不会走完工具周期，也就永远进不了账本；把它们按
         # 暂停态钉在这一行上，快照投影才会把它们画回这一回合，刷新后也还在。
-        paused_tools = [
-            {**dict(item), "status": "paused"}
-            for item in list(snapshot.get("inflight_tools") or [])
-            if isinstance(item, dict) and str(item.get("tool_call_id") or "").strip()
-        ]
+        paused_tools = [{**item, "status": "paused"} for item in inflight_tools]
         if paused_tools:
             metadata["paused_tools"] = paused_tools
         archived_task_ids = self._task_ids_from_turns(snapshot_turns)
@@ -2197,13 +2207,12 @@ class RuntimeAgentSession:
 
         写的是手动暂停同一形状的行（``status=paused`` + ``manual_pause_archive``），续跑回合
         才按 turn_id 就地替换它而不是另起一个气泡。没出过正文就不写：那种 pending 行要留给
-        `_rehydrate_queued_follow_ups` 接回重投。
+        `_rehydrate_queued_follow_ups` 接回重投；内部轮没有可重投的 pending 用户行，只要出过
+        正文就同样按这个形状归档。
         """
         if not bool(getattr(self, "_assistant_segment_open", False)):
             return
         if not str(self._state.latest_message or "").strip():
-            return
-        if self._internal_prompt_source() is not None:
             return
         try:
             if self._paused_execution_context is None:
@@ -4814,8 +4823,13 @@ class RuntimeAgentSession:
             if getattr(self._loop, "prompt_trace", False):
                 logger.info(render_output_trace(output))
             persisted_session = None
+            # 内部轮的空输出只在“纯 ACK、没有可见工作”时才算无事可画。被补充消息
+            # 在工具边界接管的回合虽然也没有最终正文，但它跑过的工具与中途文字已经
+            # 出现在界面上；丢这一行等于让整段在刷新/重连后消失。
             should_persist_transcript_reply = persist_transcript and not (
-                internal_source is not None and not str(output or "").strip()
+                internal_source is not None
+                and not str(output or "").strip()
+                and not self._resolve_follow_up_interrupt()
             )
             if should_persist_transcript_reply:
                 assistant_metadata = None
