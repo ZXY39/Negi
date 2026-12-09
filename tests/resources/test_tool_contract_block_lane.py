@@ -283,17 +283,18 @@ def test_load_tool_context_delivery_wraps_body_in_block() -> None:
     assert contract_pairs_from_value(delivered["content"]) == [(TOOL_ID, delivered["tool_context_fingerprint"])]
 
 
-def test_load_tool_context_search_mode_has_no_block() -> None:
+def test_load_tool_context_search_query_is_retired() -> None:
     class _Service:
         async def startup(self) -> None:
             return None
 
         def load_tool_context_v2(self, **kwargs):
-            return {"ok": True, "count": 0, "hits": []}
+            raise AssertionError('retired search mode must not reach the service')
 
     result = _run(LoadToolContextTool(lambda: _Service()).execute(search_query="edit a file"))
+    payload = json.loads(result)
+    assert payload["error"] == "search_query_retired"
     assert contract_pairs_from_value(result) == []
-    assert json.loads(result)["hits"] == []
 
 
 def test_forged_header_inside_a_body_does_not_declare_presence_for_another_tool() -> None:

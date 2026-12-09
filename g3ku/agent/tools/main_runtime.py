@@ -243,7 +243,7 @@ class LoadToolContextTool(_MainRuntimeTool):
 
     @property
     def description(self) -> str:
-        return "Load full context for a currently visible tool, or search visible tool candidates by natural language using search_query."
+        return "Load full context for a currently visible tool by exact tool_id."
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -251,26 +251,32 @@ class LoadToolContextTool(_MainRuntimeTool):
             "type": "object",
             "properties": {
                 "tool_id": {"type": "string", "description": "The tool id to load."},
-                "search_query": {
-                    "type": "string",
-                    "description": "Optional natural-language query used to search visible tool candidates when tool_id is omitted.",
-                },
-                "limit": {"type": "integer", "description": "Optional candidate limit for search mode. Defaults to 5."},
             },
-            "required": [],
+            "required": ["tool_id"],
         }
 
     async def execute(
         self,
         tool_id: str = "",
-        search_query: str = "",
-        limit: int | None = None,
         __g3ku_runtime: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> str:
+        if not str(tool_id or "").strip() and str(kwargs.get("search_query") or "").strip():
+            # 搜索模式四个月只被用过 1 次，参数已从 schema 退役。旧习惯传进来时
+            # 给一条能自我纠正的回执，而不是掉进泛化的“缺 tool_id”。
+            return json.dumps(
+                {
+                    "ok": False,
+                    "error": "search_query_retired",
+                    "message": (
+                        "`search_query` is retired: pass `tool_id` exactly as it appears "
+                        "in `candidate_tools` or `tools[]`."
+                    ),
+                },
+                ensure_ascii=False,
+            )
         service = await self._service()
         tool_name = str(tool_id or "").strip()
-        search_text = str(search_query or "")
         live_visible_via_fallback = False
         if tool_name:
             gate_error = _loadable_tool_gate_error(
@@ -294,9 +300,6 @@ class LoadToolContextTool(_MainRuntimeTool):
                 "session_id": _runtime_session_key(__g3ku_runtime),
                 "tool_id": tool_name,
             }
-            if search_text:
-                kwargs_v2["search_query"] = search_text
-                kwargs_v2["limit"] = limit
             payload = service.load_tool_context_v2(**kwargs_v2)
         else:
             kwargs_v1: dict[str, Any] = {
@@ -304,9 +307,6 @@ class LoadToolContextTool(_MainRuntimeTool):
                 "session_id": _runtime_session_key(__g3ku_runtime),
                 "tool_id": tool_name,
             }
-            if search_text:
-                kwargs_v1["search_query"] = search_text
-                kwargs_v1["limit"] = limit
             payload = service.load_tool_context(**kwargs_v1)
         if tool_name and isinstance(payload, dict) and bool(payload.get("ok")):
             payload = apply_runtime_tool_context_projection(

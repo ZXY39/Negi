@@ -9759,7 +9759,7 @@ class ReActToolLoop:
                     continue
                 arguments = self._normalize_tool_call_arguments(getattr(call, "arguments", {}))
                 requested_tool_id = str(arguments.get("tool_id") or "").strip()
-                if not requested_tool_id or str(arguments.get("search_query") or "").strip():
+                if not requested_tool_id:
                     continue
                 if requested_tool_id not in visible_tool_names and requested_tool_id not in candidate_tool_names:
                     continue

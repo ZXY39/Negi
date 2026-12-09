@@ -1,7 +1,7 @@
 ﻿schema_version: 1
 kind: tool
 name: load_tool_context
-description: Load full context for a currently visible tool, or search visible tool candidates by natural language using search_query.
+description: Load full context for a currently visible tool by exact tool_id. Pass the id exactly as it appears in candidate_tools or tools[].
 tool_result_delivery_contract: direct_load_inline
 source:
   type: ''
@@ -24,13 +24,8 @@ parameters:
     tool_id:
       type: string
       description: Tool name to load directly, exactly as it appears in the candidate or callable lists.
-    search_query:
-      type: string
-      description: Optional natural-language query used to search visible tool candidates when tool_id is omitted.
-    limit:
-      type: integer
-      description: Optional candidate limit for search mode. Defaults to 5.
-  required: []
+  required:
+    - tool_id
 recovery_policy:
   rerun_safe: true
 

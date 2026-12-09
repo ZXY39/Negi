@@ -5868,7 +5868,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             return ""
         arguments = dict(payload.get("arguments") or {})
         requested_tool_id = str(arguments.get("tool_id") or "").strip()
-        if not requested_tool_id or str(arguments.get("search_query") or "").strip():
+        if not requested_tool_id:
             return ""
         candidate_tool_names = self._frontdoor_candidate_tool_view(state)
         if requested_tool_id in set(candidate_tool_names):
