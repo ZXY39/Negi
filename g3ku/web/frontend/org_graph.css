@@ -5918,57 +5918,6 @@ textarea {
     display: none !important;
 }
 
-/* 标题挂在档位切换上方：与上面的设置入口稍微拉开，和下面两个按钮贴住当组标题。 */
-.ceo-risk-headline {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    margin: 2px 0 -4px;
-}
-
-.ceo-risk-title {
-    font-size: 0.78rem;
-    font-weight: 700;
-    color: var(--text-secondary);
-}
-
-.ceo-risk-mode-options {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
-    padding: 4px;
-    border-radius: 12px;
-    background: var(--bg-surface-inner);
-}
-
-.ceo-risk-mode-option {
-    padding: 7px 8px;
-    border: 1px solid transparent;
-    border-radius: 9px;
-    background: transparent;
-    color: var(--text-secondary);
-    font-size: 0.78rem;
-    line-height: 1.2;
-    transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
-}
-
-.ceo-risk-mode-option:hover {
-    color: var(--text-primary);
-}
-
-.ceo-risk-mode-option[aria-checked="true"] {
-    border-color: color-mix(in srgb, var(--brand-primary) 34%, transparent);
-    background: var(--bg-panel);
-    color: color-mix(in srgb, var(--brand-primary) 74%, var(--text-primary));
-    box-shadow: var(--shadow-sm);
-}
-
-.ceo-risk-mode-option:focus-visible {
-    outline: 0;
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-primary) 18%, transparent);
-}
-
 /* 档位草稿提示：视觉与资源详情抽屉里的未保存提示同源，按面板宽度收紧一档。 */
 .ceo-risk-panel .resource-draft-hint.ceo-risk-mode-draft {
     gap: 8px;
@@ -6046,8 +5995,8 @@ textarea {
     color: var(--text-muted);
 }
 
-/* 沙箱模式一行：标题 + 状态在左，开关在右，整行可点。开关只画状态，
-   语义由外层按钮的 aria-pressed 表达（读屏不会多出一个无名的开关）。 */
+/* 开关行（全权限 / 中高风险工具审批共用一套形状）：标题在左、开关在右，整行可点。
+   开关只画状态，语义由外层按钮的 aria-pressed 表达（读屏不会多出一个无名的开关）。 */
 .ceo-risk-sandbox-row {
     display: flex;
     align-items: stretch;
@@ -6088,7 +6037,7 @@ textarea {
     cursor: default;
 }
 
-.ceo-risk-entry-sandbox {
+.ceo-risk-entry-toggle {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
@@ -6124,36 +6073,22 @@ textarea {
     transition: transform 0.2s ease;
 }
 
-.ceo-risk-entry-sandbox[aria-pressed="true"] .ceo-risk-switch {
+.ceo-risk-entry-toggle[aria-pressed="true"] .ceo-risk-switch {
     background: color-mix(in srgb, var(--brand-primary) 74%, transparent);
 }
 
-.ceo-risk-entry-sandbox[aria-pressed="true"] .ceo-risk-switch-thumb {
+.ceo-risk-entry-toggle[aria-pressed="true"] .ceo-risk-switch-thumb {
     transform: translateX(16px);
 }
 
-.ceo-risk-entry-sandbox:disabled {
+.ceo-risk-entry-toggle:disabled {
     opacity: 0.6;
     cursor: default;
 }
 
-.ceo-risk-entry-sandbox:disabled:hover {
+.ceo-risk-entry-toggle:disabled:hover {
     border-color: color-mix(in srgb, var(--border-color) 82%, transparent);
     background: color-mix(in srgb, var(--bg-app) 80%, transparent);
-}
-
-.ceo-risk-mode-note {
-    padding: 8px 10px;
-    border: 1px solid color-mix(in srgb, var(--border-color) 76%, transparent);
-    border-radius: 11px;
-    background: color-mix(in srgb, var(--bg-app) 70%, transparent);
-    color: var(--text-secondary);
-    font-size: 0.72rem;
-    line-height: 1.4;
-}
-
-.ceo-risk-mode-note[hidden] {
-    display: none !important;
 }
 
 .confirm-dialog.ceo-risk-whitelist-dialog {

@@ -53,8 +53,8 @@ function ensureCeoGovernanceState() {
     if (!U.ceoRiskSandboxButton) U.ceoRiskSandboxButton = document.getElementById("ceo-risk-sandbox-btn");
     if (!U.ceoRiskSandboxTitle) U.ceoRiskSandboxTitle = document.getElementById("ceo-risk-sandbox-title");
     if (!U.ceoRiskSandboxJailButton) U.ceoRiskSandboxJailButton = document.getElementById("ceo-risk-sandbox-jail-btn");
-    if (!U.ceoRiskModeAll) U.ceoRiskModeAll = document.getElementById("ceo-risk-mode-all");
-    if (!U.ceoRiskModeConditional) U.ceoRiskModeConditional = document.getElementById("ceo-risk-mode-conditional");
+    if (!U.ceoRiskApprovalButton) U.ceoRiskApprovalButton = document.getElementById("ceo-risk-approval-btn");
+    if (!U.ceoRiskApprovalTitle) U.ceoRiskApprovalTitle = document.getElementById("ceo-risk-approval-title");
     if (!U.ceoRiskWhitelistButton) U.ceoRiskWhitelistButton = document.getElementById("ceo-risk-whitelist-btn");
     if (!U.ceoRiskWhitelistHint) U.ceoRiskWhitelistHint = document.getElementById("ceo-risk-whitelist-hint");
     if (!U.ceoRiskExecSettingsBtn) U.ceoRiskExecSettingsBtn = document.getElementById("ceo-risk-exec-settings-btn");
@@ -67,7 +67,6 @@ function ensureCeoGovernanceState() {
     if (!U.ceoRiskToolsSaveBtn) U.ceoRiskToolsSaveBtn = document.getElementById("ceo-risk-tools-save-btn");
     if (!U.ceoRiskToolsResetBtn) U.ceoRiskToolsResetBtn = document.getElementById("ceo-risk-tools-reset-btn");
     if (!U.ceoRiskToolsCloseBtn) U.ceoRiskToolsCloseBtn = document.getElementById("ceo-risk-tools-close-btn");
-    if (!U.ceoRiskModeNote) U.ceoRiskModeNote = document.getElementById("ceo-risk-mode-note");
     if (!U.ceoRiskModeDraft) U.ceoRiskModeDraft = document.getElementById("ceo-risk-mode-draft");
     if (!U.ceoRiskModeDraftText) U.ceoRiskModeDraftText = document.getElementById("ceo-risk-mode-draft-text");
     if (!U.ceoRiskModeSaveBtn) U.ceoRiskModeSaveBtn = document.getElementById("ceo-risk-mode-save-btn");
@@ -426,8 +425,9 @@ function rebindActiveApprovalTurnToUserLane() {
     turn.source = "user";
 }
 
-const CEO_RISK_MODE_NOTE_ALL_PASS = "全部放行：主 Agent 的 Tool 调用直接执行，不进审批。";
-const CEO_RISK_MODE_NOTE_CONDITIONAL = "条件放行：白名单外的 Tool 调用逐条送审。渠道会话没有审批界面，这类调用会在当跳打回给模型。";
+// 面板上不再单独挂一档说明：解释并进未保存提示，说的是"改完会怎样"。
+const CEO_RISK_DRAFT_NOTE_ALL_PASS = "修改后，主 Agent 的 Tool 调用直接执行，不进审批，生效请点击「保存」。";
+const CEO_RISK_DRAFT_NOTE_CONDITIONAL = "修改后，白名单外的 Tool 调用逐条送审，渠道会话会在当跳打回给模型，生效请点击「保存」。";
 
 function normalizeGovernanceToolIds(values) {
     const seen = new Set();
@@ -572,6 +572,14 @@ function setCeoRiskModeDraft(nextEnabled) {
     renderCeoRiskPanel();
 }
 
+// 开关表达的是"审批开着还是关着"：开=条件放行（白名单外逐条送审），关=全部放行。
+function toggleCeoRiskModeDraft() {
+    const state = governanceModeState();
+    if (state.loading || state.saving) return;
+    const current = ceoRiskModeDraftVisible(state) ? !!state.draftEnabled : !!state.enabled;
+    setCeoRiskModeDraft(!current);
+}
+
 async function saveCeoRiskModeDraft() {
     const state = governanceModeState();
     if (state.saving || state.draftEnabled === null) return;
@@ -589,15 +597,18 @@ function renderCeoRiskPanel() {
     button?.classList?.toggle("is-panel-open", !!state.panelOpen);
     const conditional = !!state.enabled;
     const draftVisible = ceoRiskModeDraftVisible(state);
-    // 选择态跟草稿走（用户要看到自己刚点的），按钮黄灯与白名单入口跟已保存档位走。
+    // 选择态跟草稿走（用户要看到自己刚拨的开关），盾牌黄灯与白名单入口跟已保存档位走。
     const selectedConditional = draftVisible ? !!state.draftEnabled : conditional;
     const busy = !!state.loading || !!state.saving;
     // 黄色指的是"这一档不拦任何工具调用"，所以亮在全部放行上。
     button?.classList?.toggle("is-all-pass", !conditional);
-    U.ceoRiskModeAll?.setAttribute?.("aria-checked", selectedConditional ? "false" : "true");
-    U.ceoRiskModeConditional?.setAttribute?.("aria-checked", selectedConditional ? "true" : "false");
-    if (U.ceoRiskModeAll) U.ceoRiskModeAll.disabled = busy;
-    if (U.ceoRiskModeConditional) U.ceoRiskModeConditional.disabled = busy;
+    if (U.ceoRiskApprovalTitle) {
+        U.ceoRiskApprovalTitle.textContent = selectedConditional
+            ? "中高风险工具审批已开启"
+            : "中高风险工具审批已关闭";
+    }
+    U.ceoRiskApprovalButton?.setAttribute?.("aria-pressed", selectedConditional ? "true" : "false");
+    if (U.ceoRiskApprovalButton) U.ceoRiskApprovalButton.disabled = busy;
     if (U.ceoRiskModeDraft) {
         U.ceoRiskModeDraft.hidden = !draftVisible;
         // 与资源详情抽屉同款：显示即脏，实线高亮 + 绿点。
@@ -606,7 +617,7 @@ function renderCeoRiskPanel() {
     if (U.ceoRiskModeDraftText) {
         U.ceoRiskModeDraftText.textContent = state.saving
             ? "正在保存…"
-            : "有未保存的修改，请点击「保存」。";
+            : (selectedConditional ? CEO_RISK_DRAFT_NOTE_CONDITIONAL : CEO_RISK_DRAFT_NOTE_ALL_PASS);
     }
     if (U.ceoRiskModeSaveBtn) U.ceoRiskModeSaveBtn.disabled = busy;
     if (U.ceoRiskWhitelistButton) U.ceoRiskWhitelistButton.hidden = !conditional;
@@ -614,10 +625,6 @@ function renderCeoRiskPanel() {
         U.ceoRiskWhitelistHint.textContent = conditional
             ? `${state.whitelistTools.length} 项免审${state.whitelistCustomized ? "" : "（默认低风险）"}`
             : "";
-    }
-    if (U.ceoRiskModeNote) {
-        U.ceoRiskModeNote.textContent = selectedConditional ? CEO_RISK_MODE_NOTE_CONDITIONAL : CEO_RISK_MODE_NOTE_ALL_PASS;
-        U.ceoRiskModeNote.hidden = !state.panelOpen;
     }
     if (state.panelOpen) {
         renderCeoRiskEntryVisibility();
@@ -678,13 +685,11 @@ function renderCeoRiskEntryVisibility() {
     if (U.ceoRiskExecSettingsBtn) U.ceoRiskExecSettingsBtn.hidden = !ceoRiskExecSettingsVisible();
 }
 
-// 行标题写当前**实际**状态：受限 / 沙箱 / 全权限。装好沙箱不再等于"沙箱已开启"，
-// 进沙箱是旁边那颗独立按钮的显式动作。
+// 行标题只写"全权限模式"这一档的开/关：开关亮=全权限，熄灭=受限或沙箱。
+// 进/出沙箱是旁边那颗独立按钮的显式动作，不再混进这行标题。
 function ceoSandboxRowTitle() {
-    if (ceoSandboxTierCache.restricted === null) return "沙箱模式";
-    if (ceoSandboxTierCache.mode === "unrestricted") return "全权限模式已开启";
-    if (ceoSandboxTierCache.sandboxEnabled && ceoSandboxTierCache.runsInJail) return "沙箱模式已开启";
-    return "受限模式已开启";
+    if (ceoSandboxTierCache.restricted === null) return "全权限模式";
+    return ceoSandboxTierCache.restricted ? "全权限模式已关闭" : "全权限模式已开启";
 }
 
 // 三个动作：进沙箱 / 退出沙箱 / 失效。未安装或不在受限档时整颗按钮不出现。
@@ -713,7 +718,9 @@ function renderCeoRiskSandboxJail() {
 
 function renderCeoRiskSandboxState() {
     if (U.ceoRiskSandboxTitle) U.ceoRiskSandboxTitle.textContent = ceoSandboxRowTitle();
-    U.ceoRiskSandboxButton?.setAttribute?.("aria-pressed", ceoSandboxTierCache.restricted ? "true" : "false");
+    // 开关亮的是"全权限"：受限档（含沙箱档）必须熄灭，未知态也不点亮。
+    const fullAccess = ceoSandboxTierCache.restricted === false;
+    U.ceoRiskSandboxButton?.setAttribute?.("aria-pressed", fullAccess ? "true" : "false");
     renderCeoRiskSandboxJail();
     renderCeoRiskEntryVisibility();
 }
@@ -738,7 +745,7 @@ async function refreshCeoRiskSandboxHint() {
             allowedToolsCustomized: false,
             at: 0,
         };
-        if (U.ceoRiskSandboxTitle) U.ceoRiskSandboxTitle.textContent = "沙箱模式";
+        if (U.ceoRiskSandboxTitle) U.ceoRiskSandboxTitle.textContent = "全权限模式";
         button?.setAttribute?.("aria-pressed", "false");
         if (button) button.disabled = true;
         renderCeoRiskSandboxJail();
@@ -1473,8 +1480,7 @@ function bindCeoRiskUi() {
             event.stopPropagation?.();
             const target = event.target instanceof Element ? event.target : null;
             if (!target) return;
-            if (target.closest("#ceo-risk-mode-all")) setCeoRiskModeDraft(false);
-            else if (target.closest("#ceo-risk-mode-conditional")) setCeoRiskModeDraft(true);
+            if (target.closest("#ceo-risk-approval-btn")) toggleCeoRiskModeDraft();
             else if (target.closest("#ceo-risk-mode-save-btn")) void saveCeoRiskModeDraft();
             else if (target.closest("#ceo-risk-whitelist-btn")) void openCeoReviewWhitelistDialog();
             else if (target.closest("#ceo-risk-tools-btn")) void openCeoRiskToolsDialog();

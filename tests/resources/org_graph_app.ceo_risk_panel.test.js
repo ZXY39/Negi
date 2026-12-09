@@ -110,12 +110,11 @@ function loadGovernance({ governanceItem, tools = [], extraIds = [] } = {}) {
     const panelIds = [
         "ceo-risk-btn",
         "ceo-risk-panel",
-        "ceo-risk-mode-all",
-        "ceo-risk-mode-conditional",
+        "ceo-risk-approval-btn",
+        "ceo-risk-approval-title",
         "ceo-risk-whitelist-btn",
         "ceo-risk-whitelist-hint",
         "ceo-risk-exec-settings-btn",
-        "ceo-risk-mode-note",
         "ceo-risk-mode-draft",
         "ceo-risk-mode-draft-text",
         "ceo-risk-mode-save-btn",
@@ -207,7 +206,7 @@ function plain(value) {
     return JSON.parse(JSON.stringify(value));
 }
 
-test("风险面板按服务端档位渲染，条件放行才出现白名单入口", async () => {
+test("风险面板按服务端档位渲染：审批开关亮着，条件放行才出现白名单入口", async () => {
     const ctx = loadGovernance({
         governanceItem: {
             enabled: true,
@@ -223,20 +222,21 @@ test("风险面板按服务端档位渲染，条件放行才出现白名单入�
     assert.equal(ctx.elements.get("ceo-risk-panel").hidden, false);
     await settle();
 
-    const all = ctx.elements.get("ceo-risk-mode-all");
-    const conditional = ctx.elements.get("ceo-risk-mode-conditional");
-    assert.equal(all.attrs["aria-checked"], "false");
-    assert.equal(conditional.attrs["aria-checked"], "true");
+    const approval = ctx.elements.get("ceo-risk-approval-btn");
+    const title = ctx.elements.get("ceo-risk-approval-title");
+    assert.equal(title.textContent, "中高风险工具审批已开启");
+    assert.equal(approval.attrs["aria-pressed"], "true", "审批开着时开关要亮");
     assert.equal(ctx.elements.get("ceo-risk-whitelist-btn").hidden, false);
     assert.match(ctx.elements.get("ceo-risk-whitelist-hint").textContent, /1 项免审/);
-    assert.match(ctx.elements.get("ceo-risk-mode-note").textContent, /渠道会话没有审批界面/);
     // 黄色指的是"这一档不拦任何工具调用"：条件放行下按钮不着色。
     assert.equal(ctx.elements.get("ceo-risk-btn").classList.contains("is-all-pass"), false);
 
-    // 切到全部放行只是草稿：真实档位没变，白名单入口与黄灯都还跟着服务端走。
+    // 关掉审批只是草稿：真实档位没变，白名单入口与黄灯都还跟着服务端走。
     ctx.calls.length = 0;
-    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: all });
+    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: approval });
     await settle();
+    assert.equal(title.textContent, "中高风险工具审批已关闭", "标题跟着这次选择");
+    assert.equal(approval.attrs["aria-pressed"], "false", "开关与标题同步熄灭");
     assert.deepEqual(plain(ctx.calls.map((call) => call.payload)), []);
     assert.equal(ctx.elements.get("ceo-risk-whitelist-btn").hidden, false);
     assert.equal(ctx.elements.get("ceo-risk-btn").classList.contains("is-all-pass"), false);
@@ -252,7 +252,7 @@ test("风险面板按服务端档位渲染，条件放行才出现白名单入�
     assert.equal(ctx.elements.get("ceo-risk-btn").classList.contains("is-all-pass"), true);
 });
 
-test("切档先落草稿并提示保存，保存后才 toast 当前所有会话与任务全部放行", async () => {
+test("审批开关先落草稿，提示写清改后的效果，保存后才 toast 当前所有会话与任务全部放行", async () => {
     const ctx = loadGovernance({
         governanceItem: {
             enabled: true,
@@ -264,21 +264,18 @@ test("切档先落草稿并提示保存，保存后才 toast 当前所有会话�
     ctx.elements.get("ceo-risk-btn").dispatch("click");
     await settle();
 
-    const all = ctx.elements.get("ceo-risk-mode-all");
-    const conditional = ctx.elements.get("ceo-risk-mode-conditional");
+    const approval = ctx.elements.get("ceo-risk-approval-btn");
     const draft = ctx.elements.get("ceo-risk-mode-draft");
-    assert.equal(draft.hidden, true, "没动过档位就不该提示保存");
+    assert.equal(draft.hidden, true, "没动过审批开关就不该提示保存");
 
-    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: all });
+    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: approval });
     await settle();
 
-    assert.equal(ctx.calls.some((call) => call.api === "updateToolGovernanceMode"), false, "切档不该偷偷提交");
-    assert.equal(all.attrs["aria-checked"], "true", "高亮跟着用户这次的选择");
-    assert.equal(conditional.attrs["aria-checked"], "false");
+    assert.equal(ctx.calls.some((call) => call.api === "updateToolGovernanceMode"), false, "关审批不该偷偷提交");
     assert.equal(draft.hidden, false);
     assert.equal(
         ctx.elements.get("ceo-risk-mode-draft-text").textContent,
-        "有未保存的修改，请点击「保存」。",
+        "修改后，主 Agent 的 Tool 调用直接执行，不进审批，生效请点击「保存」。",
     );
 
     ctx.elements.get("ceo-risk-panel").dispatch("click", { target: ctx.elements.get("ceo-risk-mode-save-btn") });
@@ -291,16 +288,20 @@ test("切档先落草稿并提示保存，保存后才 toast 当前所有会话�
     assert.match(toast.options.text, /当前所有会话以及任务中的工具调用将按「全部放行」执行/);
 });
 
-test("保存条件放行后 toast 说明当前所有会话与任务条件放行", async () => {
+test("打开审批的草稿提示写白名单外逐条送审，保存后 toast 条件放行", async () => {
     const ctx = loadGovernance({
         governanceItem: { enabled: false, mode: "all_pass", whitelist_tools: [], whitelist_customized: false },
     });
     ctx.elements.get("ceo-risk-btn").dispatch("click");
     await settle();
 
-    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: ctx.elements.get("ceo-risk-mode-conditional") });
+    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: ctx.elements.get("ceo-risk-approval-btn") });
     await settle();
     assert.equal(ctx.elements.get("ceo-risk-mode-draft").hidden, false);
+    assert.equal(ctx.elements.get("ceo-risk-approval-title").textContent, "中高风险工具审批已开启");
+    const draftText = ctx.elements.get("ceo-risk-mode-draft-text").textContent;
+    assert.match(draftText, /修改后，白名单外的 Tool 调用逐条送审/);
+    assert.match(draftText, /生效请点击「保存」/);
     assert.equal(ctx.calls.some((call) => call.api === "updateToolGovernanceMode"), false);
 
     ctx.elements.get("ceo-risk-panel").dispatch("click", { target: ctx.elements.get("ceo-risk-mode-save-btn") });
@@ -310,33 +311,40 @@ test("保存条件放行后 toast 说明当前所有会话与任务条件放行"
     assert.match(toast.options.text, /当前所有会话以及任务中的工具调用将按「条件放行」执行/);
 });
 
-test("切回已保存档位即撤销草稿，不提示保存也不提交", async () => {
+test("再点一次审批开关回到已保存档位即撤销草稿，不提示保存也不提交", async () => {
     const ctx = loadGovernance({
         governanceItem: { enabled: true, mode: "conditional", whitelist_tools: [], whitelist_customized: false },
     });
     ctx.elements.get("ceo-risk-btn").dispatch("click");
     await settle();
 
+    const approval = ctx.elements.get("ceo-risk-approval-btn");
     const draft = ctx.elements.get("ceo-risk-mode-draft");
-    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: ctx.elements.get("ceo-risk-mode-all") });
+    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: approval });
     await settle();
     assert.equal(draft.hidden, false);
 
-    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: ctx.elements.get("ceo-risk-mode-conditional") });
+    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: approval });
     await settle();
     assert.equal(draft.hidden, true);
-    assert.equal(ctx.elements.get("ceo-risk-mode-conditional").attrs["aria-checked"], "true");
+    assert.equal(approval.attrs["aria-pressed"], "true");
+    assert.equal(ctx.elements.get("ceo-risk-approval-title").textContent, "中高风险工具审批已开启");
     assert.equal(ctx.calls.some((call) => call.api === "updateToolGovernanceMode"), false);
 });
 
-test("审批标题挂在切换按钮上方，面板顶部不再重复一份", () => {
+test("审批开关行排在命令行风险拦截设置之前，不再有独立标题与两档按钮", () => {
     const html = fs.readFileSync("g3ku/web/frontend/org_graph.html", "utf8");
-    const titleAt = html.indexOf('<span class="ceo-risk-title">');
+    const approvalAt = html.indexOf('id="ceo-risk-approval-btn"');
+    const titleAt = html.indexOf('id="ceo-risk-approval-title"');
     const settingsAt = html.indexOf('id="ceo-risk-exec-settings-btn"');
-    const modeAt = html.indexOf('id="ceo-risk-mode-all"');
-    assert.ok(titleAt > 0, "标题不见了");
-    assert.ok(titleAt > settingsAt && titleAt < modeAt, "标题要落在设置入口与切换按钮之间");
-    assert.equal(html.split('<span class="ceo-risk-title">').length - 1, 1, "标题只能有一份");
+    assert.ok(approvalAt > 0, "审批开关行不见了");
+    assert.ok(approvalAt < settingsAt, "审批开关行要排在命令行风险拦截设置之前");
+    assert.ok(titleAt > approvalAt && titleAt < settingsAt, "标题要在这行里、且仍在设置入口之前");
+    assert.equal(html.includes('id="ceo-risk-mode-all"'), false, "两档按钮已换成开关");
+    assert.equal(html.includes('id="ceo-risk-mode-note"'), false, "解释已并入未保存提示");
+    const row = html.slice(approvalAt, settingsAt);
+    assert.match(row, /ceo-risk-switch/, "这一行右边要有开关");
+    assert.match(row, /ceo-risk-entry-title/, "标题在开关左边");
 });
 
 test("命令行风险拦截设置在会话页就地弹出 exec 工具详情", () => {
@@ -355,7 +363,7 @@ test("命令行风险拦截设置在会话页就地弹出 exec 工具详情", ()
     assert.equal(ctx.elements.get("ceo-risk-panel").hidden, true);
 });
 
-test("风险按钮与语音按钮同尺寸，命令行设置入口排在两个切换按钮之前", () => {
+test("风险按钮与语音按钮同尺寸，命令行设置入口留在面板里", () => {
     const css = fs.readFileSync("g3ku/web/frontend/org_graph.css", "utf8");
     const iconRule = css.match(/#ceo-attach-btn svg,([^}]*)}/);
     assert.ok(iconRule, "composer 图标尺寸规则不见了");
@@ -371,8 +379,7 @@ test("风险按钮与语音按钮同尺寸，命令行设置入口排在两个�
     const riskAt = html.indexOf('id="ceo-risk-btn"');
     assert.ok(riskAt > voiceAt && riskAt - voiceAt < 400, "风险按钮要紧跟在语音按钮右边");
     const settingsAt = html.indexOf('id="ceo-risk-exec-settings-btn"');
-    const modeAt = html.indexOf('id="ceo-risk-mode-all"');
-    assert.ok(settingsAt > 0 && settingsAt < modeAt, "命令行风险拦截设置排在切换按钮上方");
+    assert.ok(settingsAt > 0, "命令行风险拦截设置入口不见了");
 
     // 深色主题那条 .meta-tag blanket 会把风险色压成中性，两页与白名单弹窗都靠这几条恢复。
     assert.match(css, /\[data-theme="dark"\] \.meta-tag\.risk-low \{ color: #34d399; \}/);
@@ -496,7 +503,7 @@ test("沙箱模式一行：行标题直接写状态，开关方向先弹二次�
     await settle();
     const row = ctx.elements.get("ceo-risk-sandbox-btn");
     const title = ctx.elements.get("ceo-risk-sandbox-title");
-    assert.equal(row.attrs["aria-pressed"], "false");
+    assert.equal(row.attrs["aria-pressed"], "true", "全权限开启时开关要亮");
     assert.equal(title.textContent, "全权限模式已开启");
     assert.equal(
         ctx.elements.get("ceo-risk-sandbox-jail-btn").hidden,
@@ -518,8 +525,8 @@ test("沙箱模式一行：行标题直接写状态，开关方向先弹二次�
 
     await dialog.onConfirm({ value: "live-test-pass" });
     assert.deepEqual(plain(patched), [{ mode: "restricted", unlock_password: "live-test-pass" }]);
-    assert.equal(row.attrs["aria-pressed"], "true");
-    assert.equal(title.textContent, "受限模式已开启", "没装后端时不冒充沙箱");
+    assert.equal(row.attrs["aria-pressed"], "false", "受限后开关熄灭");
+    assert.equal(title.textContent, "全权限模式已关闭", "标题与开关同步");
     assert.deepEqual(notified, ["web:shared"], "切完要通知沙箱 iframe 重读");
 });
 
@@ -541,7 +548,7 @@ test("装好沙箱后：受限档多出「切换沙箱」，确认后意图入�
     await settle();
     const title = ctx.elements.get("ceo-risk-sandbox-title");
     const jail = ctx.elements.get("ceo-risk-sandbox-jail-btn");
-    assert.equal(title.textContent, "受限模式已开启", "装了不会自动显示成沙箱");
+    assert.equal(title.textContent, "全权限模式已关闭", "装了不会自动显示成全权限");
     assert.equal(jail.hidden, false);
     assert.equal(jail.textContent, "切换沙箱");
     assert.equal(jail.disabled, false);
@@ -555,7 +562,7 @@ test("装好沙箱后：受限档多出「切换沙箱」，确认后意图入�
 
     await dialog.onConfirm({ value: "live-test-pass" });
     assert.deepEqual(plain(patched), [{ sandbox: true, unlock_password: "live-test-pass" }]);
-    assert.equal(title.textContent, "沙箱模式已开启");
+    assert.equal(title.textContent, "全权限模式已关闭", "进沙箱仍不是全权限");
     assert.equal(jail.textContent, "退出沙箱");
 });
 
@@ -577,7 +584,7 @@ test("沙箱忙/坏掉时：标题回到受限，按钮显示「沙箱失效」�
     ctx.elements.get("ceo-risk-btn").dispatch("click");
     await settle();
     const jail = ctx.elements.get("ceo-risk-sandbox-jail-btn");
-    assert.equal(ctx.elements.get("ceo-risk-sandbox-title").textContent, "受限模式已开启");
+    assert.equal(ctx.elements.get("ceo-risk-sandbox-title").textContent, "全权限模式已关闭");
     assert.equal(jail.textContent, "沙箱失效");
     assert.equal(jail.disabled, true);
     ctx.elements.get("ceo-risk-panel").dispatch("click", { target: jail });
@@ -597,8 +604,8 @@ test("第三方会话关闭沙箱：口令错留在二次确认里，口令对�
     ctx.elements.get("ceo-risk-btn").dispatch("click");
     await settle();
     const row = ctx.elements.get("ceo-risk-sandbox-btn");
-    assert.equal(row.attrs["aria-pressed"], "true");
-    assert.equal(ctx.elements.get("ceo-risk-sandbox-title").textContent, "受限模式已开启");
+    assert.equal(row.attrs["aria-pressed"], "false", "受限档开关熄灭");
+    assert.equal(ctx.elements.get("ceo-risk-sandbox-title").textContent, "全权限模式已关闭");
 
     ctx.elements.get("ceo-risk-panel").dispatch("click", { target: row });
     await settle();
@@ -607,10 +614,10 @@ test("第三方会话关闭沙箱：口令错留在二次确认里，口令对�
 
     await assert.rejects(() => dialog.onConfirm({ value: "wrong" }), /口令不正确/);
     assert.deepEqual(plain(patched), [{ mode: "unrestricted", unlock_password: "wrong" }]);
-    assert.equal(row.attrs["aria-pressed"], "true", "口令不对不改开关");
+    assert.equal(row.attrs["aria-pressed"], "false", "口令不对不改开关");
 
     await dialog.onConfirm({ value: "live-test-pass" });
-    assert.equal(row.attrs["aria-pressed"], "false");
+    assert.equal(row.attrs["aria-pressed"], "true", "切到全权限开关点亮");
     assert.equal(ctx.elements.get("ceo-risk-sandbox-title").textContent, "全权限模式已开启");
 });
 
