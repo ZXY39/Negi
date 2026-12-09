@@ -39,9 +39,11 @@ DEFAULT_TOOL_GOVERNANCE: dict[str, dict[str, Any]] = {
         'description': 'Queue a natural-language request to remember, revise, or forget long-term memory.',
         'risk_level': 'medium',
         'destructive': True,
-        # 角色粒度只到 execution：记忆工具的可见与执行只按本表（RBAC），不按节点种类设门；
-        # continuous 根节点限制只作用于记忆同步，见 MainRuntimeService._node_memory_sync_allowed。
+        # 权限派生工具：可用性由「是否任务根节点」（节点道）与会话档位（前门）决定。
+        # 角色不可编辑、页面不展示；本表只提供默认角色兜底。
         'allowed_roles': WRITE_ALLOWED_ROLES,
+        'admin_visible': False,
+        'admin_mode': 'readonly_system',
     },
     'memory_note': {
         'display_name': 'Load Memory Note',

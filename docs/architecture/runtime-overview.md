@@ -691,15 +691,24 @@ main/ 侧所有持久化写在磁盘满（ENOSPC / SQLITE_FULL）条件下的行
   `### Operator actions (from the console)` 一节——**不唤醒会话**。文案自带读写两侧后果与
   `memory_update` 的 `scope` 参数是否作废。节点道经 `scope_keys_for_node(session_key)`
   看到发起会话的这条动作。
-- **continuous 根节点**按任务的 originating session_key 与 `task_id` 问进程内活动路由
+- **根节点**（长期或一次性）按任务的 originating session_key 与 `task_id` 问进程内活动路由
   （`active_memory_scope_router()`）取视图：读全局（未隔离时）+ 发起会话私有域 + 任务私有域；
   节点道不携带前门视图——投影文本、作用域签名与增量由 `MainRuntimeService` 的
-  side-channel 递给节点道。**只有 continuous 根节点**（`is_continuous_metadata` 且无
-  `parent_node_id`、且非验收节点）把长期记忆**同步进上下文**：记忆块、作用域签名与增量
-  通知，子节点与验收节点都没有。记忆**工具面**（`memory_note` / `memory_update`）只按
-  RBAC，与节点种类无关：任意节点都按角色可见、按契约在场调用。节点**不接复核窗口**：
+  side-channel 递给节点道。同步范围由发起会话决定：`task.session_id` 就是会话键，
+  视图的 `include_local` 继承该会话的本地同步设置，任务不另存一份开关。
+  **根节点**（无 `parent_node_id`、且非验收节点）把长期记忆**同步进上下文**：记忆块、
+  作用域签名与增量通知；子节点与验收节点都没有。
+- 记忆**工具面**分两类：`memory_update` 是**权限派生**工具，只出现在同步记忆的根节点上
+  （节点道按 `_node_memory_sync_allowed` 剔除，前门按会话档位/会话工具列表）；
+  `memory_note` 仍按 RBAC，与节点是否同步记忆无关——子节点只要拿到 handle 就能读正文，
+  所以根节点的任务说明只写 note 名、不复述正文。`memory_update` 在管理页不展示、
+  `allowed_roles` 不可编辑（`admin_visible=false` + `admin_mode=readonly_system`），
+  启停仍可用。
+- 记忆块尾部随块冻结两段声明：来源是本前门会话、部分描述可能不通用；以及
+  「只有根节点看得到，子节点不共享，需要的内容把 note 句柄写进子任务说明」。
+  被隔离的节点另有「记忆域」声明，说明 `scope` 参数作废。节点**不接复核窗口**：
   它只通过 `memory_update` 主动入队。节点记忆头缓存键包含同一作用域签名，只在 fresh node
-  turn 或压缩重印边界换版本；被隔离的节点头部带一段「记忆域」声明，说明 `scope` 参数作废。
+  turn 或压缩重印边界换版本。
 - 人设只有 `memory/notes/note_persona.md` 这一份，没有按会话隔离的第三方人设。
 
 ## 人设块、人设 note 与身份

@@ -19,14 +19,32 @@ TURN_ONLY_NOTE_KIND = "turn_only_note"
 # 已退役的前缀：新注入不再写它，只为识别老转录里的存量块保留。
 TURN_ONLY_SYSTEM_NOTE_PREFIX = "System note for this turn only:"
 
-# 本轮提示正文：不论本轮有没有记忆增量通知，都是同一份。
-MEMORY_NOTE_READ_TURN_ONLY_OVERLAY = (
-    "处理上方问题前注意以下三点：\n"
-    "1.需要参考上方或者通知中相关的一个或多个记忆，如果记忆带有notes则**必须**读取相关note 正文，"
-    "不得只看简要说明，**注意如果note已经在之前读取过，正文在上下文中可读，则不允许重复读取**，"
-    "如果记忆存在错误则提交修改。\n"
-    "2.需要参考描述范围上有关但是仍未读的skills后继续\n"
-    "3.注意评估任务是否需要派子Agent节点完成"
+# 本轮提示正文：头部 + 可选的三条。记忆行只在同步记忆的节点上出现，
+# 子 Agent 行只在能派生子节点/异步任务的节点上出现；skills 行恒有。
+TURN_ONLY_NOTE_HEADER = '处理上方问题前注意以下点：'
+MEMORY_NOTE_READ_BULLET = (
+    '- 需要参考上方或者通知中相关的一个或多个记忆，如果记忆带有notes则**必须**读取相关note 正文，'
+    '不得只看简要说明，**注意如果note已经在之前读取过，正文在上下文中可读，则不允许重复读取**，'
+    '如果记忆存在错误则提交修改。'
+)
+SKILL_REFERENCE_BULLET = '- 需要加载描述有关联的skills作为参考或者标准'
+AGENT_DELEGATION_BULLET = '- 注意评估任务是否需要派子Agents节点完成'
+
+
+def build_node_turn_only_overlay(*, memory_synced: bool, can_delegate: bool) -> str:
+    """按节点能力裁剪的本轮提示；调用点负责判定两个条件。"""
+    lines = [TURN_ONLY_NOTE_HEADER]
+    if memory_synced:
+        lines.append(MEMORY_NOTE_READ_BULLET)
+    lines.append(SKILL_REFERENCE_BULLET)
+    if can_delegate:
+        lines.append(AGENT_DELEGATION_BULLET)
+    return '\n'.join(lines)
+
+
+# 兼容旧调用点：三行全带的完整形态。
+MEMORY_NOTE_READ_TURN_ONLY_OVERLAY = build_node_turn_only_overlay(
+    memory_synced=True, can_delegate=True
 )
 
 # 存量老注入的正文（含/不含更新通知两版），只用于全等兜底。
@@ -57,10 +75,11 @@ def contains_memory_update_notice(messages: Any) -> bool:
 
 
 def build_memory_note_read_turn_only_overlay(*, has_update_notice: bool = False) -> str:
-    """不再区分是否带更新通知：同一份提醒。
+    """旧入口：返回三行全带的完整形态，仅供未判能力的调用点兼容。
 
     `has_update_notice` 仅为调用点兼容保留，不参与分支。
     """
+    _ = has_update_notice
     return MEMORY_NOTE_READ_TURN_ONLY_OVERLAY
 
 
@@ -102,10 +121,15 @@ def strip_turn_only_system_note_messages(messages: Any) -> list[dict[str, Any]]:
 
 
 __all__ = [
+    "AGENT_DELEGATION_BULLET",
+    "MEMORY_NOTE_READ_BULLET",
     "MEMORY_NOTE_READ_TURN_ONLY_OVERLAY",
+    "SKILL_REFERENCE_BULLET",
+    "TURN_ONLY_NOTE_HEADER",
     "TURN_ONLY_NOTE_KIND",
     "TURN_ONLY_SYSTEM_NOTE_PREFIX",
     "build_memory_note_read_turn_only_overlay",
+    "build_node_turn_only_overlay",
     "build_turn_only_system_note_message",
     "contains_memory_update_notice",
     "is_turn_only_system_note_message",

@@ -45,7 +45,7 @@ from main.runtime.react_loop import (
     ReActToolLoop,
 )
 from main.runtime.tool_call_repair import extract_tool_calls_from_xml_pseudo_content
-from main.runtime.turn_overlay import MEMORY_NOTE_READ_TURN_ONLY_OVERLAY
+from main.runtime.turn_overlay import build_node_turn_only_overlay, is_turn_only_system_note_message
 from main.service.runtime_service import MainRuntimeService
 from main.storage.artifact_store import TaskArtifactStore
 from main.storage.sqlite_store import SQLiteTaskStore
@@ -3085,8 +3085,8 @@ async def test_react_loop_memory_note_turn_only_prompt_only_on_first_attempt() -
     loop._model_visible_tools_for_iteration = lambda **kwargs: (
         {"submit_final_result": final_tool},
         {
-            "tool_names": ["memory_note", "submit_final_result"],
-            "provider_tool_names": ["memory_note", "submit_final_result"],
+            "tool_names": ["memory_note", "spawn_child_nodes", "submit_final_result"],
+            "provider_tool_names": ["memory_note", "spawn_child_nodes", "submit_final_result"],
             "candidate_tool_names": [],
             "lightweight_tool_ids": [],
             "trace": {},
@@ -3106,16 +3106,17 @@ async def test_react_loop_memory_note_turn_only_prompt_only_on_first_attempt() -
             "task_id": "task-memory-note-overlay",
             "node_id": "node-memory-note-overlay",
             "memory_snapshot_supplier": lambda: "260101:一条记忆",
+            "memory_sync_allowed_supplier": lambda: True,
         },
         max_iterations=3,
     )
 
     assert result.status == "success"
     assert len(requests) == 2
+    full_overlay = build_node_turn_only_overlay(memory_synced=True, can_delegate=True)
     flags = [
         any(
-            str(message.get("content") or "").startswith("System note for this turn only:")
-            and MEMORY_NOTE_READ_TURN_ONLY_OVERLAY in str(message.get("content") or "")
+            str(message.get("content") or "").strip() == full_overlay
             for message in request
         )
         for request in requests
@@ -3324,7 +3325,7 @@ async def test_standalone_contract_echo_repairs_once_then_pauses() -> None:
     repair_hits = [
         message
         for message in second_request
-        if str(message.get("content") or "").startswith("System note for this turn only:")
+        if is_turn_only_system_note_message(message)
         and "Runtime Tool Contract" in str(message.get("content") or "")
     ]
     assert len(repair_hits) == 1
@@ -5624,7 +5625,9 @@ def test_apply_temporary_system_overlay_keeps_base_messages_untouched() -> None:
     assert request_messages[1] == base_messages[1]
     assert len(request_messages) == 3
     assert request_messages[-1]['role'] == 'user'
-    assert request_messages[-1]['content'] == 'System note for this turn only:\ntemporary system overlay'
+    # turn-only 注入不再带英文前缀：正文就是提示本身，识别靠 metadata 标记。
+    assert request_messages[-1]['content'] == overlay
+    assert is_turn_only_system_note_message(request_messages[-1]) is True
 
 
 def test_detect_xml_pseudo_tool_call_matches_supported_shape_only() -> None:

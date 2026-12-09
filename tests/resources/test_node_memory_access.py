@@ -1,4 +1,4 @@
-"""节点接入长期记忆：种类门、头部冻结、取数失败降级、角色迁移守卫、复核隔离。"""
+"""节点接入长期记忆：根节点门、块尾声明、取数失败降级、工具面、覆盖层、角色归一化。"""
 
 from __future__ import annotations
 
@@ -13,15 +13,15 @@ from g3ku.runtime.frontdoor.tool_contract import (
     restore_pinned_contract_state,
 )
 from main.governance.models import ToolRecord
-from main.governance.resource_registry import (
-    MEMORY_TOOL_NODE_ROLE_WIDENING_META_KEY,
-    MainRuntimeResourceRegistry,
-)
+from main.governance.resource_registry import MainRuntimeResourceRegistry
 from main.runtime.continuous_node import CONTINUOUS_METADATA_KEY
 from main.runtime.react_loop import NODE_MEMORY_HEAD_HEADING, ReActToolLoop
 from main.runtime.turn_overlay import (
-    MEMORY_NOTE_READ_TURN_ONLY_OVERLAY,
-    MEMORY_NOTE_READ_TURN_ONLY_OVERLAY_WITH_UPDATE_NOTICE,
+    AGENT_DELEGATION_BULLET,
+    MEMORY_NOTE_READ_BULLET,
+    SKILL_REFERENCE_BULLET,
+    TURN_ONLY_NOTE_HEADER,
+    build_node_turn_only_overlay,
     strip_turn_only_system_note_messages,
 )
 from main.service.runtime_service import MainRuntimeService
@@ -57,7 +57,7 @@ def _service(tmp_path: Path) -> MainRuntimeService:
     return service
 
 
-def _node(*, continuous: bool = True, parent: str = "", kind: str = "execution") -> SimpleNamespace:
+def _node(*, continuous: bool = False, parent: str = "", kind: str = "execution") -> SimpleNamespace:
     metadata = {CONTINUOUS_METADATA_KEY: True} if continuous else {}
     return SimpleNamespace(metadata=metadata, parent_node_id=parent, node_kind=kind)
 
@@ -72,15 +72,17 @@ def _tool(tool_id: str, roles: list[str]) -> ToolRecord:
     )
 
 
-def test_memory_sync_allowed_only_for_continuous_root(tmp_path: Path) -> None:
-    service = _service(tmp_path)
+def test_memory_sync_allowed_for_any_root_node() -> None:
+    service = _service(tmp_path=Path("."))
+    assert service._node_memory_sync_allowed(_node(continuous=True)) is True
     assert service._node_memory_sync_allowed(_node()) is True
-    assert service._node_memory_sync_allowed(_node(continuous=False)) is False
     assert service._node_memory_sync_allowed(_node(parent="node:parent")) is False
     assert service._node_memory_sync_allowed(_node(kind="acceptance")) is False
 
 
-def test_visible_tool_names_keep_memory_tools_for_any_node(tmp_path: Path, monkeypatch) -> None:
+def test_visible_tool_names_keep_memory_note_but_drop_memory_update_for_non_root(
+    tmp_path: Path, monkeypatch
+) -> None:
     service = _service(tmp_path)
     monkeypatch.setattr(
         service,
@@ -89,12 +91,12 @@ def test_visible_tool_names_keep_memory_tools_for_any_node(tmp_path: Path, monke
     )
     root = service._node_visible_tool_names(node=_node(), actor_role="execution", session_key="web:x")
     child = service._node_visible_tool_names(
-        node=_node(continuous=False), actor_role="execution", session_key="web:x"
+        node=_node(parent="node:parent"), actor_role="execution", session_key="web:x"
     )
     assert "memory_update" in root and "memory_note" in root
-    # 工具面只按 RBAC：非 continuous 子节点照旧保留两个记忆工具。
-    assert "memory_update" in child and "memory_note" in child
-    assert "exec" in child
+    # 更新记忆是权限派生工具：子节点拿不到；读 note 仍按 RBAC 保留。
+    assert "memory_update" not in child
+    assert "memory_note" in child and "exec" in child
 
 
 class _NamedTool:
@@ -102,10 +104,7 @@ class _NamedTool:
         self.name = name
 
 
-def test_tool_provider_dispatches_memory_tools_for_non_continuous_node() -> None:
-    """宣传与派发同一个答案：RBAC 可见的记忆工具在任意节点都拿到实例。"""
-    memory_note = _NamedTool("memory_note")
-    memory_update = _NamedTool("memory_update")
+def _provider_service(memory_note: _NamedTool, memory_update: _NamedTool) -> MainRuntimeService:
     service = object.__new__(MainRuntimeService)
     service.store = SimpleNamespace(
         get_task=lambda task_id: SimpleNamespace(task_id=task_id, session_id="web:shared", metadata={}),
@@ -114,10 +113,10 @@ def test_tool_provider_dispatches_memory_tools_for_non_continuous_node() -> None
         tool_instances=lambda: {"memory_note": memory_note, "memory_update": memory_update}
     )
     service._builtin_tool_cache = None
+    empty = {"selection": NodeContextSelectionResult(selected_tool_names=[], candidate_tool_names=[])}
     service._node_context_selection_cache = {
-        ("task:mem", "node:child"): {
-            "selection": NodeContextSelectionResult(selected_tool_names=[], candidate_tool_names=[])
-        }
+        ("task:mem", "node:child"): dict(empty),
+        ("task:mem", "node:root"): dict(empty),
     }
     service.list_effective_tool_names = lambda *, actor_role, session_id: [
         "exec",
@@ -126,7 +125,15 @@ def test_tool_provider_dispatches_memory_tools_for_non_continuous_node() -> None
         "submit_final_result",
     ]
     service._actor_role_for_node = lambda node: "execution"
-    node = SimpleNamespace(
+    return service
+
+
+def test_tool_provider_dispatches_memory_note_but_not_memory_update_for_child() -> None:
+    """工具面与可见名同一个答案：子节点只留 memory_note，根节点两个都有。"""
+    memory_note = _NamedTool("memory_note")
+    memory_update = _NamedTool("memory_update")
+    service = _provider_service(memory_note, memory_update)
+    child = SimpleNamespace(
         task_id="task:mem",
         node_id="node:child",
         node_kind="execution",
@@ -134,21 +141,53 @@ def test_tool_provider_dispatches_memory_tools_for_non_continuous_node() -> None
         metadata={},
         parent_node_id="node:parent",
     )
+    root = SimpleNamespace(
+        task_id="task:mem",
+        node_id="node:root",
+        node_kind="execution",
+        can_spawn_children=True,
+        metadata={},
+        parent_node_id="",
+    )
 
-    provided = service._tool_provider(node)
+    child_tools = service._tool_provider(child)
+    assert child_tools["memory_note"] is memory_note
+    assert "memory_update" not in child_tools
 
-    assert provided["memory_note"] is memory_note
-    assert provided["memory_update"] is memory_update
+    root_tools = service._tool_provider(root)
+    assert root_tools["memory_note"] is memory_note
+    assert root_tools["memory_update"] is memory_update
 
 
-def test_snapshot_supplier_returns_empty_for_other_nodes(tmp_path: Path) -> None:
+def test_snapshot_supplier_skips_non_root_nodes(tmp_path: Path) -> None:
     service = _service(tmp_path)
     task = SimpleNamespace(session_id="web:x")
-    assert service._node_memory_snapshot_supplier(task=task, node=_node(continuous=False)) == ""
     assert service._node_memory_snapshot_supplier(task=task, node=_node(parent="node:p")) == ""
+    assert service._node_memory_snapshot_supplier(task=task, node=_node(kind="acceptance")) == ""
 
 
-def test_group_origin_node_reads_and_notifies_only_the_group_scope(tmp_path: Path, monkeypatch) -> None:
+def test_one_shot_root_reads_the_originating_session_and_task_domains(
+    tmp_path: Path, monkeypatch
+) -> None:
+    service = _service(tmp_path)
+    task = SimpleNamespace(session_id="web:x", task_id="task-5")
+    calls: list[tuple[str, str]] = []
+    view = SimpleNamespace(snapshot_text=lambda: "260101:记忆")
+
+    def _view_for_session(key, task_id=""):
+        calls.append((key, task_id))
+        return view
+
+    monkeypatch.setattr(
+        "g3ku.runtime.memory_scope_router.active_memory_scope_router",
+        lambda: SimpleNamespace(view_for_session=_view_for_session),
+    )
+    assert service._node_memory_snapshot_supplier(task=task, node=_node()) == "260101:记忆"
+    # 继承靠发起会话键：会话同步开关由视图按这个键解析，任务不另存一份。
+    assert calls == [("web:x", "task-5")]
+
+
+def test_group_origin_root_reads_and_notifies_only_the_group_scope(tmp_path: Path, monkeypatch) -> None:
     service = _service(tmp_path)
     task = SimpleNamespace(session_id="ext:qq-official-1:group-a", task_id="task-1")
     local_manager = SimpleNamespace(
@@ -186,7 +225,7 @@ def test_group_origin_node_reads_and_notifies_only_the_group_scope(tmp_path: Pat
     assert group_delta is not None and group_delta["text"] == "群增量"
 
 
-def test_node_reads_its_own_task_domain_alongside_the_session_domain(
+def test_root_reads_its_own_task_domain_alongside_the_session_domain(
     tmp_path: Path, monkeypatch
 ) -> None:
     from g3ku.runtime.skill_roster_notice import TASK_MEMORY_NOTICE_HEADING
@@ -229,7 +268,7 @@ def test_node_reads_its_own_task_domain_alongside_the_session_domain(
     assert task_delta["heading"] == TASK_MEMORY_NOTICE_HEADING
 
 
-def test_dm_origin_node_reads_and_notifies_its_isolated_scope(tmp_path: Path, monkeypatch) -> None:
+def test_dm_origin_root_reads_and_notifies_its_isolated_scope(tmp_path: Path, monkeypatch) -> None:
     from g3ku.runtime.skill_roster_notice import DM_MEMORY_NOTICE_HEADING
 
     service = _service(tmp_path)
@@ -280,6 +319,40 @@ def test_dm_origin_node_reads_and_notifies_its_isolated_scope(tmp_path: Path, mo
     assert dm_delta is not None
     assert dm_delta["text"] == "私聊增量"
     assert dm_delta["heading"] == DM_MEMORY_NOTICE_HEADING
+
+
+def test_root_receives_global_delta_and_children_do_not(tmp_path: Path, monkeypatch) -> None:
+    service = _service(tmp_path)
+    task = SimpleNamespace(session_id="web:x", task_id="task-4")
+    local_manager = SimpleNamespace(
+        latest_memory_revision=lambda: 5,
+        memory_notice_delta=lambda since_rev: {"rev": 5, "text": "全局增量", "rebase": False},
+    )
+    view = SimpleNamespace(
+        kind="local",
+        private_kind="session",
+        private_key="session-web_x-1",
+        include_local_memory=True,
+        local_manager=local_manager,
+        session_domain_manager=lambda **kwargs: None,
+        task_domain_manager=lambda **kwargs: None,
+        manager_for_domain=lambda domain, **kwargs: local_manager,
+        snapshot_text=lambda: "",
+    )
+    monkeypatch.setattr(
+        "g3ku.runtime.memory_scope_router.active_memory_scope_router",
+        lambda: SimpleNamespace(view_for_session=lambda key, task_id="": view),
+    )
+    delta = service._node_memory_notice_provider(
+        task=task, node=_node(), since_rev=0, initialized=True
+    )
+    assert delta is not None and delta["text"] == "全局增量"
+    assert (
+        service._node_memory_notice_provider(
+            task=task, node=_node(parent="node:p"), since_rev=0, initialized=True
+        )
+        is None
+    )
 
 
 def test_snapshot_supplier_reads_scope_view_and_reports_failure(tmp_path: Path, monkeypatch) -> None:
@@ -333,8 +406,10 @@ def test_memory_head_refreshes_on_scope_signature_change() -> None:
         epoch=1,
         refresh_scope=False,
     )
-    assert first == same == "memory-1"
+    assert first.startswith("memory-1")
+    assert same == first
     assert len(calls) == 1
+    assert "## 记忆块的上下文" in first
 
     scope.update({"signature": "dm:dm-a:local=0", "kind": "dm", "includes_local": False})
     changed = loop._node_memory_head_text(
@@ -345,52 +420,135 @@ def test_memory_head_refreshes_on_scope_signature_change() -> None:
         refresh_scope=True,
     )
     assert changed.startswith("memory-2")
+    assert "## 记忆块的上下文" in changed
     assert "## 记忆域" in changed
     assert "`scope` 参数在本会话作废" in changed
     assert len(calls) == 2
 
 
-def test_memory_note_turn_only_overlay_requires_first_memory_capable_attempt() -> None:
+def test_memory_head_context_declaration_only_for_synced_roots() -> None:
     loop = _loop()
-    kwargs = {
+    root_text = loop._node_memory_head_text(
+        scope_key="node:t:n",
+        supplier=lambda: "260101:记忆",
+        scope_supplier=lambda: {"signature": "local:-:local=1", "includes_local": True},
+        epoch=1,
+    )
+    assert "## 记忆块的上下文" in root_text
+    assert "只有根节点" in root_text
+    assert "`note:` 后面的句柄" in root_text
+    assert "不要复述 note 正文" in root_text
+    assert "## 记忆域" not in root_text
+
+    child_text = loop._node_memory_head_text(
+        scope_key="node:t:child",
+        supplier=lambda: "260101:记忆",
+        scope_supplier=lambda: {},
+        epoch=1,
+    )
+    assert child_text == "260101:记忆"
+
+
+def test_memory_head_restores_declaration_from_carrier_without_refetch() -> None:
+    loop = _loop()
+    restore_pinned_contract_state(
+        None,
+        session_key="node:t:n",
+        text=(
+            f"## Runtime Contract (pinned)\n名单\n\n{NODE_MEMORY_HEAD_HEADING}\n"
+            "260101:恢复正文\n\n## 记忆块的上下文\n- 旧声明"
+        ),
+        revision=1,
+        skill_ids=[],
+        epoch=7,
+    )
+    calls: list[int] = []
+
+    def supplier():
+        calls.append(1)
+        return "260101:新正文"
+
+    text = loop._node_memory_head_text(scope_key="node:t:n", supplier=supplier, epoch=7)
+    assert text.endswith("- 旧声明")
+    assert "260101:恢复正文" in text
+    assert calls == []
+
+
+def test_turn_only_overlay_builder_variants() -> None:
+    assert build_node_turn_only_overlay(memory_synced=True, can_delegate=True) == "\n".join(
+        [TURN_ONLY_NOTE_HEADER, MEMORY_NOTE_READ_BULLET, SKILL_REFERENCE_BULLET, AGENT_DELEGATION_BULLET]
+    )
+    assert build_node_turn_only_overlay(memory_synced=True, can_delegate=False) == "\n".join(
+        [TURN_ONLY_NOTE_HEADER, MEMORY_NOTE_READ_BULLET, SKILL_REFERENCE_BULLET]
+    )
+    assert build_node_turn_only_overlay(memory_synced=False, can_delegate=True) == "\n".join(
+        [TURN_ONLY_NOTE_HEADER, SKILL_REFERENCE_BULLET, AGENT_DELEGATION_BULLET]
+    )
+    assert build_node_turn_only_overlay(memory_synced=False, can_delegate=False) == "\n".join(
+        [TURN_ONLY_NOTE_HEADER, SKILL_REFERENCE_BULLET]
+    )
+
+
+def test_memory_note_turn_only_overlay_respects_node_capabilities() -> None:
+    loop = _loop()
+    base = {
         "attempt": 1,
         "memory_snapshot_supplier": lambda: "260101:一条记忆",
         "provider_tool_names": ["memory_note"],
     }
-    overlay = loop._memory_note_turn_only_overlay(**kwargs)
-    assert overlay == MEMORY_NOTE_READ_TURN_ONLY_OVERLAY
-    notified = loop._memory_note_turn_only_overlay(
-        **kwargs,
-        messages=[{"role": "user", "content": "[RUNTIME_NOTICE]\n### Long-term memory updates\n- note_a"}],
-    )
-    assert notified == MEMORY_NOTE_READ_TURN_ONLY_OVERLAY_WITH_UPDATE_NOTICE
-    group_notified = loop._memory_note_turn_only_overlay(
-        **kwargs,
-        messages=[{"role": "user", "content": "[RUNTIME_NOTICE]\n### Group memory updates\n- note_a"}],
-    )
-    assert group_notified == MEMORY_NOTE_READ_TURN_ONLY_OVERLAY_WITH_UPDATE_NOTICE
-    dm_notified = loop._memory_note_turn_only_overlay(
-        **kwargs,
-        messages=[{"role": "user", "content": "[RUNTIME_NOTICE]\n### Private chat memory updates\n- note_a"}],
-    )
-    assert dm_notified == MEMORY_NOTE_READ_TURN_ONLY_OVERLAY_WITH_UPDATE_NOTICE
-
-    messages = loop._apply_temporary_system_overlay(
-        [{"role": "user", "content": "问题"}],
-        overlay_text=overlay,
-    )
-    assert messages[-1] == {
-        "role": "user",
-        "content": f"System note for this turn only:\n{MEMORY_NOTE_READ_TURN_ONLY_OVERLAY}",
-    }
-    assert strip_turn_only_system_note_messages(messages) == [{"role": "user", "content": "问题"}]
+    assert loop._memory_note_turn_only_overlay(
+        **base, memory_synced=True, can_delegate=False
+    ) == build_node_turn_only_overlay(memory_synced=True, can_delegate=False)
+    assert loop._memory_note_turn_only_overlay(
+        **base, memory_synced=False, can_delegate=True
+    ) == build_node_turn_only_overlay(memory_synced=False, can_delegate=True)
 
     for override in (
         {"attempt": 2},
         {"memory_snapshot_supplier": None},
         {"provider_tool_names": []},
     ):
-        assert loop._memory_note_turn_only_overlay(**{**kwargs, **override}) == ""
+        assert (
+            loop._memory_note_turn_only_overlay(
+                **{**base, **override}, memory_synced=True, can_delegate=True
+            )
+            == ""
+        )
+
+    overlay = build_node_turn_only_overlay(memory_synced=True, can_delegate=True)
+    messages = loop._apply_temporary_system_overlay(
+        [{"role": "user", "content": "问题"}],
+        overlay_text=overlay,
+    )
+    assert messages[-1] == {
+        "role": "user",
+        "content": overlay,
+        "metadata": messages[-1]["metadata"],
+    }
+    assert strip_turn_only_system_note_messages(messages) == [{"role": "user", "content": "问题"}]
+
+
+def test_node_turn_only_overlay_text_reads_memory_flag_and_delegation_tools() -> None:
+    loop = _loop()
+    root = loop._node_turn_only_overlay_text(
+        messages=[],
+        attempt=1,
+        memory_snapshot_supplier=lambda: "260101:记忆",
+        provider_tool_names=["memory_note", "spawn_child_nodes"],
+        repair_overlay_text=None,
+        runtime_context={"memory_sync_allowed_supplier": lambda: True},
+    )
+    assert root == build_node_turn_only_overlay(memory_synced=True, can_delegate=True)
+
+    child = loop._node_turn_only_overlay_text(
+        messages=[],
+        attempt=1,
+        memory_snapshot_supplier=lambda: "260101:记忆",
+        provider_tool_names=["memory_note"],
+        repair_overlay_text=None,
+        runtime_context={"memory_sync_allowed_supplier": lambda: False},
+    )
+    assert child == build_node_turn_only_overlay(memory_synced=False, can_delegate=False)
 
 
 def test_memory_head_freezes_between_reprint_epochs() -> None:
@@ -425,27 +583,6 @@ def test_memory_head_keeps_last_frozen_value_when_read_fails() -> None:
     assert loop._node_memory_head_text(scope_key="node:t:n", supplier=supplier, epoch=2) == "260101:冻结正文"
 
 
-def test_memory_head_restores_from_carrier_without_refetch() -> None:
-    loop = _loop()
-    restore_pinned_contract_state(
-        None,
-        session_key="node:t:n",
-        text=f"## Runtime Contract (pinned)\n名单\n\n{NODE_MEMORY_HEAD_HEADING}\n260101:恢复正文",
-        revision=1,
-        skill_ids=[],
-        epoch=7,
-    )
-    calls: list[int] = []
-
-    def supplier():
-        calls.append(1)
-        return "260101:新正文"
-
-    text = loop._node_memory_head_text(scope_key="node:t:n", supplier=supplier, epoch=7)
-    assert text == "260101:恢复正文"
-    assert calls == []
-
-
 def test_memory_head_absent_when_node_has_no_memory() -> None:
     loop = _loop()
     assert loop._node_memory_head_text(scope_key="node:t:n", supplier=lambda: "", epoch=1) == ""
@@ -467,73 +604,40 @@ class _FakeStore:
     def has_tool_policy_operator_action(self, tool_id: str) -> bool:
         return tool_id in self.touched
 
-    def append_operator_action(self, **kwargs) -> dict[str, object]:
-        self.actions.append(dict(kwargs))
-        return dict(kwargs)
-
 
 def _registry(store: _FakeStore) -> MainRuntimeResourceRegistry:
     return MainRuntimeResourceRegistry(workspace_root=Path("."), store=store, resource_manager=None)
 
 
-def test_role_widening_adopts_discovered_roles_for_legacy_ceo_only() -> None:
+def test_permission_derived_tool_roles_follow_discovered_defaults() -> None:
     store = _FakeStore()
     registry = _registry(store)
     merged = registry._merge_tools(
         existing_tools={"memory_update": _tool("memory_update", ["ceo"])},
         discovered=[_tool("memory_update", ["ceo", "execution"])],
-        apply_memory_node_role_widening=True,
     )
     assert merged[0].allowed_roles == ["ceo", "execution"]
 
 
-def test_role_widening_skips_tools_the_operator_touched() -> None:
+def test_permission_derived_tool_roles_ignore_operator_history() -> None:
     store = _FakeStore(touched={"memory_update"})
-    registry = _registry(store)
-    merged = registry._merge_tools(
-        existing_tools={"memory_update": _tool("memory_update", ["ceo"])},
-        discovered=[_tool("memory_update", ["ceo", "execution"])],
-        apply_memory_node_role_widening=True,
-    )
-    assert merged[0].allowed_roles == ["ceo"]
-
-
-def test_role_widening_never_overrides_a_different_persisted_choice() -> None:
-    store = _FakeStore()
     registry = _registry(store)
     merged = registry._merge_tools(
         existing_tools={"memory_update": _tool("memory_update", ["ceo", "inspection"])},
         discovered=[_tool("memory_update", ["ceo", "execution"])],
-        apply_memory_node_role_widening=True,
     )
-    assert merged[0].allowed_roles == ["ceo", "inspection"]
+    # 角色不再是可编辑维度：历史选择不会把默认值锁回去。
+    assert merged[0].allowed_roles == ["ceo", "execution"]
 
 
-def test_role_widening_is_flag_gated_and_idempotent() -> None:
+def test_other_tools_keep_persisted_roles() -> None:
     store = _FakeStore()
     registry = _registry(store)
-    assert registry._should_widen_memory_tool_node_roles() is True
-    without_flag = registry._merge_tools(
-        existing_tools={"memory_update": _tool("memory_update", ["ceo"])},
-        discovered=[_tool("memory_update", ["ceo", "execution"])],
+    merged = registry._merge_tools(
+        existing_tools={"exec": _tool("exec", ["ceo"])},
+        discovered=[_tool("exec", ["ceo", "execution"])],
     )
-    assert without_flag[0].allowed_roles == ["ceo"]
-    registry._mark_memory_tool_node_roles_widened()
-    assert store.meta[MEMORY_TOOL_NODE_ROLE_WIDENING_META_KEY] is True
-    assert registry._should_widen_memory_tool_node_roles() is False
-
-
-def test_widening_report_leaves_an_audit_trail_outside_the_operator_category() -> None:
-    store = _FakeStore()
-    registry = _registry(store)
-    registry._report_memory_tool_node_role_widening(
-        existing_tools={"memory_update": _tool("memory_update", ["ceo"])},
-        merged=[_tool("memory_update", ["ceo", "execution"])],
-    )
-    assert len(store.actions) == 1
-    # 迁移自己的留痕不许被读成"操作员改过策略"，否则下一次守卫会误判。
-    assert store.actions[0]["category"] == "tool_migration"
-    assert store.has_tool_policy_operator_action("memory_update") is False
+    assert merged[0].allowed_roles == ["ceo"]
 
 
 def test_node_lane_has_no_review_window_entrypoint() -> None:

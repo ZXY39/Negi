@@ -47,6 +47,7 @@ class ToolRecord(Model):
     risk_level: PermissionRiskLevel = 'medium'
     destructive: bool = False
     agent_visible: bool = True
+    admin_visible: bool = True
     admin_mode: Literal['editable', 'readonly_system'] = 'editable'
     allowed_roles: list[ActorRole] = Field(default_factory=list)
     is_core: bool = False

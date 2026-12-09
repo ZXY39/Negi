@@ -217,8 +217,7 @@ from main.runtime.tool_names import (
     TIME_TOOL_NAME,
 )
 from main.runtime.turn_overlay import (
-    build_memory_note_read_turn_only_overlay,
-    contains_memory_update_notice,
+    build_node_turn_only_overlay,
 )
 from main.service.create_async_task_contract import (
     normalize_create_async_task_file_targets,
@@ -817,8 +816,9 @@ def _turn_only_overlay_with_memory_note(
         callable_names = {str(name or "").strip() for name in list(state.get("tool_names") or [])}
         declared_names = {str(name or "").strip() for name in list(state.get("provider_tool_names") or [])}
         if "memory_note" in callable_names and "memory_note" in declared_names:
-            memory_note_overlay = build_memory_note_read_turn_only_overlay(
-                has_update_notice=contains_memory_update_notice(messages),
+            memory_note_overlay = build_node_turn_only_overlay(
+                memory_synced=True,
+                can_delegate="create_async_task" in callable_names,
             )
     return _join_overlay_text(memory_note_overlay, state.get("repair_overlay_text"))
 

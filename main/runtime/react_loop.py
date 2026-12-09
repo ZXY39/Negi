@@ -232,9 +232,8 @@ from main.runtime.tool_names import (
     TIME_TOOL_NAME,
 )
 from main.runtime.turn_overlay import (
-    build_memory_note_read_turn_only_overlay,
+    build_node_turn_only_overlay,
     build_turn_only_system_note_message,
-    contains_memory_update_notice,
 )
 from main.runtime.wait_graph import NODE_WAIT_EXTERNAL_KEY
 from main.types import STATUS_FAILED, STATUS_SUCCESS
@@ -832,6 +831,7 @@ class ReActToolLoop:
                 memory_snapshot_supplier=runtime_context.get('memory_snapshot_supplier'),
                 provider_tool_names=provider_tool_names,
                 repair_overlay_text=repair_overlay_for_turn,
+                runtime_context=runtime_context,
             )
             assembled_request_messages = self._apply_temporary_system_overlay(
                 request_messages,
@@ -1181,6 +1181,7 @@ class ReActToolLoop:
                 memory_snapshot_supplier=runtime_context.get('memory_snapshot_supplier'),
                 provider_tool_names=provider_tool_names,
                 repair_overlay_text=repair_overlay_for_turn,
+                runtime_context=runtime_context,
             )
             request_messages = self._apply_temporary_system_overlay(
                 request_messages,
@@ -4180,14 +4181,42 @@ class ReActToolLoop:
                 fresh = True
         if text is None:
             return old_text
-        if fresh:
-            declaration = self._node_memory_isolation_declaration(scope_supplier)
-            if declaration:
-                text = f'{text}\n\n{declaration}'.strip() if text else declaration
+        if fresh and text:
+            for declaration in (
+                self._node_memory_context_declaration(scope_supplier),
+                self._node_memory_isolation_declaration(scope_supplier),
+            ):
+                if declaration:
+                    text = f'{text}\n\n{declaration}'
         if old_signature and scope_signature and old_signature != scope_signature:
             _skill_roster_notice.reset_memory_cursor(key)
         cache[key] = (epoch, scope_signature or old_signature, text)
         return text
+
+    @staticmethod
+    def _node_memory_context_declaration(scope_supplier: Any) -> str:
+        """根节点块尾的上下文声明：来源与“子节点不共享”两件事，写进冻结块一次。
+
+        没有同步面（子节点、验收节点、旧装配）就没有这段。第二句对隔离会话同样成立：
+        子节点拿不到这份块，与全局是否隔离无关。
+        """
+        if not callable(scope_supplier):
+            return ''
+        try:
+            payload = scope_supplier()
+        except Exception:  # noqa: BLE001 - 取数失败不阻断块渲染
+            return ''
+        if not isinstance(payload, dict) or not payload:
+            return ''
+        return (
+            '## 记忆块的上下文\n'
+            '- 这份记忆来自 frontdoor 会话的视图，不是本任务的记录；部分描述'
+            '（会话内约定、临时路径、只在本机会话成立的判断）在这里可能不通用，与本任务无关的不要照搬。\n'
+            '- 这份记忆只有根节点（你）能看到，所有子节点都不共享。需要子节点用到的内容，'
+            '把记忆里对应的 note 名（`note:` 后面的句柄）写进子节点任务说明即可——'
+            '子节点只要拿到 note 名就能用 `memory_note` 读到正文（该工具按 RBAC 开放，'
+            '与是否同步记忆无关），不要复述 note 正文。'
+        )
 
     @staticmethod
     def _node_memory_isolation_declaration(scope_supplier: Any) -> str:
@@ -11330,19 +11359,33 @@ class ReActToolLoop:
         )[0]
 
     @staticmethod
+    def _node_memory_sync_flag(runtime_context: dict[str, Any] | None) -> bool:
+        supplier = (runtime_context or {}).get('memory_sync_allowed_supplier')
+        if not callable(supplier):
+            return False
+        try:
+            return bool(supplier())
+        except Exception:  # noqa: BLE001 - 取数失败按不同步处理
+            return False
+
+    @staticmethod
     def _memory_note_turn_only_overlay(
         *,
         attempt: int,
         memory_snapshot_supplier: Any,
         provider_tool_names: list[str],
         messages: list[dict[str, Any]] | None = None,
+        memory_synced: bool = False,
+        can_delegate: bool = False,
     ) -> str:
+        _ = messages
         if int(attempt or 0) != 1 or not callable(memory_snapshot_supplier):
             return ""
         if "memory_note" not in set(provider_tool_names):
             return ""
-        return build_memory_note_read_turn_only_overlay(
-            has_update_notice=contains_memory_update_notice(messages),
+        return build_node_turn_only_overlay(
+            memory_synced=bool(memory_synced),
+            can_delegate=bool(can_delegate),
         )
 
     @classmethod
@@ -11354,12 +11397,16 @@ class ReActToolLoop:
         memory_snapshot_supplier: Any,
         provider_tool_names: list[str],
         repair_overlay_text: str | None,
+        runtime_context: dict[str, Any] | None = None,
     ) -> str:
+        names = {str(name or '').strip() for name in list(provider_tool_names or [])}
         memory_note_overlay = cls._memory_note_turn_only_overlay(
             attempt=attempt,
             memory_snapshot_supplier=memory_snapshot_supplier,
             provider_tool_names=provider_tool_names,
             messages=messages,
+            memory_synced=cls._node_memory_sync_flag(runtime_context),
+            can_delegate=bool({_SPAWN_CHILDREN_TOOL_NAME, 'create_async_task'} & names),
         )
         return '\n\n'.join(
             str(part or '').strip()

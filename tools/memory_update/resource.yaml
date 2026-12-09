@@ -8,7 +8,7 @@ source:
   url: ''
   ref: ''
 current_version:
-  summary: Repository-managed queued memory request tool for the CEO's single long-term memory entry point.
+  summary: Repository-managed queued memory request tool for the CEO's single long-term memory entry point; visibility is permission-derived (task root node or session tier), not RBAC.
   compare_rule: Treat changes in main implementation, parameters, permissions, settings, or return payload shape as version changes.
   source_of_truth: This resource.yaml and the main implementation are authoritative; toolskills supplement usage guidance when present.
 protocol: mcp

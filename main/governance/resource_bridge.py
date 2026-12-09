@@ -76,6 +76,7 @@ def build_tool_records(tool_descriptors: list[ToolResourceDescriptor]) -> list[T
                 risk_level=str(governance.get('risk_level') or 'medium'),
                 destructive=bool(governance.get('destructive', False)),
                 agent_visible=bool(governance.get('agent_visible', True)),
+                admin_visible=bool(governance.get('admin_visible', True)),
                 admin_mode=str(governance.get('admin_mode') or 'editable'),
                 allowed_roles=_tool_allowed_roles(governance, explicit_governance=explicit_governance),
                 enabled=bool(descriptor.enabled),

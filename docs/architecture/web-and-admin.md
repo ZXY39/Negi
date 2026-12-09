@@ -1168,16 +1168,16 @@ The context-usage brain is also the composer's model-and-context entry: clicking
 
 Tool management uses a strict persisted-RBAC contract with **one row per surfaced tool**. See `tool-and-skill-system.md`「Tool Admin RBAC」 for the backend semantics: policy seeding, empty-list preservation and one-time repair, and `exec` execution mode. CEO 审批档位与免审名单**不在这一页**：页头没有档位开关，那套设置住在会话页的风险面板（见「Composer Risk Panel」），后端判据见 `tool-and-skill-system.md`「CEO Regulatory Governance Mode」。
 
-The Tool page lists tools, not groups: one row per `tool_id`, carrying its own status / risk / 核心工具 tags, and the detail drawer holds that one tool's role toggles, its own toolskill, and its own enable & delete controls. Records with `agent_visible: false` stay out of the list. `GET /api/resources/tools` returns the same per-tool records, and every write endpoint is keyed by `tool_id`.
+The Tool page lists tools, not groups: one row per `tool_id`, carrying its own status / risk / 核心工具 tags, and the detail drawer holds that one tool's role toggles, its own toolskill, and its own enable & delete controls. Records with `agent_visible: false` stay out of the list; records with `admin_visible: false` are hidden from the page too and keep only their enable/disable controls. `GET /api/resources/tools` returns the same per-tool records minus `admin_visible: false`, and every write endpoint is keyed by `tool_id`.
 
 The frontend responsibilities are:
 
-- reflect the backend-owned `allowed_roles` exactly,
+- reflect the backend-owned `allowed_roles` exactly, and omit the role group entirely for permission-derived tools (`admin_visible: false`, e.g. `memory_update`) — their availability comes from node/session permission, not RBAC,
 - allow every surfaced tool's role toggles to be unchecked, including a core tool's,
 - keep `删除` unavailable for core tools (`core_tool_delete_forbidden`) — that is the only remaining core protection, and a disabled core tool stays disabled because nothing force-enables it,
 - and show a clear operator-visible hint when a tool is currently disabled for all roles.
 
-Save payload is `PUT /api/resources/tools/{tool_id}` with `{"enabled": bool, "allowed_roles": [...], "execution_mode": "governed|full_access"?}`; `execution_mode` belongs to `exec` alone.
+Save payload is `PUT /api/resources/tools/{tool_id}` with `{"enabled": bool, "allowed_roles": [...], "execution_mode": "governed|full_access"?}`; `execution_mode` belongs to `exec` alone. For `admin_visible: false` tools the payload omits `allowed_roles`, and the endpoint rejects an `allowed_roles` change with `400 tool_permission_derived`; enable/disable still succeeds.
 
 `POST /api/resources/reload` runs `reload_resources` in the receiving process. In web mode it then enqueues a `reload_resources` worker command (`task_id=None`, the same worker-command lane as `refresh_runtime_config`) and returns `worker_reload: {requested, command_id, status}`; the worker calls its own `reload_resources` when it claims the command. `status: pending` means the worker has not applied it yet, not that the reload failed. Web and worker still keep independent generations and baselines — the command makes both sides reload, it does not merge their state.
 

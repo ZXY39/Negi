@@ -103,7 +103,8 @@ function renderSkills() {
 }
 
 function isToolAdminVisible(tool) {
-    return !!tool && tool.agent_visible !== false;
+    // agent_visible 管模型面；admin_visible 管管理页。两者任一关掉都不出现在工具列表。
+    return !!tool && tool.agent_visible !== false && tool.admin_visible !== false;
 }
 
 function isExecTool(tool) {
@@ -626,6 +627,7 @@ function renderToolDetail() {
     U.toolEmpty.style.display = "none";
     setDrawerOpen(U.toolBackdrop, U.toolDrawer, true);
     const roles = ["ceo", "execution", "inspection"];
+    const rolesEditable = ResourcesState.selectedTool.admin_visible !== false;
     const allowedRoles = Array.isArray(ResourcesState.selectedTool.allowed_roles) ? ResourcesState.selectedTool.allowed_roles : [];
     const toolRisk = String(ResourcesState.selectedTool.risk_level || "medium").trim().toLowerCase();
     const description = String(ResourcesState.selectedTool.description || "").trim();
@@ -708,6 +710,7 @@ function renderToolDetail() {
                         </div>
                     </details>
                 </div>
+                ${rolesEditable ? `
                 <div class="resource-section">
                     <div class="tool-permission-heading">
                         <h3>角色可见</h3>
@@ -724,6 +727,7 @@ function renderToolDetail() {
                         ${allowedRoles.length === 0 ? '<div class="resource-copy-block">当前工具对所有角色禁用。</div>' : ''}
                     </div>
                 </div>
+                ` : ""}
             </div>
         </article>`;
     const toolStatusRow = U.toolDetail.querySelector(".resource-status-row");
@@ -847,6 +851,8 @@ async function saveTool({
     const enabled = !!ResourcesState.selectedTool?.enabled;
     const execution_mode = isExecTool(ResourcesState.selectedTool) ? execToolExecutionMode(ResourcesState.selectedTool) : undefined;
     const allowedRoles = Array.isArray(ResourcesState.selectedTool?.allowed_roles) ? [...ResourcesState.selectedTool.allowed_roles] : [];
+    // 权限派生工具没有可编辑的角色：请求里不带 allowed_roles，服务端也不会接受。
+    const rolesEditable = ResourcesState.selectedTool?.admin_visible !== false;
     if (!selectedId || !ResourcesState.selectedTool) {
         addNotice({ kind: "resource_failed", title: "No tool selected", text: "Select a tool before saving." });
         showToast({ title: "保存失败", text: "未选择工具", kind: "error" });
@@ -867,7 +873,7 @@ async function saveTool({
     try {
         await ApiClient.updateToolPolicy(selectedId, {
             enabled,
-            allowed_roles: allowedRoles,
+            allowed_roles: rolesEditable ? allowedRoles : undefined,
             execution_mode,
         });
         await ApiClient.reloadResources();

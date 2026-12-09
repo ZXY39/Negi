@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from g3ku.runtime.api import ceo_sessions
 from g3ku.runtime.frontdoor._ceo_create_agent_impl import CreateAgentCeoFrontDoorRunner
 from g3ku.runtime.injection_meta import injection_kind
-from main.runtime.turn_overlay import MEMORY_NOTE_READ_TURN_ONLY_OVERLAY
+from main.runtime.turn_overlay import build_node_turn_only_overlay
 from g3ku.session.manager import SessionManager
 
 
@@ -235,6 +235,7 @@ def test_frontdoor_send_preflight_snapshot_adds_memory_note_prompt_only_on_first
         declared: bool = True,
         repair_overlay_text: str = "",
         memory_notice_heading: str = "",
+        tool_names: tuple[str, ...] = ("memory_note",),
     ) -> dict:
         messages = [dict(user_message)]
         if memory_notice_heading:
@@ -250,8 +251,8 @@ def test_frontdoor_send_preflight_snapshot_adds_memory_note_prompt_only_on_first
                 "model_refs": ["ceo_primary"],
                 "messages": messages,
                 "frontdoor_live_request_messages": messages,
-                "tool_names": ["memory_note"],
-                "provider_tool_names": ["memory_note"] if declared else [],
+                "tool_names": list(tool_names),
+                "provider_tool_names": list(tool_names) if declared else [],
                 "parallel_enabled": False,
                 "turn_overlay_text": "",
                 "dynamic_appendix_messages": [],
@@ -269,10 +270,17 @@ def test_frontdoor_send_preflight_snapshot_adds_memory_note_prompt_only_on_first
     repaired = _run(0, repair_overlay_text="Repair the previous response")
     notified = _run(0, memory_notice_heading="### Long-term memory updates")
     dm_notified = _run(0, memory_notice_heading="### Private chat memory updates")
+    delegating = _run(0, tool_names=("memory_note", "create_async_task"))
 
     initial_note = initial["request_messages"][-1]
     assert initial_note["role"] == "user"
-    assert initial_note["content"] == MEMORY_NOTE_READ_TURN_ONLY_OVERLAY
+    # 没有 create_async_task 的会话不给「派子 Agents」那条。
+    assert initial_note["content"] == build_node_turn_only_overlay(
+        memory_synced=True, can_delegate=False
+    )
+    assert delegating["request_messages"][-1]["content"] == build_node_turn_only_overlay(
+        memory_synced=True, can_delegate=True
+    )
     assert injection_kind(initial_note) == "turn_only_note"
     # 不再区分是否带更新通知：三份上下文拿到同一段正文。
     assert notified["request_messages"][-1]["content"] == initial_note["content"]

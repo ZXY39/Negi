@@ -1018,6 +1018,7 @@ class MainRuntimeService:
         self.node_runner._memory_snapshot_supplier = self._node_memory_snapshot_supplier
         self.node_runner._memory_scope_supplier = self._node_memory_scope_supplier
         self.node_runner._memory_notice_provider = self._node_memory_notice_provider
+        self.node_runner._memory_sync_allowed_supplier = self._node_memory_sync_allowed_supplier
         # 控制台操作的一次性通知取数口：节点只收工具/skill 的全局动作，与 skill 取数口
         # 同一条 side-channel（react_loop 没有 service 引用）。
         self.node_runner._operator_action_supplier = self._node_operator_action_supplier
@@ -14080,7 +14081,12 @@ class MainRuntimeService:
         )
 
     def list_tool_resources(self) -> list[Any]:
-        return [self._decorate_tool(item) for item in self.resource_registry.list_tools()]
+        # `admin_visible=False` 的工具不出现在管理页（权限派生工具没有可调的角色）。
+        return [
+            self._decorate_tool(item)
+            for item in self.resource_registry.list_tools()
+            if bool(getattr(item, 'admin_visible', True))
+        ]
 
     def get_tool(self, tool_id: str):
         return self._decorate_tool(self._raw_tool(tool_id))
@@ -14447,6 +14453,14 @@ class MainRuntimeService:
         if record is None:
             return None
         target_tool_id = str(getattr(record, 'tool_id', '') or '').strip()
+        if allowed_roles is not None and not bool(getattr(record, 'admin_visible', True)):
+            # 权限派生工具：可用性由节点/会话权限决定，角色不是可编辑维度。
+            raise ResourceMutationBlockedError(
+                code='tool_permission_derived',
+                message='This tool is permission-derived; allowed_roles cannot be edited.',
+                resource_kind='tool',
+                resource_id=target_tool_id,
+            )
         if allowed_roles is not None and str(getattr(record, 'admin_mode', 'editable') or 'editable') == 'readonly_system':
             normalized_roles = normalize_public_allowed_roles([str(role) for role in list(allowed_roles or [])])
             current_roles = normalize_public_allowed_roles(list(getattr(record, 'allowed_roles', []) or []))
@@ -15285,7 +15299,7 @@ class MainRuntimeService:
         return items
 
     def _node_memory_snapshot_supplier(self, *, task, node: NodeRecord) -> str | None:
-        """continuous 根节点的长期记忆投影；别的节点种类返回空串。
+        """根节点（长期或一次性）的长期记忆投影；子节点与验收节点返回空串。
 
         节点道没有前门视图，按 originating session_key 问进程内活动路由：群源＝只读本群，
         本地与第三方私聊源＝只读本地。`None` 专指这次取数失败，调用侧据此保留上一份冻结值——
@@ -15779,25 +15793,35 @@ class MainRuntimeService:
         }
 
     def _node_memory_sync_allowed(self, node: NodeRecord) -> bool:
-        """只有 continuous 根节点把长期记忆同步进上下文：记忆块基座、作用域签名、增量通知。
+        """根节点（长期或一次性）把长期记忆同步进上下文：记忆块基座、作用域签名、增量通知。
 
-        这是同步面的门，不是工具可见性门：`memory_note` / `memory_update` 的可见与执行
-        只按 RBAC（`allowed_roles`），与节点种类无关。
+        同步范围由发起会话决定（`task.session_id` 就是会话键，视图里的 `include_local`
+        天然继承），这里只判节点位置：子节点与验收节点不同步。
+
+        这道门同时决定 `memory_update` 的节点可见性；`memory_note` 不受它约束，
+        仍按 RBAC 开放——子节点只要拿到 note 句柄就能读正文。
         """
         return bool(
-            is_continuous_metadata(getattr(node, 'metadata', None))
-            and not str(getattr(node, 'parent_node_id', '') or '').strip()
+            not str(getattr(node, 'parent_node_id', '') or '').strip()
             and str(getattr(node, 'node_kind', '') or '').strip().lower() != 'acceptance'
         )
 
-    def _node_visible_tool_names(self, *, node: NodeRecord, actor_role: str, session_key: str) -> list[str]:
-        """节点可见工具名的唯一取数口：角色可见集。
+    def _node_memory_sync_allowed_supplier(self, *, task, node: NodeRecord) -> bool:
+        _ = task
+        return self._node_memory_sync_allowed(node)
 
-        `node` 保留在签名里：以后若再加节点种类门，必须在这里落地，而不是在派发字典另算。
+    def _node_visible_tool_names(self, *, node: NodeRecord, actor_role: str, session_key: str) -> list[str]:
+        """节点可见工具名的唯一取数口：角色可见集，再按记忆同步权限收口。
+
+        `memory_update` 是权限派生工具：只有同步记忆的节点（根节点）拿得到，
+        RBAC 不再单独决定它。`memory_note` 不受这条约束。
         """
-        return self._normalized_tool_name_list(
+        names = self._normalized_tool_name_list(
             list(self.list_effective_tool_names(actor_role=actor_role, session_id=session_key) or [])
         )
+        if not self._node_memory_sync_allowed(node):
+            names = [name for name in names if name != 'memory_update']
+        return names
 
     def _node_memory_scope_supplier(self, *, task, node: NodeRecord) -> dict[str, Any]:
         if not self._node_memory_sync_allowed(node):

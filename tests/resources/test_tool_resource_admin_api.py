@@ -391,11 +391,7 @@ async def test_load_tool_context_returns_requested_tool_toolskill_without_family
         assert 'content' in str(toolskill['parameter_contract_markdown'])
         assert dict(toolskill['example_arguments']).get('content')
 
-        seeded = service.update_tool_policy(
-            'memory_update',
-            session_id='web:shared',
-            allowed_roles=['ceo'],
-        )
+        seeded = service.get_tool('memory_update')
         assert seeded is not None
 
         payload = service.load_tool_context(
@@ -5382,11 +5378,6 @@ async def test_main_runtime_service_frontdoor_reviewable_tool_risk_map_uses_gove
             session_id='web:shared',
             allowed_roles=['ceo', 'execution'],
         )
-        service.update_tool_policy(
-            'memory_update',
-            session_id='web:shared',
-            allowed_roles=['ceo'],
-        )
         service.update_governance_mode(enabled=True)
         reviewable = service.frontdoor_reviewable_tool_risk_map(
             actor_role='ceo',
@@ -5556,11 +5547,13 @@ async def test_tool_resources_mark_core_tools_and_keep_skill_context_tools_indep
     try:
         await service.startup()
         items = {item.tool_id: item for item in service.list_tool_resources()}
+        memory_update = service.get_tool('memory_update')
+        assert memory_update is not None
 
         assert items['content_search'].is_core is True
         assert items['content_open'].is_core is True
         assert items['content_describe'].is_core is True
-        assert items['memory_update'].is_core is True
+        assert memory_update.is_core is True
         assert 'messaging' not in items
         assert items['load_skill_context'].is_core is True
         assert items['create_async_task'].is_core is True
@@ -5574,34 +5567,36 @@ async def test_tool_resources_mark_core_tools_and_keep_skill_context_tools_indep
         assert 'ceo' in set(items['task_summary'].allowed_roles)
 
         assert {key for key in items if key.startswith('memory_')} == {
-            'memory_update',
             'memory_note',
             'memory_runtime',
         }
-        # 角色粒度到 execution：记忆工具的可见与执行只按治理 RBAC，不按节点种类设门；
-        # continuous 根节点限制只作用于记忆同步（MainRuntimeService._node_memory_sync_allowed）。
-        assert items['memory_update'].allowed_roles == ['ceo', 'execution']
+        # memory_update 是权限派生工具：管理页不展示，但治理记录仍在（启停、直查可用）。
+        assert 'memory_update' not in items
+        assert memory_update.allowed_roles == ['ceo', 'execution']
+        assert memory_update.admin_mode == 'readonly_system'
         assert items['memory_note'].allowed_roles == ['ceo', 'execution']
-        assert items['memory_update'].agent_visible is True
-        assert items['memory_update'].admin_mode == 'editable'
+        assert memory_update.agent_visible is True
         assert items['memory_note'].agent_visible is True
         assert items['memory_note'].admin_mode == 'editable'
         assert items['memory_runtime'].agent_visible is False
         assert items['memory_runtime'].admin_mode == 'readonly_system'
 
         class _Registry:
+            def __init__(self):
+                self._records = {record.tool_id: record for record in service.resource_registry.list_tools()}
+
             def list_tools(self):
-                return list(items.values())
+                return list(self._records.values())
 
             def get_tool(self, tool_id: str):
-                return items.get(str(tool_id or '').strip())
+                return self._records.get(str(tool_id or '').strip())
 
         class _PolicyEngine:
             @staticmethod
             def evaluate_tool(**kwargs):
                 subject = kwargs.get('subject')
                 tool_id = str(kwargs.get('tool_id') or '')
-                record = items.get(tool_id)
+                record = service.resource_registry.get_tool(tool_id)
                 allowed_roles = set(getattr(record, 'allowed_roles', []) or [])
                 return SimpleNamespace(allowed=str(getattr(subject, 'actor_role', '') or '') in allowed_roles)
 

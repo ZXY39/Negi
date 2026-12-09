@@ -295,8 +295,8 @@ exec 与 memory 工具：
 - `tools/<name>/resource.yaml` 一个目录 = 一个工具 = 一条治理记录 = 一个 `tool_id` = 一个可调用执行器。发现以磁盘 `tools/` 目录扫描为准，与 git 跟踪状态无关：`.gitignore` 排除、只在本机保留的能力包同样会被发现并进入该机工具列表，只是不随仓库分发。
 - Tool 管理台一行一个工具；RBAC（`allowed_roles`）、启停（`enabled`）、删除、核心保护全部按这一条判。
 - 同一个名字同时是治理记录 id、注册表实例名与模型面调用名，三者不换拼写。
-- **记忆工具的可见与执行只按 RBAC**：`memory_update` / `memory_note` 的默认 `allowed_roles` 是 `['ceo','execution']`，节点工具面按角色可见集判定——`_node_visible_tool_names` 是节点可见工具名的唯一取数口（选择输入、live 快照、`_tool_provider`、首跳 seed 契约都走它），直接返回角色可见集，不按节点种类做二次剔除。**节点种类门只作用于记忆同步**：`MainRuntimeService._node_memory_sync_allowed`（`is_continuous_metadata` 且无 `parent_node_id`、且非验收节点）决定记忆块基座、作用域签名与增量通知，与工具可见性无关。这两个工具在节点道走**候选 → 契约在场 → 可调用**那条路，不在 `NODE_FIXED_BUILTIN_TOOL_NAMES` 里，所以节点第一次记东西要先 `load_tool_context`。
-- **存量角色由一次性迁移放宽，且不许覆盖操作员的选择**：`_merge_tools` 用持久化角色覆盖新发现的默认值，所以改默认表对存量安装无效。迁移由 meta 门 `memory_tool_node_role_widening_v1_applied` 把守，只在「持久化角色恰好等于历史默认 `['ceo']`」**且**该工具没有 `category='tool'` 的操作员策略审计记录时放宽；读不到审计就当作被改过（fail-closed）。迁移自己留的痕迹记在 `category='tool_migration'`，不会被守卫读成操作员改过策略。审计有保留期，过期后无法区分"历史默认"与"操作员刻意收窄"，这是已知残留风险。
+- **记忆工具的可见性分两类**：`memory_update` 是**权限派生**工具——节点道只有同步记忆的根节点可见（`_node_visible_tool_names` 在角色可见集上按 `_node_memory_sync_allowed` 剔除），前门按会话档位/会话工具列表；管理页不展示、`allowed_roles` 不可编辑（`admin_visible=false`、`admin_mode=readonly_system`），启停仍可用。`memory_note` 仍按 RBAC，默认 `allowed_roles=['ceo','execution']`，与节点是否同步记忆无关。**节点种类门只作用于记忆同步**：`MainRuntimeService._node_memory_sync_allowed`（无 `parent_node_id`、且非验收节点）决定记忆块基座、作用域签名、增量通知与 `memory_update` 的节点可见性。这两个工具在节点道走**候选 → 契约在场 → 可调用**那条路，不在 `NODE_FIXED_BUILTIN_TOOL_NAMES` 里，所以节点第一次记东西要先 `load_tool_context`。
+- **权限派生工具的角色跟随发现值**：`memory_update` 的角色不是可编辑维度，`_merge_tools` 刷新时忽略持久化角色、直接采用发现的默认值（`ceo` / `execution`），历史安装与操作员旧选择都不会把它锁死；启停仍按持久化 `enabled` 生效。
 
 模型面没有“分组调用”这条路：`load_tool_context` 与 provider `tools[]` 只认工具名。递一个目录名之外的名字（例如历史文本里的 `filesystem`、`task_runtime`、`skill_access`）取不到治理记录，按“当前运行时未将其暴露为可加载工具”拒绝，并在错误里给出本轮候选与 RBAC 可见两份名单；不要靠再加一层别名把族名接回来，那等于把已经取消的第二名字空间偷偷放回模型面。
 

@@ -23,6 +23,7 @@ function toolRecord(overrides = {}) {
         risk_level: "medium",
         destructive: false,
         agent_visible: true,
+        admin_visible: true,
         admin_mode: "editable",
         allowed_roles: ["ceo", "execution", "inspection"],
         is_core: false,
@@ -257,19 +258,22 @@ test("renderTools renders one row per tool with the tool's own status, risk and 
     assert.doesNotMatch(writeRow, /个\s*action/);
 });
 
-test("renderTools hides tools the agent cannot see instead of hiding single actions by name", () => {
+test("renderTools hides tools by agent_visible or admin_visible instead of hiding single actions by name", () => {
     const { ResourcesState, U, renderTools } = loadResources();
     ResourcesState.tools = [
+        // 权限派生工具：模型面可见，但管理页不展示（没有可调的角色）。
         toolRecord({
             tool_id: "memory_update",
             display_name: "Update Memory",
             description: "Queue natural-language memory requests.",
             risk_level: "medium",
             allowed_roles: ["ceo"],
+            admin_visible: false,
+            admin_mode: "readonly_system",
             source_path: "tools/memory_update",
         }),
         // 旧形状里被 hideToolAdminAction(memory, runtime) 藏起来的 action，
-        // 现在整条工具记录就是隐藏的：agent_visible 是唯一规则。
+        // 现在整条工具记录就是隐藏的：agent_visible 管模型面。
         toolRecord({
             tool_id: "memory_runtime",
             display_name: "Memory Runtime",
@@ -279,13 +283,21 @@ test("renderTools hides tools the agent cannot see instead of hiding single acti
             admin_mode: "readonly_system",
             source_path: "tools/memory_runtime",
         }),
+        toolRecord({
+            tool_id: "content_open",
+            display_name: "Content Open",
+            description: "Open one excerpt.",
+            risk_level: "low",
+            source_path: "tools/content_open",
+        }),
     ];
 
     renderTools();
 
     assert.equal(U.toolList.children.length, 1);
-    assert.match(U.toolList.children[0].innerHTML, /Update Memory/);
-    assert.doesNotMatch(U.toolList.children[0].innerHTML, /Memory Runtime/);
+    assert.match(U.toolList.children[0].innerHTML, /Content Open/);
+    assert.doesNotMatch(U.toolList.innerHTML, /Update Memory/);
+    assert.doesNotMatch(U.toolList.innerHTML, /Memory Runtime/);
 
     // 搜索、风险、状态筛选都不能把隐藏工具放回列表。
     U.toolSearch.value = "memory";
@@ -294,8 +306,9 @@ test("renderTools hides tools the agent cannot see instead of hiding single acti
     renderTools();
     assert.equal(U.toolList.children.length, 0);
     assert.doesNotMatch(U.toolList.innerHTML, /Memory Runtime/);
+    assert.doesNotMatch(U.toolList.innerHTML, /Update Memory/);
 
-    // 反过来：agent_visible 没被关掉的记录一律进列表，不再按 tool_id 名单挑掉。
+    // 反过来：两个开关都没关掉的记录一律进列表，不再按 tool_id 名单挑掉。
     U.toolSearch.value = "";
     U.toolRisk.value = "all";
     U.toolStatus.value = "all";
@@ -428,6 +441,54 @@ test("renderToolDetail renders one role visibility group driven by the tool's ow
     renderToolDetail();
     assert.match(U.toolDetail.innerHTML, /当前工具对所有角色禁用。/);
     assert.doesNotMatch(U.toolDetail.innerHTML, /当前 action 对所有角色禁用。/);
+});
+
+test("renderToolDetail hides the role group for permission-derived tools", () => {
+    const { ResourcesState, U, renderToolDetail } = loadResources();
+    ResourcesState.selectedTool = toolRecord({
+        tool_id: "memory_update",
+        display_name: "Update Memory",
+        description: "Queue natural-language memory requests.",
+        risk_level: "medium",
+        admin_visible: false,
+        admin_mode: "readonly_system",
+        allowed_roles: ["ceo", "execution"],
+    });
+
+    renderToolDetail();
+
+    const html = U.toolDetail.innerHTML;
+    assert.doesNotMatch(html, /<h3>角色可见<\/h3>/);
+    assert.doesNotMatch(html, /data-role="ceo"/);
+    // 启停仍可操作：隐藏的是角色编辑，不是整条工具。
+    assert.match(html, /id="tool-disable-btn"/);
+});
+
+test("saveTool omits allowed_roles for permission-derived tools", async () => {
+    const { ResourcesState, saveTool, ApiClient } = loadResources();
+    const calls = [];
+    ApiClient.updateToolPolicy = async (toolId, payload) => {
+        calls.push({ toolId, payload });
+        return { item: { tool_id: toolId } };
+    };
+    ApiClient.reloadResources = async () => ({ ok: true });
+    ApiClient.getTools = async () => [];
+
+    ResourcesState.selectedTool = toolRecord({
+        tool_id: "memory_update",
+        display_name: "Update Memory",
+        admin_visible: false,
+        admin_mode: "readonly_system",
+        allowed_roles: ["ceo", "execution"],
+    });
+    ResourcesState.toolDirty = true;
+
+    await saveTool({ showProgressToast: false, showSuccessToast: false, reopenDetail: false });
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].toolId, "memory_update");
+    assert.equal(calls[0].payload.allowed_roles, undefined);
+    assert.equal(calls[0].payload.enabled, true);
 });
 
 test("renderToolDetail lets operators disable a core tool but never delete it", () => {
