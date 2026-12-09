@@ -56,7 +56,7 @@ function baseContext() {
         AbortController,
         fetch: async () => ({ ok: true, json: async () => ({}) }),
         lucide: { createIcons() {} },
-        ApiClient: {},
+        ApiClient: { getActiveSessionId: () => "web:test", setActiveSessionId() {} },
         performance: { now: () => 0 },
         requestAnimationFrame: (callback) => { callback(); return 1; },
         cancelAnimationFrame: () => {},
@@ -72,7 +72,8 @@ function loadApp() {
     vm.createContext(context);
     vm.runInContext(
         `${APP_CODE}\nthis.__testExports = {
-            S, U, renderInlineMarkdown, renderMarkdown, addCeoUserMessage, activeSessionId,
+            S, U, renderInlineMarkdown, renderMarkdown, addCeoUserMessage, activeSessionId, openCeoPathLink,
+            __context: globalThis,
         };`,
         context
     );
@@ -93,6 +94,9 @@ test("renderInlineMarkdown: 绝对路径与相对路径变成可点路径", () =
     const html = renderInlineMarkdown("改 C:\\work\\a.py 和 g3ku/providers/fallback.py");
     assert.ok(html.includes('data-path-copy="C:\\work\\a.py"'), html);
     assert.ok(html.includes('data-path-copy="g3ku/providers/fallback.py"'), html);
+    // 能打开就直接打开：路径链接带上文件读取端点和 path-open 标记。
+    assert.ok(html.includes('data-path-open="1"'), html);
+    assert.ok(html.includes("/api/ceo/uploads/file?"), html);
 });
 
 test("renderInlineMarkdown: 行内代码里的地址不链接化", () => {
@@ -112,4 +116,25 @@ test("addCeoUserMessage: 用户气泡里的网址也可点", () => {
     addCeoUserMessage("帮我打开 https://example.com/report 看一下");
     const el = feed.children[0];
     assert.ok(el && String(el.innerHTML).includes('href="https://example.com/report"'), el ? el.innerHTML : "no bubble");
+});
+
+test("openCeoPathLink: 文件可达时打开，不可达时回退复制", async () => {
+    const api = loadApp();
+    const placeholder = { location: { href: "" }, close() { this.closed = true; } };
+    api.__context.open = () => placeholder;
+    const link = {
+        getAttribute: () => "/api/ceo/uploads/file?session_id=web:test&path=X",
+        dataset: { pathCopy: "C:\\x\\a.py" },
+    };
+    api.__context.fetch = async () => ({ ok: true, body: { cancel() {} } });
+    assert.equal(await api.openCeoPathLink(link), true);
+    assert.equal(placeholder.location.href, "/api/ceo/uploads/file?session_id=web:test&path=X");
+
+    // 不可达：关掉占位标签，回退复制并提示。
+    const toasts = [];
+    api.__context.showToast = (payload) => toasts.push(payload);
+    api.__context.fetch = async () => ({ ok: false, body: { cancel() {} } });
+    assert.equal(await api.openCeoPathLink(link), false);
+    assert.equal(placeholder.closed, true);
+    assert.equal(toasts.length, 1);
 });

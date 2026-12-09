@@ -3292,18 +3292,17 @@ function autolinkMarkdownText(text, tokens) {
             `<a href="${safeHref(url)}" target="_blank" rel="noreferrer noopener">${esc(url)}</a>`,
         ) + trailing;
     });
-    output = output.replace(/(?:[A-Za-z]:[\\/](?:[^\s<>"'`|*?]+[\\/])*[^\s<>"'`|*?]+|\\\\[^\s<>"'`|*?]+)/g, (match) => (
-        createMarkdownToken(
+    const pathToken = (match) => {
+        // 能打开就直接打开（后端只放行会话上传目录与 workspace/output），
+        // 打不开时由点击处理回退成复制路径。
+        const href = ceoMarkdownImageSrc(match);
+        return createMarkdownToken(
             tokens,
-            `<span class="msg-path-link" role="button" tabindex="0" data-path-copy="${esc(match)}" title="点击复制路径">${esc(match)}</span>`,
-        )
-    ));
-    output = output.replace(/(?<![\w/.\-])((?:[\w.\-]+\/)+[\w.\-]+\.[A-Za-z0-9]{1,8})(?![\w/.\-])/g, (match) => (
-        createMarkdownToken(
-            tokens,
-            `<span class="msg-path-link" role="button" tabindex="0" data-path-copy="${esc(match)}" title="点击复制路径">${esc(match)}</span>`,
-        )
-    ));
+            `<a class="msg-path-link" href="${href}" data-path-copy="${esc(match)}" data-path-open="1" target="_blank" rel="noreferrer noopener" title="点击打开；打不开时复制路径">${esc(match)}</a>`,
+        );
+    };
+    output = output.replace(/(?:[A-Za-z]:[\\/](?:[^\s<>"'`|*?]+[\\/])*[^\s<>"'`|*?]+|\\\\[^\s<>"'`|*?]+)/g, pathToken);
+    output = output.replace(/(?<![\w/.\-])((?:[\w.\-]+\/)+[\w.\-]+\.[A-Za-z0-9]{1,8})(?![\w/.\-])/g, pathToken);
     return output;
 }
 
@@ -3805,6 +3804,39 @@ async function copyCeoMarkdownBlock(button) {
         kind: copied ? "success" : "error",
     });
     return copied;
+}
+
+// 路径链接：能打开就直接打开（后端只放行会话上传目录与 workspace/output），
+// 打不开再回退成复制路径。先开一个占位标签，避免 await 之后 window.open 被拦截。
+async function openCeoPathLink(target) {
+    const href = String(target?.getAttribute?.("href") || target?.dataset?.pathHref || "").trim();
+    if (!href || href === "#") {
+        await copyCeoPathText(target);
+        return false;
+    }
+    const placeholder = typeof window?.open === "function" ? window.open("", "_blank") : null;
+    let reachable = false;
+    try {
+        const response = await fetch(href, { credentials: "same-origin" });
+        reachable = !!response.ok;
+        if (reachable) {
+            // 只探测可达性，正文交给新标签再取一次（浏览器缓存通常会命中）。
+            response.body?.cancel?.();
+        }
+    } catch (error) {
+        reachable = false;
+    }
+    if (reachable) {
+        if (placeholder && typeof placeholder.location === "object") {
+            placeholder.location.href = href;
+        } else {
+            window.open(href, "_blank", "noopener");
+        }
+        return true;
+    }
+    if (placeholder && typeof placeholder.close === "function") placeholder.close();
+    await copyCeoPathText(target);
+    return false;
 }
 
 // 正文里的文件路径：点击把路径抄到剪贴板，不跳转（本地路径没有可打开的 URL）。
@@ -13889,6 +13921,13 @@ function bindCeoComposerAndFeedActions() {
     });
     U.ceoFeed?.addEventListener("click", (e) => {
         handleCeoVoiceBubbleClick(e);
+        const pathOpen = e.target.closest("[data-path-open]");
+        if (pathOpen) {
+            e.preventDefault();
+            e.stopPropagation();
+            void openCeoPathLink(pathOpen);
+            return;
+        }
         const pathCopy = e.target.closest("[data-path-copy]");
         if (pathCopy) {
             e.preventDefault();
