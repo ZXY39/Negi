@@ -3278,8 +3278,36 @@ function ceoMarkdownFileSuffix(name) {
     return dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
 }
 
-function renderInlineMarkdown(value, { allowLinks = true } = {}) {
-    let text = String(value ?? "");
+// 裸地址识别：网页链接按新标签打开；文件路径按「点击复制路径」处理。
+// 行内代码与 markdown 链接在这之前已经 token 化，走到这里只剩纯文本。
+function autolinkMarkdownText(text, tokens) {
+    let output = String(text || "");
+    output = output.replace(/https?:\/\/[^\s<>"'`）】》]+/g, (match) => {
+        const trailingMatch = match.match(/[.,;:!?]+$/);
+        const trailing = trailingMatch ? trailingMatch[0] : "";
+        const url = trailing ? match.slice(0, -trailing.length) : match;
+        if (!url) return match;
+        return createMarkdownToken(
+            tokens,
+            `<a href="${safeHref(url)}" target="_blank" rel="noreferrer noopener">${esc(url)}</a>`,
+        ) + trailing;
+    });
+    output = output.replace(/(?:[A-Za-z]:[\\/](?:[^\s<>"'`|*?]+[\\/])*[^\s<>"'`|*?]+|\\\\[^\s<>"'`|*?]+)/g, (match) => (
+        createMarkdownToken(
+            tokens,
+            `<span class="msg-path-link" role="button" tabindex="0" data-path-copy="${esc(match)}" title="点击复制路径">${esc(match)}</span>`,
+        )
+    ));
+    output = output.replace(/(?<![\w/.\-])((?:[\w.\-]+\/)+[\w.\-]+\.[A-Za-z0-9]{1,8})(?![\w/.\-])/g, (match) => (
+        createMarkdownToken(
+            tokens,
+            `<span class="msg-path-link" role="button" tabindex="0" data-path-copy="${esc(match)}" title="点击复制路径">${esc(match)}</span>`,
+        )
+    ));
+    return output;
+}
+
+function renderInlineMarkdown(value, { allowLinks = true } = {}) {    let text = String(value ?? "");
     if (!text) return "";
     const tokens = [];
 
@@ -3335,6 +3363,7 @@ function renderInlineMarkdown(value, { allowLinks = true } = {}) {
                 `<a href="${safeHref(href)}" target="_blank" rel="noreferrer noopener">${renderInlineMarkdown(label, { allowLinks: false })}</a>`
             );
         });
+        text = autolinkMarkdownText(text, tokens);
     }
 
     text = esc(text);
@@ -3756,6 +3785,24 @@ function ceoUserMessageKey(sessionId, message = {}, index = 0) {
 function buildCeoBubbleCopyMarkup(label = "复制内容") {
     const safeLabel = esc(label);
     return `<button type="button" class="msg-copy-btn" data-ceo-copy="1" title="${safeLabel}" aria-label="${safeLabel}"><i data-lucide="copy"></i></button>`;
+}
+
+// 正文里的文件路径：点击把路径抄到剪贴板，不跳转（本地路径没有可打开的 URL）。
+async function copyCeoPathText(target) {
+    const text = String(target?.dataset?.pathCopy || "").trim();
+    if (!text) return false;
+    let copied = false;
+    try {
+        copied = await copyTextToClipboard(text);
+    } catch (error) {
+        void error;
+    }
+    showToast({
+        title: copied ? "已复制路径" : "复制失败",
+        text: copied ? "文件路径已复制到剪贴板。" : "请手动选中路径后复制。",
+        kind: copied ? "success" : "error",
+    });
+    return copied;
 }
 
 function buildCeoUserMessageEditMarkup({ turnId = "", canEditFork = false, sessionId = "" } = {}) {
@@ -5037,7 +5084,8 @@ function addMsg(text, role, { markdown = false, attachments = [], scrollMode = "
         const voiceView = role === "user" ? stripVoiceTranscriptMarkers(text) : { text: String(text || ""), hasVoice: false };
         const displayText = role === "user" ? voiceView.text : String(text || "");
         const contentClass = markdown ? "msg-content markdown-content" : "msg-content";
-        const content = markdown ? renderMarkdown(displayText) : esc(displayText);
+        // 用户消息也做行内渲染：裸网址/文件路径要可点，其余仍是转义后的纯文本。
+        const content = markdown ? renderMarkdown(displayText) : renderInlineMarkdown(displayText);
         const attachmentMarkup = renderStructuredChatAttachments(attachments, { sessionId });
         // 元信息行(发送/完成时间 + token 用量 + 复制按钮):时间仅在调用方提供数据
         // 时渲染,复制按钮只要有正文就跟着出现,两者显隐由 CSS 的 .meta-open 点击门控制。
@@ -13817,6 +13865,13 @@ function bindCeoComposerAndFeedActions() {
     });
     U.ceoFeed?.addEventListener("click", (e) => {
         handleCeoVoiceBubbleClick(e);
+        const pathCopy = e.target.closest("[data-path-copy]");
+        if (pathCopy) {
+            e.preventDefault();
+            e.stopPropagation();
+            void copyCeoPathText(pathCopy);
+            return;
+        }
         const copyBtn = e.target.closest("[data-ceo-copy]");
         if (copyBtn) {
             e.preventDefault();

@@ -7601,7 +7601,8 @@ textarea {
 .ceo-upload-size,
 .chat-attachment-size {
     flex-shrink: 0;
-    font-size: 0.76rem;
+    /* 相对正文而不是根字号：附件读数跟着所在气泡/输入区一起缩放。 */
+    font-size: 0.86em;
     color: var(--text-muted);
     white-space: nowrap;
 }
@@ -7711,7 +7712,24 @@ textarea {
     background: none;
     color: color-mix(in srgb, var(--brand-primary) 86%, #0ea5e9 14%);
     text-decoration: none;
-    font-size: 12.5px;
+    /* 可点内容与正文同字号、跟随全局缩放：写死 px 会在放大字号时缩成小字。 */
+    font-size: inherit;
+}
+
+/* 正文里的文件路径：可点但无跳转，点击复制。与 markdown 链接同一条视觉线。 */
+.msg-path-link {
+    color: color-mix(in srgb, var(--brand-primary) 86%, #0ea5e9 14%);
+    text-decoration: underline;
+    text-decoration-style: dashed;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+    cursor: pointer;
+    font-size: inherit;
+}
+
+.msg-path-link:hover,
+.msg-path-link:focus-visible {
+    color: var(--brand-primary);
 }
 
 .msg-file-chip:hover {
@@ -7826,8 +7844,9 @@ textarea {
     min-height: 120px;
     max-height: 180px;
     overflow-y: auto;
-    font-size: 13px;
-    line-height: 20px;
+    /* 跟随输入区字号（浏览器字号缩放会先落到根上，em 再跟着走）。 */
+    font-size: 1em;
+    line-height: 1.55;
     box-shadow: none;
     transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
 }
@@ -7837,8 +7856,8 @@ textarea {
 #ceo-input {
     padding: 10px var(--ui-space-3) var(--ceo-input-band-pad, 52px);
     color: var(--ui-text);
-    font-size: 13px;
-    line-height: 20px;
+    font-size: 1em;
+    line-height: 1.55;
 }
 
 .chat-input-area textarea:focus {

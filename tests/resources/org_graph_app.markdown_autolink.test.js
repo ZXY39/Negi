@@ -1,0 +1,115 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const { readFrontendSources } = require("./support/frontend_sources.js");
+
+// Markdown 行内地址：模型回复与用户气泡里的裸网址 / 文件路径都要可点。
+const APP_CODE = readFrontendSources(["app"]).join("\n");
+
+class StubElement {}
+class StubHTMLElement extends StubElement {
+    constructor() {
+        super();
+        this.className = "";
+        this.hidden = false;
+        this.textContent = "";
+        this.innerHTML = "";
+        this.children = [];
+        this.dataset = {};
+        this.attributes = {};
+        this.style = {};
+        this.classList = { add() {}, remove() {}, contains() { return false; }, toggle() {} };
+    }
+    setAttribute(name, value) { this.attributes[name] = String(value); }
+    getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null; }
+    querySelector() { return null; }
+    querySelectorAll() { return []; }
+    appendChild(child) { this.children.push(child); return child; }
+    addEventListener() {}
+}
+
+function baseContext() {
+    return {
+        console,
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        queueMicrotask,
+        structuredClone: global.structuredClone,
+        navigator: { clipboard: { writeText: async () => {} } },
+        location: { protocol: "http:", host: "localhost", pathname: "/org_graph.html" },
+        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        document: {
+            getElementById: () => null,
+            querySelector: () => null,
+            querySelectorAll: () => [],
+            createElement: () => new StubHTMLElement(),
+            addEventListener: () => {},
+            body: new StubHTMLElement(),
+        },
+        Element: StubElement,
+        HTMLElement: StubHTMLElement,
+        URLSearchParams,
+        URL,
+        AbortController,
+        fetch: async () => ({ ok: true, json: async () => ({}) }),
+        lucide: { createIcons() {} },
+        ApiClient: {},
+        performance: { now: () => 0 },
+        requestAnimationFrame: (callback) => { callback(); return 1; },
+        cancelAnimationFrame: () => {},
+        WebSocket: function WebSocket() {},
+        addEventListener() {},
+        removeEventListener() {},
+    };
+}
+
+function loadApp() {
+    const context = baseContext();
+    context.window = context;
+    vm.createContext(context);
+    vm.runInContext(
+        `${APP_CODE}\nthis.__testExports = {
+            S, U, renderInlineMarkdown, renderMarkdown, addCeoUserMessage, activeSessionId,
+        };`,
+        context
+    );
+    return context.__testExports;
+}
+
+test("renderInlineMarkdown: 裸网页链接变成新标签打开的可点链接", () => {
+    const { renderInlineMarkdown } = loadApp();
+    const html = renderInlineMarkdown("看 https://example.com/a?b=1 这里");
+    assert.ok(
+        html.includes('<a href="https://example.com/a?b=1" target="_blank" rel="noreferrer noopener">https://example.com/a?b=1</a>'),
+        html,
+    );
+});
+
+test("renderInlineMarkdown: 绝对路径与相对路径变成可点路径", () => {
+    const { renderInlineMarkdown } = loadApp();
+    const html = renderInlineMarkdown("改 C:\\work\\a.py 和 g3ku/providers/fallback.py");
+    assert.ok(html.includes('data-path-copy="C:\\work\\a.py"'), html);
+    assert.ok(html.includes('data-path-copy="g3ku/providers/fallback.py"'), html);
+});
+
+test("renderInlineMarkdown: 行内代码里的地址不链接化", () => {
+    const { renderInlineMarkdown } = loadApp();
+    const html = renderInlineMarkdown("改 `g3ku/web/app.js` 与 `https://example.com/x`");
+    assert.ok(html.includes("<code>g3ku/web/app.js</code>"), html);
+    assert.ok(html.includes("<code>https://example.com/x</code>"), html);
+    assert.equal(html.includes('data-path-copy="g3ku/web/app.js"'), false, html);
+    assert.equal(html.includes('href="https://example.com/x"'), false, html);
+});
+
+test("addCeoUserMessage: 用户气泡里的网址也可点", () => {
+    const { U, S, addCeoUserMessage, activeSessionId } = loadApp();
+    const feed = new StubHTMLElement();
+    U.ceoFeed = feed;
+    S.activeSessionId = "web:a";
+    addCeoUserMessage("帮我打开 https://example.com/report 看一下");
+    const el = feed.children[0];
+    assert.ok(el && String(el.innerHTML).includes('href="https://example.com/report"'), el ? el.innerHTML : "no bubble");
+});
