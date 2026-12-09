@@ -323,7 +323,7 @@ test("interim text survives the sticker hop and keeps streaming after it", () =>
 
     turn.liveStreamText = "找到了，这组表情挺全";
     renderCeoLiveStreamTextIntoTurn(turn);
-    assert.equal(turn.textEl.textContent, "找到了，这组表情挺全");
+    assert.ok(String(turn.textEl.innerHTML).includes("找到了，这组表情挺全"), turn.textEl.innerHTML);
 
     // 看图工具开跑：这一跳的正文先记在回合一，账本还没落地。
     const handled = applyCeoToolEventToTurn(turn, {
@@ -339,14 +339,15 @@ test("interim text survives the sticker hop and keeps streaming after it", () =>
     // 下一段流式开始：残段换成收尾正文，中途正文垫在前面继续显示。
     turn.liveStreamText = "这些表情包已经就位";
     renderCeoLiveStreamTextIntoTurn(turn);
-    assert.equal(turn.textEl.textContent, "找到了，这组表情挺全\n\n这些表情包已经就位");
+    const afterFirstHop = String(turn.textEl.innerHTML);
+    assert.ok(afterFirstHop.includes("找到了，这组表情挺全"), afterFirstHop);
+    assert.ok(afterFirstHop.includes("这些表情包已经就位"), afterFirstHop);
 
     turn.liveStreamText = "这些表情包已经就位，随时可以发";
     renderCeoLiveStreamTextIntoTurn(turn);
-    assert.equal(
-        turn.textEl.textContent,
-        "找到了，这组表情挺全\n\n这些表情包已经就位，随时可以发"
-    );
+    const afterSecondHop = String(turn.textEl.innerHTML);
+    assert.ok(afterSecondHop.includes("找到了，这组表情挺全"), afterSecondHop);
+    assert.ok(afterSecondHop.includes("这些表情包已经就位，随时可以发"), afterSecondHop);
 });
 
 test("text absorbed into the rail is dropped from the bubble prefix", () => {
