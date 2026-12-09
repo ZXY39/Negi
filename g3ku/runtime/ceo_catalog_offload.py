@@ -107,16 +107,20 @@ async def run_off_event_loop(func: Callable[[], _T]) -> _T:
 
 
 def peek_ceo_catalog_cache(active_session_id: str) -> dict[str, Any] | None:
-    """TTL 内命中返回目录，否则 None（不触发构建）。"""
+    """TTL 内命中返回目录（按请求的 active 重算标记），否则 None（不触发构建）。"""
     key = str(active_session_id or '').strip()
     with _catalog_cache_lock:
-        entry = _catalog_cache.get(key)
+        entry = _catalog_cache
         if entry is None:
             return None
-        built_at, catalog = entry
+        built_at, catalog, built_for = entry
         if time.monotonic() - built_at > _CATALOG_CACHE_TTL_SECONDS:
             return None
+    if not isinstance(catalog, dict):
+        return None
+    if built_for == key:
         return catalog
+    return _catalog_with_active_session(catalog, key)
 
 
 def store_ceo_catalog_cache(active_session_id: str, catalog: dict[str, Any]) -> None:
@@ -125,19 +129,19 @@ def store_ceo_catalog_cache(active_session_id: str, catalog: dict[str, Any]) -> 
     提升代际会使所有在途异步构建（构建开始于本次写操作之前）放弃写回，
     防止过期目录覆盖写侧刚产出的新目录。
     """
-    global _catalog_generation
+    global _catalog_cache, _catalog_generation
     key = str(active_session_id or '').strip()
     with _catalog_cache_lock:
         _catalog_generation += 1
         if isinstance(catalog, dict):
-            _catalog_cache[key] = (time.monotonic(), catalog)
+            _catalog_cache = (time.monotonic(), catalog, key)
 
 
 def invalidate_ceo_catalog_cache() -> None:
-    global _catalog_generation
+    global _catalog_cache, _catalog_generation
     with _catalog_cache_lock:
         _catalog_generation += 1
-        _catalog_cache.clear()
+        _catalog_cache = None
 
 
 async def build_ceo_session_catalog_async(
@@ -152,12 +156,12 @@ async def build_ceo_session_catalog_async(
     if cached is not None:
         return cached
     key = str(active_session_id or '').strip()
-    inflight = _catalog_inflight.get(key)
+    inflight = _catalog_inflight.get(_CATALOG_INFLIGHT_KEY)
     if inflight is not None:
-        return await asyncio.shield(inflight)
+        return _catalog_with_active_session(await asyncio.shield(inflight), key)
     loop = asyncio.get_running_loop()
     future: asyncio.Future = loop.create_future()
-    _catalog_inflight[key] = future
+    _catalog_inflight[_CATALOG_INFLIGHT_KEY] = future
     try:
         with _catalog_cache_lock:
             generation = _catalog_generation
@@ -170,15 +174,18 @@ async def build_ceo_session_catalog_async(
             )
         )
         with _catalog_cache_lock:
+            global _catalog_cache
             if generation == _catalog_generation:
-                _catalog_cache[key] = (time.monotonic(), catalog)
+                # 记录构建时的 active：同一 active 的重复调用仍拿回同一个对象
+                # （旧测试与调用方按 identity 判缓存命中），其它 active 走重算副本。
+                _catalog_cache = (time.monotonic(), catalog, key)
         future.set_result(catalog)
         return catalog
     except Exception as exc:
         future.set_exception(exc)
         raise
     finally:
-        _catalog_inflight.pop(key, None)
+        _catalog_inflight.pop(_CATALOG_INFLIGHT_KEY, None)
 
 
 def build_ceo_session_catalog_cached(

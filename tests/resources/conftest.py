@@ -47,3 +47,15 @@ def _isolate_pinned_tool_bundle_store() -> None:
     pinned_tool_bundle.clear_pinned_tool_bundles()
     yield
     pinned_tool_bundle.clear_pinned_tool_bundles()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_ceo_catalog_cache() -> None:
+    """目录缓存是进程级单条目（不再按 active_session_id 分 key）：用例之间不清，
+    上一支用例造出来的目录会在 3s TTL 内被下一支当成自己的命中，握手回退判定
+    就会看到别人家的 session 列表。"""
+    from g3ku.runtime.ceo_catalog_offload import invalidate_ceo_catalog_cache
+
+    invalidate_ceo_catalog_cache()
+    yield
+    invalidate_ceo_catalog_cache()
