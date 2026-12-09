@@ -21,6 +21,7 @@ from g3ku.runtime.api.external_event_v1 import router as external_event_v1_route
 from g3ku.runtime.api.external_v1 import router as external_v1_router
 from g3ku.runtime.api.openai_compat import router as openai_compat_router
 from g3ku.runtime.api.sandbox import router as sandbox_router
+from g3ku.runtime.session_load_warmup import warm_session_load_paths
 from g3ku.security import get_bootstrap_security_service
 from g3ku.shells.web import ensure_web_runtime_services, shutdown_web_runtime
 from g3ku.web.frontend_assets import ensure_frontend_vendor_assets, frontend_assets_available
