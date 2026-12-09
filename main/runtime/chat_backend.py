@@ -1626,9 +1626,13 @@ class ConfigChatBackend:
                     ", ".join(refs),
                 )
             model_index = 0
+            slot_tried_refs: set[str] = set()
+            last_slot_index = -1
             while True:
-                while model_index < len(refs) and refs[model_index] in tried_model_refs:
-                    model_index += 1
+                if model_index != last_slot_index:
+                    # 每个路由槽位独立记账：别的槽位试过的成员不应让这个槽位消失。
+                    slot_tried_refs.clear()
+                    last_slot_index = model_index
                 if model_index >= len(refs):
                     break
                 ref = refs[model_index]
@@ -1639,7 +1643,7 @@ class ConfigChatBackend:
                         lease=node_turn_lease,
                         slot=route_slot,
                         model_index=model_index,
-                        tried_model_refs=tried_model_refs,
+                        tried_model_refs=slot_tried_refs,
                     )
                     if chosen is None:
                         # 组给不出成员时先分清原因：若只是声明窗口塞不下，就按这一组最宽的
@@ -1660,7 +1664,7 @@ class ConfigChatBackend:
                                 lease=node_turn_lease,
                                 slot=route_slot,
                                 model_index=model_index,
-                                tried_model_refs=tried_model_refs,
+                                tried_model_refs=slot_tried_refs,
                                 filters=RouteCandidateFilters(
                                     required_context_window_tokens=int(required_window),
                                 ),
@@ -1673,6 +1677,7 @@ class ConfigChatBackend:
                     ref = chosen
                     refs[model_index] = ref
                 tried_model_refs.add(ref)
+                slot_tried_refs.add(ref)
                 try:
                     base_target = build_provider_from_model_key(self._config, ref)
                 except Exception as exc:
@@ -2115,8 +2120,24 @@ class ConfigChatBackend:
                                 ).isoformat(timespec="seconds"),
                             }
                         )
+                        if route_slot is not None and route_slot["kind"] == "load_balance":
+                            selected = self._resolve_group_slot_ref(
+                                controller=node_turn_controller,
+                                lease=node_turn_lease,
+                                slot=route_slot,
+                                model_index=model_index,
+                                tried_model_refs=set(),
+                                filters=RouteCandidateFilters(
+                                    required_context_window_tokens=int(required_window)
+                                ),
+                            )
+                            if selected is not None and selected != ref:
+                                ref = selected
+                                refs[model_index] = ref
+                                tried_model_refs.add(ref)
+                                base_target = build_provider_from_model_key(self._config, ref)
                         await asyncio.sleep(delay_seconds)
-                        continue  # 同模型重跑一轮
+                        continue  # 重跑一轮（组槽位已按相对空闲重选成员）
                     break  # 预算耗尽或本轮无可重试失败 → 本模型耗尽
                 if restart_with_refreshed_chain:
                     # 链在重试途中被改写：已按新链更新 refs 与已试集合，回到外层从
@@ -2127,7 +2148,16 @@ class ConfigChatBackend:
                 # 现网请求量集中在失败尾（跨模型回合扛三成 provider 请求），今天的节拍
                 # 全部来自退避；组预算收缩后若不补节拍，一次 pass 会背靠背打满整组，而
                 # 对手是按分钟计的 RPM 窗口。
-                if route_slot is not None and route_slot["kind"] == "load_balance":
+                group_budget = (
+                    _model_round_budget(route_slot, base_target)
+                    if route_slot is not None and route_slot["kind"] == "load_balance"
+                    else 0
+                )
+                if (
+                    route_slot is not None
+                    and route_slot["kind"] == "load_balance"
+                    and rounds_used < group_budget
+                ):
                     moved = await self._advance_group_member(
                         controller=node_turn_controller,
                         lease=node_turn_lease,
@@ -2160,7 +2190,7 @@ class ConfigChatBackend:
                                 filters=RouteCandidateFilters(
                                     required_context_window_tokens=int(required_window),
                                 ),
-                                excluded_model_keys=frozenset(tried_model_refs),
+                                excluded_model_keys=frozenset(slot_tried_refs),
                                 rebind_reason="window_shortfall",
                             )
                             if selected is not None:
@@ -2193,8 +2223,9 @@ class ConfigChatBackend:
                         ", ".join(refs),
                     )
                     model_index = 0
-                while model_index < len(refs) and refs[model_index] in tried_model_refs:
-                    model_index += 1
+                    # 链刷新会把指针拉回链首；已试模型仍要跳过，否则同一颗会被重打一遍。
+                    while model_index < len(refs) and refs[model_index] in tried_model_refs:
+                        model_index += 1
                 if model_index < len(refs):
                     _log_model_chain_fallback(
                         messages=messages,
