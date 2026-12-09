@@ -8609,18 +8609,10 @@ function applyCeoToolEventToTurn(turn, event = {}) {
         }
         turn.liveToolPurposeByCallId[callKey] = incomingPurpose;
     }
-    // 账本已经画上这次调用（补丁按帧先到、工具帧后到）就不再建行，
-    // 否则分组卡里会同时挂着正式轮次和一条实时行。但只拦「建行」：这条已经
-    // 存在的实时行还要接终态帧——账本接手后同 call 的 chip 被实时行盖住，
-    // 终态帧被整帧丢掉，那一行就会一直转圈，直到切会话重建才恢复。
+    // 账本帧先到时不在这里跳过：账本里同一次调用的 chip 由 renderCeoTurnTrace 隐藏，
+    // 两边不会同时可见；而 purpose 与参数只有开跑帧带，丢掉它就只能由终态帧新建
+    // 一条「裸 exec + 无参数」的行，位置也会跟着当时那一组走。
     let item = findCeoToolStep(turn, { toolCallId, toolName });
-    if (
-        callKey
-        && ceoCommittedToolCallKeys(turn.lastExecutionTraceSummary).has(callKey)
-        && !(item instanceof HTMLElement)
-    ) {
-        return null;
-    }
     const host = ceoLiveToolStepHost(turn);
     const stage = ceoToolStage(toolName, rawText, status);
     if (!(item instanceof HTMLElement)) {

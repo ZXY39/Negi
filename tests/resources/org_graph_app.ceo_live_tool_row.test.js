@@ -573,3 +573,26 @@ test("账本在工具跑完前接手时，终态帧仍把实时行翻成完成",
     assert.ok(item, "终态帧要更新已存在的实时行，不能被账本判据整帧丢掉");
     assert.equal(item.dataset.stepState, "success");
 });
+
+test("账本已画过这次调用时，开跑帧仍要建出带 purpose 与参数的实时行", () => {
+    const { applyCeoToolEventToTurn } = loadApp();
+    const turn = makeTurn();
+    turn.lastExecutionTraceSummary = {
+        turns: [{ tools: [{ tool_name: "exec", tool_call_id: "call_committed_start" }] }],
+    };
+
+    const item = applyCeoToolEventToTurn(turn, {
+        tool_name: "exec",
+        tool_call_id: "call_committed_start",
+        status: "running",
+        kind: "tool_start",
+        tool_purpose: "Check pytest availability",
+        arguments_text: "exec (command=python -c ...)",
+        timestamp: new Date().toISOString(),
+    });
+
+    assert.ok(item, "开跑帧不能因为账本已经画过就丢掉——purpose 与参数只有这一帧带");
+    assert.equal(item.dataset.toolPurpose, "Check pytest availability");
+    assert.equal(item.dataset.argumentsText, "exec (command=python -c ...)");
+    assert.equal(item.querySelector(".interaction-step-title").textContent, "Check pytest availability");
+});
