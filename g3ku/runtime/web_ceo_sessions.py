@@ -609,6 +609,55 @@ def fold_internal_prompt_history(messages: list[dict[str, Any]]) -> list[dict[st
     return [message for index, message in enumerate(items) if index not in drop]
 
 
+def durable_frontdoor_request_body_messages(
+    request_messages: list[dict[str, Any]] | None,
+    *,
+    drop_appendix: bool = True,
+    families: frozenset[str] | set[str] | None = None,
+    fold_internal: bool = True,
+) -> list[dict[str, Any]]:
+    """前门 durable 基线的唯一剥离实现；写入侧与恢复侧都调它。
+
+    两侧原本各有一份实现，口径分叉（写入侧 fold 内部提示、丢图片附录、剥长期
+    记忆快照；恢复侧不 fold、不丢附录、保留记忆快照）会让恢复匹配永远失败。
+    差异全部显式成参数，调用侧按原行为传值——这是零语义统一，不是改判定。
+    """
+    from g3ku.runtime import image_retention
+    from main.runtime import mid_insert as _mid_insert
+
+    items = [item for item in list(request_messages or []) if isinstance(item, dict)]
+    if drop_appendix:
+        items = [item for item in items if not image_retention.is_appendix_message(item)]
+    durable = strip_multimodal_blocks_from_message_records(
+        _mid_insert.strip_for_stage(
+            items,
+            stage=_mid_insert.STAGE_DURABLE,
+            lane=_mid_insert.LANE_FRONTDOOR,
+            families=families,
+        )
+    )
+    if fold_internal:
+        durable = fold_internal_prompt_history(durable)
+    return durable
+
+
+def restorable_frontdoor_request_body_messages(
+    request_messages: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """恢复侧口径：不 fold 内部提示、不丢图片附录、保留记忆快照。"""
+    from main.runtime import mid_insert as _mid_insert
+
+    return durable_frontdoor_request_body_messages(
+        request_messages,
+        drop_appendix=False,
+        families={
+            _mid_insert.KIND_LEGACY_RUNTIME_CONTRACT,
+            _mid_insert.KIND_TURN_ONLY_NOTE,
+        },
+        fold_internal=False,
+    )
+
+
 def prompt_history_messages(session: Any) -> list[dict[str, Any]]:
     visible = [
         item

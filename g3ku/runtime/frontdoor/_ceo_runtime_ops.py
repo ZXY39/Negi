@@ -153,6 +153,7 @@ from g3ku.runtime.web_ceo_sessions import (
     EXTERNAL_UPLOAD_ROOT,
     WEB_CEO_IMAGE_UPLOAD_MAX_BYTES,
     actual_request_dir_for_session,
+    durable_frontdoor_request_body_messages,
     fold_internal_prompt_history,
     internal_prompt_kind,
     is_prompt_visible_message,
@@ -1062,24 +1063,9 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         cls,
         request_messages: list[dict[str, Any]] | None,
     ) -> list[dict[str, Any]]:
-        from g3ku.runtime import image_retention
-
-        durable = strip_multimodal_blocks_from_message_records(
-            _mid_insert.strip_for_stage(
-                [
-                    item
-                    for item in list(request_messages or [])
-                    if not image_retention.is_appendix_message(item)
-                ],
-                stage=_mid_insert.STAGE_DURABLE,
-                lane=_mid_insert.LANE_FRONTDOOR,
-            )
-        )
-        # 折叠重复的内部提示词（心跳规则/事件束）。续跑基线每个请求都从 request_messages
-        # 提交（含失败回合，见 _persist_frontdoor_actual_request），且基线只存 {role,content}
-        # 无 metadata；warm 路径不经 prompt_history_messages，故 1.2 的折叠够不到这里。在基线
-        # chokepoint 按内容标记折叠，避免 provider 长期不可用、同一事件每轮重投时 bundle 线性堆积。
-        return fold_internal_prompt_history(durable)
+        # 与恢复侧共用唯一实现（web_ceo_sessions.durable_frontdoor_request_body_messages），
+        # 参数取默认值 = 现有写入口径：丢图片附录、按 durable 默认族剥离、fold 内部提示。
+        return durable_frontdoor_request_body_messages(request_messages)
 
     @classmethod
     def _reconcile_paused_user_turns_into_seed(
