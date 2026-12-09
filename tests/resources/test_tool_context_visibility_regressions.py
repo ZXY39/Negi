@@ -84,6 +84,54 @@ def test_load_tool_context_search_includes_enabled_but_unregistered_callable_too
     assert payload['candidates'][0]['available'] is True
 
 
+def test_visible_resource_id_resolution_normalizes_separators_and_case():
+    service = object.__new__(MainRuntimeService)
+    visible = {'load_skill_context': 'tool-record', 'web-access': 'skill-record'}
+
+    assert service._resolve_visible_resource_id('load_skill_context', visible) == (
+        'load_skill_context',
+        'tool-record',
+        False,
+    )
+    assert service._resolve_visible_resource_id('Load-Skill-Context', visible) == (
+        'load_skill_context',
+        'tool-record',
+        True,
+    )
+    assert service._resolve_visible_resource_id('web_access', visible) == (
+        'web-access',
+        'skill-record',
+        True,
+    )
+    assert service._resolve_visible_resource_id('missing', visible)[1] is None
+
+
+def test_load_skill_context_v2_resolves_separator_variants(tmp_path):
+    doc = tmp_path / 'SKILL.md'
+    doc.write_text('# web access body', encoding='utf-8')
+    record = SimpleNamespace(
+        skill_id='web-access',
+        display_name='Web Access',
+        description='Browser automation.',
+        skill_doc_path=str(doc),
+        metadata={},
+    )
+
+    service = object.__new__(MainRuntimeService)
+    service.list_contract_visible_skill_resources = lambda **kwargs: [record]
+    service._skill_record_is_repair_required = lambda record: False
+
+    payload = service.load_skill_context_v2(
+        actor_role='ceo',
+        session_id='web:shared',
+        skill_id='Web_Access',
+    )
+
+    assert payload['ok'] is True
+    assert payload['skill_id'] == 'web-access'
+    assert '# web access body' in payload['content']
+
+
 def test_decorated_tool_exposes_repair_required_metadata_and_toolskill_flag():
     tool = _agent_browser_record(available=False, metadata={'warnings': ['missing required paths']})
 

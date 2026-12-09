@@ -699,6 +699,20 @@ def _iso_at_or_after(value: Any, threshold: Any) -> bool:
     return left >= right
 
 
+_ID_SEPARATOR_RE = re.compile(r'[-_\s]+')
+
+
+def normalize_resource_id(value: Any) -> str:
+    """Collapse separators and case so a hand-copied id still resolves.
+
+    skill ids are kebab-case (`web-access`) while tool ids are snake_case
+    (`load_tool_context`); a model retyping one as the other is a foreseeable
+    slip, not a permission event. Matching normalizes both sides; the exact id
+    always wins first.
+    """
+    return _ID_SEPARATOR_RE.sub('_', str(value or '').strip()).lower()
+
+
 class MainRuntimeService:
     def __init__(
         self,
@@ -11781,6 +11795,34 @@ class MainRuntimeService:
                 matched.append(str(field_name))
         return matched
 
+    def _resolve_visible_resource_id(
+        self,
+        requested: Any,
+        visible: dict[str, Any],
+    ) -> tuple[str, Any, bool]:
+        """Resolve a requested resource id against a visible map.
+
+        Exact id wins; otherwise compare with separators and case collapsed, so
+        `load-skill-context` / `Load Skill Context` still land on
+        `load_skill_context`. Returns `(resolved_id, record, normalized_hit)`;
+        `record` stays None when nothing matches, leaving callers' existing
+        three-state receipts untouched.
+        """
+        name = str(requested or '').strip()
+        if not name:
+            return '', None, False
+        record = visible.get(name)
+        if record is not None:
+            return name, record, False
+        target = normalize_resource_id(name)
+        if not target:
+            return name, None, False
+        matches = sorted(key for key in visible if normalize_resource_id(key) == target)
+        if not matches:
+            return name, None, False
+        resolved = matches[0]
+        return resolved, visible[resolved], True
+
     def _search_visible_skills(
         self,
         *,
@@ -11921,7 +11963,7 @@ class MainRuntimeService:
             item.skill_id: item
             for item in self.list_contract_visible_skill_resources(actor_role=actor_role, session_id=session_id)
         }
-        record = visible.get(skill_name)
+        _resolved_skill_id, record, _normalized_hit = self._resolve_visible_resource_id(skill_name, visible)
         if record is None:
             # 三态回执：注册表里没有 = 已删除（治理记录随资源一起清掉）；
             # 有记录但角色不可见 = 权限不允许。名单钉在头部、两次重印之间会过期，
@@ -11973,7 +12015,7 @@ class MainRuntimeService:
             item.skill_id: item
             for item in self.list_contract_visible_skill_resources(actor_role=actor_role, session_id=session_id)
         }
-        record = visible.get(skill_name)
+        _resolved_skill_id, record, _normalized_hit = self._resolve_visible_resource_id(skill_name, visible)
         if record is None:
             # 三态回执：注册表里没有 = 已删除（治理记录随资源一起清掉）；
             # 有记录但角色不可见 = 权限不允许。名单钉在头部、两次重印之间会过期，
@@ -12034,16 +12076,17 @@ class MainRuntimeService:
         visible = self._visible_tool_map(actor_role=actor_role, session_id=session_id)
         if self._resource_manager is None:
             return {'ok': False, 'error': 'Resource manager unavailable'}
-        toolskill = self.get_tool_toolskill(tool_name) or {}
+        resolved_tool_name, _tool_record, _normalized_hit = self._resolve_visible_resource_id(tool_name, visible)
+        toolskill = self.get_tool_toolskill(resolved_tool_name) or {}
         # 说明可读性与调用授权分开：本角色不可调用的工具，只要注册过 toolskill，
         # 仍返回正文（callable_this_hop 如实为 false）。exec 就是这类——它是节点
         # 道的常驻内置，同时带 tools/exec/toolskills；验收节点读它的契约来判断子
         # 节点的命令是否合规，旧闸门把"不可调用"误答成"没有 toolskill"。
-        documentation_only = tool_name not in visible and bool(str(toolskill.get('content') or '').strip())
-        if tool_name not in visible and not documentation_only:
+        documentation_only = resolved_tool_name not in visible and bool(str(toolskill.get('content') or '').strip())
+        if resolved_tool_name not in visible and not documentation_only:
             return {'ok': False, 'error': f'Tool not visible: {tool_id}'}
         content = str(toolskill.get('content') or '')
-        resolved_tool_id = str(toolskill.get('tool_id') or tool_name)
+        resolved_tool_id = str(toolskill.get('tool_id') or resolved_tool_name)
         contract_payload = self._tool_context_contract_payload(
             actor_role=actor_role,
             session_id=session_id,
@@ -12102,14 +12145,15 @@ class MainRuntimeService:
         visible = self._visible_tool_map(actor_role=actor_role, session_id=session_id)
         if self._resource_manager is None:
             return {'ok': False, 'error': 'Resource manager unavailable'}
-        toolskill = self.get_tool_toolskill(tool_name) or {}
+        resolved_tool_name, _tool_record, _normalized_hit = self._resolve_visible_resource_id(tool_name, visible)
+        toolskill = self.get_tool_toolskill(resolved_tool_name) or {}
         # 说明可读性与调用授权分开：本角色不可调用的工具，只要注册过 toolskill，
         # 仍返回正文（callable_this_hop 如实为 false）。见 load_tool_context。
-        documentation_only = tool_name not in visible and bool(str(toolskill.get('content') or '').strip())
-        if tool_name not in visible and not documentation_only:
+        documentation_only = resolved_tool_name not in visible and bool(str(toolskill.get('content') or '').strip())
+        if resolved_tool_name not in visible and not documentation_only:
             return {'ok': False, 'error': f'Tool not visible: {tool_id}'}
         content = str(toolskill.get('content') or '')
-        resolved_tool_id = str(toolskill.get('tool_id') or tool_name)
+        resolved_tool_id = str(toolskill.get('tool_id') or resolved_tool_name)
         contract_payload = self._tool_context_contract_payload(
             actor_role=actor_role,
             session_id=session_id,
