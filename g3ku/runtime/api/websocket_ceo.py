@@ -2467,14 +2467,16 @@ async def ceo_websocket(websocket: WebSocket):
     try:
         # hello / 目录 / state 已经在重投影之前发出去了；这里只剩快照两段。
         # 尾窗先画最新内容；完整历史与门槛随后由同一 snapshot.ceo 类型补齐。
-        await _safe_send(
-            build_envelope(
-                channel='ceo',
-                session_id=session_id,
-                type='snapshot.ceo',
-                data={'messages': tail_messages, 'partial': True, **turn_payload},
+        # 尾窗就是全量时第二帧与第一帧逐字节重复（短会话实测 647KB ×2），只发一帧。
+        if len(tail_messages) < len(persisted_messages):
+            await _safe_send(
+                build_envelope(
+                    channel='ceo',
+                    session_id=session_id,
+                    type='snapshot.ceo',
+                    data={'messages': tail_messages, 'partial': True, **turn_payload},
+                )
             )
-        )
         await _safe_send(
             build_envelope(
                 channel='ceo',
