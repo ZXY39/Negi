@@ -5335,6 +5335,22 @@ function renderCeoLiveStreamTextIntoTurn(turn) {
     if (typeof syncCeoTurnLoadingOnlyState === "function") syncCeoTurnLoadingOnlyState(turn, false);
 }
 
+// 流式帧可能比屏幕刷新还密：同一帧内的多个 delta 合并成一次渲染，最多推迟一帧。
+// 收尾/final 路径仍直接调 renderCeoLiveStreamTextIntoTurn，保证终态立刻落地。
+function scheduleCeoLiveStreamRender(turn) {
+    if (!turn?.textEl) return;
+    if (turn.liveStreamRenderQueued) return;
+    turn.liveStreamRenderQueued = true;
+    window.requestAnimationFrame(() => {
+        turn.liveStreamRenderQueued = false;
+        renderCeoLiveStreamTextIntoTurn(turn);
+        // 渲染被推迟到帧末，滚动快照已经还原过；跟随最新时补一次钉底。
+        if (S.ceoFeedFollowLatest !== false && U?.ceoFeed) {
+            U.ceoFeed.scrollTop = U.ceoFeed.scrollHeight;
+        }
+    });
+}
+
 function ceoLiveStreamResidual(turn, summary) {
     let residual = String(turn?.liveStreamText || "");
     if (!residual.trim()) return "";
@@ -5824,7 +5840,7 @@ function flushCeoReplyDeltaBuffers() {
                     // 全文档 lucide 扫描只在真要新建气泡（带未实例化图标）的这一帧付；
                     // 每帧都扫一遍会把这一车道压到出帧节奏以下，表现为整页卡住不能滚。
                     if (isNewTurnBubble) icons();
-                    renderCeoLiveStreamTextIntoTurn(turn);
+                    scheduleCeoLiveStreamRender(turn);
                 }, { scrollMode: "preserve" });
             }
         }
