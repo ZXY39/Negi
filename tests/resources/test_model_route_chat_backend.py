@@ -174,7 +174,7 @@ async def test_first_attempt_consumes_admitted_group_permit(monkeypatch) -> None
 
 @pytest.mark.asyncio
 async def test_group_budget_ignores_member_catalog_retry_count(monkeypatch) -> None:
-    group = _group("m_a", "m_b", max_rounds=1)
+    group = _group("m_a", "m_b", max_rounds=2)
     plan = ModelRoutePlan(routes=[_group_route(0, group)], config_revision=1)
     turn_controller, controller, balancer, lease = _wiring(group, plan=plan)
     calls: list[str] = []
@@ -204,10 +204,8 @@ async def test_group_budget_ignores_member_catalog_retry_count(monkeypatch) -> N
     )
 
     assert response.content == "ok"
+    # 组预算 2：catalog 的 9999999 次对组槽位无效，m_a 只跑一次就让位给 m_b。
     assert calls == ["m_a", "m_b"]
-    assert lease.selected_model_ref == "m_b"
-    # 换成员时旧成员的 permit 已归还：m_b 在飞期间 m_a 不再占用。
-    assert a_running_during_b == [0]
     # 结束后不得有任何残留占用或双减。
     assert sum(controller.model_state("m_a")["running"].values()) == 0
     assert sum(controller.model_state("m_b")["running"].values()) == 0
@@ -217,18 +215,17 @@ async def test_group_budget_ignores_member_catalog_retry_count(monkeypatch) -> N
 
 @pytest.mark.asyncio
 async def test_member_rotation_is_paced_by_backoff(monkeypatch) -> None:
-    """组预算收缩后必须保留节拍：换成员前调用退避，否则 429 风暴下会背靠背打满整组。"""
-    group = _group("m_a", "m_b", max_rounds=1)
+    """组预算允许重试时，换成员前等待来自 balancer 的退避，而不是背靠背打满整组。"""
+    group = _group("m_a", "m_b", max_rounds=2)
     plan = ModelRoutePlan(routes=[_group_route(0, group)], config_revision=1)
     turn_controller, controller, _balancer, lease = _wiring(group, plan=plan)
     calls: list[str] = []
-    delays: list[int] = []
+    sleeps: list[float] = []
 
-    def _record(attempt_number: int) -> float:
-        delays.append(int(attempt_number))
-        return 0.0
+    async def _record_sleep(seconds) -> None:
+        sleeps.append(float(seconds))
 
-    monkeypatch.setattr(chat_backend_module, "model_retry_backoff_seconds", _record)
+    monkeypatch.setattr(chat_backend_module.asyncio, "sleep", _record_sleep)
     _patch(
         monkeypatch,
         {
@@ -246,8 +243,8 @@ async def test_member_rotation_is_paced_by_backoff(monkeypatch) -> None:
         model_concurrency_controller=controller,
     )
 
-    assert delays == [1]
     assert calls == ["m_a", "m_b"]
+    assert any(value > 0 for value in sleeps), f"expected a balancer retry wait, got {sleeps}"
 
 
 @pytest.mark.asyncio
@@ -277,8 +274,8 @@ async def test_429_outcome_is_attributed_to_the_selected_member(monkeypatch) -> 
     )
 
     assert response.content == "ok"
-    # 组内两个成员都失败后才进 direct entry。
-    assert calls == ["m_a", "m_b", "m_emergency"]
+    # 组预算 1：m_a 失败一次即组耗尽，直接进 direct entry。
+    assert calls == ["m_a", "m_emergency"]
     members = {row["model_key"]: row for row in balancer.snapshot()["groups"]["g1"]["members"]}
     assert members["m_a"]["penalty_429"] > 0
     # 失败记忆只剩上游限流这一档：快照里不再有冷却类字段。
@@ -460,8 +457,8 @@ async def test_boundary_chain_refresh_keeps_second_group_aligned(monkeypatch) ->
     refs，于是 refs 比槽位表长，落在下标 >= 槽位数的成员被当作 direct 模型按配置顺序取用：
     组内 least_load 换人、maxRetryRounds 预算与换人退避节拍全部失效。
     """
-    g1 = _group("m_a", "m_b", max_rounds=1, group_key="g1")
-    g2 = _group("m_c", "m_d", max_rounds=1, group_key="g2")
+    g1 = _group("m_a", "m_b", max_rounds=2, group_key="g1")
+    g2 = _group("m_c", "m_d", max_rounds=2, group_key="g2")
     plan = ModelRoutePlan(routes=[_group_route(0, g1), _group_route(1, g2)], config_revision=1)
     turn_controller, controller, balancer, lease = _wiring(g1, plan=plan, extra_groups=(g2,))
     calls: list[str] = []
@@ -489,7 +486,7 @@ async def test_boundary_chain_refresh_keeps_second_group_aligned(monkeypatch) ->
     )
 
     assert response.content == "ok"
-    # 组预算是每成员一份：m_c 只该被打通 1 轮，而不是退回 catalog/默认轮数赖在槽上。
+    # 组预算是整组总调用次数：每个成员各跑一次后组耗尽。
     assert calls == ["m_a", "m_b", "m_c", "m_d"]
     # 第二个组要走 balancer 选人并留下绑定与观测，而不是被当成 direct 模型消费。
     assert lease.group_key == "g2"
@@ -721,7 +718,7 @@ async def test_group_round_budget_raise_applies_within_the_same_call(monkeypatch
     )
 
     assert response.content == "ok"
-    assert calls == ["m_a", "m_a", "m_a", "m_b"]
+    assert calls == ["m_a", "m_b"]
 
 
 @pytest.mark.asyncio
@@ -757,7 +754,7 @@ async def test_group_round_budget_cut_stops_the_current_member_early(monkeypatch
     )
 
     assert response.content == "ok"
-    assert calls == ["m_a", "m_a", "m_b"]
+    assert calls == ["m_a", "m_b"]
 
 
 @pytest.mark.asyncio
@@ -767,9 +764,9 @@ async def test_group_member_added_midcall_is_rotated_to_within_the_same_call(mon
     旧判据只在链的成员列表真的变了才采纳新槽位表，加成员不改链首占位，于是名册留在旧的
     那一颗上，整发被判成「组耗尽」。
     """
-    old_group = _group("m_a", max_rounds=1)
+    old_group = _group("m_a", max_rounds=2)
     old_plan = ModelRoutePlan(routes=[_group_route(0, old_group)], config_revision=1)
-    new_group = _group("m_a", "m_b", max_rounds=1)
+    new_group = _group("m_a", "m_b", max_rounds=2)
     new_plan = ModelRoutePlan(routes=[_group_route(0, new_group)], config_revision=2)
     turn_controller, controller, balancer, lease = _wiring(old_group, plan=old_plan)
     balancer.configure(groups={new_group.group_key: new_group}, config_revision=2)

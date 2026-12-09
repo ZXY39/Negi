@@ -1166,6 +1166,7 @@ class ConfigChatBackend:
         model_index: int,
         tried_model_refs: set[str],
         filters: RouteCandidateFilters | None = None,
+        force_rebind: bool = False,
     ) -> str | None:
         """该组槽位本次用哪个成员；返回 None 表示这个组给不出可用候选。
 
@@ -1177,15 +1178,16 @@ class ConfigChatBackend:
         if controller is None or lease is None:
             member = str(slot.get("placeholder") or "")
             return member if member and member not in tried_model_refs else None
-        bound = getattr(lease, "route_lease", None)
-        lease_route_index = int(getattr(lease, "route_index", 0) or 0)
-        if (
-            bound is not None
-            and lease_route_index == int(model_index)
-            and str(getattr(lease, "group_key", "") or "") == str(slot.get("group_key") or "")
-            and str(getattr(bound, "model_key", "") or "") not in tried_model_refs
-        ):
-            return str(bound.model_key)
+        if not force_rebind:
+            bound = getattr(lease, "route_lease", None)
+            lease_route_index = int(getattr(lease, "route_index", 0) or 0)
+            if (
+                bound is not None
+                and lease_route_index == int(model_index)
+                and str(getattr(lease, "group_key", "") or "") == str(slot.get("group_key") or "")
+                and str(getattr(bound, "model_key", "") or "") not in tried_model_refs
+            ):
+                return str(bound.model_key)
         selected = controller.rebind_turn(
             lease,
             route_index=int(model_index),
@@ -1628,8 +1630,6 @@ class ConfigChatBackend:
             model_index = 0
             slot_tried_refs: set[str] = set()
             last_slot_index = -1
-            # 退避按模型独立记账：换到没失败过的成员时从 1s 重新起步，不继承前一个成员的等待。
-            model_attempt_counts: dict[str, int] = {}
             while True:
                 if model_index != last_slot_index:
                     # 每个路由槽位独立记账：别的槽位试过的成员不应让这个槽位消失。
@@ -2057,7 +2057,6 @@ class ConfigChatBackend:
                     if advance_to_next_model:
                         break
                     rounds_used += 1
-                    model_attempt_counts[ref] = model_attempt_counts.get(ref, 0) + 1
                     # 每一轮之前先看活配置：槽位表（组预算、成员名册、声明窗口）无条件采纳，
                     # 只有链的成员列表真的变了才重启整条链。判据刻意放在预算比较之前——旧的
                     # 预算小时那扇门根本进不去（调大追不上），旧预算大时会按旧值一路烧完。
@@ -2091,9 +2090,13 @@ class ConfigChatBackend:
                         else budget_rounds
                     )
                     if round_retryable_failed and rounds_used < effective_round_budget:
-                        delay_seconds = model_retry_backoff_seconds(
-                            model_attempt_counts.get(ref, 1)
-                        )
+                        delay_seconds = 0.0
+                        if node_turn_controller is not None:
+                            retry_after = getattr(node_turn_controller, "retry_after_seconds", None)
+                            if callable(retry_after):
+                                delay_seconds = float(retry_after(ref) or 0.0)
+                        if delay_seconds <= 0:
+                            delay_seconds = model_retry_backoff_seconds(1)
                         logger.warning(
                             "Stream truncated for {} (round {}/{}); discarded partial reply, retrying in {:.1f}s: {}"
                             if last_failure_was_stream_truncation
@@ -2132,6 +2135,7 @@ class ConfigChatBackend:
                                 slot=route_slot,
                                 model_index=model_index,
                                 tried_model_refs=set(),
+                                force_rebind=True,
                                 filters=RouteCandidateFilters(
                                     required_context_window_tokens=int(required_window)
                                 ),

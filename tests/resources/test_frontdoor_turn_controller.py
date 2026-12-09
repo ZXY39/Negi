@@ -45,19 +45,20 @@ def _controller(clock: _Clock) -> tuple[FrontdoorTurnController, ModelLoadBalanc
     return ftc, balancer, concurrency
 
 
-def test_acquire_is_sticky_per_session_and_spreads_across_sessions() -> None:
+def test_acquire_is_not_sticky_per_session() -> None:
     clock = _Clock()
     ftc, balancer, _concurrency = _controller(clock)
     plan = build_model_route_plan(_config([{"type": "load_balance", "groupKey": "g1"}]), "ceo")
 
     async def run() -> None:
-        first = await ftc.acquire_turn(task_id="frontdoor", node_id="web:s1", route_plan=plan)
-        again = await ftc.acquire_turn(task_id="frontdoor", node_id="web:s1", route_plan=plan)
-        assert first is not None and again is not None
-        # 同一会话粘滞：跨回合沿用同一成员（保前缀缓存）。
-        assert first.selected_model_ref == again.selected_model_ref
-        ftc.release_turn(first, outcome=LEASE_OUTCOME_SUCCESS)
-        ftc.release_turn(again, outcome=LEASE_OUTCOME_SUCCESS)
+        seen = []
+        for _ in range(4):
+            lease = await ftc.acquire_turn(task_id="frontdoor", node_id="web:s1", route_plan=plan)
+            assert lease is not None
+            seen.append(lease.selected_model_ref)
+            ftc.release_turn(lease, outcome=LEASE_OUTCOME_SUCCESS)
+        # 负载均衡组不负责粘滞：同一会话连续获取也按负载重新选。
+        assert len(set(seen)) > 1, f"frontdoor selection stuck to one member: {seen}"
 
         bound = set()
         for index in range(12):

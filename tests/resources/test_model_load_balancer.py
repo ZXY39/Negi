@@ -314,21 +314,17 @@ def test_unknown_and_disabled_group_are_distinguished() -> None:
     assert balancer.select(node_id="node:1", group_key="g_off", route_index=0) == (None, "group_disabled")
 
 
-def test_node_binding_is_sticky_across_rounds() -> None:
+def test_selection_is_not_sticky_across_rounds() -> None:
     permits = _FakePermits()
     balancer = _balancer(_group("g1", "m_a", "m_b", "m_c"), permits=permits)
 
-    first = _select(balancer, "node:sticky")
-    releases = 0
-    for _ in range(5):
-        balancer.release(first, outcome=LEASE_OUTCOME_SUCCESS)
-        releases += 1
-        first = _select(balancer, "node:sticky")
-        assert first.model_key == "m_a"
-    assert releases == 5
-    # 其他节点仍按负载摊开，说明粘滞没有把整组钉死在第一个成员上。
-    others = [_select(balancer, f"node:{index}").model_key for index in range(100, 103)]
-    assert set(others) == {"m_a", "m_b", "m_c"} or len(set(others)) > 1
+    seen: list[str] = []
+    for _ in range(3):
+        lease = _select(balancer, "node:1")
+        seen.append(lease.model_key)
+        balancer.release(lease, outcome=LEASE_OUTCOME_SUCCESS)
+
+    assert len(set(seen)) > 1, f"load-balance selection stuck to one member: {seen}"
 
 
 def test_rebind_triggers_on_capacity_and_rebind_flag() -> None:
@@ -336,31 +332,24 @@ def test_rebind_triggers_on_capacity_and_rebind_flag() -> None:
     balancer = _balancer(_group("g1", "m_a", "m_b"), permits=permits)
 
     first = _select(balancer, "node:1")
-    assert first.model_key == "m_a"
     balancer.release(first, outcome=LEASE_OUTCOME_SUCCESS)
 
-    # 触发一：绑定成员拿不出 permit（外部先把 m_a 的容量占满），才换人。
+    # 触发一：m_a 拿不出 permit，选择层换到 m_b。
     pinned = permits.acquire_least_loaded(model_ref="m_a")
     second = _select(balancer, "node:1")
+    assert second is not None
     assert second.model_key == "m_b"
-    assert second.sticky_rebind_reason == "capacity"
     balancer.release(second, outcome=LEASE_OUTCOME_SUCCESS)
     permits.release(pinned)
 
     # 触发二：显式重绑——组内换成员走的就是这个入口。
     third = _select(balancer, "node:1", rebind=True, rebind_reason="fallback_after_failure")
-    assert third.sticky_rebind_reason == "fallback_after_failure"
+    assert third is not None
     balancer.release(third, outcome=LEASE_OUTCOME_SUCCESS)
 
 
-def test_rate_limit_penalty_never_rebinds_an_existing_binding() -> None:
-    """429 惩罚只决定一次**新**绑定选谁，不动已有绑定。
-
-    被限流的成员让位由组内轮换负责（跑满 `maxRetryRounds` 才换人），与旧模型链同一口径。
-    风暴期实测九个成员跨三个组携带同一组惩罚值——换成员换不到配额缓解，而旧的阈值 1.0
-    让 45/54 个回合在准入期就重绑，把同一节点的上下文在成员之间来回搬。这条断言钉住删除
-    后的语义，别把它当"惩罚没接进选择"补回来。
-    """
+def test_rate_limit_sorts_member_after_healthy_peer() -> None:
+    """429 写入退避记忆，下一次选择把该成员排到健康成员之后。"""
     permits = _FakePermits()
     balancer = _balancer(_group("g1", "m_a", "m_b"), permits=permits)
 
@@ -373,31 +362,23 @@ def test_rate_limit_penalty_never_rebinds_an_existing_binding() -> None:
     assert members["m_a"]["penalty_429"] > 1.0
 
     again = _select(balancer, "node:1")
-    assert again.model_key == "m_a"
-    assert again.sticky_rebind_reason == ""
+    assert again.model_key == "m_b"
     balancer.release(again, outcome=LEASE_OUTCOME_SUCCESS)
 
 
 def test_non_rate_limit_failure_leaves_no_memory() -> None:
-    """失败记忆只有一档：上游限流。其余一律当场交给链 fallback，不跨请求留存。
-
-    这条断言钉的是设计而非疏漏——后来者若把「401 就先冷一段」当 bug 补回来，这里会红。
-    """
+    """失败记忆只有一档：上游限流。其余一律当场交给链 fallback，不跨请求留存。"""
     permits = _FakePermits()
     balancer = _balancer(_group("g1", "m_a", "m_b"), permits=permits)
 
     first = _select(balancer, "node:1")
-    assert first.model_key == "m_a"
     balancer.record_outcome(first, status_code=None, error_text="AuthenticationError: Error code: 401 - bad key")
     balancer.record_outcome(first, status_code=None, error_text="All configured API keys are disabled for model m_a")
     balancer.release(first, outcome=LEASE_OUTCOME_SUCCESS)
 
-    again = _select(balancer, "node:1")
-    assert again.model_key == "m_a"
-    assert again.sticky_rebind_reason == ""
     members = {row["model_key"]: row for row in balancer.snapshot()["groups"]["g1"]["members"]}
     assert members["m_a"]["penalty_429"] == 0.0
-    balancer.release(again, outcome=LEASE_OUTCOME_SUCCESS)
+    assert balancer.retry_after_seconds("m_a") == 0.0
 
 
 def test_rate_limit_words_come_from_the_model_chain_table() -> None:

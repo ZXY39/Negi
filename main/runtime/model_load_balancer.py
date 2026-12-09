@@ -27,7 +27,7 @@ from uuid import uuid4
 
 from loguru import logger
 
-from g3ku.providers.fallback import is_retryable_model_error
+from g3ku.providers.fallback import is_retryable_model_error, model_retry_backoff_seconds
 from main.runtime.model_route import (
     LEASE_OUTCOME_SUCCESS,
     ModelRouteLease,
@@ -143,6 +143,8 @@ class _BucketState:
 class _MemberState:
     reserved: int = 0
     last_selected_seq: int = 0
+    retry_attempt: int = 0
+    next_retry_at: float = 0.0
 
 
 @dataclass(slots=True)
@@ -312,7 +314,7 @@ class ModelLoadBalancer:
             if not group.enabled:
                 return None, "group_disabled"
 
-            candidates, sticky_model, busy_reason, binding_drop_reason = self._eligibility_locked(
+            candidates, _sticky_model, busy_reason, binding_drop_reason = self._eligibility_locked(
                 node_id=normalized_node_id,
                 group=group,
                 filters=effective_filters,
@@ -322,29 +324,8 @@ class ModelLoadBalancer:
             if busy_reason:
                 return None, busy_reason
 
-            # 粘滞优先：绑定的成员只要还合格就先用它，只有它拿不出 permit 才换人。
-            # 逐回合按 score 重选会把节点在成员之间来回抖，而换 model_key 等于换前缀
-            # 缓存命名空间。429 惩罚只进打分（决定一次**新**绑定选谁），不参与已有
-            # 绑定的去留：某个成员真被限流时，让位由组内轮换完成——它跑满
-            # `maxRetryRounds` 才换下一个成员，与旧模型链同一口径。
-            if sticky_model and sticky_model in candidates:
-                lease = self._try_bind_locked(
-                    node_id=normalized_node_id,
-                    task_id=task_id,
-                    route_index=route_index,
-                    group=group,
-                    model_key=sticky_model,
-                    sticky=True,
-                    rebind_reason="",
-                )
-                if lease is not None:
-                    return lease, ""
-                self._bindings.pop(normalized_node_id, None)
-                binding_drop_reason = binding_drop_reason or "capacity"
-            elif sticky_model:
-                binding_drop_reason = binding_drop_reason or self._binding_blocked_reason(sticky_model, effective_filters)
-                self._bindings.pop(normalized_node_id, None)
-
+            # 负载均衡组不负责粘滞：每次选择都按退避 + 负载排序重新选。
+            # 需要粘滞的会话应使用 direct 模型，而不是负载均衡组。
             ordered = sorted(candidates, key=lambda model_key: self._order_key(model_key))
             for model_key in ordered:
                 lease = self._try_bind_locked(
@@ -412,7 +393,7 @@ class ModelLoadBalancer:
                 return 0, "", "unknown_group"
             if not group.enabled:
                 return 0, "", "group_disabled"
-            candidates, sticky_model, busy_reason, _drop = self._eligibility_locked(
+            candidates, _sticky_model, busy_reason, _drop = self._eligibility_locked(
                 node_id=str(node_id or "").strip(),
                 group=group,
                 filters=effective_filters,
@@ -420,13 +401,14 @@ class ModelLoadBalancer:
                 rebind_reason="",
             )
             if busy_reason:
-                return 0, sticky_model, busy_reason
+                return 0, "", busy_reason
             windows = [
                 int(member.context_window_tokens or 0)
                 for member in group.members
                 if member.model_key in candidates and int(member.context_window_tokens or 0) > 0
             ]
-            return (min(windows) if windows else 0), (sticky_model or str(candidates[0] or "")), ""
+            predicted = min(candidates, key=lambda key: self._order_key(key)) if candidates else ""
+            return (min(windows) if windows else 0), str(predicted), ""
 
     def serveability(self, *, group_key: str, filters: RouteCandidateFilters | None = None) -> tuple[bool, str, int]:
         """这个组在**任何容量下**能不能服务一次请求：只看组是否存在、是否启用、候选过滤是否放行。
@@ -474,10 +456,19 @@ class ModelLoadBalancer:
             return "filter_changed"
         return "plan_changed"
 
-    def _order_key(self, model_key: str) -> tuple[float, int, str]:
-        """score 升序 → 最久未被选中 → 稳定 key，保证可测且不固定首项。"""
+    def _order_key(self, model_key: str) -> tuple[float, float, float, int, str]:
+        """健康优先 → 退避恢复更早 → score 升序 → 最久未选中 → 稳定 key。"""
+        now = self._clock()
+        state = self._state(model_key)
         metrics = self._metrics(model_key)
-        return (metrics.score, int(self._state(model_key).last_selected_seq), str(model_key))
+        in_backoff = 1.0 if float(state.next_retry_at) > now else 0.0
+        return (
+            in_backoff,
+            float(state.next_retry_at),
+            float(metrics.score),
+            int(state.last_selected_seq),
+            str(model_key),
+        )
 
     # ------------------------------------------------------------------ 观测与释放
 
@@ -505,10 +496,18 @@ class ModelLoadBalancer:
         if lease is None:
             return
         if not is_rate_limited(status_code, error_text):
+            if status_code is None and not str(error_text or "").strip():
+                with self._lock:
+                    state = self._state(lease.model_key)
+                    state.retry_attempt = 0
+                    state.next_retry_at = 0.0
             return
         now = self._clock()
         dimension = classify_throttle_dimension(error_text)
         with self._lock:
+            state = self._state(lease.model_key)
+            state.retry_attempt += 1
+            state.next_retry_at = now + model_retry_backoff_seconds(state.retry_attempt)
             for bucket_key in self._buckets_for(lease.model_key):
                 bucket = self._bucket(bucket_key)
                 bucket.penalty_events.append(now)
@@ -516,6 +515,11 @@ class ModelLoadBalancer:
                 self._trim(bucket.penalty_events, PENALTY_RETENTION_SECONDS)
                 self._trim(bucket.throttle_events, PENALTY_RETENTION_SECONDS)
                 self._buffer_outbound_event(bucket_key, "throttle", now, dimension)
+
+    def retry_after_seconds(self, model_key: str) -> float:
+        with self._lock:
+            state = self._state(str(model_key or "").strip())
+            return max(0.0, float(state.next_retry_at) - self._clock())
 
     def release(self, lease: ModelRouteLease, *, outcome: str = LEASE_OUTCOME_SUCCESS, error: str = "") -> None:
         """exactly-once 释放：归还 permit，并把未派发出去的 reserved 归零。"""
