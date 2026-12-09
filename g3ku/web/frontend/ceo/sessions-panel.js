@@ -358,7 +358,11 @@ function syncCeoSessionUnreadState(sessions = [], activeId = activeSessionId()) 
         }
 
         if (messageCount < previousCount) {
-            nextUnread[sessionId] = 0;
+            // 目录通道（补丁 / 快照 / REST 缓存）的 message_count 会落后于聊天通道，
+            // 上下文压缩/截断也会让它合法回落；这两种情况都不等于「用户读过了」。
+            // 保留未读，基线也不跟着降，避免下一次正增长把同一批消息重复记成未读。
+            nextCounts[sessionId] = previousCount;
+            nextUnread[sessionId] = existingUnread;
             return;
         }
 
@@ -511,7 +515,10 @@ function renderCeoSessionCard(item, { allowActions = false, index = -1, channelG
     const preview = String(item?.preview_text || "").trim() || "No messages yet.";
     const title = String(item?.title || sessionId || "Session");
     const glyph = ceoSessionGlyph(item);
-    const unreadCount = isActive ? 0 : sessionUnreadCount(sessionId);
+    // 当前会话的自动未读恒为 0（打开即已读），但「标记为未读」是用户显式动作：
+    // 它要立刻在这张卡上看到角标，不能等切走才出现。
+    const manualUnread = S.ceoSessionManualUnread?.[sessionId] ? 1 : 0;
+    const unreadCount = isActive ? manualUnread : sessionUnreadCount(sessionId);
     const unreadText = unreadCount > 99 ? "99+" : String(unreadCount);
     const createdText = formatSessionTime(item?.created_at);
     const type = String(item?.chat_type || "").trim();

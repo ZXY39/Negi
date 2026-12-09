@@ -136,6 +136,10 @@ function loadApp() {
             releaseCeoQueuedFollowUp,
             renderQueuedCeoFollowUps,
             syncCeoSessionUnreadState,
+            applyCeoSessionsPayload,
+            applyCeoSessionPatch,
+            renderCeoSessionCard,
+            markCeoSessionUnread,
             noteCeoSelfSentMessages,
             sendCeoMessage,
             maybeDispatchQueuedCeoFollowUps,
@@ -400,6 +404,63 @@ test("编辑撤回：镜像与本地副本一起退场，不再从合并结果�
     assert.equal(await api.releaseCeoQueuedFollowUp("server:t1", { refillComposer: false }), true);
     assert.deepEqual(withdrawn, ["t1"]);
     assert.equal(api.getMergedCeoQueuedFollowUps("web:a").length, 0);
+});
+
+test("切到别的会话时，其它会话的未读角标保留", () => {
+    const api = loadApp();
+    api.ApiClient.setActiveSessionId = () => {};
+    api.ApiClient.getActiveSessionId = () => "web:b";
+    api.S.ceoSessionMessageCounts = { "web:a": 10, "web:b": 5 };
+    api.S.ceoSessionUnread = { "web:a": 2 };
+    api.S.ceoSessionHydrated = true;
+    api.applyCeoSessionsPayload({
+        items: [
+            { session_id: "web:a", message_count: 10, session_family: "local", updated_at: "2026-12-09T07:00:00Z" },
+            { session_id: "web:b", message_count: 5, session_family: "local", updated_at: "2026-12-09T07:10:00Z" },
+        ],
+        channel_groups: [],
+        active_session_id: "web:b",
+    });
+    assert.equal(api.S.ceoSessionUnread["web:a"], 2);
+});
+
+test("后台会话新增回复时，目录补丁立即记一条未读", () => {
+    const api = loadApp();
+    api.ApiClient.setActiveSessionId = () => {};
+    api.S.ceoSessionMessageCounts = { "web:a": 10, "web:b": 5 };
+    api.S.ceoSessionUnread = { "web:a": 2 };
+    api.S.ceoSessionHydrated = true;
+    api.S.activeSessionId = "web:b";
+    api.S.ceoSessions = [
+        { session_id: "web:a", message_count: 10, session_family: "local" },
+        { session_id: "web:b", message_count: 5, session_family: "local" },
+    ];
+    api.applyCeoSessionPatch({
+        item: { session_id: "web:a", message_count: 11, session_family: "local", updated_at: "2026-12-09T07:20:00Z" },
+        active_session_id: "web:b",
+    });
+    assert.equal(api.S.ceoSessionUnread["web:a"], 3);
+});
+
+test("目录计数回落时保留未读角标与基线", () => {
+    const api = loadApp();
+    api.S.ceoSessionMessageCounts = { "web:a": 11 };
+    api.S.ceoSessionUnread = { "web:a": 3 };
+    api.S.ceoSessionHydrated = true;
+    api.syncCeoSessionUnreadState([
+        { session_id: "web:a", message_count: 10 },
+    ], "web:b");
+    assert.equal(api.S.ceoSessionUnread["web:a"], 3);
+    assert.equal(api.S.ceoSessionMessageCounts["web:a"], 11);
+});
+
+test("当前会话被标记为未读时，卡片立刻画角标", () => {
+    const api = loadApp();
+    api.S.activeSessionId = "web:a";
+    api.S.ceoSessionUnread = { "web:a": 0 };
+    api.S.ceoSessionManualUnread = { "web:a": true };
+    const html = api.renderCeoSessionCard({ session_id: "web:a", title: "A", message_count: 5 }, {});
+    assert.ok(html.includes("ceo-session-unread"));
 });
 
 
