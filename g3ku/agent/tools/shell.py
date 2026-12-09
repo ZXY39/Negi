@@ -49,6 +49,28 @@ _EXEC_INLINE_CHAR_LIMIT = 5_000
 # 与超时路径 _collect_terminated_process_output 的 5s 排空宽限保持一致。
 _POST_EXIT_DRAIN_GRACE_SECONDS = 5.0
 
+# PowerShell 5.1 的 `Get-Content` 在文件没有 BOM 时按**系统 ANSI 代码页**解码
+# （简中机器是 cp936）。仓库里的文档/配置都是 UTF-8 无 BOM，模型写的裸
+# `Get-Content docs\x.md` 于是在读的那一刻就解错：拿到的是一串"看似中文"的乱码，
+# 而且它已经是合法 UTF-8 字符，输出侧任何编码嗅探都救不回来（`subprocess_text`
+# 只能按字节猜，坏的是字符不是字节）。这里给读文件类 cmdlet 预设 UTF-8。
+#
+# 只预设读：5.1 的 `-Encoding utf8` 写文件会带 BOM，落盘统一走 filesystem_* 道，
+# 不在这里改变写语义。要按系统 ANSI 读旧文件时，命令里显式 `-Encoding Default`
+# 会覆盖默认值。
+# 注意 5.1 的 `-Encoding` 是枚举参数，只能给字符串 `'utf8'`；传 Encoding 对象会
+# 绑定失败并静默退回旧行为（实测会打一条 warning，然后照样乱码）。
+_WINDOWS_UTF8_PRELUDE = (
+    "$PSDefaultParameterValues['Get-Content:Encoding'] = 'utf8'; "
+    "$PSDefaultParameterValues['Select-String:Encoding'] = 'utf8'; "
+    "$PSDefaultParameterValues['Import-Csv:Encoding'] = 'utf8'; "
+    "try { "
+    "$__g3kuUtf8 = New-Object System.Text.UTF8Encoding $false; "
+    "[Console]::OutputEncoding = $__g3kuUtf8; "
+    "$OutputEncoding = $__g3kuUtf8 "
+    "} catch { }"
+)
+
 # Windows 后台车道的 broker 回执等待上限（秒）。broker 起完目标即退出，正常毫秒级返回。
 _BACKGROUND_BROKER_TIMEOUT_SECONDS = 20.0
 # broker 脚本：stdin 收 JSON spec（argv/cwd/log_path/creationflags），起目标后把目标 pid
@@ -1290,7 +1312,9 @@ class ExecTool(Tool):
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
-            command,
+            # 前置 UTF-8 读文件默认值：不前置的话裸 `Get-Content` 会按 cp936 解
+            # UTF-8 文件，中文在读取阶段就变成乱码（详见常量注释）。
+            f"{_WINDOWS_UTF8_PRELUDE}; {command}",
         ]
 
     @staticmethod

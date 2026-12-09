@@ -59,7 +59,18 @@ def test_windows_shell_argv_uses_powershell(monkeypatch, tmp_path) -> None:
     argv = ExecTool._windows_shell_argv('pwd')
 
     assert argv[0] == str(powershell_exe)
-    assert argv[-1] == 'pwd'
+    assert argv[-1].endswith('; pwd')
+
+
+def test_windows_shell_argv_defaults_file_reads_to_utf8() -> None:
+    # 裸 `Get-Content` 在 PS 5.1 上按系统 ANSI 代码页读，UTF-8 无 BOM 的中文文档
+    # 会在读取阶段变成乱码；前置的默认值必须挂在同一条 -Command 上。
+    argv = ExecTool._windows_shell_argv('Get-Content docs\\a.md')
+
+    command = argv[-1]
+    assert "$PSDefaultParameterValues['Get-Content:Encoding'] = 'utf8'" in command
+    assert "$PSDefaultParameterValues['Select-String:Encoding'] = 'utf8'" in command
+    assert command.endswith('; Get-Content docs\\a.md')
 
 
 @pytest.mark.asyncio
