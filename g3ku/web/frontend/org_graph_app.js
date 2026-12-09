@@ -2382,6 +2382,15 @@ function setCeoModelRetryFloatSuppressed(suppressed) {
     syncCeoModelRetryToast();
 }
 
+// 输入区左侧的浮层（模型/上下文面板、风险面板）共用同一块空间：
+// 任一打开时都收起重试浮标，全部关闭后才恢复。
+function syncCeoComposerFloatingPill() {
+    const modelOpen = !!S.ceoModelSelection?.panelOpen;
+    const riskPanel = typeof document !== "undefined" ? document.getElementById("ceo-risk-panel") : null;
+    const riskOpen = !!riskPanel && !riskPanel.hidden;
+    setCeoModelRetryFloatSuppressed(modelOpen || riskOpen);
+}
+
 function ceoSnapshotHasEquivalentUserMessage(messages = [], candidate = null) {
     const normalizedCandidate = normalizeCeoSnapshotMessage(candidate);
     if (!normalizedCandidate || normalizedCandidate.role !== "user") return false;

@@ -841,6 +841,8 @@ function clearCeoModelChainDraft(sessionId) {
 function openCeoModelModePanel() {
     const sessionId = String(activeSessionId() || "").trim();
     if (!sessionId) return;
+    // 两栏都锚在同一处输入行左侧：打开上下文面板时收起权限面板，避免叠在一起。
+    if (typeof closeCeoRiskPanel === "function") closeCeoRiskPanel();
     // 面板与重试浮标、审批浮层抢同一块输入框上方空间：打开时收起它们。
     if (typeof setCeoModelRetryFloatSuppressed === "function") setCeoModelRetryFloatSuppressed(true);
     if (typeof setCeoApprovalViewportSuppressed === "function") setCeoApprovalViewportSuppressed(true);
@@ -894,7 +896,8 @@ function closeCeoModelModePanel() {
         dragFrom: -1,
         dropIndex: null,
     };
-    if (typeof setCeoModelRetryFloatSuppressed === "function") setCeoModelRetryFloatSuppressed(false);
+    if (typeof syncCeoComposerFloatingPill === "function") syncCeoComposerFloatingPill();
+    else if (typeof setCeoModelRetryFloatSuppressed === "function") setCeoModelRetryFloatSuppressed(false);
     if (typeof setCeoApprovalViewportSuppressed === "function") setCeoApprovalViewportSuppressed(false);
     syncCeoModelModeControl();
     return true;

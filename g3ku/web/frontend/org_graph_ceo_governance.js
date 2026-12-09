@@ -528,6 +528,7 @@ function openCeoRiskPanel() {
     if (typeof closeCeoModelModePanel === "function") closeCeoModelModePanel();
     state.panelOpen = true;
     renderCeoRiskPanel();
+    if (typeof syncCeoComposerFloatingPill === "function") syncCeoComposerFloatingPill();
     if (!state.loaded && !state.loading) void loadToolGovernanceMode({ quiet: false });
 }
 
@@ -537,6 +538,7 @@ function closeCeoRiskPanel() {
     if (!state.panelOpen) return;
     state.panelOpen = false;
     renderCeoRiskPanel();
+    if (typeof syncCeoComposerFloatingPill === "function") syncCeoComposerFloatingPill();
 }
 
 function toggleCeoRiskPanel() {
