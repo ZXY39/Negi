@@ -881,13 +881,29 @@ function ceoSandboxImpactText(targetRestricted) {
                 : "安全：允许列表外的工具调用会被拒绝；这是操作员自己的会话，随时可以再关掉。",
         ].join("\n\n");
     }
-    return [
+    const blocks = [
         "工具面：数据面工具回到宿主执行；写文件、执行命令、联网恢复可用。",
         cacheText,
         thirdParty
             ? "安全：控制面拒绝与记忆门仍然生效，但宿主文件与命令只剩 exec 自身的形态守卫；这个群的发送者因此能触达本机能力。"
             : "安全：工具按你当前系统账号的权限执行；误操作没有第二道边界。",
-    ].join("\n\n");
+    ];
+    // 沙箱只活在受限档里：切全权限会顺手把沙箱关掉，确认里得说清这个连带动作。
+    if (ceoSandboxTierCache.runsInJail) {
+        blocks.push("沙箱：这个会话正在沙箱里跑，切到全权限会同时关闭沙箱，沙箱卷里的文件不再参与本会话。");
+    }
+    return blocks.join("\n\n");
+}
+
+// 沙箱只活在受限档：从全权限进沙箱会顺手把本会话降到受限，确认里要提一句。
+function ceoSandboxEnterJailText() {
+    const blocks = [
+        "这个会话的数据面工具改为在沙箱内执行：文件读写落在会话卷，命令在 jail 里跑；控制面（记忆、任务、cron、配置）仍然拒绝或走宿主正常车道。",
+    ];
+    if (ceoSandboxTierCache.restricted === false) {
+        blocks.push("权限：进入沙箱会同时把本会话从全权限切到受限模式，宿主上的写入与执行不再可用。");
+    }
+    return blocks.join("\n\n");
 }
 
 async function toggleCeoRiskSandboxJail() {
@@ -913,7 +929,7 @@ async function toggleCeoRiskSandboxJail() {
     openConfirm({
         title: entering ? "进入沙箱模式？" : "退出沙箱？",
         text: entering
-            ? "这个会话的数据面工具改为在沙箱内执行：文件读写落在会话卷，命令在 jail 里跑；控制面（记忆、任务、cron、配置）仍然拒绝或走宿主正常车道。"
+            ? ceoSandboxEnterJailText()
             : "退出后回到受限模式：数据面回到宿主执行，只保留工具白名单与 exec 守卫；沙箱卷里的文件不再参与本会话。",
         confirmLabel: entering ? "进入沙箱模式" : "退出沙箱",
         input: { label: "项目解锁口令", type: "password", placeholder: "仅本次切换使用", required: true },

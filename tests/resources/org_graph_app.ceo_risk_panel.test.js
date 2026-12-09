@@ -595,6 +595,7 @@ test("沙箱行开关：点开一步进沙箱，点关退回受限", async () =>
     await settle();
     assert.equal(dialog?.title, "进入沙箱模式？");
     assert.match(dialog?.text || "", /jail/);
+    assert.doesNotMatch(dialog?.text || "", /从全权限切到受限/, "本来就受限时不用提醒换权限");
     assert.deepEqual(plain(patched), [], "确认之前只弹窗");
     await dialog.onConfirm({ value: "live-test-pass" });
     assert.deepEqual(plain(patched), [
@@ -648,11 +649,43 @@ test("沙箱可用但当前全权限：点沙箱行也是一步进沙箱", async
     ctx.elements.get("ceo-risk-panel").dispatch("click", { target: jail });
     await settle();
     assert.equal(dialog?.title, "进入沙箱模式？");
+    assert.match(dialog?.text || "", /从全权限切到受限/, "全权限态进沙箱要提醒权限一并变化");
     await dialog.onConfirm({ value: "live-test-pass" });
     assert.deepEqual(plain(patched), [
         { mode: "restricted", sandbox: true, unlock_password: "live-test-pass" },
     ]);
     assert.equal(jailTitle.textContent, "沙箱模式已开启");
+});
+
+test("沙箱中切全权限：确认里提醒沙箱会一并关闭", async () => {
+    const ctx = loadGovernance({
+        governanceItem: { enabled: false, mode: "all_pass", whitelist_tools: [], whitelist_customized: false },
+        extraIds: ["ceo-risk-sandbox-btn", "ceo-risk-sandbox-title", "ceo-risk-sandbox-jail-btn"],
+    });
+    const patched = stubSandboxFetch(ctx, {
+        mode: "restricted",
+        thirdParty: false,
+        installState: "ready",
+        sandbox: true,
+    });
+    let dialog = null;
+    ctx.openConfirm = (options) => { dialog = options; };
+
+    ctx.elements.get("ceo-risk-btn").dispatch("click");
+    await settle();
+    const row = ctx.elements.get("ceo-risk-sandbox-btn");
+    const jailTitle = ctx.elements.get("ceo-risk-sandbox-jail-title");
+    assert.equal(jailTitle.textContent, "沙箱模式已开启");
+
+    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: row });
+    await settle();
+    assert.equal(dialog?.title, "切到全权限模式？");
+    assert.match(dialog?.text || "", /正在沙箱里跑/);
+    assert.match(dialog?.text || "", /同时关闭沙箱/);
+
+    await dialog.onConfirm({ value: "live-test-pass" });
+    assert.deepEqual(plain(patched), [{ mode: "unrestricted", unlock_password: "live-test-pass" }]);
+    assert.equal(jailTitle.textContent, "沙箱模式已关闭", "切全权限时沙箱行被动变灰");
 });
 
 test("沙箱不可用时沙箱行整行不出现", async () => {
@@ -721,6 +754,7 @@ test("第三方会话关闭沙箱：口令错留在二次确认里，口令对�
     await settle();
     assert.equal(dialog?.title, "切到全权限模式？");
     assert.match(dialog?.text || "", /exec 自身的形态守卫/);
+    assert.doesNotMatch(dialog?.text || "", /同时关闭沙箱/, "没在沙箱里就不用提醒");
 
     await assert.rejects(() => dialog.onConfirm({ value: "wrong" }), /口令不正确/);
     assert.deepEqual(plain(patched), [{ mode: "unrestricted", unlock_password: "wrong" }]);
