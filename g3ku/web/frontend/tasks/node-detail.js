@@ -649,7 +649,7 @@ function fileExtensionLabel(path = "") {
     const base = String(path || "").split(/[\\/]/).pop() || "";
     const dot = base.lastIndexOf(".");
     if (dot <= 0 || dot === base.length - 1) return "";
-    return `.${base.slice(dot + 1).toLowerCase()}`;
+    return `.${base.slice(dot + 1)}`;
 }
 
 function fileActionTitle(verb, path = "") {
