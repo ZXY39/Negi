@@ -8251,6 +8251,7 @@ function applyCeoToolStepState(item, { status = "running", toolName = "tool", pu
     if (toolCallId) item.dataset.toolCallId = toolCallId;
     item.dataset.progressKind = String(kind || "").trim();
     const titleEl = item.querySelector(".interaction-step-title");
+    const kindEl = item.querySelector(".interaction-step-kind");
     const startedEl = item.querySelector(".interaction-step-started");
     const statusEl = item.querySelector(".interaction-step-status");
     const iconWrap = item.querySelector(".tool-status-icon");
@@ -8260,7 +8261,23 @@ function applyCeoToolStepState(item, { status = "running", toolName = "tool", pu
     const incomingPurpose = normalizeToolPurposeText(purpose);
     if (incomingPurpose) item.dataset.toolPurpose = incomingPurpose;
     const purposeText = incomingPurpose || String(item.dataset.toolPurpose || "").trim();
-    if (titleEl) titleEl.textContent = toolDisplayTitle(toolName, purposeText);
+    const kindDisplay = typeof toolKindDisplay === "function"
+        ? toolKindDisplay({ tool_name: toolName, arguments_text: item.dataset.argumentsText || "" })
+        : null;
+    if (titleEl) titleEl.textContent = kindDisplay?.title || toolDisplayTitle(toolName, purposeText);
+    if (kindEl) {
+        if (kindDisplay) {
+            kindEl.hidden = false;
+            if (kindEl.dataset.iconName !== kindDisplay.icon) {
+                kindEl.dataset.iconName = kindDisplay.icon;
+                kindEl.innerHTML = `<i data-lucide="${esc(kindDisplay.icon)}"></i>`;
+            }
+        } else {
+            kindEl.hidden = true;
+            kindEl.innerHTML = "";
+            delete kindEl.dataset.iconName;
+        }
+    }
     if (startedEl instanceof HTMLElement) {
         const startedLabel = formatCompactTime(item.dataset.startedAt || "");
         startedEl.hidden = !startedLabel;
@@ -8593,10 +8610,18 @@ function applyCeoToolEventToTurn(turn, event = {}) {
         turn.liveToolPurposeByCallId[callKey] = incomingPurpose;
     }
     // 账本已经画上这次调用（补丁按帧先到、工具帧后到）就不再建行，
-    // 否则分组卡里会同时挂着正式轮次和一条实时行。
-    if (callKey && ceoCommittedToolCallKeys(turn.lastExecutionTraceSummary).has(callKey)) return null;
-    const host = ceoLiveToolStepHost(turn);
+    // 否则分组卡里会同时挂着正式轮次和一条实时行。但只拦「建行」：这条已经
+    // 存在的实时行还要接终态帧——账本接手后同 call 的 chip 被实时行盖住，
+    // 终态帧被整帧丢掉，那一行就会一直转圈，直到切会话重建才恢复。
     let item = findCeoToolStep(turn, { toolCallId, toolName });
+    if (
+        callKey
+        && ceoCommittedToolCallKeys(turn.lastExecutionTraceSummary).has(callKey)
+        && !(item instanceof HTMLElement)
+    ) {
+        return null;
+    }
+    const host = ceoLiveToolStepHost(turn);
     const stage = ceoToolStage(toolName, rawText, status);
     if (!(item instanceof HTMLElement)) {
         item = document.createElement("div");
@@ -8605,6 +8630,7 @@ function applyCeoToolEventToTurn(turn, event = {}) {
             <div class="interaction-step-header" role="button" tabindex="0" aria-expanded="false" title="展开输出">
                 <span class="interaction-step-lead">
                     <span class="tool-status-icon is-running" data-icon-name="loader"><i data-lucide="loader"></i></span>
+                    <span class="interaction-step-kind" hidden></span>
                     <span class="interaction-step-title"></span>
                 </span>
             </div>

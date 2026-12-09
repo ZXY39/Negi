@@ -551,3 +551,25 @@ test("批次关闭后新一批工具行挂到当前最后一组", () => {
     ceoLiveToolStepHost(turn);
     assert.equal(host.parentElement, body1);
 });
+
+test("账本在工具跑完前接手时，终态帧仍把实时行翻成完成", () => {
+    const { applyCeoToolEventToTurn } = loadApp();
+    const turn = makeTurn();
+    const base = {
+        tool_name: "exec",
+        tool_call_id: "call_late_end",
+        timestamp: new Date().toISOString(),
+    };
+
+    const running = applyCeoToolEventToTurn(turn, { ...base, status: "running", kind: "tool_start" });
+    assert.equal(running.dataset.stepState, "running");
+
+    // 工具还在跑，账本补丁先到：这次调用已经进了 lastExecutionTraceSummary。
+    turn.lastExecutionTraceSummary = {
+        turns: [{ tools: [{ tool_name: "exec", tool_call_id: "call_late_end" }] }],
+    };
+
+    const item = applyCeoToolEventToTurn(turn, { ...base, status: "success", kind: "tool_end", output_text: "ok" });
+    assert.ok(item, "终态帧要更新已存在的实时行，不能被账本判据整帧丢掉");
+    assert.equal(item.dataset.stepState, "success");
+});
