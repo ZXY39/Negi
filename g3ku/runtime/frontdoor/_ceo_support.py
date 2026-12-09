@@ -484,30 +484,21 @@ class CeoFrontDoorSupport:
         return f"{tool_name} ({suffix})" if suffix else tool_name
 
     @staticmethod
-    def _tool_arguments_preview(arguments: dict[str, Any]) -> dict[str, Any]:
-        """实时工具行要能按结构化参数排版，不能只靠前三个键的截断 hint。
+    def _tool_arguments_path(arguments: dict[str, Any]) -> str:
+        """实时行只带一个文件路径：标题/图标够用，完整参数点开时按需回取。
 
-        path/paths 给更长的上限（文件名与扩展名要完整），其余值截到 400 字；
-        只带预览，不把 old_text/new_text 这类整段正文塞进 WS 帧。
+        只认 path / paths 的第一个字符串；其他工具没有这两个键就返回空，
+        不把整份参数塞进 tool_start 帧。
         """
-        def preview_value(value: Any, limit: int) -> Any:
-            if isinstance(value, str):
-                return value if len(value) <= limit else value[:limit].rstrip() + "..."
-            if isinstance(value, (int, float, bool)) or value is None:
-                return value
+        for key in ("path", "paths"):
+            value = arguments.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
             if isinstance(value, list):
-                return [preview_value(item, limit) for item in value[:8]]
-            if isinstance(value, dict):
-                return {str(key): preview_value(item, limit) for key, item in list(value.items())[:8]}
-            text = str(value)
-            return text if len(text) <= limit else text[:limit].rstrip() + "..."
-
-        preview: dict[str, Any] = {}
-        for key, value in list(arguments.items())[:12]:
-            name = str(key)
-            limit = 2000 if name in {"path", "paths"} else 400
-            preview[name] = preview_value(value, limit)
-        return preview
+                for item in value:
+                    if isinstance(item, str) and item.strip():
+                        return item.strip()
+        return ""
 
     @staticmethod
     def _tool_display_purpose(tool_name: str, arguments: dict[str, Any]) -> str:
@@ -876,6 +867,7 @@ class CeoFrontDoorSupport:
                 )
                 return error_text, error_text, "error", "", "", None
         tool_purpose = self._tool_display_purpose(tool_name, normalized_arguments)
+        argument_path = self._tool_arguments_path(normalized_arguments)
         await self._emit_progress(
             on_progress,
             self._tool_invocation_hint(tool_name, normalized_arguments),
@@ -883,11 +875,7 @@ class CeoFrontDoorSupport:
             event_data={
                 "tool_name": tool_name,
                 "arguments_text": self._tool_invocation_hint(tool_name, normalized_arguments),
-                **(
-                    {"arguments_preview": self._tool_arguments_preview(normalized_arguments)}
-                    if normalized_arguments
-                    else {}
-                ),
+                **({"arguments_path": argument_path} if argument_path else {}),
                 **({"tool_purpose": tool_purpose} if tool_purpose else {}),
                 **({"tool_call_id": normalized_tool_call_id} if normalized_tool_call_id else {}),
             },

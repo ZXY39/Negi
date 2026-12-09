@@ -1704,7 +1704,7 @@ def _serialize_tool_event(event: AgentEvent) -> dict[str, Any] | None:
         'output_text': str(data.get('output_text') or '').strip(),
         'output_preview_text': str(data.get('output_preview_text') or '').strip(),
         'arguments_text': str(data.get('arguments_text') or '').strip(),
-        'arguments_preview': data.get('arguments_preview') if isinstance(data.get('arguments_preview'), dict) else {},
+        'arguments_path': str(data.get('arguments_path') or '').strip(),
         'timestamp': event.timestamp,
         'tool_call_id': str(payload.get('tool_call_id') or data.get('tool_call_id') or ''),
         'is_error': is_error,

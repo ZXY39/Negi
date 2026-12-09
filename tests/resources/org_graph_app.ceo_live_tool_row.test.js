@@ -597,22 +597,23 @@ test("账本已画过这次调用时，开跑帧仍要建出带 purpose 与参�
     assert.equal(item.querySelector(".interaction-step-title").textContent, "Check pytest availability");
 });
 
-test("结构化参数预览让实时行显示真实扩展名并按 JSON 排版", () => {
+test("arguments_path 让实时行显示真实扩展名，完整参数仍按 tool_call_id 回取", () => {
     const { applyCeoToolEventToTurn } = loadApp();
     const turn = makeTurn();
 
     const item = applyCeoToolEventToTurn(turn, {
         tool_name: "filesystem_edit",
-        tool_call_id: "call_edit_preview",
+        tool_call_id: "call_edit_path",
         status: "running",
         kind: "tool_start",
         text: "filesystem_edit (new_text=..., old_text=..., path=C:\\Users\\...",
         arguments_text: "filesystem_edit (new_text=..., old_text=..., path=C:\\Users\\...",
-        arguments_preview: { path: "C:/x/app.py", old_text: "old", new_text: "new" },
+        arguments_path: "C:/x/app.py",
         timestamp: new Date().toISOString(),
     });
 
     assert.equal(item.querySelector(".interaction-step-title").textContent, "编辑 .py 文件");
-    assert.ok(item.dataset.argumentsText.includes('"path": "C:/x/app.py"'));
-    assert.ok(item.dataset.argumentsText.includes('\n  "old_text"'), "参数应按 JSON 缩进排版");
+    assert.equal(item.dataset.argumentsPath, "C:/x/app.py");
+    // 参数框不再塞完整参数，只保留截断 hint；展开时才按 tool_call_id 回取。
+    assert.equal(item.dataset.argumentsText, "filesystem_edit (new_text=..., old_text=..., path=C:\\Users\\...");
 });

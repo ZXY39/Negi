@@ -353,22 +353,13 @@ def test_tool_event_serializes_exec_purpose():
     assert "tool_purpose" not in without_purpose
 
 
-def test_tool_arguments_preview_keeps_file_fields_and_truncates_long_text():
-    preview = CeoFrontDoorSupport._tool_arguments_preview({
-        "path": "C:/x/app.py",
-        "old_text": "o" * 500,
-        "new_text": "n" * 500,
-        "recursive": True,
-        "paths": ["C:/a.md", "C:/b.txt"],
-    })
-    assert preview["path"] == "C:/x/app.py"
-    assert preview["paths"] == ["C:/a.md", "C:/b.txt"]
-    assert preview["recursive"] is True
-    assert preview["old_text"].endswith("...")
-    assert len(preview["old_text"]) <= 403
+def test_tool_arguments_path_returns_first_file_path():
+    assert CeoFrontDoorSupport._tool_arguments_path({"path": "C:/x/app.py"}) == "C:/x/app.py"
+    assert CeoFrontDoorSupport._tool_arguments_path({"paths": ["C:/a.md", "C:/b.txt"]}) == "C:/a.md"
+    assert CeoFrontDoorSupport._tool_arguments_path({"command": "ls"}) == ""
 
 
-def test_tool_event_serializes_arguments_preview():
+def test_tool_event_serializes_arguments_path():
     event = wcz._serialize_tool_event(
         AgentEvent(
             type="tool_execution_start",
@@ -377,13 +368,13 @@ def test_tool_event_serializes_arguments_preview():
                 "tool_name": "filesystem_edit",
                 "data": {
                     "arguments_text": "filesystem_edit (new_text=..., old_text=..., path=C:\\Users\\...)",
-                    "arguments_preview": {"path": "C:/x/app.py", "old_text": "old"},
+                    "arguments_path": "C:/x/app.py",
                 },
             },
         )
     )
     assert event is not None
-    assert event["arguments_preview"] == {"path": "C:/x/app.py", "old_text": "old"}
+    assert event["arguments_path"] == "C:/x/app.py"
 
     plain = wcz._serialize_tool_event(
         AgentEvent(
@@ -393,7 +384,7 @@ def test_tool_event_serializes_arguments_preview():
         )
     )
     assert plain is not None
-    assert plain["arguments_preview"] == {}
+    assert plain["arguments_path"] == ""
 
 
 def test_handshake_sends_partial_tail_before_full_and_reuses_catalog(harness):

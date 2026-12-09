@@ -90,6 +90,10 @@ test("文件编辑/删除工具显示图标与真实扩展名", () => {
     assert.equal(remove.icon, "trash-2");
     assert.equal(remove.title, "删除 .md 文件");
     assert.equal(api.toolKindDisplay({ tool_name: "exec", arguments_text: "{}" }), null);
+    assert.equal(
+        api.toolKindDisplay({ tool_name: "filesystem_edit", arguments_path: "C:/x/app.py" }).title,
+        "编辑 .py 文件",
+    );
 });
 
 test("content_open 参数区给出可点的文件按钮并带上读取范围", () => {

@@ -630,6 +630,8 @@ function looseArgumentString(step, keys = []) {
 }
 
 function toolArgumentPath(step, keys = ["path"]) {
+    const direct = String(step?.arguments_path || "").trim();
+    if (direct) return direct;
     const args = toolArgumentsObject(step);
     if (args) {
         for (const key of keys) {
@@ -659,7 +661,9 @@ function fileActionTitle(verb, path = "") {
 
 function contentOpenTarget(step) {
     const parsed = toolArgumentsObject(step) || {};
-    const path = String(parsed.path || "").trim() || toolArgumentPath(step, ["path"]);
+    const path = String(parsed.path || "").trim()
+        || String(step?.arguments_path || "").trim()
+        || toolArgumentPath(step, ["path"]);
     const ref = String(parsed.ref || "").trim() || looseArgumentString(step, ["ref"]);
     if (!path && !ref) return null;
     const numberOrZero = (value) => {

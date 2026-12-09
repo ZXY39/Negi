@@ -8127,7 +8127,8 @@ function syncCeoToolStepOutput(item) {
     const expanded = item.dataset.outputExpanded === "true";
     const detailText = normalizeInteractionDetailText(item.dataset.detailText || "");
     const rawArgumentsText = String(item.dataset.argumentsText || "").trim();
-    // 结构化预览按 JSON 原文显示（保留缩进与转义）；非 JSON 的截断 hint 才走解码。
+    // 参数框先显示截断 hint；点开时按 tool_call_id 回取完整 JSON 并排版。
+    // outputHydrated 之后不要再用 hint 覆盖已回取的全文。
     const argumentsText = rawArgumentsText.startsWith("{") || rawArgumentsText.startsWith("[")
         ? rawArgumentsText
         : normalizeInteractionDetailText(rawArgumentsText);
@@ -8135,10 +8136,13 @@ function syncCeoToolStepOutput(item) {
     const startedText = compactInteractionTime(item.dataset.startedAt);
     const finishedText = compactInteractionTime(item.dataset.finishedAt);
     if (panelEl instanceof HTMLElement) {
+        const argsField = panelEl.querySelector(".live-tool-field-arguments");
+        const argsCode = argsField?.querySelector(".task-trace-code");
+        const argsHydrated = argsCode?.dataset?.outputHydrated === "true";
         fillLiveToolField(
-            panelEl.querySelector(".live-tool-field-arguments"),
+            argsField,
             startedText ? `参数 · 开始 ${startedText}` : "参数",
-            argumentsText || "无参数",
+            argsHydrated ? String(argsCode.textContent || "") : (argumentsText || "无参数"),
         );
         fillLiveToolField(
             panelEl.querySelector(".live-tool-field-output"),
@@ -8164,6 +8168,8 @@ function toggleCeoToolStepOutput(item) {
     syncCeoToolStepOutput(item);
     if (item.dataset.outputExpanded === "true") {
         void ensureCeoToolStepFullOutput(item);
+        const argsCode = item.querySelector(".live-tool-field-arguments .task-trace-code");
+        if (argsCode) void ensureTraceArgumentsCodeBlockContent(argsCode);
     }
 }
 
@@ -8266,7 +8272,11 @@ function applyCeoToolStepState(item, { status = "running", toolName = "tool", pu
     if (incomingPurpose) item.dataset.toolPurpose = incomingPurpose;
     const purposeText = incomingPurpose || String(item.dataset.toolPurpose || "").trim();
     const kindDisplay = typeof toolKindDisplay === "function"
-        ? toolKindDisplay({ tool_name: toolName, arguments_text: item.dataset.argumentsText || "" })
+        ? toolKindDisplay({
+            tool_name: toolName,
+            arguments_text: item.dataset.argumentsText || "",
+            arguments_path: item.dataset.argumentsPath || "",
+        })
         : null;
     if (titleEl) titleEl.textContent = kindDisplay?.title || toolDisplayTitle(toolName, purposeText);
     if (kindEl) {
@@ -8690,16 +8700,23 @@ function applyCeoToolEventToTurn(turn, event = {}) {
     // 参数取帧上的调用提示（tool_start 的 arguments_text 与 text 同源）；后续帧不带
     // 参数时沿用开跑那一帧记下的，收尾/后台重贴状态不会把参数框擦空。要写在
     // applyCeoToolStepState 之前：面板按 dataset 现填，晚一步首帧就只剩「无参数」。
-    // 开跑帧还带结构化的 arguments_preview（path/paths 完整）：优先用它，
-    // 实时行才能按 JSON 排版并解析出真实扩展名；没有时才退回截断 hint。
-    const previewPayload = event.arguments_preview;
-    const previewText = previewPayload && typeof previewPayload === "object" && Object.keys(previewPayload).length
-        ? JSON.stringify(previewPayload, null, 2)
-        : "";
-    const argumentsHint = previewText || normalizeInteractionDetailText(
+    // 开跑帧另带 arguments_path（path/paths 第一个）：只用于标题/图标；完整参数
+    // 点开时按 tool_call_id 回取，不把 old_text/new_text 整段塞进 WS 帧。
+    const argumentsPath = String(event.arguments_path || "").trim();
+    if (argumentsPath) item.dataset.argumentsPath = argumentsPath;
+    else delete item.dataset.argumentsPath;
+    const argumentsHint = normalizeInteractionDetailText(
         String(event.arguments_text || "").trim() || (eventKind === "tool_start" ? rawText : "")
     );
     if (argumentsHint) item.dataset.argumentsText = argumentsHint;
+    const argsCode = item.querySelector?.(".live-tool-field-arguments .task-trace-code");
+    if (argsCode) {
+        if (toolCallId) argsCode.dataset.argumentsLookup = toolCallId;
+        if (argumentsHint) {
+            argsCode.dataset.previewText = argumentsHint;
+            delete argsCode.dataset.outputHydrated;
+        }
+    }
     applyCeoToolStepState(item, {
         status,
         toolName,
