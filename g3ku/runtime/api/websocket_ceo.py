@@ -977,6 +977,35 @@ async def get_ceo_uploaded_file(
     )
 
 
+@router.get('/ceo/local-file')
+async def get_ceo_local_file(path: str = Query(...)):
+    """Inline-read a local file the user pointed at in a message.
+
+    This is the "click a local path in chat to preview it" lane: read-only,
+    regular files only, no directory listing. The path comes from the user's
+    own message on a local single-user instance, so it is not treated as a
+    privilege boundary; it still refuses directories and missing files so the
+    front end can fall back to copying the path.
+    """
+    raw = str(path or '').strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail='invalid_local_path')
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        candidate = (workspace_path() / candidate).resolve()
+    else:
+        candidate = candidate.resolve()
+    if not candidate.is_file():
+        raise HTTPException(status_code=404, detail='local_file_not_found')
+    name = safe_filename(candidate.name) or candidate.name or 'file'
+    return FileResponse(
+        str(candidate),
+        media_type=guess_upload_mime_type(name),
+        filename=name,
+        content_disposition_type='inline',
+    )
+
+
 def _coerce_event_data(payload: dict[str, Any]) -> dict[str, Any]:
     data = payload.get('data')
     return data if isinstance(data, dict) else {}
