@@ -3633,13 +3633,10 @@ function renderStructuredChatAttachmentCard(item = {}, { sessionId = activeSessi
     const label = esc(String(item.name || item.path || "attachment"));
     const size = esc(formatFileSize(item.size));
     if (String(item.kind || "").trim() === "image") {
+        // 缩略图完整显示，不再在下面挂文件名/大小：文件名只留在可访问名与悬停提示里。
         return `
-            <a class="chat-attachment-link chat-attachment-image" role="listitem" href="${safeHref}" data-media-open="image" data-media-name="${label}">
-                <img class="chat-attachment-thumb" src="${safeHref}" alt="${label}" loading="lazy">
-                <span class="chat-attachment-image-meta">
-                    <span class="chat-attachment-name">${label}</span>
-                    <span class="chat-attachment-size">${size}</span>
-                </span>
+            <a class="chat-attachment-link chat-attachment-image" role="listitem" href="${safeHref}" data-media-open="image" data-media-name="${label}" title="${label}">
+                <img class="chat-attachment-thumb" src="${safeHref}" alt="${label}" title="${label}" loading="lazy">
             </a>
         `;
     }

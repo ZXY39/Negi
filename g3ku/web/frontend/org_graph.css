@@ -7675,10 +7675,12 @@ textarea {
 
 .chat-attachment-thumb {
     display: block;
-    width: min(100%, 280px);
-    max-width: 280px;
-    max-height: 280px;
-    object-fit: cover;
+    /* 完整显示不裁切：按原始比例缩到框内，长图/竖图都不被 cover 切掉。 */
+    width: auto;
+    max-width: min(100%, 320px);
+    max-height: 320px;
+    height: auto;
+    object-fit: contain;
     background: color-mix(in srgb, var(--bg-app) 82%, black 18%);
 }
 
