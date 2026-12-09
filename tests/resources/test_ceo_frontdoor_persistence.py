@@ -11,6 +11,7 @@ from g3ku.config.schema import MemoryAssemblyConfig
 from g3ku.runtime import web_ceo_sessions
 from g3ku.runtime.api import websocket_ceo
 from g3ku.runtime.context.types import ContextAssemblyResult
+from main.runtime.turn_overlay import is_turn_only_system_note_message
 from g3ku.runtime.frontdoor import _ceo_runtime_ops as ceo_runtime_ops
 from g3ku.runtime.frontdoor import prompt_cache_contract
 from g3ku.runtime.frontdoor.ceo_runner import CeoFrontDoorRunner
@@ -1196,11 +1197,13 @@ async def test_ceo_frontdoor_call_model_rebuilds_request_messages_from_stable_an
     assert not any(is_frontdoor_tool_contract_message(dict(message)) for message in request_messages)
     assert any(str(message.get("content") or "").startswith("## Retrieved Context") for message in request_messages)
     assert not any(
-        "System note for this turn only:\n## Retrieved Context" in str(message.get("content") or "")
+        is_turn_only_system_note_message(dict(message))
+        and "## Retrieved Context" in str(message.get("content") or "")
         for message in request_messages
     )
     assert any(
-        "System note for this turn only:\nrepair only" in str(message.get("content") or "")
+        is_turn_only_system_note_message(dict(message))
+        and str(message.get("content") or "") == "repair only"
         for message in request_messages
         if str(message.get("role") or "").strip().lower() == "user"
     )

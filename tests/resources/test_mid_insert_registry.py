@@ -6,6 +6,7 @@ from typing import Any
 from g3ku.runtime.frontdoor._ceo_runtime_ops import CeoFrontDoorRuntimeOps
 from g3ku.runtime.frontdoor.prompt_cache_contract import build_frontdoor_prompt_contract
 from main.runtime import mid_insert as mi
+from main.runtime.turn_overlay import build_turn_only_system_note_message
 from main.runtime.react_loop import ReActToolLoop
 
 CONTRACT = {
@@ -16,7 +17,7 @@ NODE_CONTRACT = {
     "role": "user",
     "content": "## Runtime Tool Contract\nkind: node_runtime_tool_contract\ncallable_tools: `exec`",
 }
-TURN_ONLY = {"role": "user", "content": "System note for this turn only:\nstale overlay"}
+TURN_ONLY = build_turn_only_system_note_message("stale overlay")
 NOTICE = {"role": "user", "content": "[RUNTIME_NOTICE]\n\n### Skills newly readable\n- `x`"}
 APPEND = {
     "role": "user",

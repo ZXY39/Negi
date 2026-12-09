@@ -21,8 +21,8 @@ from main.runtime.turn_overlay import (
 )
 
 
-def _note(text: str = "overlay") -> dict[str, str]:
-    return {"role": "user", "content": f"System note for this turn only:\n{text}"}
+def _note(text: str = "overlay") -> dict:
+    return build_turn_only_system_note_message(text)
 
 
 def _contract(payload: str = "payload-1") -> dict[str, str]:
@@ -53,12 +53,16 @@ def test_build_turn_only_note_message_returns_none_for_blank() -> None:
 
 def test_build_turn_only_note_message_uses_shared_prefix() -> None:
     message = build_turn_only_system_note_message("hello")
-    assert message == {"role": "user", "content": "System note for this turn only:\nhello"}
+    assert message is not None
+    assert message["role"] == "user"
+    assert message["content"] == "hello"
+    assert is_turn_only_system_note_message(message) is True
 
 
 def test_is_turn_only_note_detects_only_user_prefix_records() -> None:
     assert is_turn_only_system_note_message(_note()) is True
-    assert is_turn_only_system_note_message({"role": "user", "content": "System note for this turn only:"}) is True
+    # 用户消息以退役前缀开头也不再算注入：识别只认来源标记。
+    assert is_turn_only_system_note_message({"role": "user", "content": "System note for this turn only:"}) is False
     # Multimodal content list must never be treated as a note.
     assert is_turn_only_system_note_message({"role": "user", "content": [{"type": "image"}]}) is False
     assert is_turn_only_system_note_message({"role": "assistant", "content": "System note for this turn only:\nx"}) is False
@@ -119,9 +123,9 @@ def test_node_same_turn_merge_drops_stale_note_and_contract_from_carried_prefix(
     assert all(not is_turn_only_system_note_message(item) for item in carved_prefix)
     assert all(str(item.get("content") or "").startswith("## Runtime Tool Contract") is False for item in carved_prefix)
     tail_contents = [str(item.get("content") or "") for item in merged]
-    assert sum(1 for c in tail_contents if c.startswith("System note for this turn only:")) == 1
+    assert sum(1 for item in merged if is_turn_only_system_note_message(item)) == 1
     assert sum(1 for c in tail_contents if c.startswith("## Runtime Tool Contract")) == 1
-    assert tail_contents[-2:] == ["System note for this turn only:\ncurrent-note", "## Runtime Tool Contract\ncurrent-contract"]
+    assert tail_contents[-2:] == ["current-note", "## Runtime Tool Contract\ncurrent-contract"]
 
 
 def test_node_same_turn_merge_multiple_rounds_only_keep_latest_tail() -> None:
@@ -144,7 +148,7 @@ def test_node_same_turn_merge_multiple_rounds_only_keep_latest_tail() -> None:
             request_tail_messages=tail,
         )
         contents = [str(item.get("content") or "") for item in merged]
-        assert sum(1 for c in contents if c.startswith("System note for this turn only:")) == 1
+        assert sum(1 for item in merged if is_turn_only_system_note_message(item)) == 1
         assert sum(1 for c in contents if c.startswith("## Runtime Tool Contract")) == 1
         assert contents[-1] == f"## Runtime Tool Contract\ncontract-{index}"
         running_previous = [dict(item) for item in merged]
@@ -186,9 +190,9 @@ def test_node_fresh_turn_seed_drops_stale_note_and_contract() -> None:
     # 调用方组装 [*adopted, *delta, *tail] 后尾部恰好各一份当前 note/contract
     merged = [*adopted, *derived_delta, _note("current-note"), _contract("current-contract")]
     contents = [str(item.get("content") or "") for item in merged]
-    assert sum(1 for c in contents if c.startswith("System note for this turn only:")) == 1
+    assert sum(1 for item in merged if is_turn_only_system_note_message(item)) == 1
     assert sum(1 for c in contents if c.startswith("## Runtime Tool Contract")) == 1
-    assert contents[-2:] == ["System note for this turn only:\ncurrent-note", "## Runtime Tool Contract\ncurrent-contract"]
+    assert contents[-2:] == ["current-note", "## Runtime Tool Contract\ncurrent-contract"]
 
 
 def test_adopt_seed_derives_delta_when_projection_diverges_mid_body() -> None:
@@ -609,5 +613,5 @@ def test_frontdoor_fresh_turn_seed_with_stale_note_keeps_real_prefix() -> None:
     assert any(c == '{"status":"success"}' for c in contents)
     assert any(c == "next user" for c in contents)
     # stale note/contract must not survive the seed
-    assert sum(1 for c in contents if c.startswith("System note for this turn only:")) == 0
+    assert sum(1 for item in scaffold if is_turn_only_system_note_message(item)) == 0
     assert sum(1 for c in contents if c.startswith("## Runtime Tool Contract")) == 0

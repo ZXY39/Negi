@@ -9,6 +9,8 @@ from fastapi.testclient import TestClient
 
 from g3ku.runtime.api import ceo_sessions
 from g3ku.runtime.frontdoor._ceo_create_agent_impl import CreateAgentCeoFrontDoorRunner
+from main.runtime.injection_meta import injection_kind
+from main.runtime.turn_overlay import MEMORY_NOTE_READ_TURN_ONLY_OVERLAY
 from g3ku.session.manager import SessionManager
 
 
@@ -270,15 +272,11 @@ def test_frontdoor_send_preflight_snapshot_adds_memory_note_prompt_only_on_first
 
     initial_note = initial["request_messages"][-1]
     assert initial_note["role"] == "user"
-    assert initial_note["content"] == (
-        "System note for this turn only:\n"
-        "参考与上方问题相关的一个或多个记忆后继续，如果记忆带有notes则**必须**读取相关note 正文，"
-        "不得只看外部简要记忆说明，"
-        "**注意如果note已经在之前读取过，正文已经出现在上下文中可直接读，则不允许重复读取**。"
-    )
-    assert "（不限于本轮更新通知中的有关note）" not in initial_note["content"]
-    assert "（不限于本轮更新通知中的有关note）" in notified["request_messages"][-1]["content"]
-    assert "（不限于本轮更新通知中的有关note）" in dm_notified["request_messages"][-1]["content"]
+    assert initial_note["content"] == MEMORY_NOTE_READ_TURN_ONLY_OVERLAY
+    assert injection_kind(initial_note) == "turn_only_note"
+    # 不再区分是否带更新通知：三份上下文拿到同一段正文。
+    assert notified["request_messages"][-1]["content"] == initial_note["content"]
+    assert dm_notified["request_messages"][-1]["content"] == initial_note["content"]
     assert runner._strip_frontdoor_turn_only_artifacts(initial["request_messages"]) == [user_message]
     assert followup["request_messages"] == [user_message]
     assert undeclared["request_messages"] == [user_message]

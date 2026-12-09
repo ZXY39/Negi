@@ -218,7 +218,20 @@ def build_frontdoor_prompt_contract(
 ) -> FrontdoorPromptContract:
     normalized_stable_messages = sanitize_provider_messages(stable_messages, pad_reasoning=pad_reasoning)
     normalized_dynamic_appendix_messages = sanitize_provider_messages(dynamic_appendix_messages, pad_reasoning=pad_reasoning)
-    normalized_live_request_messages = sanitize_provider_messages(live_request_messages, pad_reasoning=pad_reasoning)
+    # 剥离必须在 sanitize 之前：sanitize 会重建 payload、丢掉消息上的来源标记，
+    # 之后再按标记识别就失效了。这一跳只处理续跑请求体，幂等。
+    live_request_messages_for_strip = [
+        dict(item) for item in list(live_request_messages or []) if isinstance(item, dict)
+    ]
+    if live_request_messages_for_strip:
+        live_request_messages_for_strip = _mid_insert.strip_for_stage(
+            live_request_messages_for_strip,
+            stage=_mid_insert.STAGE_PROMPT_TAIL,
+            lane=_mid_insert.LANE_FRONTDOOR,
+        )
+    normalized_live_request_messages = sanitize_provider_messages(
+        live_request_messages_for_strip, pad_reasoning=pad_reasoning
+    )
     normalized_scope = str(scope or "").strip()
     normalized_provider_model = str(provider_model or "").strip()
     normalized_cache_family_revision = (

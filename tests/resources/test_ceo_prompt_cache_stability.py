@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from g3ku.runtime.frontdoor.prompt_builder import CeoPromptBuilder
 from g3ku.runtime.frontdoor.tool_contract import build_frontdoor_tool_contract
+from main.runtime.injection_meta import injection_kind
 
 
 def _field(value, name: str):
@@ -492,10 +493,10 @@ def test_frontdoor_turn_overlay_appends_ephemeral_tail_message_without_mutating_
 
     assert request_messages[:2] == base_messages
     assert len(request_messages) == 3
-    assert request_messages[-1] == {
-        "role": "user",
-        "content": "System note for this turn only:\nrepair only",
-    }
+    assert request_messages[-1]["role"] == "user"
+    assert request_messages[-1]["content"] == "repair only"
+    # 来源标记是剥离的唯一判据；正文不再写退役前缀。
+    assert injection_kind(request_messages[-1]) == "turn_only_note"
 
 
 

@@ -1,19 +1,44 @@
+"""本轮提示（turn-only note）的构造、识别与剥离。
+
+新注入带 `metadata.mid_insert.kind == "turn_only_note"`，剥离只认这份标记。
+正文不再使用英文前缀，也不再用前缀猜来源——否则用户照着这段前缀提问时，
+消息会被当成运行时注入直接摘掉，模型侧表现为「本轮没有用户请求」。
+
+存量转录里的老注入没有标记，按「旧前缀 + 固定正文全等」兜底识别：只认那两段
+原文，不认任意前缀，避免把用户消息一起吞掉。
+"""
+
 from __future__ import annotations
 
 from typing import Any
 
+from main.runtime.injection_meta import injection_kind, new_injection_metadata
+
+TURN_ONLY_NOTE_KIND = "turn_only_note"
+
+# 已退役的前缀：新注入不再写它，只为识别老转录里的存量块保留。
 TURN_ONLY_SYSTEM_NOTE_PREFIX = "System note for this turn only:"
+
+# 本轮提示正文：不论本轮有没有记忆增量通知，都是同一份。
 MEMORY_NOTE_READ_TURN_ONLY_OVERLAY = (
+    "处理上方问题前注意以下三点：\n"
+    "1.需要参考上方或者通知中相关的一个或多个记忆，如果记忆带有notes则**必须**读取相关note 正文，"
+    "不得只看简要说明，**注意如果note已经在之前读取过，正文在上下文中可读，则不允许重复读取**。\n"
+    "2.需要参考有关仍未读的关联skills\n"
+    "3.注意评估任务是否需要派子Agents完成"
+)
+
+# 存量老注入的正文（含/不含更新通知两版），只用于全等兜底。
+_LEGACY_TURN_ONLY_BODIES = (
     "参考与上方问题相关的一个或多个记忆后继续，如果记忆带有notes则**必须**读取相关note 正文，"
     "不得只看外部简要记忆说明，"
-    "**注意如果note已经在之前读取过，正文已经出现在上下文中可直接读，则不允许重复读取**。"
-)
-MEMORY_NOTE_READ_TURN_ONLY_OVERLAY_WITH_UPDATE_NOTICE = (
+    "**注意如果note已经在之前读取过，正文已经出现在上下文中可直接读，则不允许重复读取**。",
     "参考与上方问题相关的一个或多个记忆后继续，"
     "如果记忆带有notes（不限于本轮更新通知中的有关note）则**必须**读取相关note 正文，"
     "不得只看外部简要记忆说明，"
-    "**注意如果note已经在之前读取过，正文已经出现在上下文中可直接读，则不允许重复读取**。"
+    "**注意如果note已经在之前读取过，正文已经出现在上下文中可直接读，则不允许重复读取**。",
 )
+
 _MEMORY_UPDATE_NOTICE_MARKERS = (
     "### Long-term memory updates",
     "### Group memory updates",
@@ -31,8 +56,10 @@ def contains_memory_update_notice(messages: Any) -> bool:
 
 
 def build_memory_note_read_turn_only_overlay(*, has_update_notice: bool = False) -> str:
-    if has_update_notice:
-        return MEMORY_NOTE_READ_TURN_ONLY_OVERLAY_WITH_UPDATE_NOTICE
+    """不再区分是否带更新通知：同一份提醒。
+
+    `has_update_notice` 仅为调用点兼容保留，不参与分支。
+    """
     return MEMORY_NOTE_READ_TURN_ONLY_OVERLAY
 
 
@@ -40,7 +67,19 @@ def build_turn_only_system_note_message(overlay_text: str | None) -> dict[str, A
     text = str(overlay_text or '').strip()
     if not text:
         return None
-    return {"role": "user", "content": f"{TURN_ONLY_SYSTEM_NOTE_PREFIX}\n{text}"}
+    return {
+        "role": "user",
+        "content": text,
+        "metadata": new_injection_metadata(TURN_ONLY_NOTE_KIND),
+    }
+
+
+def _is_legacy_turn_only_note(message: dict[str, Any]) -> bool:
+    content = str(message.get("content") or "").strip()
+    if not content.startswith(TURN_ONLY_SYSTEM_NOTE_PREFIX):
+        return False
+    body = content[len(TURN_ONLY_SYSTEM_NOTE_PREFIX) :].strip()
+    return body in _LEGACY_TURN_ONLY_BODIES
 
 
 def is_turn_only_system_note_message(message: Any) -> bool:
@@ -48,7 +87,9 @@ def is_turn_only_system_note_message(message: Any) -> bool:
         return False
     if str((message or {}).get("role") or "").strip().lower() != "user":
         return False
-    return str((message or {}).get("content") or "").strip().startswith(TURN_ONLY_SYSTEM_NOTE_PREFIX)
+    if injection_kind(message) == TURN_ONLY_NOTE_KIND:
+        return True
+    return _is_legacy_turn_only_note(message)
 
 
 def strip_turn_only_system_note_messages(messages: Any) -> list[dict[str, Any]]:
@@ -61,7 +102,7 @@ def strip_turn_only_system_note_messages(messages: Any) -> list[dict[str, Any]]:
 
 __all__ = [
     "MEMORY_NOTE_READ_TURN_ONLY_OVERLAY",
-    "MEMORY_NOTE_READ_TURN_ONLY_OVERLAY_WITH_UPDATE_NOTICE",
+    "TURN_ONLY_NOTE_KIND",
     "TURN_ONLY_SYSTEM_NOTE_PREFIX",
     "build_memory_note_read_turn_only_overlay",
     "build_turn_only_system_note_message",
