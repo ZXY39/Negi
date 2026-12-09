@@ -4624,6 +4624,28 @@ textarea {
     height: 14px;
 }
 
+/* 文件类工具只留独有图标：状态不靠 √/！，靠颜色。
+   成功与 √ 同色、失败与 ！同色、运行中保持灰色。 */
+.task-trace-round-chip.success .task-trace-round-chip-kind,
+.interaction-step.success .interaction-step-kind {
+    color: var(--status-success-text, #22c55e);
+}
+
+.task-trace-round-chip.error .task-trace-round-chip-kind,
+.interaction-step.error .interaction-step-kind {
+    color: var(--status-failed-text, #ef4444);
+}
+
+.task-trace-round-chip.running .task-trace-round-chip-kind,
+.interaction-step.running .interaction-step-kind {
+    color: var(--text-muted);
+}
+
+/* 类型图标接手后，实时行原来的状态图标要真正让位；hidden 属性不能被 flex 覆盖。 */
+.interaction-step .tool-status-icon[hidden] {
+    display: none !important;
+}
+
 /* 工具行就是一行「图标 + 名字」，无框无底：静态和悬停都不画描边，点开才在名字上落一层淡底。 */
 .task-trace-round-chip {
     appearance: none;
@@ -6100,35 +6122,6 @@ textarea {
 .ceo-risk-sandbox-row .ceo-risk-entry-sandbox {
     flex: 1 1 auto;
     min-width: 0;
-}
-
-/* 进/出沙箱是独立动作：不加确认就不会切，开关本身只管受限/全权限。 */
-.ceo-risk-jail-btn {
-    flex: 0 0 auto;
-    padding: 0 10px;
-    border: 1px solid color-mix(in srgb, var(--border-color) 82%, transparent);
-    border-radius: 11px;
-    background: color-mix(in srgb, var(--bg-app) 80%, transparent);
-    color: var(--text-primary);
-    font-size: 0.72rem;
-    font-weight: 600;
-    line-height: 1.2;
-    cursor: pointer;
-    transition: border-color 0.16s ease, background-color 0.16s ease;
-}
-
-.ceo-risk-jail-btn:hover:not(:disabled) {
-    border-color: color-mix(in srgb, var(--brand-primary) 40%, var(--border-color));
-    background: var(--bg-panel);
-}
-
-.ceo-risk-jail-btn[hidden] {
-    display: none !important;
-}
-
-.ceo-risk-jail-btn:disabled {
-    opacity: 0.55;
-    cursor: default;
 }
 
 .ceo-risk-entry-toggle {

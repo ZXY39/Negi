@@ -57,6 +57,8 @@ function ensureCeoGovernanceState() {
     if (!U.ceoRiskSandboxButton) U.ceoRiskSandboxButton = document.getElementById("ceo-risk-sandbox-btn");
     if (!U.ceoRiskSandboxTitle) U.ceoRiskSandboxTitle = document.getElementById("ceo-risk-sandbox-title");
     if (!U.ceoRiskSandboxJailButton) U.ceoRiskSandboxJailButton = document.getElementById("ceo-risk-sandbox-jail-btn");
+    if (!U.ceoRiskSandboxJailTitle) U.ceoRiskSandboxJailTitle = document.getElementById("ceo-risk-sandbox-jail-title");
+    if (!U.ceoRiskSandboxJailHint) U.ceoRiskSandboxJailHint = document.getElementById("ceo-risk-sandbox-jail-hint");
     if (!U.ceoRiskApprovalButton) U.ceoRiskApprovalButton = document.getElementById("ceo-risk-approval-btn");
     if (!U.ceoRiskApprovalTitle) U.ceoRiskApprovalTitle = document.getElementById("ceo-risk-approval-title");
     if (!U.ceoRiskWhitelistButton) U.ceoRiskWhitelistButton = document.getElementById("ceo-risk-whitelist-btn");
@@ -691,43 +693,49 @@ function renderCeoRiskEntryVisibility() {
     if (U.ceoRiskExecSettingsBtn) U.ceoRiskExecSettingsBtn.hidden = !ceoRiskExecSettingsVisible();
 }
 
-// 行标题跟着"项目沙箱可用性"走：装好沙箱时这一行只表达沙箱开/关；
-// 沙箱不可用时才退化成正/反两态的全权限模式。
+// 全权限行：只表达"全权限模式"开/关，和沙箱行各管一件事。
 function ceoSandboxRowTitle() {
     if (ceoSandboxTierCache.restricted === null) return "全权限模式";
-    if (ceoSandboxTierCache.sandboxAvailable) {
-        return ceoSandboxTierCache.runsInJail ? "沙箱模式已开启" : "沙箱模式已关闭";
-    }
     return ceoSandboxTierCache.restricted ? "全权限模式已关闭" : "全权限模式已开启";
 }
 
-// 沙箱可用后进/出沙箱都由主开关承担；旁边只留「沙箱失效」这颗只读提示。
-function ceoSandboxJailAction() {
-    if (!ceoSandboxTierCache.sandboxAvailable) return "";
-    if (!ceoSandboxTierCache.sandboxEnabled) return "";
-    return ceoSandboxTierCache.runsInJail ? "" : "failed";
+// 沙箱行：项目沙箱可用才出现，开关表达"是否在 jail 里跑"。
+function ceoSandboxJailVisible() {
+    return !!ceoSandboxTierCache.sandboxAvailable;
+}
+
+function ceoSandboxJailHint() {
+    if (!ceoSandboxJailVisible()) return "";
+    if (ceoSandboxTierCache.sandboxEnabled && !ceoSandboxTierCache.runsInJail) {
+        return "沙箱失效：jail 没接住，点开关重试";
+    }
+    return "";
 }
 
 function renderCeoRiskSandboxJail() {
     const button = U.ceoRiskSandboxJailButton;
     if (!button) return;
-    const action = ceoSandboxJailAction();
-    button.hidden = !action;
-    if (!action) return;
-    button.dataset.jailAction = action;
-    button.disabled = true;
-    button.textContent = "沙箱失效";
-    button.title = "沙箱当前不可用，这个会话正在受限模式下运行；再点一次开关会重试进入沙箱。";
+    const visible = ceoSandboxJailVisible();
+    button.hidden = !visible;
+    if (!visible) return;
+    const on = !!ceoSandboxTierCache.runsInJail;
+    button.setAttribute?.("aria-pressed", on ? "true" : "false");
+    if (U.ceoRiskSandboxJailTitle) {
+        U.ceoRiskSandboxJailTitle.textContent = on ? "沙箱模式已开启" : "沙箱模式已关闭";
+    }
+    if (U.ceoRiskSandboxJailHint) {
+        const hint = ceoSandboxJailHint();
+        U.ceoRiskSandboxJailHint.textContent = hint;
+        U.ceoRiskSandboxJailHint.hidden = !hint;
+    }
+    button.title = on ? "关闭后回到受限模式。" : "在沙箱内执行这个会话的数据面工具。";
 }
 
 function renderCeoRiskSandboxState() {
     if (U.ceoRiskSandboxTitle) U.ceoRiskSandboxTitle.textContent = ceoSandboxRowTitle();
-    // 沙箱可用时开关亮的是"在沙箱里跑"；不可用时亮的是"全权限"。未知态一律不点亮。
-    const sandboxTier = !!ceoSandboxTierCache.sandboxAvailable;
-    const toggleOn = sandboxTier
-        ? !!ceoSandboxTierCache.runsInJail
-        : ceoSandboxTierCache.restricted === false;
-    U.ceoRiskSandboxButton?.setAttribute?.("aria-pressed", toggleOn ? "true" : "false");
+    // 开关亮的是"全权限"，受限档与未知态都不点亮。
+    const fullAccess = ceoSandboxTierCache.restricted === false;
+    U.ceoRiskSandboxButton?.setAttribute?.("aria-pressed", fullAccess ? "true" : "false");
     renderCeoRiskSandboxJail();
     renderCeoRiskEntryVisibility();
 }
@@ -882,20 +890,67 @@ function ceoSandboxImpactText(targetRestricted) {
     ].join("\n\n");
 }
 
-function ceoSandboxToggleLabels(turningOn, sandboxTier) {
-    if (!sandboxTier) return ceoSandboxConfirmLabels(turningOn);
-    return {
-        title: turningOn ? "进入沙箱模式？" : "切到全权限模式？",
-        confirm: turningOn ? "进入沙箱模式" : "切到全权限模式",
-        done: turningOn ? "已进入沙箱模式" : "已切到全权限模式",
-    };
-}
-
-// 沙箱可用时"关"等于整档离开沙箱：说明里要写清，别让人以为只是退出 jail。
-function ceoSandboxToggleImpactText(turningOn, sandboxTier) {
-    const base = ceoSandboxImpactText(turningOn);
-    if (!sandboxTier || turningOn) return base;
-    return `${base}\n\n沙箱：关闭沙箱会同时把本会话切到全权限模式，沙箱卷里的文件不再参与本会话。`;
+async function toggleCeoRiskSandboxJail() {
+    const sessionId = String(typeof activeSessionId === "function" ? activeSessionId() : "").trim();
+    if (!sessionId) {
+        showToast({ title: "先选择会话", text: "沙箱按会话生效。", kind: "warn", durationMs: 2400 });
+        return;
+    }
+    if (ceoSandboxTierCache.sessionId !== sessionId || ceoSandboxTierCache.restricted === null) {
+        await refreshCeoRiskSandboxHint();
+    }
+    if (ceoSandboxTierCache.sessionId !== sessionId || ceoSandboxTierCache.restricted === null) {
+        showToast({
+            title: "档位不可用",
+            text: "读不到这个会话的沙箱档位，稍后再试。",
+            kind: "error",
+            durationMs: 2800,
+        });
+        return;
+    }
+    if (!ceoSandboxJailVisible()) return;
+    const entering = !ceoSandboxTierCache.runsInJail;
+    openConfirm({
+        title: entering ? "进入沙箱模式？" : "退出沙箱？",
+        text: entering
+            ? "这个会话的数据面工具改为在沙箱内执行：文件读写落在会话卷，命令在 jail 里跑；控制面（记忆、任务、cron、配置）仍然拒绝或走宿主正常车道。"
+            : "退出后回到受限模式：数据面回到宿主执行，只保留工具白名单与 exec 守卫；沙箱卷里的文件不再参与本会话。",
+        confirmLabel: entering ? "进入沙箱模式" : "退出沙箱",
+        input: { label: "项目解锁口令", type: "password", placeholder: "仅本次切换使用", required: true },
+        textFull: true,
+        inputPlain: true,
+        onConfirm: async ({ value }) => {
+            const password = String(value || "").trim();
+            if (!password) throw new Error("请输入项目解锁口令。");
+            const button = U.ceoRiskSandboxJailButton;
+            if (button) button.disabled = true;
+            try {
+                const item = entering
+                    ? await patchCeoSandboxEnterJail(sessionId, password)
+                    : await patchCeoSandboxBody(sessionId, { sandbox: false, unlock_password: password });
+                applyCeoSandboxMode(item, sessionId);
+                if (entering && item && item.sandbox_failed) {
+                    showToast({
+                        title: "已记录，沙箱暂不可用",
+                        text: "jail 后端还没接进执行道，本会话继续按受限模式运行。",
+                        kind: "warn",
+                        durationMs: 3200,
+                    });
+                    return;
+                }
+                showToast({
+                    title: entering ? "已进入沙箱模式" : "已退出沙箱",
+                    text: "下一回合生效。",
+                    kind: "success",
+                    durationMs: 2200,
+                });
+            } catch (error) {
+                throw new Error(ceoSandboxModeErrorText(error.detail || error.message));
+            } finally {
+                if (button) button.disabled = false;
+            }
+        },
+    });
 }
 
 async function toggleCeoRiskSandboxMode() {
@@ -916,16 +971,11 @@ async function toggleCeoRiskSandboxMode() {
         });
         return;
     }
-    const sandboxTier = !!ceoSandboxTierCache.sandboxAvailable;
-    // 沙箱可用：开=进沙箱（mode+sandbox 一次提交），关=直接切全权限；
-    // 沙箱不可用：这一行退化成正/反两态的全权限开关。
-    const turningOn = sandboxTier
-        ? !ceoSandboxTierCache.runsInJail
-        : !ceoSandboxTierCache.restricted;
-    const labels = ceoSandboxToggleLabels(turningOn, sandboxTier);
+    const targetRestricted = !ceoSandboxTierCache.restricted;
+    const labels = ceoSandboxConfirmLabels(targetRestricted);
     openConfirm({
         title: labels.title,
-        text: ceoSandboxToggleImpactText(turningOn, sandboxTier),
+        text: ceoSandboxImpactText(targetRestricted),
         confirmLabel: labels.confirm,
         input: { label: "项目解锁口令", type: "password", placeholder: "仅本次切换使用", required: true },
         textFull: true,
@@ -936,19 +986,8 @@ async function toggleCeoRiskSandboxMode() {
             const button = U.ceoRiskSandboxButton;
             if (button) button.disabled = true;
             try {
-                const item = sandboxTier && turningOn
-                    ? await patchCeoSandboxEnterJail(sessionId, password)
-                    : await patchCeoSandboxMode(sessionId, turningOn, password);
+                const item = await patchCeoSandboxMode(sessionId, targetRestricted, password);
                 applyCeoSandboxMode(item, sessionId);
-                if (sandboxTier && turningOn && item && item.sandbox_failed) {
-                    showToast({
-                        title: "已记录，沙箱暂不可用",
-                        text: "jail 后端还没接进执行道，本会话继续按受限模式运行。",
-                        kind: "warn",
-                        durationMs: 3200,
-                    });
-                    return;
-                }
                 showToast({
                     title: labels.done,
                     text: "下一回合生效。",
@@ -1485,6 +1524,7 @@ function bindCeoRiskUi() {
             else if (target.closest("#ceo-risk-whitelist-btn")) void openCeoReviewWhitelistDialog();
             else if (target.closest("#ceo-risk-tools-btn")) void openCeoRiskToolsDialog();
             else if (target.closest("#ceo-risk-sandbox-btn")) void toggleCeoRiskSandboxMode();
+            else if (target.closest("#ceo-risk-sandbox-jail-btn")) void toggleCeoRiskSandboxJail();
             else if (target.closest("#ceo-risk-exec-settings-btn")) {
                 closeCeoRiskPanel();
                 openExecToolSettings();

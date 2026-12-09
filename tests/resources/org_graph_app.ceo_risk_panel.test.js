@@ -118,6 +118,8 @@ function loadGovernance({ governanceItem, tools = [], extraIds = [] } = {}) {
         "ceo-risk-mode-draft",
         "ceo-risk-mode-draft-text",
         "ceo-risk-mode-save-btn",
+        "ceo-risk-sandbox-jail-title",
+        "ceo-risk-sandbox-jail-hint",
         "ceo-approval-viewport",
     ];
     const document = new StubDocument([...panelIds, ...extraIds]);
@@ -532,7 +534,7 @@ test("沙箱模式一行：行标题直接写状态，开关方向先弹二次�
     assert.deepEqual(notified, ["web:shared"], "切完要通知沙箱 iframe 重读");
 });
 
-test("装好沙箱后：受限未入沙箱显示沙箱模式已关闭，点开关一步进沙箱", async () => {
+test("装好沙箱后：全权限行只写权限，沙箱行单独一个开关", async () => {
     const ctx = loadGovernance({
         governanceItem: { enabled: false, mode: "all_pass", whitelist_tools: [], whitelist_customized: false },
         extraIds: ["ceo-risk-sandbox-btn", "ceo-risk-sandbox-title", "ceo-risk-sandbox-jail-btn"],
@@ -551,26 +553,75 @@ test("装好沙箱后：受限未入沙箱显示沙箱模式已关闭，点开�
     const row = ctx.elements.get("ceo-risk-sandbox-btn");
     const title = ctx.elements.get("ceo-risk-sandbox-title");
     const jail = ctx.elements.get("ceo-risk-sandbox-jail-btn");
-    assert.equal(title.textContent, "沙箱模式已关闭", "装了沙箱就不再显示全权限口径");
+    const jailTitle = ctx.elements.get("ceo-risk-sandbox-jail-title");
+    assert.equal(title.textContent, "全权限模式已关闭", "全权限行不借沙箱口径");
     assert.equal(row.attrs["aria-pressed"], "false");
-    assert.equal(jail.hidden, true, "进出沙箱归主开关，旁边不再挂按钮");
+    assert.equal(jail.hidden, false, "沙箱可用时单独一行");
+    assert.equal(jailTitle.textContent, "沙箱模式已关闭");
+    assert.equal(jail.attrs["aria-pressed"], "false");
 
+    // 全权限行仍然管权限：受限 → 切到全权限。
     ctx.elements.get("ceo-risk-panel").dispatch("click", { target: row });
     await settle();
+    assert.equal(dialog?.title, "切到全权限模式？");
+    await dialog.onConfirm({ value: "live-test-pass" });
+    assert.deepEqual(plain(patched), [{ mode: "unrestricted", unlock_password: "live-test-pass" }]);
+    assert.equal(title.textContent, "全权限模式已开启");
+    assert.equal(row.attrs["aria-pressed"], "true");
+    assert.equal(jailTitle.textContent, "沙箱模式已关闭", "全权限不改沙箱行文案");
+});
+
+test("沙箱行开关：点开一步进沙箱，点关退回受限", async () => {
+    const ctx = loadGovernance({
+        governanceItem: { enabled: false, mode: "all_pass", whitelist_tools: [], whitelist_customized: false },
+        extraIds: ["ceo-risk-sandbox-btn", "ceo-risk-sandbox-title", "ceo-risk-sandbox-jail-btn"],
+    });
+    const patched = stubSandboxFetch(ctx, {
+        mode: "restricted",
+        thirdParty: false,
+        installState: "ready",
+        sandbox: false,
+    });
+    let dialog = null;
+    ctx.openConfirm = (options) => { dialog = options; };
+
+    ctx.elements.get("ceo-risk-btn").dispatch("click");
+    await settle();
+    const jail = ctx.elements.get("ceo-risk-sandbox-jail-btn");
+    const jailTitle = ctx.elements.get("ceo-risk-sandbox-jail-title");
+    assert.equal(jailTitle.textContent, "沙箱模式已关闭");
+
+    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: jail });
+    await settle();
     assert.equal(dialog?.title, "进入沙箱模式？");
-    assert.equal(dialog?.confirmLabel, "进入沙箱模式");
     assert.match(dialog?.text || "", /jail/);
     assert.deepEqual(plain(patched), [], "确认之前只弹窗");
-
     await dialog.onConfirm({ value: "live-test-pass" });
     assert.deepEqual(plain(patched), [
         { mode: "restricted", sandbox: true, unlock_password: "live-test-pass" },
     ]);
-    assert.equal(title.textContent, "沙箱模式已开启");
-    assert.equal(row.attrs["aria-pressed"], "true", "进沙箱后开关点亮");
+    assert.equal(jailTitle.textContent, "沙箱模式已开启");
+    assert.equal(jail.attrs["aria-pressed"], "true");
+
+    // 再点一次：退出沙箱回到受限，不是全权限。
+    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: jail });
+    await settle();
+    assert.equal(dialog?.title, "退出沙箱？");
+    await dialog.onConfirm({ value: "live-test-pass" });
+    assert.deepEqual(plain(patched), [
+        { mode: "restricted", sandbox: true, unlock_password: "live-test-pass" },
+        { sandbox: false, unlock_password: "live-test-pass" },
+    ]);
+    assert.equal(jailTitle.textContent, "沙箱模式已关闭");
+    assert.equal(jail.attrs["aria-pressed"], "false");
+    assert.equal(
+        ctx.elements.get("ceo-risk-sandbox-title").textContent,
+        "全权限模式已关闭",
+        "退出沙箱不改全权限行",
+    );
 });
 
-test("沙箱可用但当前全权限：点开也是一步进沙箱，不用先手动切受限", async () => {
+test("沙箱可用但当前全权限：点沙箱行也是一步进沙箱", async () => {
     const ctx = loadGovernance({
         governanceItem: { enabled: false, mode: "all_pass", whitelist_tools: [], whitelist_customized: false },
         extraIds: ["ceo-risk-sandbox-btn", "ceo-risk-sandbox-title", "ceo-risk-sandbox-jail-btn"],
@@ -587,59 +638,42 @@ test("沙箱可用但当前全权限：点开也是一步进沙箱，不用先�
     ctx.elements.get("ceo-risk-btn").dispatch("click");
     await settle();
     const row = ctx.elements.get("ceo-risk-sandbox-btn");
-    const title = ctx.elements.get("ceo-risk-sandbox-title");
-    assert.equal(title.textContent, "沙箱模式已关闭", "沙箱可用时全权限也走沙箱口径");
-    assert.equal(row.attrs["aria-pressed"], "false");
+    const jail = ctx.elements.get("ceo-risk-sandbox-jail-btn");
+    const jailTitle = ctx.elements.get("ceo-risk-sandbox-jail-title");
+    assert.equal(ctx.elements.get("ceo-risk-sandbox-title").textContent, "全权限模式已开启");
+    assert.equal(row.attrs["aria-pressed"], "true");
+    assert.equal(jailTitle.textContent, "沙箱模式已关闭");
+    assert.equal(jail.hidden, false, "全权限下沙箱行也在");
 
-    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: row });
+    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: jail });
     await settle();
     assert.equal(dialog?.title, "进入沙箱模式？");
-
     await dialog.onConfirm({ value: "live-test-pass" });
     assert.deepEqual(plain(patched), [
         { mode: "restricted", sandbox: true, unlock_password: "live-test-pass" },
     ]);
-    assert.equal(title.textContent, "沙箱模式已开启");
+    assert.equal(jailTitle.textContent, "沙箱模式已开启");
 });
 
-test("沙箱中熄灭开关直接切全权限，确认里写明沙箱一并关闭", async () => {
+test("沙箱不可用时沙箱行整行不出现", async () => {
+    const ctx = loadGovernance({
+        governanceItem: { enabled: false, mode: "all_pass", whitelist_tools: [], whitelist_customized: false },
+        extraIds: ["ceo-risk-sandbox-btn", "ceo-risk-sandbox-title", "ceo-risk-sandbox-jail-btn"],
+    });
+    stubSandboxFetch(ctx, { mode: "restricted", thirdParty: false, installState: "not_installed" });
+    ctx.elements.get("ceo-risk-btn").dispatch("click");
+    await settle();
+
+    assert.equal(ctx.elements.get("ceo-risk-sandbox-jail-btn").hidden, true, "没装沙箱就不出这一行");
+    assert.equal(ctx.elements.get("ceo-risk-sandbox-title").textContent, "全权限模式已关闭");
+});
+
+test("沙箱失效时沙箱行写已关闭并给重试提示", async () => {
     const ctx = loadGovernance({
         governanceItem: { enabled: false, mode: "all_pass", whitelist_tools: [], whitelist_customized: false },
         extraIds: ["ceo-risk-sandbox-btn", "ceo-risk-sandbox-title", "ceo-risk-sandbox-jail-btn"],
     });
     const patched = stubSandboxFetch(ctx, {
-        mode: "restricted",
-        thirdParty: false,
-        installState: "ready",
-        sandbox: true,
-    });
-    let dialog = null;
-    ctx.openConfirm = (options) => { dialog = options; };
-
-    ctx.elements.get("ceo-risk-btn").dispatch("click");
-    await settle();
-    const row = ctx.elements.get("ceo-risk-sandbox-btn");
-    const title = ctx.elements.get("ceo-risk-sandbox-title");
-    assert.equal(title.textContent, "沙箱模式已开启");
-    assert.equal(row.attrs["aria-pressed"], "true");
-
-    ctx.elements.get("ceo-risk-panel").dispatch("click", { target: row });
-    await settle();
-    assert.equal(dialog?.title, "切到全权限模式？");
-    assert.match(dialog?.text || "", /沙箱/);
-
-    await dialog.onConfirm({ value: "live-test-pass" });
-    assert.deepEqual(plain(patched), [{ mode: "unrestricted", unlock_password: "live-test-pass" }]);
-    assert.equal(title.textContent, "沙箱模式已关闭", "沙箱可用时关掉仍写沙箱口径");
-    assert.equal(row.attrs["aria-pressed"], "false");
-});
-
-test("沙箱失效时：标题仍写沙箱已关闭，旁边给「沙箱失效」且不可点", async () => {
-    const ctx = loadGovernance({
-        governanceItem: { enabled: false, mode: "all_pass", whitelist_tools: [], whitelist_customized: false },
-        extraIds: ["ceo-risk-sandbox-btn", "ceo-risk-sandbox-title", "ceo-risk-sandbox-jail-btn"],
-    });
-    stubSandboxFetch(ctx, {
         mode: "restricted",
         thirdParty: true,
         installState: "ready",
@@ -651,16 +685,21 @@ test("沙箱失效时：标题仍写沙箱已关闭，旁边给「沙箱失效�
 
     ctx.elements.get("ceo-risk-btn").dispatch("click");
     await settle();
-    const row = ctx.elements.get("ceo-risk-sandbox-btn");
     const jail = ctx.elements.get("ceo-risk-sandbox-jail-btn");
-    assert.equal(ctx.elements.get("ceo-risk-sandbox-title").textContent, "沙箱模式已关闭");
-    assert.equal(row.attrs["aria-pressed"], "false");
-    assert.equal(jail.hidden, false);
-    assert.equal(jail.textContent, "沙箱失效");
-    assert.equal(jail.disabled, true);
+    const jailTitle = ctx.elements.get("ceo-risk-sandbox-jail-title");
+    const hint = ctx.elements.get("ceo-risk-sandbox-jail-hint");
+    assert.equal(jailTitle.textContent, "沙箱模式已关闭");
+    assert.equal(jail.attrs["aria-pressed"], "false");
+    assert.equal(hint.hidden, false);
+    assert.match(hint.textContent, /沙箱失效/);
+
     ctx.elements.get("ceo-risk-panel").dispatch("click", { target: jail });
     await settle();
-    assert.equal(dialog, null, "失效按钮只作提示，不弹确认");
+    assert.equal(dialog?.title, "进入沙箱模式？", "点开关即重试");
+    await dialog.onConfirm({ value: "live-test-pass" });
+    assert.deepEqual(plain(patched), [
+        { mode: "restricted", sandbox: true, unlock_password: "live-test-pass" },
+    ]);
 });
 
 test("第三方会话关闭沙箱：口令错留在二次确认里，口令对才切", async () => {
