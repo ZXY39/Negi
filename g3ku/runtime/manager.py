@@ -32,6 +32,7 @@ class SessionRuntimeManager:
         chat_id: str,
         memory_channel: str | None = None,
         memory_chat_id: str | None = None,
+        restore: bool = True,
     ) -> RuntimeAgentSession:
         key = str(session_key or "").strip() or f"{channel}:{chat_id}"
         channel_value = str(channel or "cli")
@@ -46,6 +47,7 @@ class SessionRuntimeManager:
                 chat_id=chat_value,
                 memory_channel=memory_channel,
                 memory_chat_id=memory_chat_id,
+                defer_restore=True,
             )
             self._sessions[key] = session
         else:
@@ -53,6 +55,10 @@ class SessionRuntimeManager:
                 setattr(session, "_memory_channel", str(memory_channel or "").strip() or channel_value)
             if memory_chat_id:
                 setattr(session, "_memory_chat_id", str(memory_chat_id or "").strip() or chat_value)
+        # 恢复是构造后的独立一步：默认同步执行（其它入口语义不变），握手路径传
+        # restore=False 自行 offload；方法本身幂等，重复调用不会二次读盘。
+        if restore:
+            session.restore_persistent_state()
         # First registration wins. Later callers (e.g. heartbeat wake for an
         # existing channel session) must not clobber the authoritative
         # (channel, chat_id) recorded by the session's owning transport; a

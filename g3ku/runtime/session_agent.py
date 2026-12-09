@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import os
 import re
+import threading
 import time
 import uuid
 from collections import deque
@@ -236,6 +238,7 @@ class RuntimeAgentSession:
         chat_id: str,
         memory_channel: str | None = None,
         memory_chat_id: str | None = None,
+        defer_restore: bool = False,
     ):
         self._loop = loop
         self._channel = channel
@@ -346,9 +349,15 @@ class RuntimeAgentSession:
         self._reasoning_chars_total: int = 0
         self._reasoning_est_tokens_total: int = 0
         self._turn_lock = asyncio.Lock()
-        self._restore_frontdoor_persistent_state()
-        self._recover_interrupted_primary_turn()
-        self._rehydrate_queued_follow_ups()
+        # 读盘恢复不在构造函数里做：构造只做内存初始化（asyncio 对象必须留在事件
+        # 循环线程创建），恢复由 `restore_persistent_state()` 在调用侧执行；握手路径
+        # 把它 offload 到 CEO 会话 IO 执行器，避免阻塞事件循环。
+        self._persistent_state_restore_lock = threading.Lock()
+        self._persistent_state_restored = False
+        # 直接构造（历史用法）仍在构造期恢复；runtime_manager 走 defer_restore=True，
+        # 把这次读盘留给调用侧 offload（WS 握手）。
+        if not defer_restore:
+            self.restore_persistent_state()
 
     @property
     def state(self) -> AgentState:
@@ -919,6 +928,23 @@ class RuntimeAgentSession:
                 allow_continuity_bridge=False,
             )
         return False
+
+    def restore_persistent_state(self) -> str:
+        """执行读盘恢复：frontdoor 连续性、崩溃回合标记、排队条目接回。
+
+        构造只做内存初始化，这三步原本在 `__init__` 里同步跑，冷会话会把握手
+        事件循环堵上数秒。幂等且线程安全：并发握手对同一会话只会真正执行一次，
+        后到者等锁后直接返回；`SessionRuntimeManager.get_or_create` 默认仍调用它，
+        非握手入口的既有语义不变。
+        """
+        with self._persistent_state_restore_lock:
+            if self._persistent_state_restored:
+                return self._frontdoor_restore_source
+            self._restore_frontdoor_persistent_state()
+            self._recover_interrupted_primary_turn()
+            self._rehydrate_queued_follow_ups()
+            self._persistent_state_restored = True
+            return self._frontdoor_restore_source
 
     def _restore_frontdoor_persistent_state(self) -> str:
         session_key = str(self._state.session_key or "").strip()

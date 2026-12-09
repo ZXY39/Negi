@@ -1860,7 +1860,14 @@ async def ceo_websocket(websocket: WebSocket):
         chat_id=default_chat_id or 'shared',
         memory_channel=(str(memory_scope.get('channel') or 'web') if not is_channel_session else None),
         memory_chat_id=(str(memory_scope.get('chat_id') or 'shared') if not is_channel_session else None),
+        restore=False,
     )
+    # 冷会话的恢复要读 continuity + 请求工件（实测数秒），不能压在事件循环上；
+    # 构造只做内存初始化，读盘部分在 CEO 会话 IO 执行器里跑，回到循环后再绑定
+    # watcher / 订阅。方法幂等，并发握手对同一会话只真正执行一次。
+    restore_state = getattr(session, 'restore_persistent_state', None)
+    if callable(restore_state):
+        await run_off_event_loop(restore_state)
     # 目录补丁不再只依赖这条 socket 的 relay：挂一次常驻 watcher，切走/关页面后
     # 后台回合收尾仍会把 is_running、message_count、preview 广播给所有连接。
     _ensure_ceo_catalog_watcher(
