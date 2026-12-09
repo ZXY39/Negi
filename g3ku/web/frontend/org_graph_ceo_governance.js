@@ -41,6 +41,10 @@ function ensureCeoGovernanceState() {
     if (!S.ceoApprovalFlow || typeof S.ceoApprovalFlow !== "object") {
         S.ceoApprovalFlow = createEmptyCeoApprovalFlow();
     }
+    // 模型/上下文面板打开时暂时收起审批浮层；审批状态本身不动。
+    if (typeof S.ceoApprovalViewportSuppressed !== "boolean") {
+        S.ceoApprovalViewportSuppressed = false;
+    }
     if (!U.ceoApprovalViewport) U.ceoApprovalViewport = document.getElementById("ceo-approval-viewport");
     if (!U.ceoApprovalArgsBackdrop) U.ceoApprovalArgsBackdrop = document.getElementById("ceo-approval-args-backdrop");
     if (!U.ceoApprovalArgsDrawer) U.ceoApprovalArgsDrawer = document.getElementById("ceo-approval-args-drawer");
@@ -1311,12 +1315,21 @@ function renderCeoApprovalArgsModal() {
     setDrawerOpen(U.ceoApprovalArgsBackdrop, U.ceoApprovalArgsDrawer, !!currentItem);
 }
 
+function setCeoApprovalViewportSuppressed(suppressed) {
+    ensureCeoGovernanceState();
+    const next = !!suppressed;
+    if (S.ceoApprovalViewportSuppressed === next) return;
+    S.ceoApprovalViewportSuppressed = next;
+    renderCeoApprovalFlow();
+}
+
 function renderCeoApprovalFlow() {
     ensureCeoGovernanceState();
     const viewport = U.ceoApprovalViewport;
     if (!viewport) return;
     const flow = approvalFlowState();
-    const shouldShow = hasActiveCeoApprovalBlockingState(activeSessionId());
+    const shouldShow = hasActiveCeoApprovalBlockingState(activeSessionId())
+        && !S.ceoApprovalViewportSuppressed;
     viewport.hidden = !shouldShow;
     if (!shouldShow) {
         viewport.replaceChildren();

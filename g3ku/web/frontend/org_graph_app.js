@@ -123,6 +123,8 @@ const S = {
     ceoSessionPanelExpanded: false,
     activeSessionFamily: "local",
     ceoSessionUnread: {},
+    // 用户手动「标记为未读」的会话：显示至少 1，不冒充真实条数；点击会话时清除。
+    ceoSessionManualUnread: {},
     // 自己刚发出的条数（只吞这些，不吞外部真消息）：见 noteCeoSelfSentMessages。
     ceoSessionSelfSendExempt: {},
     ceoSessionMessageCounts: {},
@@ -179,6 +181,8 @@ const S = {
     ceoBrainHold: { active: false, startedAt: 0, rafId: null, sessionId: "" },
     // 长按满阈值后到达的那次 click 是副产物，不能顺带弹开模型面板。
     ceoBrainHoldConsumedClick: false,
+    // 模型/上下文面板打开时收起重试浮标，避免浮标与 popover 压在面板上。
+    ceoModelRetryFloatSuppressed: false,
     ceoModelSelection: {
         sessionId: "",
         mode: "chain",
@@ -771,8 +775,11 @@ const U = {
     artifactHeading: document.getElementById("artifact-list")?.closest(".agent-detail-section")?.querySelector("h4"),
     adOutputSection: document.getElementById("ad-output")?.closest(".agent-detail-section"),
     adLogsSection: document.getElementById("ad-logs")?.closest(".agent-detail-section"),
-    taskNodeModelRetryToast: document.getElementById("task-node-model-retry-toast"),
-    taskNodeModelRetryToastText: document.getElementById("task-node-model-retry-toast-text"),
+    taskNodeModelRetryFloat: document.getElementById("task-node-model-retry-float"),
+    taskNodeModelRetryPill: document.getElementById("task-node-model-retry-pill"),
+    taskNodeModelRetryPopover: document.getElementById("task-node-model-retry-popover"),
+    taskNodeModelRetryPopoverMeta: document.getElementById("task-node-model-retry-popover-meta"),
+    taskNodeModelRetryPopoverDetail: document.getElementById("task-node-model-retry-popover-detail"),
     nodeEmpty: document.getElementById("task-node-empty"),
     closeAgent: document.getElementById("close-agent-btn"),
     skillSearch: document.getElementById("skill-search-input"),
@@ -2346,7 +2353,8 @@ function syncCeoModelRetryToast() {
     const floatEl = U.ceoModelRetryFloat;
     const pill = U.ceoModelRetryPill;
     if (!floatEl || !pill) return;
-    const status = activeCeoSessionModelRetryStatus();
+    // 抑制只影响视觉：重试状态仍从会话快照读取，关掉模型面板后下一次同步自动恢复。
+    const status = S.ceoModelRetryFloatSuppressed ? null : activeCeoSessionModelRetryStatus();
     const visible = !!status;
     floatEl.hidden = !visible;
     pill.setAttribute("aria-hidden", visible ? "false" : "true");
@@ -2363,6 +2371,15 @@ function syncCeoModelRetryToast() {
     // 没有可解释的内容（旧后端只给了 state）就别留一个空浮窗。
     if (!meta && !detail) setCeoModelRetryFloatOpen(false);
     else if (U.ceoModelRetryPopover && !U.ceoModelRetryPopover.hidden) positionCeoModelRetryPopover();
+}
+
+// 模型/上下文面板与重试浮标抢同一块输入框上方空间：面板打开时收浮标，关闭时恢复。
+function setCeoModelRetryFloatSuppressed(suppressed) {
+    const next = !!suppressed;
+    if (S.ceoModelRetryFloatSuppressed === next) return;
+    S.ceoModelRetryFloatSuppressed = next;
+    if (next) setCeoModelRetryFloatOpen(false);
+    syncCeoModelRetryToast();
 }
 
 function ceoSnapshotHasEquivalentUserMessage(messages = [], candidate = null) {
@@ -2848,7 +2865,9 @@ function sessionMessageCount(session) {
 function sessionUnreadCount(sessionId) {
     const key = String(sessionId || "").trim();
     if (!key) return 0;
-    return Math.max(0, normalizeInt(S.ceoSessionUnread?.[key], 0));
+    const unread = Math.max(0, normalizeInt(S.ceoSessionUnread?.[key], 0));
+    const manual = S.ceoSessionManualUnread?.[key] ? 1 : 0;
+    return Math.max(unread, manual);
 }
 
 /* 会话切换后的一次性 unread 豁免:
@@ -3838,7 +3857,24 @@ async function openCeoPathLink(target) {
     }
     const name = pathText.split(/[\\/]/).pop() || pathText;
     if (typeof openMediaAnchor === "function") {
-        openMediaAnchor({ url: href, name, kind: "auto", title: pathText });
+        const readNumber = (value) => {
+            const number = Number(value);
+            return Number.isFinite(number) && number > 0 ? Math.floor(number) : 0;
+        };
+        const highlight = {
+            startLine: readNumber(target?.dataset?.readStartLine),
+            endLine: readNumber(target?.dataset?.readEndLine),
+            startChar: readNumber(target?.dataset?.readStartChar),
+            endChar: readNumber(target?.dataset?.readEndChar),
+        };
+        const hasHighlight = Object.values(highlight).some((value) => value > 0);
+        openMediaAnchor({
+            url: href,
+            name,
+            kind: "auto",
+            title: pathText,
+            ...(hasHighlight ? { highlight } : {}),
+        });
         return true;
     }
     window.open(href, "_blank", "noopener");
@@ -6401,6 +6437,29 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false } 
         open: index === lastGroupIndex ? autoOpenLast : false,
         extraClass: interruptedMarker && index === descriptors.length - 1 ? "ceo-turn-interrupted" : "",
     })).join("");
+    // 当前批次由实时行承担显示：账本里同一次调用的 chip 先藏着，避免两处同时出现。
+    // 批次结束（liveToolBatchOpen=false）后不再隐藏，账本在同一帧接手。
+    if (turn.liveToolBatchOpen && turn.liveToolStepsEl?.children?.length) {
+        const liveKeys = new Set();
+        Array.from(turn.liveToolStepsEl.children).forEach((item) => {
+            const key = ceoToolCallKey(item?.dataset?.toolCallId);
+            if (key) liveKeys.add(key);
+        });
+        if (liveKeys.size) {
+            Array.from(turn.listEl.querySelectorAll?.(".task-trace-round-tools") || []).forEach((hostEl) => {
+                const chips = Array.from(hostEl.querySelectorAll?.(".task-trace-round-chip") || []);
+                let hiddenCount = 0;
+                chips.forEach((chip) => {
+                    const key = ceoToolCallKey(chip?.dataset?.toolCallId || "");
+                    if (key && liveKeys.has(key)) {
+                        chip.hidden = true;
+                        hiddenCount += 1;
+                    }
+                });
+                if (hiddenCount && hiddenCount === chips.length) hostEl.hidden = true;
+            });
+        }
+    }
     if (typeof bindTraceRoundToolStrips === "function") bindTraceRoundToolStrips(turn.listEl);
     if (typeof bindTraceFieldCopyActions === "function") bindTraceFieldCopyActions(turn.listEl);
     if (typeof bindTaskTraceListInteractions === "function") bindTaskTraceListInteractions(turn.listEl);
@@ -8379,17 +8438,19 @@ function ceoLiveToolStepHost(turn) {
     return host;
 }
 
-// 实时行的退场时机：账本已经画上这次调用的，或这一条已经跑完（终态行由正式轮次接管，
-// 只在卡里活到下一帧重建）——只有还在跑的行需要跨帧活着，否则工具行会在返回前消失。
+// 实时行的退场时机：当前批次内行原地保留，终态只换图标；批次结束后才交给账本。
+// 批次还开着时即使账本帧先画上了同一次调用，也不移除行——账本那一条在
+// renderCeoTurnTrace 里被隐藏，两边不会同时出现，工具也就不会中途消失/跳位。
 function pruneCeoLiveToolSteps(turn, summary = null) {
     const host = turn?.liveToolStepsEl;
     if (!host || typeof host.children === "undefined") return;
+    if (turn.liveToolBatchOpen) return;
     const committed = ceoCommittedToolCallKeys(summary || turn?.lastExecutionTraceSummary);
     Array.from(host.children).forEach((item) => {
         if (typeof item.remove !== "function") return;
         const key = ceoToolCallKey(item?.dataset?.toolCallId);
-        const state = String(item?.dataset?.stepState || "").trim();
-        if ((key && committed.has(key)) || state === "success" || state === "error") item.remove();
+        // 批次结束只移除账本已经接手的行；账本帧晚到的继续留着，等它到齐再退场。
+        if (key && committed.has(key)) item.remove();
     });
     // 空容器留在 grid 里会占一格行距，行都退场后顺手摘掉（下一条工具帧再挂回来）
     if (!host.children.length && host.parentElement && typeof host.remove === "function") host.remove();
@@ -13005,6 +13066,33 @@ function bindCeoModelRetryFloat() {
     });
 }
 
+function bindTaskNodeModelRetryFloat() {
+    document.addEventListener("click", (event) => {
+        if (!(event.target instanceof Element)) return;
+        if (event.target.closest("#task-node-model-retry-pill")) {
+            // pill 在详情抽屉里：只接管显隐，别让点击冒泡触发外层折叠/切换。
+            event.preventDefault();
+            event.stopPropagation();
+            toggleTaskNodeModelRetryFloat();
+            return;
+        }
+        if (event.target.closest("#task-node-model-retry-popover")) return;
+        if (U.taskNodeModelRetryPopover && !U.taskNodeModelRetryPopover.hidden) {
+            setTaskNodeModelRetryFloatOpen(false);
+        }
+    });
+    document.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        if (!U.taskNodeModelRetryPopover || U.taskNodeModelRetryPopover.hidden) return;
+        setTaskNodeModelRetryFloatOpen(false);
+    });
+    window.addEventListener("resize", () => {
+        if (U.taskNodeModelRetryPopover && !U.taskNodeModelRetryPopover.hidden) {
+            positionTaskNodeModelRetryPopover();
+        }
+    });
+}
+
 function bindModelRetryToastExpansion() {
     document.addEventListener("click", (event) => {
         if (!(event.target instanceof Element)) return;
@@ -13409,6 +13497,7 @@ function initializeUiPreferences() {
     S.ceoSessionPinned = readStoredCeoSessionPin();
     S.ceoChannelOrder = readStoredCeoChannelOrder();
     S.ceoChannelCollapsed = readStoredCeoChannelCollapse();
+    if (typeof restoreCeoSessionUnreadState === "function") restoreCeoSessionUnreadState();
 }
 
 function bind() {
@@ -13437,6 +13526,7 @@ function bindProjectSettings() {
     U.theme?.addEventListener("click", toggleTheme);
     bindModelRetryToastExpansion();
     bindCeoModelRetryFloat();
+    bindTaskNodeModelRetryFloat();
     bindScaleRows();
     bindProjectSettingsQr();
     U.projectSettings?.addEventListener("click", () => openProjectSettingsDialog());
@@ -13755,6 +13845,14 @@ function bindCeoSessionsPanel() {
             }
             closeCeoSessionMenus();
             void activateCeoSession(activate.dataset.sessionActivate);
+            return;
+        }
+        const markUnread = e.target.closest("[data-session-mark-unread]");
+        if (markUnread) {
+            e.stopPropagation();
+            closeCeoSessionMenus();
+            markCeoSessionUnread(markUnread.dataset.sessionMarkUnread);
+            renderCeoSessions();
             return;
         }
         const pin = e.target.closest("[data-session-pin]");

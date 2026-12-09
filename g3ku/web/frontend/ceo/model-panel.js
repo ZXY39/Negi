@@ -258,6 +258,7 @@ async function saveCeoModelChain(keys) {
             dragFrom: -1,
             dropIndex: null,
         };
+        clearCeoModelChainDraft(sessionId);
         // 退出编辑态必须重画：链栏要从"草稿"回到只读那一眼，页签也要跟着换标。
         syncCeoModelModeControl();
         showToast(followsGlobal
@@ -799,11 +800,53 @@ function syncCeoModelModeControl() {
     renderCeoModelChainPane();
 }
 
+const CEO_MODEL_CHAIN_DRAFT_KEY = "g3ku.ceo.model-chain-draft.v1";
+
+// 模型链草稿按会话存：关闭面板不等于放弃未保存的改动，重新打开要能接着改。
+function ceoModelChainDraftStore() {
+    try {
+        const parsed = JSON.parse(readStoredUiPreference(CEO_MODEL_CHAIN_DRAFT_KEY) || "{}");
+        return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (error) {
+        void error;
+        return {};
+    }
+}
+
+function readCeoModelChainDraft(sessionId) {
+    const key = String(sessionId || "").trim();
+    if (!key) return null;
+    const draft = ceoModelChainDraftStore()[key];
+    if (!draft || typeof draft !== "object" || !Array.isArray(draft.chainKeys)) return null;
+    return { chainKeys: draft.chainKeys.map((item) => String(item || "").trim()).filter(Boolean) };
+}
+
+function writeCeoModelChainDraft(sessionId, chainKeys) {
+    const key = String(sessionId || "").trim();
+    if (!key) return;
+    const store = ceoModelChainDraftStore();
+    store[key] = { chainKeys: (Array.isArray(chainKeys) ? chainKeys : []).map((item) => String(item || "").trim()).filter(Boolean) };
+    writeStoredUiPreference(CEO_MODEL_CHAIN_DRAFT_KEY, JSON.stringify(store));
+}
+
+function clearCeoModelChainDraft(sessionId) {
+    const key = String(sessionId || "").trim();
+    if (!key) return;
+    const store = ceoModelChainDraftStore();
+    if (!Object.prototype.hasOwnProperty.call(store, key)) return;
+    delete store[key];
+    writeStoredUiPreference(CEO_MODEL_CHAIN_DRAFT_KEY, JSON.stringify(store));
+}
+
 function openCeoModelModePanel() {
     const sessionId = String(activeSessionId() || "").trim();
     if (!sessionId) return;
+    // 面板与重试浮标、审批浮层抢同一块输入框上方空间：打开时收起它们。
+    if (typeof setCeoModelRetryFloatSuppressed === "function") setCeoModelRetryFloatSuppressed(true);
+    if (typeof setCeoApprovalViewportSuppressed === "function") setCeoApprovalViewportSuppressed(true);
     const current = ceoModelSelectionFor(sessionId) || S.ceoModelSelection;
     const effectiveKey = ceoModelEffectivePinnedKey(current);
+    const chainDraft = readCeoModelChainDraft(sessionId);
     S.ceoModelSelection = {
         ...current,
         sessionId,
@@ -813,11 +856,11 @@ function openCeoModelModePanel() {
         paneTouched: false,
         pendingChainSwitch: false,
         search: "",
-        // 打开永远先给一眼生效中的链，改动要靠点「编辑」。
-        chainEditing: false,
+        // 有未保存草稿就接着编辑；没有才给一眼生效中的链。
+        chainEditing: !!chainDraft,
         // 面板自己展开的 picker 永远是「选固定模型」，append 只由「加入模型」按钮进入。
         pickerPurpose: "pin",
-        chainKeys: ceoModelChainBaseline(),
+        chainKeys: chainDraft ? chainDraft.chainKeys : ceoModelChainBaseline(),
         dragFrom: -1,
         dropIndex: null,
     };
@@ -831,6 +874,15 @@ function openCeoModelModePanel() {
 
 function closeCeoModelModePanel() {
     if (!S.ceoModelSelection.panelOpen && !S.ceoModelSelection.pickerOpen) return false;
+    const sessionId = String(S.ceoModelSelection.sessionId || activeSessionId() || "").trim();
+    // 关闭面板不等于放弃草稿：还有未保存改动就写回存储，打开时接着改。
+    if (sessionId) {
+        const dirty = S.ceoModelSelection.chainEditing
+            && typeof ceoModelChainDirty === "function"
+            && ceoModelChainDirty();
+        if (dirty) writeCeoModelChainDraft(sessionId, ceoModelChainDraft());
+        else clearCeoModelChainDraft(sessionId);
+    }
     S.ceoModelSelection = {
         ...S.ceoModelSelection,
         panelOpen: false,
@@ -842,6 +894,8 @@ function closeCeoModelModePanel() {
         dragFrom: -1,
         dropIndex: null,
     };
+    if (typeof setCeoModelRetryFloatSuppressed === "function") setCeoModelRetryFloatSuppressed(false);
+    if (typeof setCeoApprovalViewportSuppressed === "function") setCeoApprovalViewportSuppressed(false);
     syncCeoModelModeControl();
     return true;
 }

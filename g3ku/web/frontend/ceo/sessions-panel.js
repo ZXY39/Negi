@@ -120,16 +120,86 @@ function patchCeoSessionRuntimeState(sessionId, isRunning) {
     return true;
 }
 
+const CEO_SESSION_UNREAD_STORE_KEY = "g3ku.ceo.session-unread.v1";
+
+// 未读角标不能只活一次页面会话：刷新后要先读回基线/未读/手动标记，
+// 首帧同步才有得比，否则会把当前 message_count 全当成已读。
+function readStoredCeoSessionUnreadState() {
+    try {
+        const parsed = JSON.parse(readStoredUiPreference(CEO_SESSION_UNREAD_STORE_KEY) || "{}");
+        if (!parsed || typeof parsed !== "object") return null;
+        return {
+            counts: parsed.counts && typeof parsed.counts === "object" ? parsed.counts : {},
+            unread: parsed.unread && typeof parsed.unread === "object" ? parsed.unread : {},
+            manual: parsed.manual && typeof parsed.manual === "object" ? parsed.manual : {},
+        };
+    } catch (error) {
+        void error;
+        return null;
+    }
+}
+
+function writeStoredCeoSessionUnreadState() {
+    try {
+        writeStoredUiPreference(CEO_SESSION_UNREAD_STORE_KEY, JSON.stringify({
+            counts: S.ceoSessionMessageCounts || {},
+            unread: S.ceoSessionUnread || {},
+            manual: S.ceoSessionManualUnread || {},
+        }));
+    } catch (error) {
+        void error;
+    }
+}
+
+function restoreCeoSessionUnreadState() {
+    const stored = readStoredCeoSessionUnreadState();
+    if (!stored) return false;
+    const counts = {};
+    Object.entries(stored.counts).forEach(([key, value]) => {
+        const id = String(key || "").trim();
+        if (id) counts[id] = Math.max(0, normalizeInt(value, 0));
+    });
+    const unread = {};
+    Object.entries(stored.unread).forEach(([key, value]) => {
+        const id = String(key || "").trim();
+        if (id) unread[id] = Math.max(0, normalizeInt(value, 0));
+    });
+    const manual = {};
+    Object.entries(stored.manual).forEach(([key, value]) => {
+        const id = String(key || "").trim();
+        if (id && value) manual[id] = true;
+    });
+    S.ceoSessionMessageCounts = counts;
+    S.ceoSessionUnread = unread;
+    S.ceoSessionManualUnread = manual;
+    // 有持久化基线就视为已水合：首帧按基线算刷新期间的新增量，而不是全部归零。
+    S.ceoSessionHydrated = true;
+    return true;
+}
+
+function markCeoSessionUnread(sessionId) {
+    const key = String(sessionId || "").trim();
+    if (!key) return;
+    S.ceoSessionManualUnread = { ...(S.ceoSessionManualUnread || {}), [key]: true };
+    writeStoredCeoSessionUnreadState();
+}
+
 function markCeoSessionRead(sessionId, { messageCount = null } = {}) {
     const key = String(sessionId || "").trim();
     if (!key) return;
     S.ceoSessionUnread = { ...S.ceoSessionUnread, [key]: 0 };
+    if (S.ceoSessionManualUnread?.[key]) {
+        const nextManual = { ...S.ceoSessionManualUnread };
+        delete nextManual[key];
+        S.ceoSessionManualUnread = nextManual;
+    }
     if (messageCount !== null && messageCount !== undefined) {
         S.ceoSessionMessageCounts = {
             ...S.ceoSessionMessageCounts,
             [key]: Math.max(0, normalizeInt(messageCount, 0)),
         };
     }
+    writeStoredCeoSessionUnreadState();
 }
 
 // 自己发出的消息（普通发送、插话、编辑重发）在服务端会话目录里会晚一拍才反映到
@@ -152,6 +222,7 @@ function noteCeoSelfSentMessages(sessionId, count = 1) {
         ...(S.ceoSessionSelfSendExempt || {}),
         [key]: { remaining, expiresAt: Date.now() + CEO_SESSION_UNREAD_EXEMPT_WINDOW_MS },
     };
+    writeStoredCeoSessionUnreadState();
     return delta;
 }
 
@@ -297,6 +368,7 @@ function syncCeoSessionUnreadState(sessions = [], activeId = activeSessionId()) 
     S.ceoSessionMessageCounts = nextCounts;
     S.ceoSessionUnread = nextUnread;
     S.ceoSessionHydrated = true;
+    writeStoredCeoSessionUnreadState();
     notifyCeoSessionUnread(arrivals);
 }
 
@@ -499,6 +571,7 @@ function renderCeoSessionCard(item, { allowActions = false, index = -1, channelG
                         </div>
                         ${groupId ? "" : `<button type="button" class="toolbar-menu-item" data-session-pin="${esc(sessionId)}" data-session-pin-state="${isPinned ? "1" : "0"}" role="menuitem">${isPinned ? "取消置顶" : "置顶"}</button>`}
                         ${item?.can_rename === false ? "" : `<button type="button" class="toolbar-menu-item" data-session-rename="${esc(sessionId)}" role="menuitem">命名</button>`}
+                        <button type="button" class="toolbar-menu-item" data-session-mark-unread="${esc(sessionId)}" role="menuitem">标记为未读</button>
                         <button type="button" class="toolbar-menu-item" data-session-link="${esc(sessionId)}" role="menuitem">关联其他会话</button>
                         ${item?.can_delete === false ? "" : `<button type="button" class="toolbar-menu-item danger" data-session-delete="${esc(sessionId)}" role="menuitem">删除</button>`}
                     </div>
