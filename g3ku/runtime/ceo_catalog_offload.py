@@ -33,22 +33,71 @@ from g3ku.runtime.web_ceo_sessions import build_ceo_session_catalog
 
 _T = TypeVar('_T')
 
-# 单线程：转录加载/目录构建彼此串行，等价于过去"都在事件循环上依次执行"
-# 的语义，只是不再阻塞事件循环。
+# 会话 IO 执行器：转录加载/目录构建/握手恢复都在这里跑。4 个 worker 让不同会话
+# 的冷加载可以并行；同一会话的重复加载由 SessionManager 的 per-key 锁 +
+# double-check 收敛成一个对象，不会分叉。
 _CEO_SESSION_IO_EXECUTOR = ThreadPoolExecutor(
-    max_workers=1,
+    max_workers=4,
     thread_name_prefix='ceo-session-io',
 )
 
 _CATALOG_CACHE_TTL_SECONDS = 3.0
 _catalog_cache_lock = threading.Lock()
-# active_session_id -> (monotonic_built_at, catalog)
-_catalog_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+# 单条目目录缓存：(monotonic_built_at, catalog, built_for_active_session_id)。
+# 目录本体与 active 会话无关，原先按 active_session_id 分 key 导致每次切会话都重建
+# （热 47ms / 冷 382ms）；返回时按请求的 active 重算 is_active，不把某次请求的
+# active 标记写回缓存。TTL 仍保留 3s（写侧另有代际失效），见报告里的取舍说明。
+_catalog_cache: tuple[float, dict[str, Any], str] | None = None
 # 代际号：写侧刷新缓存时递增，废弃所有在途异步构建的存储意图。
 _catalog_generation = 0
-# 同一 active_session_id 的并发冷构建只跑一次：切换会话时 WS 握手与 REST activate
-# 会同时 miss 缓存，不去重就把整份目录构建在单线程执行器上排两遍。
+# 全进程同一时刻只跑一次冷构建：不同 active 会话的握手与 REST activate 会同时
+# miss，目录本体与 active 无关，重复构建没有意义。
+_CATALOG_INFLIGHT_KEY = ""
 _catalog_inflight: dict[str, asyncio.Future] = {}
+
+
+def _catalog_with_active_session(catalog: dict[str, Any], active_session_id: str) -> dict[str, Any]:
+    """按请求的 active 会话重算 is_active / active_session_id / active_session_family。
+
+    返回浅拷贝：items 与 channel_groups[].items 逐条复制，绝不改写缓存里的目录本体。
+    非目录形状的字典（测试/占位载荷）原样返回，保持旧缓存语义。
+    """
+    if not isinstance(catalog, dict) or 'items' not in catalog:
+        return catalog
+    target = str(active_session_id or '').strip()
+    if str(catalog.get('active_session_id') or '').strip() == target:
+        # 目录就是按这个 active 构建的：原样返回，保持调用方按 identity 判缓存命中的契约。
+        return catalog
+
+    def _flagged(rows: Any) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        for raw in list(rows or []):
+            if not isinstance(raw, dict):
+                continue
+            item = dict(raw)
+            item['is_active'] = str(item.get('session_id') or '').strip() == target
+            result.append(item)
+        return result
+
+    adjusted = dict(catalog)
+    adjusted['items'] = _flagged(catalog.get('items'))
+    channel_groups: list[dict[str, Any]] = []
+    channel_items: list[dict[str, Any]] = []
+    for raw_group in list(catalog.get('channel_groups') or []):
+        if not isinstance(raw_group, dict):
+            continue
+        group = dict(raw_group)
+        group['items'] = _flagged(raw_group.get('items'))
+        channel_groups.append(group)
+        channel_items.extend(group['items'])
+    adjusted['channel_groups'] = channel_groups
+    if '_channel_items' in catalog:
+        adjusted['_channel_items'] = [dict(item) for item in channel_items]
+    adjusted['active_session_id'] = target
+    adjusted['active_session_family'] = (
+        'channel' if target in {str(item.get('session_id') or '') for item in channel_items} else 'local'
+    )
+    return adjusted
 
 
 async def run_off_event_loop(func: Callable[[], _T]) -> _T:

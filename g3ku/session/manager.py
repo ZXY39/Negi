@@ -163,9 +163,11 @@ class SessionManager:
         self.sessions_dir = ensure_dir(self.workspace / "sessions")
         self._cache: dict[str, Session] = {}
         self._file_states: dict[str, dict[str, Any]] = {}
-        # 目录构建等工作线程也会走 get_or_create：加载路径加锁，避免同一
-        # 会话被并发加载成两个分叉对象（一个丢更新）。
-        self._load_lock = threading.RLock()
+        # 目录构建等工作线程也会走 get_or_create：加载路径按 key 加锁，避免同一
+        # 会话被并发加载成两个分叉对象（一个丢更新）。锁按 key 分开而不是一把全局锁，
+        # 否则 4 个 worker 的不同会话仍会串行（8 并发握手实测严格线性）。
+        self._load_locks: dict[str, threading.Lock] = {}
+        self._load_locks_guard = threading.Lock()
 
     def _get_session_path(self, key: str) -> Path:
         """Get the file path for a session."""
@@ -198,7 +200,7 @@ class SessionManager:
         if key in self._cache:
             return self._cache[key]
 
-        with self._load_lock:
+        with self._load_lock_for(key):
             # double-check：另一线程可能刚加载完同一会话。
             if key in self._cache:
                 return self._cache[key]
@@ -207,6 +209,16 @@ class SessionManager:
                 session = Session(key=key)
             self._cache[key] = session
             return session
+
+    def _load_lock_for(self, key: str) -> threading.Lock:
+        """按会话 key 取锁；不同 key 的加载互不阻塞。"""
+        normalized = str(key or "")
+        with self._load_locks_guard:
+            lock = self._load_locks.get(normalized)
+            if lock is None:
+                lock = threading.Lock()
+                self._load_locks[normalized] = lock
+            return lock
 
     def _load(self, key: str) -> Session | None:
         """Load a session from disk."""
