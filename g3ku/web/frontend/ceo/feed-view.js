@@ -128,6 +128,57 @@ function applyCeoFeedViewportTarget(target = null) {
 
 const CEO_FEED_VIEWPORT_HOLD_MAX_FRAMES = 60;
 const CEO_FEED_VIEWPORT_HOLD_STABLE_FRAMES = 3;
+// 回合轨道占位的上限：hydrate 一般一两帧就回来，给到 3 秒足够兜住慢网络；
+// 超时仍撤占位，免得分页/压缩把内容真删掉时页面留一块空白。
+const CEO_TOOL_FLOW_HEIGHT_HOLD_MAX_FRAMES = 180;
+
+// 回合轨道 wipe 的占位。resetCeoToolFlow 会 listEl.replaceChildren() 再整段重画，
+// 展开的工具块有几干像素高：清空那一刻浏览器立刻把外层 scrollTop 夹到新的 maxTop
+// （实测 3000 掉到 796）。占位把容器撑到 wipe 之前的高度，等 hydrate 把内容长回来、
+// 高度追平再撤——这样夹取根本没发生，外层也不需要靠事后还原去救。
+function holdCeoToolFlowHeight(turn = null) {
+    const list = turn?.listEl;
+    if (!list) return;
+    const held = Math.max(Number(turn.liveFlowHeightHold || 0), Number(list.offsetHeight || 0));
+    if (!(held > 0)) return;
+    turn.liveFlowHeightHold = held;
+    if (list.style) list.style.minHeight = `${held}px`;
+}
+
+function releaseCeoToolFlowHeight(turn = null) {
+    const list = turn?.listEl;
+    if (!list || !(Number(turn.liveFlowHeightHold || 0) > 0)) return;
+    const held = Number(turn.liveFlowHeightHold);
+    const seq = Number(turn.liveFlowHeightHoldSeq || 0) + 1;
+    turn.liveFlowHeightHoldSeq = seq;
+    const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+    let frames = 0;
+    // min-height 生效时 scrollHeight 被占位撑着，内容的真实高度要看最后一个条目的底边。
+    const contentHeight = () => {
+        const last = list.lastElementChild;
+        if (!last || typeof last.getBoundingClientRect !== "function" || typeof list.getBoundingClientRect !== "function") {
+            return Number(list.scrollHeight || 0);
+        }
+        const rect = last.getBoundingClientRect();
+        const listRect = list.getBoundingClientRect();
+        return Math.max(0, Number(rect.bottom || 0) - Number(listRect.top || 0));
+    };
+    const finish = () => {
+        if (seq !== turn.liveFlowHeightHoldSeq) return;
+        turn.liveFlowHeightHold = 0;
+        if (list.style) list.style.minHeight = "";
+    };
+    const tick = () => {
+        if (seq !== turn.liveFlowHeightHoldSeq) return;
+        frames += 1;
+        if (frames > CEO_TOOL_FLOW_HEIGHT_HOLD_MAX_FRAMES || contentHeight() >= held - 1) {
+            finish();
+            return;
+        }
+        raf(tick);
+    };
+    raf(tick);
+}
 
 function stopCeoFeedViewportHold() {
     ceoFeedViewportHoldSeq += 1;
@@ -157,11 +208,8 @@ function holdCeoFeedViewportTarget(target = null) {
             return;
         }
         if (frames >= CEO_FEED_VIEWPORT_HOLD_MAX_FRAMES) {
-            const maxTop = ceoFeedMaxScrollTop(feed);
-            if (maxTop > 0) {
-                markCeoFeedProgrammaticScroll();
-                feed.scrollTop = maxTop;
-            }
+            // 到点只停止重试，不改成「当前可达最远」：那个值通常是塌陷时的夹取结果，
+            // 写下去会被下一次 capture 当成基准，把丢掉的阅读位置彻底固化。
             updateCeoScrollToLatestButton();
             stopCeoFeedViewportHold();
             return;
@@ -266,6 +314,12 @@ function captureCeoFeedScrollSnapshot() {
     if (atBottom && ceoFeedUserScrollIntentAt > ceoFeedLastMutationAt && !ceoFeedNearBottom()) {
         setCeoFeedFollowLatest(false);
         atBottom = false;
+    }
+    // 上一次落位还挂着（上一帧的重建把内容打塌、浏览器刚把 scrollTop 夹小）：这一刻
+    // 的 DOM 读数不是用户要的位置。沿用挂起目标的锚点，夹取后的值才不会变成新基准。
+    const pending = ceoFeedViewportTarget;
+    if (!atBottom && pending && pending.kind === "anchor" && pending.anchor) {
+        return { prevTop, atBottom: false, anchor: pending.anchor };
     }
     return {
         prevTop,

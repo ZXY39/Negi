@@ -5939,6 +5939,9 @@ function queueCeoReplyDelta(payload = {}, { sessionId = activeSessionId() } = {}
 
 function resetCeoToolFlow(turn) {
     if (!turn?.listEl || !turn?.flowEl) return;
+    // 先撑住旧高度再清空：清空那一刻外层会把 scrollTop 夹到新的 maxTop，
+    // 展开的工具块动辄几干像素，夹一次就把阅读位置甩回顶部附近。
+    holdCeoToolFlowHeight(turn);
     turn.listEl.replaceChildren();
     turn.steps = 0;
     turn.hasError = false;
@@ -5970,6 +5973,8 @@ function renderCeoToolEventsIntoTurn(turn, toolEvents = [], { source = "" } = {}
         // 外层执行流程框常开；可折叠的只有内部每条中途文本。
     }
     if (!events.length) updateCeoTurnMeta(turn, "等待工具开始...");
+    // 这里的事件是同步整段重画的，没有异步 hydrate 要等：画完就让占位退场。
+    releaseCeoToolFlowHeight(turn);
     return events.length;
 }
 
@@ -6501,6 +6506,8 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false } 
     }
     renderCeoLiveStreamTextIntoTurn(turn);
     syncCeoFlowGuideLength(turn);
+    // 展开的组要等 hydrate 才把高度长回来：占位挂到高度追平（或 3 秒超时）再撤。
+    releaseCeoToolFlowHeight(turn);
     return turn.steps;
 }
 

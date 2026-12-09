@@ -132,7 +132,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { mutateCeoFeed, S, U };`,
+        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { mutateCeoFeed, captureCeoFeedScrollSnapshot, S, U };`,
         context
     );
     const api = context.__testExports;
@@ -190,4 +190,46 @@ test("渲染中途抛错也要还原位置", () => {
     flushRaf();
 
     assert.equal(feed.scrollTop, 1200, "异常路径同样不能把位置丢在顶部");
+});
+
+test("落位超时只停止重试，不把位置改写成当前最远", () => {
+    const { api, feed } = loadApp();
+    api.S.ceoFeedFollowLatest = false;
+    seedFeed(feed);
+    feed.scrollTop = 1200;
+
+    api.mutateCeoFeed(() => {
+        feed.replaceChildren();
+    }, { scrollMode: "preserve" });
+    // 内容只回来一小截：原目标（锚点 500）依旧不可达，hold 会跑满超时窗口。
+    feed.replaceChildren(
+        new TestNode("k:1", 300),
+        new TestNode("k:2", 300),
+        new TestNode("k:3", 300)
+    );
+    flushRaf();
+
+    // 旧实现到点会写 maxTop（400），那个值会被下一次 capture 当成基准把丢失固化。
+    assert.equal(feed.scrollTop, 0, "超时不得主动写当前位置，错位值不能落盘");
+});
+
+test("上一次落位仍挂着时，capture 沿用它的锚点而不是被夹过的读数", () => {
+    const { api, feed } = loadApp();
+    api.S.ceoFeedFollowLatest = false;
+    seedFeed(feed);
+    feed.scrollTop = 1200;
+
+    // 第一次重建：内容塌到 0，浏览器把位置夹成 0，目标 1200 挂起。
+    api.mutateCeoFeed(() => {
+        feed.replaceChildren();
+    }, { scrollMode: "preserve" });
+    assert.equal(feed.scrollTop, 0);
+
+    // 第二次重建前 DOM 还是空的：若按当下读数保存，基准就变成 0。
+    api.mutateCeoFeed(() => {
+        feed.replaceChildren(...rebuiltNodes());
+    }, { scrollMode: "preserve" });
+    flushRaf();
+
+    assert.equal(feed.scrollTop, 1200, "应沿用挂起锚点回到原位，而不是按夹取后的 0 落位");
 });
