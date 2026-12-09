@@ -29,6 +29,13 @@ CEO_FIXED_BUILTIN_TOOL_NAMES: tuple[str, ...] = (
     # 选图是每轮都要现取的回合内动作：走候选车道时第一次调用只交回契约、不渲染拼图，
     # 等于每次精确选图都白跑一轮模型请求。
     "show_sticker_category",
+    # 前门查询/展示类工具没有 toolskills/SKILL.md 正文：候选车道投递的契约里 content 为空，
+    # 只有参数表，first call 仍要白跑一轮。常驻只作用于前门；节点道继续按契约在场判定。
+    "list_sessions",
+    "register_stickers",
+    "task_failed_nodes",
+    "task_node_detail",
+    "view_message_history",
 )
 
 NODE_FIXED_BUILTIN_TOOL_NAMES: tuple[str, ...] = (
