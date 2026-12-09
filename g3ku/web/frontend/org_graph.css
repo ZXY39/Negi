@@ -4441,16 +4441,16 @@ textarea {
 
 /* 在飞工具行的容器：挂在阶段卡体内（纯工具段挂进裸块），与正式轮次同一处出现
    （org_graph_app.js ceoLiveToolStepHost）。按工具条带排：多件工具并行时并排。 */
+/* 实时工具行始终纵向逐行：同一批的并行调用也各占一行。横排会让「不同批的工具」
+   在视觉上挤进同一条带子，与切回会话后的账本行距也对不上（2026-12-09 实盘）。
+   账本的同批 chip 仍用 .task-trace-round-strip 横排，那是另一套容器。 */
 .task-trace-live-steps {
     display: flex;
-    flex-wrap: nowrap;
-    align-items: flex-start;
-    gap: 6px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
     /* 与 .task-trace-round-strip 同一个左移量：工具卡的内边距由 8px 抵回来。 */
     margin-left: -8px;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scrollbar-gutter: stable;
 }
 
 /* 第一轮还没落账本时列表里还没有组卡，在飞行只能直接挂在列表下
@@ -4498,7 +4498,8 @@ textarea {
 
 /* 展开态吃满整条工具带：长路径/长命令在框内折行，不把条带撑宽；收起后回到紧凑一行。 */
 .task-trace-live-steps .interaction-step.is-output-expanded {
-    flex: 1 1 100%;
+    flex: 0 0 auto;
+    width: 100%;
     min-width: 0;
 }
 

@@ -265,7 +265,10 @@ test("stylesheets give live rows the tool-card shape, not the rail", () => {
     const container = /\.task-trace-live-steps\s*\{([\s\S]*?)\n\}/.exec(CSS);
     assert.ok(container, "live container rule not found");
     assert.match(container[1], /display:\s*flex/);
-    assert.match(container[1], /flex-wrap:\s*nowrap;/);
+    // 2026-12-09 起实时行纵向逐行：同批并行调用也各占一行，不再横向挤成一条带子。
+    assert.match(container[1], /flex-direction:\s*column;/);
+    assert.match(container[1], /gap:\s*0;/);
+    assert.doesNotMatch(container[1], /flex-wrap:\s*nowrap;/);
     assert.match(container[1], /margin-left:\s*-8px;/);
 });
 
@@ -430,7 +433,9 @@ test("the live row header carries the click-to-expand affordance", () => {
 test("the opened area spans the strip and is the ledger panel", () => {
     const expandedRule = /\.task-trace-live-steps \.interaction-step\.is-output-expanded\s*\{([\s\S]*?)\n\}/.exec(CSS);
     assert.ok(expandedRule, "expanded live row rule not found");
-    assert.match(expandedRule[1], /flex:\s*1 1 100%;/);
+    // 纵向列里用宽度铺满；横向 flex 的 `flex: 1 1 100%` 在 column 下会误解成高度。
+    assert.match(expandedRule[1], /width:\s*100%;/);
+    assert.doesNotMatch(expandedRule[1], /flex:\s*1 1 100%/);
 
     // 面板外层不再自己封顶滚动：参数与工具输出两个代码框各自封顶。
     const detailRule = /\.task-trace-live-steps \.interaction-step-detail\s*\{([\s\S]*?)\n\}/.exec(CSS);
