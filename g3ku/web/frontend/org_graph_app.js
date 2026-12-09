@@ -8126,7 +8126,11 @@ function syncCeoToolStepOutput(item) {
     const panelEl = item.querySelector(".interaction-step-detail");
     const expanded = item.dataset.outputExpanded === "true";
     const detailText = normalizeInteractionDetailText(item.dataset.detailText || "");
-    const argumentsText = normalizeInteractionDetailText(item.dataset.argumentsText || "");
+    const rawArgumentsText = String(item.dataset.argumentsText || "").trim();
+    // 结构化预览按 JSON 原文显示（保留缩进与转义）；非 JSON 的截断 hint 才走解码。
+    const argumentsText = rawArgumentsText.startsWith("{") || rawArgumentsText.startsWith("[")
+        ? rawArgumentsText
+        : normalizeInteractionDetailText(rawArgumentsText);
     const pending = ceoToolStepIsPending(item.dataset.stepState);
     const startedText = compactInteractionTime(item.dataset.startedAt);
     const finishedText = compactInteractionTime(item.dataset.finishedAt);
@@ -8686,7 +8690,13 @@ function applyCeoToolEventToTurn(turn, event = {}) {
     // 参数取帧上的调用提示（tool_start 的 arguments_text 与 text 同源）；后续帧不带
     // 参数时沿用开跑那一帧记下的，收尾/后台重贴状态不会把参数框擦空。要写在
     // applyCeoToolStepState 之前：面板按 dataset 现填，晚一步首帧就只剩「无参数」。
-    const argumentsHint = normalizeInteractionDetailText(
+    // 开跑帧还带结构化的 arguments_preview（path/paths 完整）：优先用它，
+    // 实时行才能按 JSON 排版并解析出真实扩展名；没有时才退回截断 hint。
+    const previewPayload = event.arguments_preview;
+    const previewText = previewPayload && typeof previewPayload === "object" && Object.keys(previewPayload).length
+        ? JSON.stringify(previewPayload, null, 2)
+        : "";
+    const argumentsHint = previewText || normalizeInteractionDetailText(
         String(event.arguments_text || "").trim() || (eventKind === "tool_start" ? rawText : "")
     );
     if (argumentsHint) item.dataset.argumentsText = argumentsHint;

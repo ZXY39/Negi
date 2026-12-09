@@ -21,6 +21,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from g3ku.core.events import AgentEvent
 from g3ku.runtime.api import websocket_ceo as wcz
+from g3ku.runtime.frontdoor._ceo_support import CeoFrontDoorSupport
 from g3ku.session.manager import SessionManager
 
 SESSION_KEY = "ext:qq-official:liveprobe"
@@ -350,6 +351,49 @@ def test_tool_event_serializes_exec_purpose():
     )
     assert without_purpose is not None
     assert "tool_purpose" not in without_purpose
+
+
+def test_tool_arguments_preview_keeps_file_fields_and_truncates_long_text():
+    preview = CeoFrontDoorSupport._tool_arguments_preview({
+        "path": "C:/x/app.py",
+        "old_text": "o" * 500,
+        "new_text": "n" * 500,
+        "recursive": True,
+        "paths": ["C:/a.md", "C:/b.txt"],
+    })
+    assert preview["path"] == "C:/x/app.py"
+    assert preview["paths"] == ["C:/a.md", "C:/b.txt"]
+    assert preview["recursive"] is True
+    assert preview["old_text"].endswith("...")
+    assert len(preview["old_text"]) <= 403
+
+
+def test_tool_event_serializes_arguments_preview():
+    event = wcz._serialize_tool_event(
+        AgentEvent(
+            type="tool_execution_start",
+            timestamp="2026-12-09T18:00:00",
+            payload={
+                "tool_name": "filesystem_edit",
+                "data": {
+                    "arguments_text": "filesystem_edit (new_text=..., old_text=..., path=C:\\Users\\...)",
+                    "arguments_preview": {"path": "C:/x/app.py", "old_text": "old"},
+                },
+            },
+        )
+    )
+    assert event is not None
+    assert event["arguments_preview"] == {"path": "C:/x/app.py", "old_text": "old"}
+
+    plain = wcz._serialize_tool_event(
+        AgentEvent(
+            type="tool_execution_start",
+            timestamp="2026-12-09T18:00:00",
+            payload={"tool_name": "exec", "data": {}},
+        )
+    )
+    assert plain is not None
+    assert plain["arguments_preview"] == {}
 
 
 def test_handshake_sends_partial_tail_before_full_and_reuses_catalog(harness):
