@@ -27,11 +27,15 @@ from g3ku.web.frontend_assets import ensure_frontend_vendor_assets, frontend_ass
 from g3ku.web.launcher import run_default_web_entrypoint
 from g3ku.web.server_control import request_server_shutdown, set_server_instance
 from g3ku.web.windows_asyncio import install_windows_connection_reset_filter
+from g3ku.web.ws_compression import install_loopback_websocket_compression_policy
 from main.api import router as main_router
 
 mimetypes.add_type('text/css', '.css')
 mimetypes.add_type('application/javascript', '.js')
 os.environ.setdefault('G3KU_TASK_RUNTIME_ROLE', 'web')
+# 回环来源关闭 permessage-deflate（远程保持现状）。在 app 导入期安装，普通
+# `python -m uvicorn g3ku.web.main:app` 与官方启动器两条车道都生效。
+install_loopback_websocket_compression_policy()
 
 _SHUTDOWN_HOOKS_LOCK = threading.RLock()
 _SHUTDOWN_HOOKS_INSTALLED = False
