@@ -210,6 +210,12 @@ TURN_FAILED_FRIENDLY_TEXT = (
 # channel it arrived on.
 _FRONTDOOR_CONTINUITY_SESSION_KEY_PREFIXES = ("web:", "china:", "cron:", "ext:")
 
+# 恢复 trace 时最多只读最新 N 份请求工件。真实语料里恢复侧基线与工件永远对不上
+# （写侧折叠内部提示、心跳工件混在同一目录、基线尾部是工具结果那一跳，见
+# note g3ku_session_load_perf），逐份扫完整个目录只会白付读盘+classify；限窗后
+# 结果仍是「匹配不上 → 清空 trace」，与全扫一致。设成负数即退回全扫（回滚开关）。
+_FRONTDOOR_RESTORE_ARTIFACT_SCAN_LIMIT = 3
+
 
 def _frontdoor_continuity_session_key(session_key: str) -> bool:
     key = str(session_key or "").strip()
@@ -571,6 +577,9 @@ class RuntimeAgentSession:
             artifact_paths = sorted(request_dir.glob("*.json"), reverse=True)
         except Exception:
             return False
+        scan_limit = int(_FRONTDOOR_RESTORE_ARTIFACT_SCAN_LIMIT)
+        if scan_limit >= 0:
+            artifact_paths = artifact_paths[:scan_limit]
         for artifact_path in artifact_paths:
             payload = self._frontdoor_actual_request_payload_from_path(str(artifact_path.resolve()))
             if not payload:
