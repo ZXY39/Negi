@@ -560,12 +560,22 @@ function normalizeCeoQueuedFollowUpList(items = []) {
         .slice(0, CEO_FOLLOW_UP_QUEUE_PER_SESSION_LIMIT);
 }
 
-function ceoServerFollowUpText(content) {
-    if (typeof content === "string") return content.trim();
-    if (Array.isArray(content)) {
-        return content.map((part) => String(part?.text || "")).filter(Boolean).join(" ").trim();
-    }
-    return "";
+function ceoServerFollowUpText(item) {
+    const rawText = String(item?.metadata?.web_ceo_raw_text || "").trim();
+    if (rawText) return rawText;
+    const content = item?.content;
+    const contentText = typeof content === "string"
+        ? content.trim()
+        : (Array.isArray(content)
+            ? content.map((part) => String(part?.text || "")).filter(Boolean).join(" ").trim()
+            : "");
+    // 通道会把附件说明拼进 content（`Uploaded attachments:` 那一段）：镜像条展示
+    // 与等价判定都必须回到用户原文，否则同一条补充会被判成两条、删也删不掉。
+    const marker = "\n\nUploaded attachments:";
+    const index = contentText.indexOf(marker);
+    if (index >= 0) return contentText.slice(0, index).trim();
+    if (contentText.startsWith("Uploaded attachments:")) return "";
+    return contentText;
 }
 
 function normalizeCeoServerQueuedFollowUpList(items = []) {
@@ -577,7 +587,7 @@ function normalizeCeoServerQueuedFollowUpList(items = []) {
                 (Array.isArray(item?.attachments) ? item.attachments : [])
                     .map((attachment) => (typeof attachment === "string" ? { path: attachment } : attachment))
             );
-            const text = ceoServerFollowUpText(item?.content);
+            const text = ceoServerFollowUpText(item);
             if (!text && !uploads.length) return null;
             const turnId = String(item?.metadata?.["_transcript_turn_id"] || "").trim();
             return {
@@ -1223,7 +1233,10 @@ async function releaseCeoQueuedFollowUp(entryId, { refillComposer }) {
 
     try {
         await ApiClient.withdrawCeoQueuedFollowUp(sessionId, { turn_id: turnId });
+        // await 期间可能来了一帧 state 把镜像写回：成功后再清一次并重画。
+        pruneCeoServerQueuedFollowUpByTurn(sessionId, turnId);
         removeEquivalentCeoQueuedFollowUps(sessionId, item);
+        renderQueuedCeoFollowUps(sessionId);
         return true;
     } catch (error) {
         const code = typeof ApiClient?.getErrorCode === "function" ? ApiClient.getErrorCode(error) : "";

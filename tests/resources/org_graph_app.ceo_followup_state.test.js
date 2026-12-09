@@ -124,13 +124,16 @@ function loadApp() {
     vm.createContext(context);
     vm.runInContext(
         `${APP_CODE}\nthis.__testExports = {
-            S, U,
+            S, U, ApiClient,
             activeSessionId,
             ceoSessionHasLiveTurn,
             setCeoSessionSnapshotCache,
             getCeoSessionSnapshotCache,
             setCeoQueuedFollowUps,
             getCeoQueuedFollowUps,
+            getMergedCeoQueuedFollowUps,
+            normalizeCeoServerQueuedFollowUpList,
+            releaseCeoQueuedFollowUp,
             renderQueuedCeoFollowUps,
             syncCeoSessionUnreadState,
             noteCeoSelfSentMessages,
@@ -337,6 +340,66 @@ test("maybeDispatchQueuedCeoFollowUps: 快照 running 时不提前派发队列",
     assert.equal(api.maybeDispatchQueuedCeoFollowUps(), false);
     assert.equal(api.getCeoQueuedFollowUps("web:a").length, 1);
     assert.equal(sent.length, 0);
+});
+
+test("镜像队列条目用 web_ceo_raw_text 作为正文，不显示内部附件说明", () => {
+    const api = loadApp();
+    const items = api.normalizeCeoServerQueuedFollowUpList([{
+        content: "看这张图\n\nUploaded attachments:\n- image: image.png (local path: C:\\x\\image.png)",
+        metadata: { _transcript_turn_id: "t1", web_ceo_raw_text: "看这张图" },
+        attachments: ["C:\\x\\image.png"],
+    }]);
+    assert.equal(items.length, 1);
+    assert.equal(items[0].text, "看这张图");
+});
+
+test("本地副本与镜像正文一致时合并成一条", () => {
+    const api = loadApp();
+    api.S.ceoServerQueuedFollowUps = {
+        "web:a": [{
+            content: "看这张图\n\nUploaded attachments:\n- image: image.png",
+            metadata: { _transcript_turn_id: "t1", web_ceo_raw_text: "看这张图" },
+            attachments: ["C:\\x\\image.png"],
+        }],
+    };
+    api.S.ceoQueuedFollowUps = {
+        "web:a": [{
+            id: "q1",
+            text: "看这张图",
+            uploads: [{ path: "C:\\x\\image.png" }],
+            runtime_sent_at: "2026-12-09T06:00:00Z",
+        }],
+    };
+    const merged = api.getMergedCeoQueuedFollowUps("web:a");
+    assert.equal(merged.length, 1);
+});
+
+test("编辑撤回：镜像与本地副本一起退场，不再从合并结果里冒出来", async () => {
+    const api = loadApp();
+    api.S.activeSessionId = "web:a";
+    api.S.ceoServerQueuedFollowUps = {
+        "web:a": [{
+            content: "看这张图\n\nUploaded attachments:\n- image: image.png",
+            metadata: { _transcript_turn_id: "t1", web_ceo_raw_text: "看这张图" },
+            attachments: ["C:\\x\\image.png"],
+        }],
+    };
+    api.S.ceoQueuedFollowUps = {
+        "web:a": [{
+            id: "q1",
+            text: "看这张图",
+            uploads: [{ path: "C:\\x\\image.png" }],
+            runtime_sent_at: "2026-12-09T06:00:00Z",
+        }],
+    };
+    const withdrawn = [];
+    api.ApiClient.withdrawCeoQueuedFollowUp = async (_sessionId, payload) => {
+        withdrawn.push(payload.turn_id);
+        return { ok: true };
+    };
+    assert.equal(await api.releaseCeoQueuedFollowUp("server:t1", { refillComposer: false }), true);
+    assert.deepEqual(withdrawn, ["t1"]);
+    assert.equal(api.getMergedCeoQueuedFollowUps("web:a").length, 0);
 });
 
 
