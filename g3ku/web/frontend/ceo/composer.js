@@ -12,6 +12,24 @@ const CEO_FOLLOW_UP_QUEUE_PER_SESSION_LIMIT = 20;
 let ceoFollowUpResizeObserver = null;
 let ceoVoiceEngineReady = false;
 let ceoVoicePreparing = null;
+// 上次渲染候选条时用的「这条会话有没有在跑的一轮」。renderQueuedCeoFollowUps
+// 会把它同步进来；状态没变就不重画，避免快照每帧到达都重建一次 innerHTML + 全量图标扫描。
+const ceoFollowUpLiveStateBySession = new Map();
+
+function resetCeoFollowUpLiveState() {
+    ceoFollowUpLiveStateBySession.clear();
+}
+
+// 会话的活跃态可能由快照恢复、真实帧、收尾三条路改变。三条路都调这里：
+// 只有从「没在跑」翻到「在跑」（或反向）才重画候选条，插话按钮跟着出现/消失。
+function syncCeoFollowUpActionsForSession(sessionId = activeSessionId()) {
+    const key = String(sessionId || "").trim();
+    if (!key || key !== activeSessionId()) return;
+    const live = !!ceoSessionHasLiveTurn(key);
+    if (ceoFollowUpLiveStateBySession.get(key) === live) return;
+    ceoFollowUpLiveStateBySession.set(key, live);
+    if (typeof renderQueuedCeoFollowUps === "function") renderQueuedCeoFollowUps(key);
+}
 // 在 runtime 的 turn_id 尚未随 state 帧回来之前就被编辑/删除的在飞条目：已经从上方拿走，
 // 等镜像帧把它带回 turn_id 时再补一次服务端撤回。键是会话 id。
 const ceoPendingFollowUpWithdrawals = new Map();
@@ -906,6 +924,8 @@ function sendActiveCeoFollowUpsToRuntime(sessionId = activeSessionId(), onlyIds 
     }));
     const queuedIds = queued.map((item) => String(item?.id || "").trim());
     markCeoQueuedFollowUpsRuntimeSent(key, queuedIds);
+    // 插话也是自己发的：服务端把这批补充算进会话计数时不能记成未读。
+    if (typeof noteCeoSelfSentMessages === "function") noteCeoSelfSentMessages(key, queued.length);
     return getCeoQueuedFollowUps(key).filter((item) => queuedIds.includes(String(item?.id || "").trim()));
 }
 
@@ -948,7 +968,7 @@ function promoteRepresentedRuntimeSentCeoFollowUps(sessionId = activeSessionId()
         return promotedEntries.some((item) => ceoSnapshotMessageMatchesQueuedFollowUp(message, item));
     });
     if (!promotedMessages.length) return [];
-    promotedMessages.forEach((message) => {
+    promotedMessages.forEach((message, index) => {
         // 气泡按快照消息画：正文、附件与时间都是服务端权威那份；队列条目只用来判"该不该画"。
         addCeoUserMessage(String(message.content || ""), {
             attachments: normalizeUploadList(message.attachments),
@@ -957,6 +977,8 @@ function promoteRepresentedRuntimeSentCeoFollowUps(sessionId = activeSessionId()
             timestamp: String(message.timestamp || ""),
             senderLabel: String(message.sender_label || ""),
             senderId: String(message.sender_id || ""),
+            // 与 restore 共用同一把幂等键：同一条补充无论被哪条路先画，都只留一个气泡。
+            key: typeof ceoUserMessageKey === "function" ? ceoUserMessageKey(key, message, index) : "",
         });
         // 本地副本先于镜像帧画出来时先记下 turn_id：镜像随后到达也不会再画第二遍。
         const turnId = String(message?.turn_id || "").trim();
@@ -1043,6 +1065,8 @@ function renderQueuedCeoFollowUps(sessionId = activeSessionId()) {
     const key = String(sessionId || "").trim();
     const items = getMergedCeoQueuedFollowUps(key);
     U.ceoFollowUpQueue.hidden = !items.length;
+    // 本次渲染实际用的活跃态：syncCeoFollowUpActionsForSession 据此判断要不要重画。
+    ceoFollowUpLiveStateBySession.set(key, !!ceoSessionHasLiveTurn(key));
     if (!items.length) {
         U.ceoFollowUpQueue.replaceChildren();
         return;
@@ -1064,10 +1088,12 @@ function renderQueuedCeoFollowUps(sessionId = activeSessionId()) {
                 // 已交给 runtime 的条目（服务端已在排队，或本地刚转出去、镜像帧还没回来）
                 // 不再给"插话"：那颗按钮的位置换成同一句话的状态提示。编辑与删除留着，
                 // 两者都会先撤服务端那一行再退场，点完不会继续挂在输入区上方。
+                // 在跑判定按会话现算（ceoSessionHasLiveTurn）：S.ceoTurnActive 会被切会话
+                // 清零、缓存恢复又不置回，只看它切回正在跑的会话就会丢掉这颗按钮。
                 const runtimeHeld = !!item.accepted_by_runtime || !!String(item.runtime_sent_at || "").trim();
                 if (runtimeHeld) {
                     actions.push(`<span class="ceo-follow-up-pending" title="已交给运行时，当前这轮跑完手上的工具就收尾，这条作为下一轮的第一句发出">本轮结束后发送</span>`);
-                } else if (S.ceoTurnActive) {
+                } else if (ceoSessionHasLiveTurn(key)) {
                     actions.push(`<button type="button" class="ceo-follow-up-action ceo-follow-up-flush" data-follow-up-flush="${entryId}"
                             aria-label="插话" title="插话：当前这轮跑完手上的工具就停下，这条接着发">
                             <i data-lucide="send"></i><span>插话</span>

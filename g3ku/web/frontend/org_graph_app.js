@@ -123,6 +123,8 @@ const S = {
     ceoSessionPanelExpanded: false,
     activeSessionFamily: "local",
     ceoSessionUnread: {},
+    // 自己刚发出的条数（只吞这些，不吞外部真消息）：见 noteCeoSelfSentMessages。
+    ceoSessionSelfSendExempt: {},
     ceoSessionMessageCounts: {},
     ceoSessionHydrated: false,
     ceoSessionUnreadExempt: {},
@@ -3733,8 +3735,20 @@ function handleCeoVoiceBubbleClick(event) {
     toggle.setAttribute("aria-expanded", panel.hidden ? "false" : "true");
 }
 
-function addCeoUserMessage(text = "", { attachments = [], scrollMode = "preserve", sessionId = activeSessionId(), timestamp = "", turnId = "", canEditFork = false, senderLabel = "", senderId = "" } = {}) {
-    return addMsg(String(text || ""), "user", { attachments, scrollMode, sessionId, timestamp, turnId, canEditFork, senderLabel, senderId });
+function addCeoUserMessage(text = "", { attachments = [], scrollMode = "preserve", sessionId = activeSessionId(), timestamp = "", turnId = "", canEditFork = false, senderLabel = "", senderId = "", key = "" } = {}) {
+    return addMsg(String(text || ""), "user", { attachments, scrollMode, sessionId, timestamp, turnId, canEditFork, senderLabel, senderId, key });
+}
+
+// 用户气泡的幂等键：同一 turn 的同一位置、或同一时间戳的同一段正文，只该画一次。
+// 快照恢复、promote、增量补渲染都按它去重；正文摘要进 key，避免同 turn 多条消息串位。
+function ceoUserMessageKey(sessionId, message = {}, index = 0) {
+    const key = String(sessionId || "").trim();
+    const turnId = String(message?.turn_id || "").trim();
+    const stamp = String(message?.timestamp || "").trim();
+    const content = String(message?.content || "").trim();
+    const digest = content.length <= 48 ? content : `${content.slice(0, 40)}:${content.length}`;
+    const anchor = turnId || stamp || "unknown";
+    return `user:${key}:${anchor}:${index}:${digest}`;
 }
 
 // 气泡复制按钮:与元信息同行,点击这条消息才显形,按下后复制气泡里已渲染的可见文本。
@@ -3877,6 +3891,23 @@ function activeCeoSessionIsNonStable() {
         if (!turn || turn.finalized) return false;
         return !!turn.textEl?.classList?.contains?.("assistant-text-loading");
     });
+}
+
+// 这条会话此刻还有没有「没走完的一轮」：插话按钮与待发送条目的可用性都按它判。
+// 比 S.ceoTurnActive 稳：那个布尔量逐帧被赋值，切会话会被 resetCeoSessionState 清掉，
+// 缓存恢复路径（patchCeoInflightTurn）又不把它置回；这里每次现算在飞快照与目录读数，
+// 切回正在跑的会话也能立刻拿到 true。
+function ceoSessionHasLiveTurn(sessionId = activeSessionId()) {
+    const key = String(sessionId || "").trim();
+    if (!key) return false;
+    if (ceoRunningInflightTurnForSession(key)) return true;
+    // 等审批/暂停也是「这一轮还没结束」：插话要能排在这轮之后。
+    const entry = getCeoSessionSnapshotCache(key);
+    const inflight = normalizeCeoSnapshotInflight(entry?.inflight_turn);
+    const status = String(inflight?.status || "").trim().toLowerCase();
+    if (status === "paused") return true;
+    if (key !== activeSessionId()) return false;
+    return !!S.ceoTurnActive || activeCeoSessionIsNonStable();
 }
 
 // 暂停入口能不能按：本地回合未收尾（含派发闸门认的"还有未了结的活"）或权威读数说
@@ -4115,6 +4146,8 @@ function applyCeoState(state = {}, meta = {}) {
         + (Array.isArray(state?.queued_follow_up_messages) ? state.queued_follow_up_messages.length : 0)
         + (String(state?.compression?.status || "").trim().toLowerCase() === "running" ? 1 : 0);
     S.ceoTurnActive = running || (!!activeTurn && activeTurn.finalized !== true && outstandingWork > 0);
+    // 插话按钮跟着「这一轮还在不在」走：状态真变了才重画候选条。
+    syncCeoFollowUpActionsForSession(activeSessionId());
     if (patchCeoSessionRuntimeState(activeSessionId(), running)) renderCeoSessions();
     if (!running) S.ceoPauseBusy = false;
     if (running) {
@@ -4240,6 +4273,8 @@ function sendImmediateCeoMessage({ text = "", uploads = [], scrollMode = "bottom
         sessionId: activeSessionId(),
         timestamp: sentAt,
     });
+    // 这一条是自己发的：会话目录补算 message_count 时不能再记成未读。
+    noteCeoSelfSentMessages(activeSessionId(), 1);
     const turn = createPendingCeoTurn("user", { scrollMode, requestedAt: sentAt });
     if (turn) S.ceoPendingTurns.push(turn);
     S.ceoTurnActive = true;
@@ -4300,6 +4335,7 @@ function sendImmediateCeoMessageBatch(entries = [], { scrollMode = "bottom" } = 
             timestamp: batchSentAt,
         });
     });
+    noteCeoSelfSentMessages(activeSessionId(), normalizedEntries.length);
     const turn = createPendingCeoTurn("user", { scrollMode, requestedAt: batchSentAt });
     if (turn) S.ceoPendingTurns.push(turn);
     const lastEntry = normalizedEntries[normalizedEntries.length - 1];
@@ -4976,7 +5012,24 @@ const CEO_FEED_SCROLL_UP_KEYS = new Set(["PageUp", "Home", "ArrowUp", "Up"]);
 // 分组被折叠、工具条撑高)时视口会跳变;锚点按「当前可见的 feed 子元素 + 元素内
 // 偏移」还原,高度增减都稳定。用户原本贴底时视为跟随最新内容(聊天 stick-to-bottom),
 // 不再被新产出的内容留在原地。
-function addMsg(text, role, { markdown = false, attachments = [], scrollMode = "preserve", sessionId = activeSessionId(), timestamp = "", usage = null, turnId = "", canEditFork = false, canForkReply = false, senderLabel = "", senderId = "" } = {}) {
+// 同一 key 的消息只该在 feed 里存在一份：快照恢复、promote、增量补渲染三条路
+// 都可能把同一条用户消息送进来。key 由调用方按 turn_id/时间戳生成。
+function ceoFeedMessageElementByKey(key = "") {
+    const target = String(key || "").trim();
+    if (!target || !U?.ceoFeed) return null;
+    const children = Array.from(U.ceoFeed.children || []);
+    return children.find((child) => {
+        const value = ceoFeedElementDataKey(child) || String(child?.getAttribute?.("data-ceo-key") || "").trim();
+        return value === target;
+    }) || null;
+}
+
+function addMsg(text, role, { markdown = false, attachments = [], scrollMode = "preserve", sessionId = activeSessionId(), timestamp = "", usage = null, turnId = "", canEditFork = false, canForkReply = false, senderLabel = "", senderId = "", key = "" } = {}) {
+    const messageKey = String(key || "").trim();
+    if (messageKey) {
+        const existing = ceoFeedMessageElementByKey(messageKey);
+        if (existing) return existing;
+    }
     return mutateCeoFeed(() => {
         const el = document.createElement("div");
         el.className = `message ${role}`;
@@ -5018,6 +5071,10 @@ function addMsg(text, role, { markdown = false, attachments = [], scrollMode = "
         }
         const stamp = String(timestamp || "").trim();
         if (stamp) el.dataset.ceoTimestamp = stamp;
+        if (messageKey) {
+            if (typeof el.setAttribute === "function") el.setAttribute("data-ceo-key", messageKey);
+            try { el.dataset.ceoKey = messageKey; } catch (error) { void error; }
+        }
         ceoFeedAppendHost().appendChild(el);
         wireCeoVoiceBubble(el);
         icons();
@@ -6350,6 +6407,9 @@ function patchCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = "i
                 // 调用方（快照恢复）已经把这一批画成气泡了：只让候选条退场，不再画第二遍。
                 retireCeoTakenFollowUpsFromRepresentedMessages(targetSessionId, representedUserMessages);
             }
+            // 快照恢复是切回会话时唯一会把「在跑」事实带回来的一跳：这一跳不重画，
+            // 候选条就会停在 reset 后的「无插话」形态，直到下一条真实帧。
+            syncCeoFollowUpActionsForSession(targetSessionId);
         }
     }
     return true;
@@ -6362,7 +6422,7 @@ function restoreCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = 
     const isHeartbeat = source === "heartbeat";
     const userMessages = normalizeCeoSnapshotUserMessages(snapshot?.user_messages, snapshot?.user_message);
     if (userMessages.length && !isHeartbeat) {
-        userMessages.forEach((userMessage) => {
+        userMessages.forEach((userMessage, index) => {
             const attachments = normalizeUploadList(userMessage.attachments);
             const timestamp = String(userMessage.timestamp || "");
             const el = addCeoUserMessage(String(userMessage.content || ""), {
@@ -6372,8 +6432,12 @@ function restoreCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = 
                 timestamp,
                 senderLabel: String(userMessage.sender_label || ""),
                 senderId: String(userMessage.sender_id || ""),
+                // 同一份快照（切回 + 重连）会反复走到这里：同一 key 只画一次。
+                key: ceoUserMessageKey(sessionId, userMessage, index),
             });
             placeCeoUserBubbleByTimestamp(el, timestamp);
+            const messageTurnId = String(userMessage.turn_id || "").trim();
+            if (messageTurnId) noteCeoTakenFollowUpTurn(sessionId, messageTurnId);
         });
     } else {
         const userMessage = snapshot.user_message && typeof snapshot.user_message === "object" ? snapshot.user_message : null;
@@ -6400,6 +6464,7 @@ function restoreCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = 
             timestamp,
             senderLabel: String(userMessage.sender_label || ""),
             senderId: String(userMessage.sender_id || ""),
+            key: ceoUserMessageKey(sessionId, userMessage, 0),
         });
         placeCeoUserBubbleByTimestamp(el, timestamp);
     }
@@ -8407,6 +8472,7 @@ function finalizeCeoTurn(text, meta = {}) {
     const sessionId = activeSessionId();
     S.ceoTurnActive = false;
     S.ceoPauseBusy = false;
+    syncCeoFollowUpActionsForSession(sessionId);
     if (patchCeoSessionRuntimeState(sessionId, false)) renderCeoSessions();
     syncCeoPrimaryButton();
     const normalizedSource = normalizeCeoTurnSource(meta?.source || "user");
@@ -10652,7 +10718,11 @@ function applyOptimisticCeoSessionSwitch(sessionId, session = null) {
     ApiClient.setActiveSessionId(targetId);
     resetCeoComposerForSessionChange(previousActiveId, targetId);
     resetCeoSessionState({ scrollToLatest: true });
+    // 切会话会清掉 S.ceoTurnActive；候选条上次渲染用的活跃态也随之失效，
+    // 切回来时由快照恢复那一跳重新判定并重画。
+    resetCeoFollowUpLiveState();
     const renderedFromCache = renderCeoSessionSnapshotFromCache(targetId, { scrollToLatest: true });
+    syncCeoFollowUpActionsForSession(targetId);
     if (!renderedFromCache) renderCeoSessionLoadingState(targetId, session);
     renderCeoSessions();
     syncCeoComposerReadonlyState();

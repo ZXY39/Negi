@@ -132,6 +132,29 @@ function markCeoSessionRead(sessionId, { messageCount = null } = {}) {
     }
 }
 
+// 自己发出的消息（普通发送、插话、编辑重发）在服务端会话目录里会晚一拍才反映到
+// message_count。发送成功那一刻把基线一起推进，并给这条会话留一条只吞自己条数的
+// 短窗口豁免：目录补算到账时既不记未读、也不弹「有新消息」。
+function noteCeoSelfSentMessages(sessionId, count = 1) {
+    const key = String(sessionId || "").trim();
+    const delta = Math.max(0, normalizeInt(count, 0));
+    if (!key || !delta) return 0;
+    // 基线只在「已经知道这条会话数到哪」时推进。没有基线时绝不能按 delta 造一个
+    // （比如把 120 条的会话写成 1 条），否则下一次列表同步会算出巨大的假未读。
+    if (Object.prototype.hasOwnProperty.call(S.ceoSessionMessageCounts || {}, key)) {
+        const baseline = Math.max(0, normalizeInt(S.ceoSessionMessageCounts[key], 0));
+        S.ceoSessionMessageCounts = { ...(S.ceoSessionMessageCounts || {}), [key]: baseline + delta };
+    }
+    S.ceoSessionUnread = { ...(S.ceoSessionUnread || {}), [key]: 0 };
+    const previous = S.ceoSessionSelfSendExempt?.[key];
+    const remaining = Math.max(0, normalizeInt(previous?.remaining, 0)) + delta;
+    S.ceoSessionSelfSendExempt = {
+        ...(S.ceoSessionSelfSendExempt || {}),
+        [key]: { remaining, expiresAt: Date.now() + CEO_SESSION_UNREAD_EXEMPT_WINDOW_MS },
+    };
+    return delta;
+}
+
 // 新消息提醒只跟 unread 正增量走：active 会话与切换豁免都不弹。
 // 同一批里多个会话同时涨数时只提示 updated_at 最新的那个，角标仍逐个记账。
 function ceoSessionUnreadTitle(item, sessionId) {
@@ -205,6 +228,14 @@ function syncCeoSessionUnreadState(sessions = [], activeId = activeSessionId()) 
         Object.keys(next).forEach((key) => { if (next[key] <= Date.now()) delete next[key]; });
         S.ceoSessionUnreadExempt = next;
     }
+    // 自发送豁免同样按 expiresAt 清理：过期后不再吞任何增量。
+    if (S.ceoSessionSelfSendExempt && Object.values(S.ceoSessionSelfSendExempt).some((entry) => Number(entry?.expiresAt || 0) <= Date.now())) {
+        const next = { ...S.ceoSessionSelfSendExempt };
+        Object.keys(next).forEach((key) => {
+            if (Number(next[key]?.expiresAt || 0) <= Date.now()) delete next[key];
+        });
+        S.ceoSessionSelfSendExempt = next;
+    }
 
     (Array.isArray(sessions) ? sessions : []).forEach((item) => {
         const sessionId = String(item?.session_id || "").trim();
@@ -232,7 +263,25 @@ function syncCeoSessionUnreadState(sessions = [], activeId = activeSessionId()) 
                 nextUnread[sessionId] = 0;
                 return;
             }
-            nextUnread[sessionId] = existingUnread + (messageCount - previousCount);
+            const delta = messageCount - previousCount;
+            // 自己刚发出的补充/消息：服务端把它们算进 message_count 时不能再记一次未读。
+            // 只吞本地记账过的条数，剩下的增量照常提醒。
+            const selfExempt = S.ceoSessionSelfSendExempt?.[sessionId];
+            let absorbed = 0;
+            if (selfExempt && Number(selfExempt.expiresAt || 0) > Date.now() && Number(selfExempt.remaining || 0) > 0) {
+                absorbed = Math.min(delta, Number(selfExempt.remaining || 0));
+                const remaining = Number(selfExempt.remaining || 0) - absorbed;
+                const nextExempt = { ...(S.ceoSessionSelfSendExempt || {}) };
+                if (remaining > 0) nextExempt[sessionId] = { ...selfExempt, remaining };
+                else delete nextExempt[sessionId];
+                S.ceoSessionSelfSendExempt = nextExempt;
+            }
+            const unreadDelta = delta - absorbed;
+            if (unreadDelta <= 0) {
+                nextUnread[sessionId] = existingUnread;
+                return;
+            }
+            nextUnread[sessionId] = existingUnread + unreadDelta;
             arrivals.push({ sessionId, item, unread: nextUnread[sessionId] });
             return;
         }
