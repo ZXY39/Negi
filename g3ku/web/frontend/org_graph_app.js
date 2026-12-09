@@ -5266,9 +5266,13 @@ function renderCeoLiveStreamTextIntoTurn(turn) {
         if (!turn.textEl.classList?.contains?.("assistant-text-loading")) renderCeoAssistantLoadingState(turn);
         return;
     }
-    turn.textEl.textContent = text;
+    // 同一段文本不重排：流式帧可能比实际字符变化更密。
+    if (turn.liveStreamRenderedText === text
+        && turn.textEl.classList?.contains?.("markdown-content")) return;
+    turn.liveStreamRenderedText = text;
+    turn.textEl.innerHTML = renderMarkdown(text);
     turn.textEl.classList.remove("assistant-text-loading");
-    turn.textEl.classList.remove("markdown-content");
+    turn.textEl.classList.add("markdown-content");
     if (typeof syncCeoAssistantLoadingAria === "function") syncCeoAssistantLoadingAria(turn.textEl);
     if (typeof syncCeoTurnLoadingOnlyState === "function") syncCeoTurnLoadingOnlyState(turn, false);
 }

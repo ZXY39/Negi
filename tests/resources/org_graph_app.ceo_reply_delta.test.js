@@ -208,7 +208,7 @@ function loadApp() {
     };
 }
 
-test("queueCeoReplyDelta updates assistant text without markdown rendering and coalesces by frame", () => {
+test("queueCeoReplyDelta updates assistant text with markdown rendering and coalesces by frame", () => {
     const {
         S,
         createPendingCeoTurn,
@@ -235,6 +235,7 @@ test("queueCeoReplyDelta updates assistant text without markdown rendering and c
     queueCeoReplyDelta({ turn_id: "turn-stream-1", source: "user", text: "O", seq: 1 }, { sessionId: "web:shared" });
     queueCeoReplyDelta({ turn_id: "turn-stream-1", source: "user", text: "OK", seq: 2 }, { sessionId: "web:shared" });
 
+    // 帧只在 flush 时落到气泡；两帧合并成一次渲染。
     assert.equal(markdownCalls.length, 0);
     assert.notEqual(S.ceoReplyDeltaFrameId, 0);
 
@@ -242,7 +243,7 @@ test("queueCeoReplyDelta updates assistant text without markdown rendering and c
 
     assert.equal(String(turn.liveStreamText || ""), "OK");
     assert.equal(turn.flowEl.hidden, false);
-    assert.equal(markdownCalls.length, 0);
+    assert.ok(markdownCalls.length >= 1, "流式正文也要走 markdown 渲染");
     assert.equal(getCeoSessionSnapshotCache("web:shared")?.inflight_turn?.assistant_text, "OK");
 });
 
@@ -308,7 +309,7 @@ test("同一回合内乱序的小序号仍然被拒，不能把已上屏的文�
     assert.equal(String(turn.liveStreamText || ""), "第五帧");
 });
 
-test("final assistant renderer still uses markdown after streamed plain text", () => {
+test("final assistant renderer re-renders markdown after streamed markdown", () => {
     const {
         S,
         createPendingCeoTurn,
@@ -326,12 +327,13 @@ test("final assistant renderer still uses markdown after streamed plain text", (
     queueCeoReplyDelta({ turn_id: "turn-stream-2", source: "user", text: "streamed text", seq: 1 }, { sessionId: "web:shared" });
     flushFrames();
 
-    assert.equal(markdownCalls.length, 0);
+    assert.ok(markdownCalls.length >= 1, "流式正文已经按 markdown 渲染过");
 
     renderCeoAssistantTextIntoTurn(turn, "**done**", { status: "completed" });
 
-    assert.deepEqual(markdownCalls, ["**done**"]);
-    assert.match(String(turn.textEl.innerHTML || ""), /\*\*done\*\*/);
+    assert.ok(markdownCalls.includes("**done**"), "收尾正文也要走同一条 markdown 渲染");
+    // 测试里的 renderMarkdown 是记录桩，原样返回输入；这里只确认它被调过。
+    assert.ok(String(turn.textEl.innerHTML || "").includes("**done**"));
 });
 
 test("解析不了的 WS 帧触发有界重连，而不是让这条车道永久静默", () => {
