@@ -68,7 +68,7 @@ class StubHTMLElement extends StubElement {
     remove() {}
 }
 
-function baseContext(clock) {
+function baseContext(clock, store = null) {
     return {
         console,
         setTimeout,
@@ -79,7 +79,13 @@ function baseContext(clock) {
         structuredClone: global.structuredClone,
         navigator: { clipboard: { writeText: async () => {} } },
         location: { protocol: "http:", host: "localhost", pathname: "/org_graph.html" },
-        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        localStorage: store
+            ? {
+                getItem: (key) => (store.has(key) ? store.get(key) : null),
+                setItem: (key, value) => store.set(key, String(value)),
+                removeItem: (key) => store.delete(key),
+            }
+            : { getItem: () => null, setItem: () => {}, removeItem: () => {} },
         sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
         document: {
             getElementById: () => null,
@@ -109,13 +115,17 @@ function baseContext(clock) {
     };
 }
 
-function loadApp() {
+function loadApp({ stored = null } = {}) {
     const clock = { now: 1_000_000 };
-    const context = baseContext(clock);
+    const store = new Map();
+    if (stored && typeof stored === "object") {
+        Object.entries(stored).forEach(([key, value]) => store.set(key, String(value)));
+    }
+    const context = baseContext(clock, store);
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${APP_CODE}\nthis.__testExports = { S, syncCeoSessionUnreadState, markCeoSessionRead, armCeoSessionUnreadExemption, clearCeoSessionUnreadExemption, CEO_SESSION_UNREAD_EXEMPT_WINDOW_MS };`,
+        `${APP_CODE}\nthis.__testExports = { S, syncCeoSessionUnreadState, markCeoSessionRead, markCeoSessionUnread, restoreCeoSessionUnreadState, sessionUnreadCount, armCeoSessionUnreadExemption, clearCeoSessionUnreadExemption, CEO_SESSION_UNREAD_EXEMPT_WINDOW_MS, CEO_SESSION_UNREAD_STORE_KEY };`,
         context
     );
     // 可控时钟:豁免窗口过期用例需要推进时间。仅在加载完成后覆盖,顶层加载用真实 Date。
@@ -458,4 +468,35 @@ test("新消息提醒:同一批多个会话涨数时只提示最近更新的那�
 
     assert.equal(toasts.length, 1);
     assert.equal(toasts[0].text, "来自会话乙会话标题，共未读2条");
+});
+
+test("未读持久化:刷新后恢复基线与角标,新消息继续累加", () => {
+    const stored = {
+        "g3ku.ceo.session-unread.v1": JSON.stringify({
+            counts: { A: 5, B: 2 },
+            unread: { B: 3 },
+            manual: {},
+        }),
+    };
+    const loaded = loadApp({ stored });
+    const { api } = loaded;
+    assert.equal(api.restoreCeoSessionUnreadState(), true);
+    assert.equal(api.S.ceoSessionHydrated, true);
+    assert.equal(api.S.ceoSessionUnread.B, 3);
+    assert.equal(api.sessionUnreadCount("B"), 3);
+
+    // 刷新期间 B 从 2 涨到 4：增量叠在恢复出来的 3 上，而不是归零。
+    api.syncCeoSessionUnreadState([mk("A", 5), mk("B", 4)], "A");
+    assert.equal(api.S.ceoSessionUnread.B, 5);
+    assert.equal(api.sessionUnreadCount("B"), 5);
+});
+
+test("标记为未读:显示至少 1,点击会话后清零", () => {
+    const loaded = loadApp();
+    const { api } = loaded;
+    api.syncCeoSessionUnreadState([mk("A", 5), mk("B", 2)], "A");
+    api.markCeoSessionUnread("B");
+    assert.equal(api.sessionUnreadCount("B"), 1);
+    api.markCeoSessionRead("B", { messageCount: 2 });
+    assert.equal(api.sessionUnreadCount("B"), 0);
 });

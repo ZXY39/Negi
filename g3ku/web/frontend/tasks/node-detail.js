@@ -606,6 +606,113 @@ function execPurposeFromStep(step) {
     );
 }
 
+const CONTENT_OPEN_FORMAT_LABELS = {
+    md: "Markdown 文件",
+    markdown: "Markdown 文件",
+    txt: "文本文件",
+    log: "文本文件",
+    rst: "文本文件",
+    json: "JSON 文件",
+    jsonl: "JSON 文件",
+    yaml: "YAML 文件",
+    yml: "YAML 文件",
+    toml: "配置文件",
+    ini: "配置文件",
+    cfg: "配置文件",
+    conf: "配置文件",
+    xml: "XML 文件",
+    py: "Python 文件",
+    js: "JavaScript 文件",
+    ts: "TypeScript 文件",
+    tsx: "TypeScript 文件",
+    jsx: "JavaScript 文件",
+    png: "图片",
+    jpg: "图片",
+    jpeg: "图片",
+    gif: "图片",
+    webp: "图片",
+    bmp: "图片",
+    svg: "图片",
+    pdf: "PDF 文件",
+    docx: "Word 文档",
+    xlsx: "Excel 表格",
+    pptx: "演示文稿",
+};
+
+function contentOpenTarget(step) {
+    const rawValue = step?.arguments_full ?? step?.arguments_text;
+    let parsed = null;
+    if (rawValue && typeof rawValue === "object") {
+        parsed = rawValue;
+    } else {
+        const raw = String(rawValue || "").trim();
+        if (!raw) return null;
+        try {
+            parsed = JSON.parse(raw);
+        } catch (error) {
+            return null;
+        }
+    }
+    if (!parsed || typeof parsed !== "object") return null;
+    const path = String(parsed.path || "").trim();
+    const ref = String(parsed.ref || "").trim();
+    if (!path && !ref) return null;
+    const numberOrZero = (value) => {
+        const number = Number(value);
+        return Number.isFinite(number) && number > 0 ? Math.floor(number) : 0;
+    };
+    return {
+        path,
+        ref,
+        startLine: numberOrZero(parsed.start_line),
+        endLine: numberOrZero(parsed.end_line),
+        startChar: numberOrZero(parsed.start_char),
+        endChar: numberOrZero(parsed.end_char),
+    };
+}
+
+function contentOpenFormatLabel(path = "") {
+    const base = String(path || "").split(/[\\/]/).pop() || "";
+    const dot = base.lastIndexOf(".");
+    const suffix = dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
+    return CONTENT_OPEN_FORMAT_LABELS[suffix] || "文件";
+}
+
+// content_open 的标题别再裸奔工具名：按参数里的目标文件说「打开 Markdown 文件」。
+function contentOpenDisplayTitle(step) {
+    if (String(step?.tool_name || "").trim() !== "content_open") return "";
+    const target = contentOpenTarget(step);
+    if (!target) return "打开内容";
+    if (!target.path && target.ref) return "打开引用内容";
+    return `打开${contentOpenFormatLabel(target.path)}`;
+}
+
+function renderContentOpenPathField(step) {
+    const target = contentOpenTarget(step);
+    if (!target?.path) return "";
+    const href = typeof ceoLocalFilePathHref === "function" ? ceoLocalFilePathHref(target.path) : "";
+    if (!href) return "";
+    const name = target.path.split(/[\\/]/).pop() || target.path;
+    const rangeAttrs = [
+        target.startLine ? ` data-read-start-line="${target.startLine}"` : "",
+        target.endLine ? ` data-read-end-line="${target.endLine}"` : "",
+        target.startChar ? ` data-read-start-char="${target.startChar}"` : "",
+        target.endChar ? ` data-read-end-char="${target.endChar}"` : "",
+    ].join("");
+    return `
+        <div class="task-trace-field task-trace-path-field">
+            <div class="task-trace-label-row"><span class="task-trace-label">文件</span></div>
+            <button type="button" class="trace-path-open" data-path-open="1"
+                data-path-href="${href}" data-path-copy="${esc(target.path)}"
+                data-media-open="auto" data-media-name="${esc(name)}"
+                data-media-title="${esc(target.path)}"${rangeAttrs}
+                title="点击查看文件；打不开时复制路径">
+                <code>${esc(target.path)}</code>
+            </button>
+        </div>
+    `;
+}
+
 // 实时工具行与账本工具卡共用这一份拼法，运行中与落地后标题不换字。
 function toolDisplayTitle(toolName, purposeText) {
     const name = String(toolName || "tool").trim() || "tool";
@@ -626,7 +733,7 @@ function renderExecutionRoundToolChip(round, step, toolIndex) {
     const purposeText = contextLoad ? "" : (explicitPurpose || execPurposeFromStep(step));
     const baseTitleText = contextLoad
         ? contextLoad.title
-        : toolDisplayTitle(step?.tool_name, purposeText);
+        : (contentOpenDisplayTitle(step) || toolDisplayTitle(step?.tool_name, purposeText));
     // 文案也要说清"这不是在跑"：图标之外再给一句话，用户不用点开就知道这一行没收尾。
     const titleText = normalizedStatus === "interrupted" ? `${baseTitleText} · 未收尾` : baseTitleText;
     // 加载器卡保留类型图标（风险度配色在那颗图标上），只有跑挂了才让位给 ！；
@@ -694,6 +801,7 @@ function renderExecutionRoundToolPanel(round, step, toolIndex) {
     return `
         <section class="task-trace-round-panel" data-tool-key="${esc(toolKey)}" hidden>
             ${[
+                renderContentOpenPathField(step),
                 renderTraceField(argumentsLabel, step?.arguments_full || step?.arguments_text, "无参数", { copyable: true, argumentsLookupId }),
                 renderTraceOutputField(
                     outputLabel,
@@ -2612,51 +2720,118 @@ function normalizeTaskNodeModelRetryStatus(value = null) {
     return next;
 }
 
-function taskNodeModelRetryToastText(status = null) {
+function taskNodeModelRetryPopoverParts(status = null) {
     const normalized = normalizeTaskNodeModelRetryStatus(status);
-    if (!normalized) return "";
+    if (!normalized) return { meta: "", detail: "" };
     if (normalized.state === "waiting_upstream") {
         // 与 CEO 会话同一读数口径：秒数 + 分片数，不写成重试。
         const parts = [`等待上游响应 ${Math.max(0, Number(normalized.waiting_seconds || 0))} 秒`];
         const chunks = Math.max(0, Number(normalized.chunk_count || 0));
         if (chunks) parts.push(`已收 ${chunks} 分片`);
-        return parts.join(" · ");
+        return { meta: parts.join(" · "), detail: "" };
     }
+    const parts = [];
     const count = Math.max(0, Number(normalized.retry_count || 0));
-    const countText = count > 0 ? `第 ${count} 次重试` : "自动重试";
-    const parts = [countText];
+    parts.push(count > 0 ? `第 ${count} 次重试` : "自动重试");
     // 时间戳后端已按本地带偏移下发，这里只取 HH:MM:SS 钟点显示。
     const lastClock = (String(normalized.last_retry_at || "").match(/T(\d{2}:\d{2}:\d{2})/) || [])[1] || "";
     if (lastClock) parts.push(`最新 ${lastClock}`);
     const nextClock = (String(normalized.next_retry_at || "").match(/T(\d{2}:\d{2}:\d{2})/) || [])[1] || "";
     if (nextClock) parts.push(`下次 ${nextClock}`);
-    const errorText = String(normalized.error_message || "").trim();
-    if (errorText) parts.push(errorText);
-    return parts.filter(Boolean).join(" · ");
+    return {
+        meta: parts.join(" · "),
+        detail: String(normalized.error_message || "").trim(),
+    };
+}
+
+function taskNodeModelRetryPillText(status = null) {
+    const normalized = normalizeTaskNodeModelRetryStatus(status);
+    if (!normalized) return "";
+    if (normalized.state === "waiting_upstream") return "等待上游响应";
+    const count = Math.max(0, Number(normalized.retry_count || 0));
+    return count > 0 ? `自动重试 · 第 ${count} 次` : "自动重试中";
+}
+
+// 兼容旧调用/测试：把节奏与错误原文拼成一行。
+function taskNodeModelRetryToastText(status = null) {
+    const { meta, detail } = taskNodeModelRetryPopoverParts(status);
+    return [meta, detail].filter(Boolean).join(" · ");
+}
+
+function setTaskNodeModelRetryFloatOpen(open) {
+    const pill = U.taskNodeModelRetryPill;
+    const popover = U.taskNodeModelRetryPopover;
+    if (!pill || !popover) return;
+    const next = !!open;
+    popover.hidden = !next;
+    pill.setAttribute("aria-expanded", next ? "true" : "false");
+    pill.title = next ? "点击收起重试详情" : "点击查看重试详情";
+    if (next) positionTaskNodeModelRetryPopover();
+}
+
+function positionTaskNodeModelRetryPopover() {
+    const pill = U.taskNodeModelRetryPill;
+    const popover = U.taskNodeModelRetryPopover;
+    if (!pill || !popover || popover.hidden) return;
+    const zoom = typeof bodyUiZoomFactor === "function" ? bodyUiZoomFactor() : 1;
+    const innerWidth = Number(window.innerWidth);
+    const innerHeight = Number(window.innerHeight);
+    if (!Number.isFinite(innerWidth) || innerWidth <= 0) return;
+    const rect = pill.getBoundingClientRect();
+    const box = popover.getBoundingClientRect();
+    const width = box.width / zoom;
+    const height = box.height / zoom;
+    const edge = 12;
+    const viewportWidth = innerWidth / zoom;
+    const viewportHeight = Number.isFinite(innerHeight) && innerHeight > 0 ? innerHeight / zoom : 0;
+    const left = Math.max(edge, Math.min(rect.left / zoom, viewportWidth - width - edge));
+    // 节点详情按用户指定「点击在下方悬浮显示」：下方优先，放不下才翻到上方。
+    const below = rect.bottom / zoom + 8;
+    const above = rect.top / zoom - height - 8;
+    const top = viewportHeight > 0 && below + height <= viewportHeight - edge
+        ? below
+        : Math.max(edge, above);
+    popover.style.left = `${Math.round(left)}px`;
+    popover.style.top = `${Math.round(top)}px`;
+}
+
+function toggleTaskNodeModelRetryFloat() {
+    const popover = U.taskNodeModelRetryPopover;
+    if (!popover) return;
+    setTaskNodeModelRetryFloatOpen(popover.hidden);
 }
 
 function renderTaskNodeModelRetryToast(nodeOrStatus = null) {
-    const toastEl = U.taskNodeModelRetryToast;
-    const textEl = U.taskNodeModelRetryToastText;
-    if (!toastEl || !textEl) return;
+    const floatEl = U.taskNodeModelRetryFloat;
+    const pill = U.taskNodeModelRetryPill;
+    if (!floatEl || !pill) return;
     const rawStatus = nodeOrStatus && typeof nodeOrStatus === "object"
         ? (nodeOrStatus.model_retry_status ?? nodeOrStatus)
         : null;
     const status = normalizeTaskNodeModelRetryStatus(rawStatus);
     const visible = !!status;
-    const text = taskNodeModelRetryToastText(status);
-    const wasHidden = toastEl.hidden === true;
-    const textChanged = textEl.textContent !== text;
-    // 实时帧每秒会打好几次补丁：文本没变就不要再写 DOM，否则每次写 textContent
-    // 都会强制重排 + 重新判定 clamp，小框看起来就是高频抖动。
-    if (textChanged) textEl.textContent = text;
     const nextHidden = !visible;
+    const labelEl = pill.querySelector(".ceo-retry-pill-label");
+    const labelText = taskNodeModelRetryPillText(status);
+    // 实时帧每秒会打好几次补丁：文本没变就不写 DOM，避免无谓的重排。
+    if (labelEl && labelEl.textContent !== labelText) labelEl.textContent = labelText;
+    const { meta, detail } = taskNodeModelRetryPopoverParts(status);
+    if (U.taskNodeModelRetryPopoverMeta && U.taskNodeModelRetryPopoverMeta.textContent !== meta) {
+        U.taskNodeModelRetryPopoverMeta.textContent = meta;
+    }
+    if (U.taskNodeModelRetryPopoverDetail && U.taskNodeModelRetryPopoverDetail.textContent !== detail) {
+        U.taskNodeModelRetryPopoverDetail.textContent = detail;
+    }
+    if (floatEl.hidden !== nextHidden) floatEl.hidden = nextHidden;
     const ariaHidden = visible ? "false" : "true";
-    if (toastEl.hidden !== nextHidden) toastEl.hidden = nextHidden;
-    if (toastEl.classList?.toggle) toastEl.classList.toggle("is-visible", visible);
-    const currentAriaHidden = typeof toastEl.getAttribute === "function" ? toastEl.getAttribute("aria-hidden") : ariaHidden;
-    if (currentAriaHidden !== ariaHidden) toastEl.setAttribute("aria-hidden", ariaHidden);
-    if (textChanged || wasHidden !== nextHidden) refreshModelRetryToastClamp(toastEl, textEl);
+    if (floatEl.getAttribute?.("aria-hidden") !== ariaHidden) floatEl.setAttribute("aria-hidden", ariaHidden);
+    if (!visible) {
+        setTaskNodeModelRetryFloatOpen(false);
+        if (U.taskNodeModelRetryPopoverMeta) U.taskNodeModelRetryPopoverMeta.textContent = "";
+        if (U.taskNodeModelRetryPopoverDetail) U.taskNodeModelRetryPopoverDetail.textContent = "";
+    } else if (U.taskNodeModelRetryPopover && !U.taskNodeModelRetryPopover.hidden) {
+        positionTaskNodeModelRetryPopover();
+    }
 }
 
 function showTaskNodeLoadingState(node) {

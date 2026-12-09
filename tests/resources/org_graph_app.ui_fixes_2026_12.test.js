@@ -1,0 +1,137 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const ROOT = path.join(__dirname, "..", "..");
+const APP_CODE = fs.readFileSync(path.join(ROOT, "g3ku", "web", "frontend", "org_graph_app.js"), "utf8").replace(/\r\n/g, "\n");
+const DETAIL_CODE = fs.readFileSync(path.join(ROOT, "g3ku", "web", "frontend", "tasks", "node-detail.js"), "utf8").replace(/\r\n/g, "\n");
+const MEDIA_CODE = fs.readFileSync(path.join(ROOT, "g3ku", "web", "frontend", "ui", "media-viewer.js"), "utf8").replace(/\r\n/g, "\n");
+const CSS = fs.readFileSync(path.join(ROOT, "g3ku", "web", "frontend", "org_graph.css"), "utf8").replace(/\r\n/g, "\n");
+
+const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    "\"": "&quot;",
+    "'": "&#39;",
+}[char]));
+
+function sliceBetween(source, startToken, endToken) {
+    const start = source.indexOf(startToken);
+    assert.ok(start >= 0, `缺少片段起点 ${startToken}`);
+    const end = source.indexOf(endToken, start);
+    assert.ok(end > start, `缺少片段终点 ${endToken}`);
+    return source.slice(start, end);
+}
+
+function loadLiveToolPrune() {
+    const context = { console };
+    vm.createContext(context);
+    vm.runInContext([
+        sliceBetween(APP_CODE, "function ceoToolCallKey(", "function ceoCommittedToolCallKeys("),
+        sliceBetween(APP_CODE, "function ceoCommittedToolCallKeys(", "function ceoLiveToolStepHost("),
+        sliceBetween(APP_CODE, "// 实时行的退场时机", "function clearCeoLiveToolSteps("),
+        "this.__prune = { pruneCeoLiveToolSteps, ceoToolCallKey };",
+    ].join("\n"), context);
+    return context.__prune;
+}
+
+test("批次开启时终态实时行不消失，批次结束且账本接手后才移除", () => {
+    const { pruneCeoLiveToolSteps } = loadLiveToolPrune();
+    const item = {
+        dataset: { toolCallId: "call-1|fc-1", stepState: "success" },
+        removed: false,
+        remove() { this.removed = true; },
+    };
+    const host = { children: [item], parentElement: null, remove() {} };
+    const turn = { liveToolStepsEl: host, liveToolBatchOpen: true };
+    const summary = { turns: [{ tools: [{ tool_call_id: "call-1" }] }] };
+
+    pruneCeoLiveToolSteps(turn, summary);
+    assert.equal(item.removed, false, "批次内终态行被提前移除");
+
+    turn.liveToolBatchOpen = false;
+    pruneCeoLiveToolSteps(turn, summary);
+    assert.equal(item.removed, true, "批次结束后账本已接手的行没有退场");
+});
+
+function loadContentOpen() {
+    const context = {
+        console,
+        esc: escapeHtml,
+        ceoLocalFilePathHref: (filePath) => `/api/ceo/local-file?path=${encodeURIComponent(filePath)}`,
+    };
+    vm.createContext(context);
+    vm.runInContext([
+        sliceBetween(DETAIL_CODE, "const CONTENT_OPEN_FORMAT_LABELS", "// 实时工具行与账本工具卡共用"),
+        "this.__contentOpen = { contentOpenTarget, contentOpenDisplayTitle, renderContentOpenPathField };",
+    ].join("\n"), context);
+    return context.__contentOpen;
+}
+
+test("content_open 标题按目标文件类型本地化", () => {
+    const api = loadContentOpen();
+    assert.equal(api.contentOpenDisplayTitle({ tool_name: "content_open", arguments_text: '{"path":"README.md"}' }), "打开Markdown 文件");
+    assert.equal(api.contentOpenDisplayTitle({ tool_name: "content_open", arguments_text: '{"path":"C:/tmp/app.py"}' }), "打开Python 文件");
+    assert.equal(api.contentOpenDisplayTitle({ tool_name: "content_open", arguments_text: '{"ref":"artifact:abc"}' }), "打开引用内容");
+    assert.equal(api.contentOpenDisplayTitle({ tool_name: "exec", arguments_text: '{"path":"README.md"}' }), "");
+});
+
+test("content_open 参数区给出可点的文件按钮并带上读取范围", () => {
+    const api = loadContentOpen();
+    const html = api.renderContentOpenPathField({
+        tool_name: "content_open",
+        arguments_text: '{"path":"C:/tmp/README.md","start_line":10,"end_line":20}',
+    });
+    assert.match(html, /data-path-open="1"/);
+    assert.match(html, /data-read-start-line="10"/);
+    assert.match(html, /data-read-end-line="20"/);
+    assert.match(html, /\/api\/ceo\/local-file\?path=/);
+});
+
+function loadHighlight() {
+    const context = { console, esc: escapeHtml };
+    vm.createContext(context);
+    vm.runInContext([
+        sliceBetween(MEDIA_CODE, "function renderHighlightedTextHtml(", "// 有读取范围时走源码文本档"),
+        "this.__highlight = { renderHighlightedTextHtml };",
+    ].join("\n"), context);
+    return context.__highlight;
+}
+
+test("读取范围按行高亮，单行字符范围用 mark 包住", () => {
+    const { renderHighlightedTextHtml } = loadHighlight();
+    const lineHtml = renderHighlightedTextHtml("one\ntwo\nthree", { startLine: 2, endLine: 3 });
+    assert.match(lineHtml, /class="media-viewer-text-line is-highlight" data-line="2">two<\/span>/);
+    assert.match(lineHtml, /class="media-viewer-text-line is-highlight" data-line="3">three<\/span>/);
+    assert.doesNotMatch(lineHtml, /class="media-viewer-text-line is-highlight" data-line="1"/);
+
+    const charHtml = renderHighlightedTextHtml("abcdef", { startChar: 2, endChar: 4 });
+    assert.match(charHtml, /a<mark>bcd<\/mark>ef/);
+
+    const plainHtml = renderHighlightedTextHtml("one\ntwo", null);
+    assert.doesNotMatch(plainHtml, /is-highlight/);
+});
+
+function cssRule(selector) {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = new RegExp(`(^|\\n)${escaped}[^{]*\\{([\\s\\S]*?)\\n\\}`).exec(CSS);
+    assert.ok(match, `缺少规则 ${selector}`);
+    return match[2];
+}
+
+test("CSS 合同：滚动条、工具栏高度、文件窗口宽度与模型字号", () => {
+    assert.match(cssRule(".task-trace-round-strip,\n.task-trace-live-steps"), /scrollbar-width: none/);
+    assert.match(cssRule(".task-trace-round-strip:hover,\n.task-trace-live-steps:hover,\n.task-trace-round-strip:focus-within,\n.task-trace-live-steps:focus-within"), /scrollbar-width: thin/);
+    assert.match(cssRule(".ceo-shell.is-session-panel-expanded .ceo-session-tabs"), /--ceo-session-tab-pad: 3px/);
+    assert.match(cssRule(".ceo-session-bulk-toggle"), /height: 42px/);
+    assert.match(cssRule("#media-viewer-drawer.media-viewer-drawer"), /min\(1770px/);
+    assert.match(cssRule("#media-viewer-drawer.media-viewer-drawer.is-markdown"), /min\(1431px/);
+    assert.match(cssRule(".ceo-model-live-badge"), /calc\(11px \* var\(--reading-font-scale\)\)/);
+    assert.match(cssRule(".ceo-model-picker-item-title"), /calc\(0\.8rem \* var\(--reading-font-scale\)\)/);
+    assert.match(cssRule(".media-viewer-text-line.is-highlight"), /brand-primary/);
+});
