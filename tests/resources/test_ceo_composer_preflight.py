@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from g3ku.runtime.api import ceo_sessions
 from g3ku.runtime.frontdoor._ceo_create_agent_impl import CreateAgentCeoFrontDoorRunner
-from main.runtime.injection_meta import injection_kind
+from g3ku.runtime.injection_meta import injection_kind
 from main.runtime.turn_overlay import MEMORY_NOTE_READ_TURN_ONLY_OVERLAY
 from g3ku.session.manager import SessionManager
 

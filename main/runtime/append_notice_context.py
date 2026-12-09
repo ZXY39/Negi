@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from main.runtime.injection_meta import new_injection_metadata
+from g3ku.runtime.injection_meta import new_injection_metadata
 from typing import Any
 
 from main.runtime.node_message_text import strip_node_message_prefix

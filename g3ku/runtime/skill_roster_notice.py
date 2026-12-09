@@ -23,7 +23,7 @@ from collections import OrderedDict
 from typing import Any
 
 from g3ku.runtime.frontdoor.skill_roster import normalize_skill_roster_item
-from main.runtime.injection_meta import injection_kind, new_injection_metadata
+from g3ku.runtime.injection_meta import injection_kind, new_injection_metadata
 
 RUNTIME_NOTICE_MARKER = '[RUNTIME_NOTICE]'
 SKILL_ROSTER_NOTICE_MARKER = RUNTIME_NOTICE_MARKER

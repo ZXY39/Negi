@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from g3ku.runtime.frontdoor.prompt_builder import CeoPromptBuilder
 from g3ku.runtime.frontdoor.tool_contract import build_frontdoor_tool_contract
-from main.runtime.injection_meta import injection_kind
+from g3ku.runtime.injection_meta import injection_kind
 
 
 def _field(value, name: str):

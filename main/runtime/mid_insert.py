@@ -17,7 +17,7 @@ from g3ku.runtime.skill_roster_notice import (
 )
 from g3ku.runtime.tool_contract_block import contract_pairs_from_value
 from g3ku.runtime.tool_history import extract_call_id
-from main.runtime.injection_meta import injection_kind, new_injection_metadata
+from g3ku.runtime.injection_meta import injection_kind, new_injection_metadata
 from main.runtime.append_notice_context import (
     SYSTEM_RELAY_NOTICE_PREFIXES,
     append_notice_tail_prefix_match,

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from main.runtime.injection_meta import injection_kind, new_injection_metadata
+from g3ku.runtime.injection_meta import injection_kind, new_injection_metadata
 
 TURN_ONLY_NOTE_KIND = "turn_only_note"
 

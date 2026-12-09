@@ -6,7 +6,7 @@
 - 老数据没有 metadata，继续按旧前缀兜底。
 """
 
-from main.runtime.injection_meta import injection_id, injection_kind
+from g3ku.runtime.injection_meta import injection_id, injection_kind
 from main.runtime.turn_overlay import (
     TURN_ONLY_SYSTEM_NOTE_PREFIX,
     build_turn_only_system_note_message,
