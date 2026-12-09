@@ -55,6 +55,23 @@ async def _warm_web_runtime_services() -> None:
         await ensure_web_runtime_services()
     except Exception as exc:
         logger.warning('web runtime init on startup skipped: {}', exc)
+        return
+    # 目录构建是第一条 /ws/ceo 的固定成本；启动期先在同一份 transcript store 上
+    # 构建一次并写进单条目缓存，客户端第一次连接只按 active 重算 is_active。
+    try:
+        from g3ku.runtime.ceo_catalog_offload import build_ceo_session_catalog_cached
+        from g3ku.shells.web import get_agent
+
+        agent = get_agent()
+        transcript_store = getattr(agent, 'sessions', None)
+        if transcript_store is not None:
+            await asyncio.to_thread(
+                build_ceo_session_catalog_cached,
+                transcript_store,
+                active_session_id='',
+            )
+    except Exception as exc:
+        logger.debug('startup catalog warmup skipped: {}', exc)
 
 
 def _set_runtime_shutdown_loop(loop: asyncio.AbstractEventLoop | None) -> None:
@@ -126,6 +143,25 @@ async def lifespan(_app: FastAPI):
     global _RUNTIME_WARMUP_TASK
     try:
         try:
+            auto_unlock_from_env()
+        except Exception as exc:
+            logger.warning("runtime env unlock skipped: {}", exc)
+        try:
+            # 端口 bind 之前把恢复链路的懒加载一次付掉：生产实例只在启动时付，
+            # 而不是用户第一次打开冷会话时付（见 g3ku/runtime/session_load_warmup.py）。
+            await asyncio.to_thread(warm_session_load_paths)
+        except Exception as exc:
+            logger.debug('session load warmup skipped: {}', exc)
+        # 运行服务与 catalog 也预热：第一条 /ws/ceo 不再替服务启动/目录构建付钱。
+        # 有排队回合时预热可能被拖到数十秒，这里最多等 5 秒，超时后留在后台继续，
+        # 端口照常先起（与原先"网页先起"的取舍一致）。
+        warmup_task = asyncio.create_task(_warm_web_runtime_services())
+        try:
+            await asyncio.wait_for(asyncio.shield(warmup_task), timeout=5.0)
+        except asyncio.TimeoutError:
+            logger.info('web runtime warmup still running after 5s; continuing in background')
+        _RUNTIME_WARMUP_TASK = warmup_task
+        try:
             if frontend_assets_available():
                 asset_refresh_task = asyncio.create_task(_refresh_frontend_assets_in_background())
             else:
@@ -133,19 +169,6 @@ async def lifespan(_app: FastAPI):
         except Exception as exc:
             logger.warning("frontend asset sync skipped: {}", exc)
 
-        try:
-            auto_unlock_from_env()
-        except Exception as exc:
-            logger.warning("runtime env unlock skipped: {}", exc)
-
-        security = get_bootstrap_security_service()
-        if security.is_unlocked():
-            # uvicorn 要等 lifespan 走到 yield 才 bind 监听套接字，所以这里 await 的任何
-            # 东西都直接决定网页能不能打开。预热链末端会把排队中的补充消息派成完整
-            # 模型回合（实测一轮 25-30 秒、连轮数分钟，429 时更久），一旦被拖住端口就
-            # 永远不生效，而启动探活只会报"启动失败"。改后台执行：网页先起，就绪状态由
-            # /api/bootstrap/status 的 runtime/runtime_bootstrapping 字段表达。
-            _RUNTIME_WARMUP_TASK = asyncio.create_task(_warm_web_runtime_services())
         yield
     finally:
         warmup_task = _RUNTIME_WARMUP_TASK
