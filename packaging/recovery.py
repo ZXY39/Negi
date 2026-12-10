@@ -205,6 +205,13 @@ def _relaunch(root: Path, port: int) -> None:
     log_file = root / ".g3ku" / "logs" / "console.log"
     log_file.parent.mkdir(parents=True, exist_ok=True)
     kwargs: dict = {"cwd": str(root), "stdin": subprocess.DEVNULL}
+    # 子进程继承日志 fd 写字节，父进程 open(..., encoding="utf-8") 不解码它写出的内容：
+    # 要把 stdio 编码钉进子进程环境，否则中文按 locale(cp936) 混进 UTF-8 日志。
+    # 本脚本是脱离安装树运行的恢复入口，不 import g3ku，所以就地设置。
+    env = os.environ.copy()
+    if os.name == "nt":
+        env.setdefault("PYTHONIOENCODING", "utf-8")
+    kwargs["env"] = env
     if os.name == "nt":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
     else:

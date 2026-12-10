@@ -15,6 +15,7 @@ from loguru import logger
 from g3ku.deployment.data_root import data_root
 from g3ku.runtime import protected_processes
 from g3ku.security import BOOTSTRAP_MASTER_KEY_ENV, get_bootstrap_security_service
+from g3ku.utils.subprocess_text import enrich_subprocess_env_for_text
 from g3ku.web.windows_job import assign_process_to_kill_on_close_job
 
 WEB_AUTO_WORKER_ENV = "G3KU_WEB_AUTO_WORKER"
@@ -141,11 +142,13 @@ def start_managed_task_worker() -> bool:
 
         popen_kwargs: dict[str, Any] = {
             "cwd": str(Path.cwd()),
-            "env": {
+            # worker 继承 log_handle 的 fd 写日志，父进程 open(..., encoding="utf-8") 管不到
+            # 它写出的字节；不钉住 stdio 编码，中文会按 locale(cp936) 混进 UTF-8 日志。
+            "env": enrich_subprocess_env_for_text({
                 **os.environ.copy(),
                 BOOTSTRAP_MASTER_KEY_ENV: master_key,
                 "G3KU_TASK_RUNTIME_ROLE": "worker",
-            },
+            }),
         }
         popen_kwargs["env"].pop(WEB_AUTO_WORKER_ENV, None)
         popen_kwargs["env"].pop(WEB_KEEP_WORKER_ENV, None)

@@ -23,6 +23,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from g3ku.utils.subprocess_text import enrich_subprocess_env_for_text
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 LOG_FILE = PROJECT_ROOT / ".g3ku" / "logs" / "update-apply.log"
 # 重拉起的 web 进程的输出落点：与 negi_bootstrap 给 web 自身日志选的文件一致，
@@ -489,7 +491,13 @@ def _spawn_detached(*args: str, sink_path: Path | None = None) -> None:
     had to be filtered out of tens of thousands of INFO lines to be readable).
     """
     target = sink_path or LOG_FILE
-    kwargs: dict[str, object] = {"cwd": str(PROJECT_ROOT), "stdin": subprocess.DEVNULL}
+    kwargs: dict[str, object] = {
+        "cwd": str(PROJECT_ROOT),
+        "stdin": subprocess.DEVNULL,
+        # 子进程继承 sink 的 fd 写字节，父进程 open(..., encoding="utf-8") 不解码它；
+        # 不钉住 stdio 编码，中文会按 locale(cp936) 混进 UTF-8 日志。
+        "env": enrich_subprocess_env_for_text(os.environ),
+    }
     if os.name == "nt":
         # CREATE_NO_WINDOW rather than DETACHED_PROCESS: the venv python.exe is a
         # redirector that spawns the real interpreter as its child, and a child with

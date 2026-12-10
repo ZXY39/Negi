@@ -14,6 +14,7 @@ import urllib.request
 from pathlib import Path
 
 from g3ku.deployment.environment_smoke import REQUIRED_IMPORTS, verify_environment, verify_imports
+from g3ku.utils.subprocess_text import enrich_subprocess_env_for_text
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 VENV_DIR = PROJECT_ROOT / ".venv"
@@ -674,14 +675,17 @@ def _spawn_web_runtime(args: list[str], *, hidden: bool, console_log_stream: obj
     if console_log_stream is not None:
         popen_kwargs["stdout"] = console_log_stream
         popen_kwargs["stderr"] = subprocess.STDOUT
-        env = dict(os.environ)
+        # 子进程继承的是文件句柄，父进程 open(..., encoding="utf-8") 不解码它写出的字节；
+        # 不钉住 stdio 编码时，子进程按 locale(cp936) 写中文，UTF-8 日志就被混进 GBK。
+        env = enrich_subprocess_env_for_text(os.environ)
         env["PYTHONUNBUFFERED"] = "1"
+        popen_kwargs["env"] = env
     elif hidden:
         popen_kwargs["stdout"] = subprocess.DEVNULL
         popen_kwargs["stderr"] = subprocess.DEVNULL
     if hidden:
         popen_kwargs["stdin"] = subprocess.DEVNULL
-        popen_kwargs["env"] = env if env is not None else dict(os.environ)
+        popen_kwargs["env"] = env if env is not None else enrich_subprocess_env_for_text(os.environ)
         if os.name == "nt":
             # CREATE_NO_WINDOW, not DETACHED_PROCESS: the venv's python.exe is a
             # redirector that spawns the real interpreter as its child (measured:

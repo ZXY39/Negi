@@ -248,6 +248,8 @@
 
 改名只在启动那一刻能使上劲：正文写在 bootstrap 交给 web 子进程的 append 句柄上，句柄活着就换不掉这个文件（Windows 上被占用的文件 rename 直接失败），所以运行内只能就地截尾、不能归档。截尾把 seek 落点推到下一个换行，绝不留下半行；随后子进程仍按 append 语义写在新 EOF 之后。loguru 的 `rotation=` 对这份文件不起作用——它按"下一条记录"检查尺寸，而 bootstrap 进程自己不发 loguru 记录，所以只在文件上挂着这句参数等于没有轮转。
 
+`console.log` 与 `managed-worker.log` 的字节都在 UTF-8 口径上：正文由 web / worker 子进程写进父进程交给它的文件句柄，父进程 `open(..., encoding="utf-8")` 只约束自己的写入、不解码子进程写出的字节，所以每个续写日志的 spawn 点都要在 env 里钉住 `PYTHONIOENCODING=utf-8`（`negi_bootstrap._spawn_web_runtime`、`g3ku/web/worker_control.start_managed_task_worker`、`packaging/recovery._relaunch`、`g3ku/update_apply._spawn_detached`）。漏掉任一处，该进程的中文就按 locale（简中机器 cp936）落成 GBK；文件里出现一处非 UTF-8 字节，`content_search` 的流式预检就对整份文件判不适用，大日志退回 8 MiB 整读守卫（读侧契约见 `tool-and-skill-system.md`「内容检索的流式后端（ripgrep）」）。`update-apply.log` 里的升级脚本子进程是 powershell/bash，不吃这个变量，输出编码由脚本自身的控制台编码决定。
+
 其它架构文档里的 `.g3ku/...` 路径不重复标根，一律按本节的两半判读；需要新增挂载点时，先确认它该由哪一侧解析。
 
 - 改数据目录有两个入口：`mode=setup` 的首次初始化（`POST /api/bootstrap/setup` 的 `data_dir` 字段），以及已解锁安装的设置页「数据目录」行（`POST /api/bootstrap/data-root`，端点合同见 `config-and-models.md`「Deployment Unlock Contract」）。两处共用同一套候选校验：非绝对路径、落在 `.g3ku/` 内、包住安装根的候选一律拒绝。设置页入口**只换指针、不搬数据**：新目录从空开始，存量任务库/临时文件留在旧根；要把存量一起带走，走人工迁移——停 web 与 worker、搬目录、写指针、再起两个进程。`G3KU_DATA_DIR` 在环境里时设置页入口拒绝写入（`data_root_env_override`），因为指针永远读不到。
