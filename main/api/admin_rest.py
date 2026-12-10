@@ -3723,6 +3723,7 @@ async def _memory_aggregate_page(kind: str, *, limit: int, offset: int) -> dict[
     if not reader_name:
         raise HTTPException(status_code=400, detail='memory_aggregate_kind_invalid')
     rows: list[dict[str, Any]] = []
+    domain_total = 0
     for domain in domains:
         domain_key = str(domain.get('domain_key') or '')
         try:
@@ -3747,16 +3748,26 @@ async def _memory_aggregate_page(kind: str, *, limit: int, offset: int) -> dict[
                     except Exception:  # noqa: BLE001 - 只读 manager 关闭失败不影响这一页
                         pass
         fields = _memory_row_domain_fields(domain)
-        for row in list((payload or {}).get('items') or []):
-            if isinstance(row, dict):
-                rows.append({**row, **fields})
+        domain_rows = [
+            row
+            for row in list((payload or {}).get('items') or [])
+            if isinstance(row, dict)
+        ]
+        for row in domain_rows:
+            rows.append({**row, **fields})
+        try:
+            reported_total = int((payload or {}).get('total', 0) or 0)
+        except (TypeError, ValueError):
+            reported_total = 0
+        # 每域只取回本页窗口内的行，取回条数不是该域总数；总数用各域自报的 total 求和。
+        domain_total += max(reported_total, len(domain_rows))
     if kind == 'queue':
         rows.sort(key=lambda item: (str(item.get('created_at') or ''), str(item.get('request_id') or '')))
     elif kind == 'processed':
         rows.sort(key=lambda item: str(item.get('processed_at') or ''), reverse=True)
     else:
         rows.sort(key=lambda item: str(item.get('parked_at') or item.get('failed_at') or ''), reverse=True)
-    total = len(rows)
+    total = domain_total
     page = rows[offset : offset + limit]
     return {'items': page, 'total': total, 'has_more': offset + limit < total}
 
