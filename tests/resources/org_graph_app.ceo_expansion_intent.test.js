@@ -318,6 +318,23 @@ test("程序恢复写入的 open 不落意图", () => {
     assert.equal(intent?.steps?.["turn:1"], undefined, "程序恢复不能写成用户意图");
 });
 
+test("没有 turnId 的历史回合按消息 key 保持展开意图", () => {
+    const api = loadApp();
+    api.S.activeSessionId = "s1";
+    const turn = makeTurn({ turnId: "" });
+    turn.el.dataset.ceoKey = "m:abc:assistant:0";
+
+    api.renderCeoTurnsIntoTurn(turn, [turnFixture(1, { withTools: true })]);
+    api.recordStepExpansion(turn, "turn:1", true);
+    api.renderCeoTurnsIntoTurn(turn, [turnFixture(1, { withTools: true })]);
+
+    assert.equal(
+        turn.listEl.querySelectorAll(".task-trace-step")[0].open,
+        true,
+        "历史回合没有 turnId 时要用消息 key 兜底",
+    );
+});
+
 test("在飞 chip 点开后整帧重建仍保持展开", () => {
     const api = loadApp();
     api.S.activeSessionId = "s1";

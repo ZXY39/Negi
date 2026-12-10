@@ -6323,7 +6323,11 @@ function ceoExpansionStore({ create = true } = {}) {
 }
 
 function ceoTurnExpansionKey(turn) {
-    return String(normalizeCeoTurnId(turn?.turnId || "") || "").trim();
+    const turnId = String(normalizeCeoTurnId(turn?.turnId || "") || "").trim();
+    if (turnId) return turnId;
+    // 历史回合没有 turnId：用消息级稳定 key（feed 渲染给每行都带 data-ceo-key）。
+    const elementKey = String(turn?.el?.dataset?.ceoKey || "").trim();
+    return elementKey ? `el:${elementKey}` : "";
 }
 
 function getTurnExpansion(turn) {
