@@ -4842,7 +4842,7 @@ function buildCeoInlineEditorMarkup() {
         <div class="ceo-edit-resend-banner" data-ceo-inline-banner hidden></div>
         <div class="ceo-inline-edit-uploads" data-ceo-inline-uploads hidden></div>
         <div class="ceo-inline-edit-row" data-ceo-inline-row>
-            <textarea data-ceo-inline-input rows="1" placeholder="编辑这条消息，也可以添加附件"></textarea>
+            <textarea id="ceo-inline-edit-input" data-ceo-inline-input rows="1" placeholder="编辑这条消息，也可以添加附件"></textarea>
             <div class="ceo-inline-edit-tools">
                 <button type="button" class="ceo-inline-edit-tool" data-ceo-inline-brain aria-label="模型与上下文" title="模型与上下文"><i data-lucide="brain"></i></button>
                 <button type="button" class="ceo-inline-edit-tool" data-ceo-inline-attach aria-label="上传附件" title="上传附件"><i data-lucide="paperclip"></i></button>

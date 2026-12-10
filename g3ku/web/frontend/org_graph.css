@@ -5491,7 +5491,7 @@ textarea {
     background: var(--ui-bg-input);
     border: 1px solid var(--ui-border);
     border-radius: var(--ui-radius-control);
-    padding: 10px var(--ui-space-3) 58px;
+    padding: 10px var(--ui-space-3) 52px;
     color: var(--ui-text);
     resize: none;
     field-sizing: content;
@@ -5508,6 +5508,14 @@ textarea {
     outline: 0;
     border-color: var(--brand-primary);
     box-shadow: var(--shadow-md), 0 0 0 4px color-mix(in srgb, var(--brand-primary) 18%, transparent);
+}
+
+/* 与 #ceo-input 同一档：字号跟底部输入框一样按 1em 走，不被全局 textarea 的 14px 压掉。 */
+#ceo-inline-edit-input {
+    padding: 10px var(--ui-space-3) 52px;
+    color: var(--ui-text);
+    font-size: 1em;
+    line-height: 1.55;
 }
 
 .ceo-inline-edit-tools {

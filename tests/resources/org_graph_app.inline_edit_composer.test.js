@@ -148,6 +148,7 @@ test("行内编辑器标记包含文本框、附件与脑/权限按钮，且不�
     const api = loadApp();
     const markup = api.buildCeoInlineEditorMarkup();
     assert.match(markup, /data-ceo-inline-input/);
+    assert.match(markup, /id="ceo-inline-edit-input"/);
     assert.match(markup, /data-ceo-inline-send/);
     assert.match(markup, /data-ceo-inline-brain/);
     assert.match(markup, /data-ceo-inline-attach/);
