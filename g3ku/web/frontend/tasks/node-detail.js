@@ -647,6 +647,22 @@ function toolArgumentPath(step, keys = ["path"]) {
     return looseArgumentString(step, keys);
 }
 
+// 复制/移动的参数是 operations=[{source, destination}]，标题要按真实扩展名说话就得
+// 下钻一层：参数被截断时这里返回空，标题退回「复制文件」而不是裸工具名。
+function fileOperationPath(step) {
+    const args = toolArgumentsObject(step);
+    const operations = Array.isArray(args?.operations) ? args.operations : [];
+    for (const operation of operations) {
+        if (typeof operation === "string" && operation.trim()) return operation.trim();
+        if (!operation || typeof operation !== "object") continue;
+        const source = String(operation.source || "").trim();
+        if (source) return source;
+        const destination = String(operation.destination || "").trim();
+        if (destination) return destination;
+    }
+    return "";
+}
+
 function fileExtensionLabel(path = "") {
     const base = String(path || "").split(/[\\/]/).pop() || "";
     const dot = base.lastIndexOf(".");
@@ -689,7 +705,9 @@ function contentOpenDisplayTitle(step) {
     return fileActionTitle("打开", target.path);
 }
 
-// 工具类型图标 + 人话标题：content_open 看文件、filesystem_edit 编辑、filesystem_delete 删除。
+// 工具类型图标 + 人话标题：文件类工具一律一个独有图标 + 动词，标题带真实扩展名，
+// 不再各自退回 bare 工具名（content_open 看、edit 编辑、write 写、delete 删、
+// copy 复制、move 移动、stat 量、propose_patch 提议修改）。
 function toolKindDisplay(step) {
     const name = String(step?.tool_name || "").trim();
     if (name === "content_open") {
@@ -704,7 +722,25 @@ function toolKindDisplay(step) {
     if (name === "filesystem_delete") {
         return { icon: "trash-2", title: fileActionTitle("删除", toolArgumentPath(step, ["paths", "path"])) };
     }
+    if (name === "filesystem_copy") {
+        return { icon: "copy", title: fileOperationActionTitle("复制", step) };
+    }
+    if (name === "filesystem_move") {
+        return { icon: "move", title: fileOperationActionTitle("移动", step) };
+    }
+    if (name === "filesystem_stat") {
+        const extension = fileExtensionLabel(toolArgumentPath(step, ["paths", "path"]));
+        return { icon: "file-search", title: extension ? `查看 ${extension} 信息` : "查看文件信息" };
+    }
+    if (name === "filesystem_propose_patch") {
+        return { icon: "file-diff", title: fileActionTitle("提议修改", toolArgumentPath(step, ["path"])) };
+    }
     return null;
+}
+
+function fileOperationActionTitle(verb, step) {
+    const path = toolArgumentPath(step, ["path"]) || fileOperationPath(step);
+    return fileActionTitle(verb, path);
 }
 
 function renderContentOpenPathField(step) {

@@ -5062,6 +5062,10 @@ textarea {
 
 .task-trace-round-panel {
     width: 100%;
+    /* 面板是 grid：不写 min-width: 0 时，一个不可折行的子项（长路径按钮）会把
+       整格撑到 min-content 宽，面板跟着比抽屉/会话还宽——正文被边缘裁掉，底部
+       多出一条横向滚动条。收缩权交给子项，宽度永远跟着容器走。 */
+    min-width: 0;
     display: grid;
     gap: var(--space-3);
     padding: var(--space-3);
@@ -5075,11 +5079,16 @@ textarea {
 }
 
 /* 工具面板里参数/输出正文不再套第二层描边框:面板本身就是容器,只留标签 + 正文。 */
+/* 正文一律折行：长 JSON/长命令在框内换行，不出现左右滚动条（横向滚动只看得到
+   半行字，还要把底部那条横条跟会话其它滚动条区分开）。纵向仍由 max-height 封顶。 */
 .task-trace-round-panel .task-trace-code {
     min-height: 0;
     padding: 0;
     border: none;
     background: transparent;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
 }
 
 /* 「读取记忆」面板：行标题是「note 名：正文首行」，整行点击展开；不画折叠箭头，
@@ -5182,6 +5191,7 @@ textarea {
 .task-trace-field {
     display: grid;
     gap: var(--space-2);
+    min-width: 0;
 }
 
 .task-trace-label-row {
@@ -8011,6 +8021,9 @@ textarea {
     display: inline-flex;
     align-items: center;
     max-width: 100%;
+    /* 证据路径常常长过一屏：按钮必须能被压回容器宽度，里面的 code 才有机会
+       走 ellipsis；不然它的 min-content 会把整块面板撑宽。 */
+    min-width: 0;
     padding: 6px 10px;
     border: 1px solid color-mix(in srgb, var(--brand-primary) 26%, var(--border-color));
     border-radius: 10px;

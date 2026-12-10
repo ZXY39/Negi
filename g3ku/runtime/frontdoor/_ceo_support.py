@@ -487,8 +487,9 @@ class CeoFrontDoorSupport:
     def _tool_arguments_path(arguments: dict[str, Any]) -> str:
         """实时行只带一个文件路径：标题/图标够用，完整参数点开时按需回取。
 
-        只认 path / paths 的第一个字符串；其他工具没有这两个键就返回空，
-        不把整份参数塞进 tool_start 帧。
+        只认 path / paths 的第一个字符串；复制/移动的 operations=[{source,
+        destination}] 下钻一层取 source（缺了取 destination），别的工具没有这些键
+        就返回空，不把整份参数塞进 tool_start 帧。
         """
         for key in ("path", "paths"):
             value = arguments.get(key)
@@ -498,6 +499,17 @@ class CeoFrontDoorSupport:
                 for item in value:
                     if isinstance(item, str) and item.strip():
                         return item.strip()
+        operations = arguments.get("operations")
+        if isinstance(operations, list):
+            for operation in operations:
+                if isinstance(operation, str) and operation.strip():
+                    return operation.strip()
+                if not isinstance(operation, dict):
+                    continue
+                for key in ("source", "destination"):
+                    value = operation.get(key)
+                    if isinstance(value, str) and value.strip():
+                        return value.strip()
         return ""
 
     @staticmethod

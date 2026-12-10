@@ -99,6 +99,43 @@ test("文件编辑/删除工具显示图标与真实扩展名", () => {
     );
 });
 
+test("复制/移动/统计/补丁工具也显示类型图标与真实扩展名", () => {
+    const api = loadContentOpen();
+    const copy = api.toolKindDisplay({
+        tool_name: "filesystem_copy",
+        arguments_text: '{"operations":[{"source":"C:/tmp/a.md","destination":"C:/tmp/b"}]}',
+    });
+    assert.equal(copy.icon, "copy");
+    assert.equal(copy.title, "复制 .md 文件");
+
+    const move = api.toolKindDisplay({
+        tool_name: "filesystem_move",
+        arguments_path: "C:/tmp/report.xlsx",
+        arguments_text: "",
+    });
+    assert.equal(move.icon, "move");
+    assert.equal(move.title, "移动 .xlsx 文件");
+
+    const stat = api.toolKindDisplay({ tool_name: "filesystem_stat", arguments_text: '{"paths":["C:/tmp/a.json"]}' });
+    assert.equal(stat.icon, "file-search");
+    assert.equal(stat.title, "查看 .json 信息");
+
+    const patch = api.toolKindDisplay({
+        tool_name: "filesystem_propose_patch",
+        arguments_text: '{"path":"C:/tmp/app.ts"}',
+    });
+    assert.equal(patch.icon, "file-diff");
+    assert.equal(patch.title, "提议修改 .ts 文件");
+
+    // 参数被截断、也没有 arguments_path 时：只留动作词，不退回裸工具名。
+    const truncated = api.toolKindDisplay({
+        tool_name: "filesystem_copy",
+        arguments_text: "filesystem_copy (operations=[{'source': 'C:\\...",
+    });
+    assert.equal(truncated.icon, "copy");
+    assert.equal(truncated.title, "复制文件");
+});
+
 test("content_open 参数区给出可点的文件按钮并带上读取范围", () => {
     const api = loadContentOpen();
     const html = api.renderContentOpenPathField({
@@ -162,4 +199,10 @@ test("CSS 合同：滚动条、工具栏高度、文件窗口宽度与模型字�
     assert.match(cssRule(".task-trace-round-chip-kind,\n.interaction-step-kind"), /width: 14px/);
     assert.match(cssRule(".task-trace-round-chip.success .task-trace-round-chip-kind,\n.interaction-step.success .interaction-step-kind"), /status-success-text/);
     assert.match(cssRule(".task-trace-round-chip.error .task-trace-round-chip-kind,\n.interaction-step.error .interaction-step-kind"), /status-failed-text/);
+    // 工具面板正文折行：路径按钮与参数/输出框按容器宽度收缩，长路径/长 JSON
+    // 不会把面板撑宽（撑宽后文字会被抽屉边缘裁掉、底部多出一条横向滚动条）。
+    assert.match(cssRule(".task-trace-field"), /min-width:\s*0/);
+    assert.match(cssRule(".task-trace-path-field .trace-path-open"), /min-width:\s*0/);
+    assert.match(cssRule(".task-trace-round-panel .task-trace-code"), /overflow-x:\s*hidden/);
+    assert.match(cssRule(".task-trace-round-panel .task-trace-code"), /overflow-wrap:\s*anywhere/);
 });

@@ -357,6 +357,20 @@ def test_tool_arguments_path_returns_first_file_path():
     assert CeoFrontDoorSupport._tool_arguments_path({"path": "C:/x/app.py"}) == "C:/x/app.py"
     assert CeoFrontDoorSupport._tool_arguments_path({"paths": ["C:/a.md", "C:/b.txt"]}) == "C:/a.md"
     assert CeoFrontDoorSupport._tool_arguments_path({"command": "ls"}) == ""
+    # 复制/移动的参数是 operations=[{source, destination}]：标题仍要拿到一个真实
+    # 路径，否则实时行只显示「复制文件」这种没有扩展名的泛称。
+    assert (
+        CeoFrontDoorSupport._tool_arguments_path(
+            {"operations": [{"source": "C:/a.md", "destination": "C:/b"}]}
+        )
+        == "C:/a.md"
+    )
+    assert (
+        CeoFrontDoorSupport._tool_arguments_path({"operations": [{"destination": "C:/b.xlsx"}]})
+        == "C:/b.xlsx"
+    )
+    assert CeoFrontDoorSupport._tool_arguments_path({"operations": []}) == ""
+    assert CeoFrontDoorSupport._tool_arguments_path({"operations": ["C:/c.txt"]}) == "C:/c.txt"
 
 
 def test_tool_event_serializes_arguments_path():
