@@ -2544,7 +2544,10 @@ async def ceo_websocket(websocket: WebSocket):
                     # 已经掐掉了这条回合链，链尾那次 drain 不会再跑，所以这里自己请一次接棒。
                     # 只有这条车道用 manual_pause 这个来源名（它是绕过手动暂停闸门的唯一
                     # 凭据）；关机的 pause 直接调 session.pause，闸门照旧不自动起回合。
-                    has_queued = getattr(session, 'has_queued_follow_up_messages', None)
+                    # after_turn 条目也在等这一刻，所以判据用「队列非空」而不是跳界判据。
+                    has_queued = getattr(session, 'has_any_queued_follow_up_messages', None)
+                    if not callable(has_queued):
+                        has_queued = getattr(session, 'has_queued_follow_up_messages', None)
                     request_pause_handoff = getattr(session, 'request_queued_follow_up_dispatch', None)
                     if callable(has_queued) and has_queued() and callable(request_pause_handoff):
                         request_pause_handoff(source=QUEUED_FOLLOW_UP_MANUAL_PAUSE_SOURCE)
@@ -2610,7 +2613,13 @@ async def ceo_websocket(websocket: WebSocket):
                     )
                     continue
                 try:
-                    await _maybe_await(queue_follow_up_batch(user_messages, persist_transcript=True))
+                    await _maybe_await(
+                        queue_follow_up_batch(
+                            user_messages,
+                            persist_transcript=True,
+                            after_turn=bool(data.get('after_turn')),
+                        )
+                    )
                 except Exception as exc:
                     await _safe_send(
                         build_envelope(
@@ -2633,6 +2642,16 @@ async def ceo_websocket(websocket: WebSocket):
                         await _maybe_await(emit_state_snapshot())
                 except Exception:
                     logger.debug('state snapshot after follow-up enqueue skipped', exc_info=True)
+                # 浏览器按本地帧判「还在跑」，服务端可能刚收尾：这一刻真空闲就立刻请一次
+                # 接棒，否则 after_turn 条目要等下一次重连/唤醒才有人接走。
+                if (
+                    not _current_session_is_running()
+                    and not _inbound_hold()
+                    and (current_turn_task is None or current_turn_task.done())
+                ):
+                    request_dispatch = getattr(session, 'request_queued_follow_up_dispatch', None)
+                    if callable(request_dispatch):
+                        request_dispatch(source='ws_follow_up_enqueue')
                 preview_text = _history_text(user_messages[-1].content)
                 _publish_ceo_session_patch(
                     agent=agent,

@@ -51,7 +51,20 @@ def test_pause_hands_off_queued_follow_ups_instead_of_orphaning_them():
     # manual_pause 是绕过手动暂停闸门的唯一凭据；换成别的来源名，那一条插话就留在队列里。
     assert "QUEUED_FOLLOW_UP_MANUAL_PAUSE_SOURCE" in branch, "暂停后必须按 manual_pause 来源请接棒"
     assert "request_queued_follow_up_dispatch" in branch, "暂停没有请求接棒"
-    assert "has_queued_follow_up_messages" in branch, "队列空时不该起接棒任务"
+    # after_turn 条目也在等暂停这一刻：判据看整个队列，不能只看跳界那一档。
+    assert "has_any_queued_follow_up_messages" in branch, "暂停后只看插话队列会漏掉本轮结束后发送的条目"
+
+
+def test_queue_branch_forwards_the_after_turn_mode_to_the_runtime():
+    # 浏览器发 client.user_message 时带 after_turn：服务端只排队、不打断当前轮，
+    # 用完还是按 after_turn 条目交给回合结束后接棒。
+    branch = _block(
+        "if _current_session_is_running() or _inbound_hold()",
+        "preview_text = _history_text(user_messages[-1].content)",
+    )
+    assert "after_turn=bool(data.get('after_turn'))" in branch, "after_turn 没有传到排队车道"
+    # 浏览器按本地帧判「还在跑」、服务端已收尾的竞态：受理后要立刻请一次接棒。
+    assert "source='ws_follow_up_enqueue'" in branch, "空闲竞态下条目会留到下一次重连"
 
 
 def test_handshake_first_frame_does_not_wait_for_artifact_usage():

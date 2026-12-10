@@ -12343,9 +12343,18 @@ function sendCeoMessage() {
         // 切会话会把 S.ceoTurnActive 清零、快照恢复又不置回，只看它就会把
         // 中途输入直接发成新回合，而不是留在上方等待。
         if (ceoSessionHasLiveTurn(activeSessionId())) {
-            // 默认只留在浏览器队列里，等本轮最终输出后由 maybeDispatchQueuedCeoFollowUps
-            // 按顺序起新回合；要现在就并进正在跑的这一轮，点条目上的"立即发送"。
-            enqueueCeoFollowUp(activeSessionId(), { text, uploads });
+            // 默认不打断这一轮，但**立刻交给 runtime 排队**：after_turn 让服务端在本轮
+            // 自然结束时自己接棒。只留在浏览器队列的话，切到别的会话、刷新或关掉标签
+            // 页之后就没有人再发它了。要现在就并进正在跑的这一轮，点条目上的「插话」。
+            const queuedItems = enqueueCeoFollowUp(activeSessionId(), { text, uploads });
+            const created = queuedItems[queuedItems.length - 1];
+            if (created && String(created.id || "").trim()) {
+                sendActiveCeoFollowUpsToRuntime(
+                    activeSessionId(),
+                    [String(created.id || "").trim()],
+                    { afterTurn: true }
+                );
+            }
         } else {
             const sent = sendImmediateCeoMessage({ text, uploads, scrollMode: "bottom" });
             if (!sent) return;

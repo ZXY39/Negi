@@ -298,7 +298,7 @@ test("restoreCeoInflightTurn: 同一快照恢复两次只画一条用户气泡",
     assert.equal(bubbles.length, 1);
 });
 
-test("sendCeoMessage: 快照 running 但 S.ceoTurnActive=false 时回车入队而不是直发", () => {
+test("sendCeoMessage: 快照 running 但 S.ceoTurnActive=false 时回车交给 runtime 排队而不是直发", () => {
     const api = loadApp();
     api.S.activeSessionId = "web:a";
     api.S.ceoSessions = [{ session_id: "web:a", can_message: true }];
@@ -317,10 +317,14 @@ test("sendCeoMessage: 快照 running 但 S.ceoTurnActive=false 时回车入队�
         },
     });
     const sent = [];
-    api.S.ceoWs = { readyState: 1, send: (payload) => sent.push(payload), close() {} };
+    api.S.ceoWs = { readyState: 1, send: (payload) => sent.push(JSON.parse(payload)), close() {} };
     api.sendCeoMessage();
     assert.equal(api.getCeoQueuedFollowUps("web:a").length, 1);
-    assert.equal(sent.length, 0);
+    // 交 runtime 排队（after_turn），不是直接起新回合：服务端在本轮结束时接棒。
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].type, "client.user_message");
+    assert.equal(sent[0].after_turn, true);
+    assert.equal(sent[0].messages[0].text, "中途输入");
 });
 
 test("maybeDispatchQueuedCeoFollowUps: 快照 running 时不提前派发队列", () => {

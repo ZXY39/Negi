@@ -98,6 +98,10 @@ QUEUED_FOLLOW_UP_COMPRESSION_FAILURE_HOLD_ATTR = "_queued_follow_up_compression_
 # 浏览器只发没有 runtime_sent_at 的本地草稿）。其余"回到空闲"的缝——重连、心跳/cron
 # 唤醒、压缩收尾、关机后的启动重放——照旧不自动起回合。
 QUEUED_FOLLOW_UP_MANUAL_PAUSE_SOURCE = "manual_pause"
+# 排队补充的发送时机。缺省（无此标记）= 插话：当前轮在工具批次结束后就收尾，本条作为
+# 下一轮的第一条输入。带此标记 = after_turn：不参与跳界，等当前轮自然结束才被 drain
+# 接走。两者都落在同一个 durable 队列里：浏览器关掉、刷新或切到别的会话都不影响投递。
+QUEUED_FOLLOW_UP_AFTER_TURN_KEY = "_queued_follow_up_after_turn"
 # 待重印的 provider tools[] 标记：手动压缩跑在回合外、够不到 preflight，所以由 api 层挂
 # 一个标记，下一跳的清单定形把它当成重印边界消费掉（内联压缩自带 token_compression 信号）。
 PENDING_PROVIDER_BUNDLE_RECOMMIT_ATTR = "_pending_provider_bundle_recommit"
@@ -5136,12 +5140,25 @@ class RuntimeAgentSession:
         messages: list[str | UserInputMessage],
         *,
         persist_transcript: bool = True,
+        after_turn: bool = False,
     ) -> list[UserInputMessage]:
+        """把补充消息放进 durable 队列。
+
+        ``after_turn=True`` 表示\"本轮结束后发送\"：条目只等当前轮自然收尾，不参与工具
+        批次边界的跳界（``has_queued_follow_up_messages`` 不看它）。缺省是插话：当前轮
+        在下一个工具批次结束时收尾，本条成为下一轮的第一条输入。两种形态共用同一个
+        durable 队列与 drain 车道，因此浏览器刷新/切页不会改变投递结果。
+        """
         normalized_inputs = self._normalize_user_batch_inputs(messages)
         if not normalized_inputs:
             return []
         self._capture_follow_up_transition_snapshot()
         queued_inputs = self._assign_transcript_batch_without_activating(normalized_inputs)
+        if after_turn:
+            for item in queued_inputs:
+                metadata = dict(item.metadata or {})
+                metadata[QUEUED_FOLLOW_UP_AFTER_TURN_KEY] = True
+                item.metadata = metadata
         self._state.queued_follow_up_messages.extend(queued_inputs)
         if persist_transcript:
             await self._persist_pending_user_messages(user_inputs=queued_inputs)
@@ -5197,13 +5214,16 @@ class RuntimeAgentSession:
         return True
 
     def has_queued_follow_up_messages(self) -> bool:
-        """本轮之后还有没有没被任何回合接走的补充消息。
+        """本轮工具批次结束后有没有必须立刻跳界的补充消息（插话）。
 
-        这是跳界的唯一判据：有 ⇒ 当前轮在工具批次结束后就地收尾，补充消息作为下一轮的
-        输入发出。它只看不取，取走仍由 `_run_user_turn` 的 drain 车道负责。
+        这是跳界的唯一判据：有插话 ⇒ 当前轮在工具批次结束后就地收尾，补充消息作为
+        下一轮的输入发出。它只看不取，取走仍由 `_run_user_turn` 的 drain 车道负责。
+        ``after_turn`` 条目（本轮结束后发送）不在这里返回 True——它们等的就是这一轮
+        自然跑完，不能被工具边界提前截停。
         """
         return any(
             isinstance(item, UserInputMessage)
+            and not bool((item.metadata or {}).get(QUEUED_FOLLOW_UP_AFTER_TURN_KEY))
             for item in list(self._state.queued_follow_up_messages or [])
         )
 
@@ -5214,6 +5234,17 @@ class RuntimeAgentSession:
         收尾后这一轮有正经的收尾行与轨道，快照再落一份就是同一段正文两份。
         """
         self._follow_up_transition_snapshot = None
+
+    def has_any_queued_follow_up_messages(self) -> bool:
+        """队列里有没有任何待接走条目（插话与 after_turn 都算）。
+
+        「本轮结束」的边界——手动暂停、关机——用它判断要不要请求接棒；工具批次边界的
+        跳界判据仍是 ``has_queued_follow_up_messages``，只认插话条目。
+        """
+        return any(
+            isinstance(item, UserInputMessage)
+            for item in list(self._state.queued_follow_up_messages or [])
+        )
 
     def drain_queued_follow_up_messages(self) -> list[UserInputMessage]:
         queued_inputs = [

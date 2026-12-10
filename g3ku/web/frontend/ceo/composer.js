@@ -901,7 +901,11 @@ function consumeRepresentedRuntimeSentCeoFollowUps(sessionId = activeSessionId()
     return setCeoQueuedFollowUps(key, retained);
 }
 
-function sendActiveCeoFollowUpsToRuntime(sessionId = activeSessionId(), onlyIds = null) {
+function sendActiveCeoFollowUpsToRuntime(
+    sessionId = activeSessionId(),
+    onlyIds = null,
+    { afterTurn = false } = {}
+) {
     const key = String(sessionId || "").trim();
     if (!key) return null;
     const targetIds = Array.isArray(onlyIds)
@@ -921,6 +925,9 @@ function sendActiveCeoFollowUpsToRuntime(sessionId = activeSessionId(), onlyIds 
     S.ceoWs.send(JSON.stringify({
         type: "client.user_message",
         session_id: key,
+        // after_turn=true 是「本轮结束后发送」：服务端只排队，不打断当前轮；
+        // false 是插话：当前轮在下一个工具批次结束时收尾，本条作为下一轮的第一条输入。
+        after_turn: !!afterTurn,
         messages: queued.map((item) => ({
             text: String(item?.text || ""),
             uploads: normalizeUploadList(item?.uploads).map((upload) => ({

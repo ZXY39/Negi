@@ -659,3 +659,60 @@ async def test_dispatch_registers_and_settles_the_external_batch_turn(
     ]
     assert service.settled == [(turn_id, "completed")]
     assert result["turn_id"] == turn_id
+
+
+# -- h) 回合结束才发送的补充不参与工具边界跳界 ---------------------------------
+
+
+@pytest.mark.asyncio
+async def test_after_turn_follow_up_waits_for_the_turn_end_without_interrupting(
+    tmp_path: Path,
+) -> None:
+    session = _session(tmp_path, "ext:test-bridge:after-turn")
+
+    queued = await session.queue_follow_up_batch(
+        ["先把手上的活跑完再发"],
+        persist_transcript=True,
+        after_turn=True,
+    )
+
+    assert len(queued) == 1
+    assert (queued[0].metadata or {}).get("_queued_follow_up_after_turn") is True
+    # 跳界判据只认插话条目：after_turn 不能在工具批次结束时把当前轮截停。
+    assert session.has_queued_follow_up_messages() is False
+    # 回合自然结束后的 drain 仍然整批接走它。
+    drained = session.drain_queued_follow_up_messages()
+    assert [str(item.content) for item in drained] == ["先把手上的活跑完再发"]
+
+
+@pytest.mark.asyncio
+async def test_interrupt_follow_up_still_triggers_the_tool_boundary(tmp_path: Path) -> None:
+    session = _session(tmp_path, "ext:test-bridge:interrupt-still")
+
+    await session.queue_follow_up_batch(["现在插话"], after_turn=False)
+
+    assert session.has_queued_follow_up_messages() is True
+
+
+@pytest.mark.asyncio
+async def test_idle_dispatch_sends_after_turn_entries_without_any_browser(tmp_path: Path) -> None:
+    """浏览器不在场时，after_turn 条目由空闲排水直接送进下一轮。"""
+    session = _session(tmp_path, "web:test:after-turn-dispatch")
+    calls: list[list[str]] = []
+
+    async def _prompt_batch(messages, **_kwargs):
+        calls.append([str(getattr(item, "content", item)) for item in list(messages or [])])
+        return SimpleNamespace(output="ok")
+
+    session.prompt_batch = _prompt_batch  # type: ignore[method-assign]
+    await session.queue_follow_up_batch(
+        ["回合结束后发"],
+        persist_transcript=False,
+        after_turn=True,
+    )
+
+    result = await session.dispatch_queued_follow_ups_if_idle(source="ws_reconnect")
+
+    assert result["started"] == 1
+    assert calls == [["回合结束后发"]]
+    assert session.has_any_queued_follow_up_messages() is False

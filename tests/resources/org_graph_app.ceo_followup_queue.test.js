@@ -261,7 +261,7 @@ test("primary button shows send when there is input during an active turn", () =
     assert.match(U.ceoSend.innerHTML, /发送/);
 });
 
-test("sending while a turn is active holds the follow-up in the browser, not the runtime", () => {
+test("sending while a turn is active hands the follow-up to the runtime for after-turn dispatch", () => {
     const { S, U, handleCeoPrimaryAction, socket, __context } = loadApp();
     S.ceoTurnActive = true;
     U.ceoInput.value = "前10个";
@@ -271,12 +271,18 @@ test("sending while a turn is active holds the follow-up in the browser, not the
     assert.equal(__context.__pauseRequested || 0, 0);
     assert.equal(Array.isArray(S.ceoQueuedFollowUps?.["web:test"]), true);
     assert.equal(S.ceoQueuedFollowUps["web:test"].length, 1);
-    // 默认不并入正在跑的这一轮：一条 WS 帧都不发，等本轮最终输出后按顺序起新回合。
-    assert.equal(socket.sent.length, 0);
+    // 不打断这一轮，但必须现在就交给 runtime 排队：标签页关掉、刷新或切到别的会话后，
+    // 由服务端在本轮结束时接棒，而不是等这个浏览器回来再发。
+    assert.equal(socket.sent.length, 1);
+    assert.equal(socket.sent[0].type, "client.user_message");
+    assert.equal(socket.sent[0].after_turn, true);
+    assert.equal(socket.sent[0].messages.length, 1);
+    assert.equal(socket.sent[0].messages[0].text, "前10个");
     assert.equal(S.ceoQueuedFollowUps["web:test"][0].text, "前10个");
-    assert.equal(String(S.ceoQueuedFollowUps["web:test"][0].runtime_sent_at || ""), "");
+    assert.ok(String(S.ceoQueuedFollowUps["web:test"][0].runtime_sent_at || ""));
     assert.equal(U.ceoFollowUpQueue.hidden, false);
     assert.match(U.ceoFollowUpQueue.innerHTML, /前10个/);
+    assert.match(U.ceoFollowUpQueue.innerHTML, /本轮结束后发送/);
     assert.equal((__context.__showToastCalls || []).length, 0);
 });
 
@@ -358,6 +364,8 @@ test("立即发送 arms a single queued item on the runtime lane", () => {
 
     assert.equal(socket.sent.length, 1);
     assert.equal(socket.sent[0].type, "client.user_message");
+    // 插话是唯一会截停当前轮的那一档：帧上显式写 after_turn=false。
+    assert.equal(socket.sent[0].after_turn, false);
     // 只武装点的那一条：另一条继续留在浏览器队列里等收尾。
     assert.equal(socket.sent[0].messages.length, 1);
     assert.equal(socket.sent[0].messages[0].text, "第一条");

@@ -973,7 +973,7 @@ test("queued follow-ups drain as one batch request and render multiple user bubb
     assert.equal(getCeoQueuedFollowUps("web:test").length, 0);
 });
 
-test("running-turn follow-up stays in the queue and does not render a user bubble yet", () => {
+test("running-turn follow-up is queued on the runtime without rendering a user bubble yet", () => {
     const context = loadApp();
     const {
         S,
@@ -1061,17 +1061,21 @@ test("running-turn follow-up stays in the queue and does not render a user bubbl
         seenMessages.filter((item) => item.role !== "user"),
         []
     );
-    // 默认不并入正在跑的这一轮：不发帧、不打 runtime_sent_at，条目只留在浏览器队列里，
-    // 等本轮最终输出后由 maybeDispatchQueuedCeoFollowUps 起新回合。
-    assert.deepEqual(S.ceoWs.sent, []);
+    // 不打断正在跑的这一轮，但立刻交给 runtime 排队（after_turn）：服务端在本轮结束时
+    // 自己接棒，浏览器刷新/切页/关标签都不影响投递。排队受理不画用户气泡。
+    assert.equal(S.ceoWs.sent.length, 1);
+    assert.equal(S.ceoWs.sent[0].type, "client.user_message");
+    assert.equal(S.ceoWs.sent[0].after_turn, true);
+    assert.equal(S.ceoWs.sent[0].messages.length, 1);
+    assert.equal(S.ceoWs.sent[0].messages[0].text, "Queued follow-up");
     assert.equal(Array.isArray(S.ceoQueuedFollowUps?.["web:test"]), true);
     assert.equal(S.ceoQueuedFollowUps["web:test"].length, 1);
-    assert.equal(String(S.ceoQueuedFollowUps["web:test"][0].runtime_sent_at || ""), "");
+    assert.ok(String(S.ceoQueuedFollowUps["web:test"][0].runtime_sent_at || ""));
     assert.deepEqual(userBubbles, []);
     assert.equal(U.ceoInput.value, "");
 
-    // runtime 只会带着它真正持有的消息回来：先按"立即发送"打过 runtime_sent_at，
-    // 再喂这条 patch（默认排队那一半由 flushCeoQueuedFollowUp 的独立用例覆盖）。
+    // runtime 只会带着它真正持有的消息回来：上面这一帧已经打过 runtime_sent_at，
+    // 在飞帧按 turn_id/正文认领它并在候选条退场、画出唯一一个用户气泡。
     S.ceoQueuedFollowUps["web:test"] = S.ceoQueuedFollowUps["web:test"].map((item) => ({
         ...item,
         runtime_sent_at: "2026-09-23T15:00:00.000Z",
