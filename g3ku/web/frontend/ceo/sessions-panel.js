@@ -187,6 +187,8 @@ function markCeoSessionUnread(sessionId) {
 function markCeoSessionRead(sessionId, { messageCount = null } = {}) {
     const key = String(sessionId || "").trim();
     if (!key) return;
+    // 点开就说明这一轮已经看过了：自驱窗口不必再兜着，后面的增长恢复提醒。
+    clearCeoSessionSelfDrivenRun(key);
     S.ceoSessionUnread = { ...S.ceoSessionUnread, [key]: 0 };
     if (S.ceoSessionManualUnread?.[key]) {
         const nextManual = { ...S.ceoSessionManualUnread };
@@ -282,6 +284,42 @@ function clearCeoSessionUnreadExemption(sessionId) {
     S.ceoSessionUnreadExempt = next;
 }
 
+// 操作者自己按了暂停 / 插话，或连接中途断掉让正文停在半截：服务端仍会把这一轮
+// 跑完，归档行与续写正文都会让 message_count 继续长。这些增量属于「我已经在看的
+// 同一条回合」，不能记成未读、也不能弹「有新消息」。标记点开会话即清，另有窗口兜底。
+const CEO_SESSION_SELF_DRIVEN_WINDOW_MS = 5 * 60 * 1000;
+
+function noteCeoSessionSelfDrivenRun(sessionId) {
+    const key = String(sessionId || "").trim();
+    if (!key) return false;
+    S.ceoSessionSelfDriven = {
+        ...(S.ceoSessionSelfDriven || {}),
+        [key]: Date.now() + CEO_SESSION_SELF_DRIVEN_WINDOW_MS,
+    };
+    return true;
+}
+
+function clearCeoSessionSelfDrivenRun(sessionId) {
+    const key = String(sessionId || "").trim();
+    const marks = S.ceoSessionSelfDriven || {};
+    if (!key || !Object.prototype.hasOwnProperty.call(marks, key)) return;
+    const next = { ...marks };
+    delete next[key];
+    S.ceoSessionSelfDriven = next;
+}
+
+function ceoSessionSelfDrivenActive(sessionId) {
+    const key = String(sessionId || "").trim();
+    if (!key) return false;
+    const until = Number(S.ceoSessionSelfDriven?.[key] || 0);
+    if (!until) return false;
+    if (until <= Date.now()) {
+        clearCeoSessionSelfDrivenRun(key);
+        return false;
+    }
+    return true;
+}
+
 function syncCeoSessionUnreadState(sessions = [], activeId = activeSessionId()) {
     const previousCounts = S.ceoSessionMessageCounts && typeof S.ceoSessionMessageCounts === "object"
         ? S.ceoSessionMessageCounts
@@ -306,6 +344,14 @@ function syncCeoSessionUnreadState(sessions = [], activeId = activeSessionId()) 
             if (Number(next[key]?.expiresAt || 0) <= Date.now()) delete next[key];
         });
         S.ceoSessionSelfSendExempt = next;
+    }
+    // 自驱回合标记同样按窗口清理：过期后恢复正常的未读记账。
+    if (S.ceoSessionSelfDriven && Object.values(S.ceoSessionSelfDriven).some((until) => Number(until || 0) <= Date.now())) {
+        const next = { ...S.ceoSessionSelfDriven };
+        Object.keys(next).forEach((key) => {
+            if (Number(next[key] || 0) <= Date.now()) delete next[key];
+        });
+        S.ceoSessionSelfDriven = next;
     }
 
     (Array.isArray(sessions) ? sessions : []).forEach((item) => {
@@ -335,6 +381,11 @@ function syncCeoSessionUnreadState(sessions = [], activeId = activeSessionId()) 
                 return;
             }
             const delta = messageCount - previousCount;
+            // 自己打断后续跑的回合：归档行与续写正文都是同一条回合，不是新消息。
+            if (ceoSessionSelfDrivenActive(sessionId)) {
+                nextUnread[sessionId] = existingUnread;
+                return;
+            }
             // 自己刚发出的补充/消息：服务端把它们算进 message_count 时不能再记一次未读。
             // 只吞本地记账过的条数，剩下的增量照常提醒。
             const selfExempt = S.ceoSessionSelfSendExempt?.[sessionId];

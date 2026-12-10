@@ -127,6 +127,9 @@ const S = {
     ceoSessionManualUnread: {},
     // 自己刚发出的条数（只吞这些，不吞外部真消息）：见 noteCeoSelfSentMessages。
     ceoSessionSelfSendExempt: {},
+    // 自己暂停/插话/断线打断后仍在续跑的会话：窗口内的计数增长属于同一条回合，
+    // 不记未读也不弹提醒（见 noteCeoSessionSelfDrivenRun）。
+    ceoSessionSelfDriven: {},
     ceoSessionMessageCounts: {},
     ceoSessionHydrated: false,
     ceoSessionUnreadExempt: {},
@@ -4387,6 +4390,9 @@ function requestCeoPause() {
             type: "client.pause_turn",
             session_id: activeSessionId(),
         }));
+        // 暂停会把这一轮已流的正文归档成一条转录行，随后会话还会继续跑；这条行是
+        // 操作者自己按出来的，目录补算时不能变成「有新消息」。
+        noteCeoSessionSelfDrivenRun(activeSessionId());
     } catch (e) {
         S.ceoPauseBusy = false;
         syncCeoPrimaryButton();
@@ -11945,6 +11951,11 @@ function initCeoWs() {
     };
     S.ceoWs.onclose = () => {
         if (token !== S.ceoWsToken) return;
+        // 连接在回合中途断掉 = 界面上的正文停在半截，服务端仍会把这一轮跑完。
+        // 为本地会话记一笔自驱标记：补回来的归档/续写行不算别人发来的新消息。
+        if (String(activeSessionId()).startsWith("web:") && ceoSessionHasLiveTurn(activeSessionId())) {
+            noteCeoSessionSelfDrivenRun(activeSessionId());
+        }
         S.ceoWs = null;
         S.ceoPauseBusy = false;
         S.ceoSessionBusy = false;

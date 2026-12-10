@@ -936,6 +936,12 @@ function sendActiveCeoFollowUpsToRuntime(sessionId = activeSessionId(), onlyIds 
     markCeoQueuedFollowUpsRuntimeSent(key, queuedIds);
     // 插话也是自己发的：服务端把这批补充算进会话计数时不能记成未读。
     if (typeof noteCeoSelfSentMessages === "function") noteCeoSelfSentMessages(key, queued.length);
+    // 插话会把当前这轮的正文截停并归档，随后同一会话还会接着跑；这些续跑增量
+    // 属于操作者自己看着的那条回合，不能变成角标和「有新消息」。
+    if (typeof ceoSessionHasLiveTurn === "function" && ceoSessionHasLiveTurn(key)
+        && typeof noteCeoSessionSelfDrivenRun === "function") {
+        noteCeoSessionSelfDrivenRun(key);
+    }
     return getCeoQueuedFollowUps(key).filter((item) => queuedIds.includes(String(item?.id || "").trim()));
 }
 

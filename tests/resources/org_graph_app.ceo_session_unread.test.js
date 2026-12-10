@@ -125,7 +125,7 @@ function loadApp({ stored = null } = {}) {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${APP_CODE}\nthis.__testExports = { S, syncCeoSessionUnreadState, markCeoSessionRead, markCeoSessionUnread, restoreCeoSessionUnreadState, sessionUnreadCount, armCeoSessionUnreadExemption, clearCeoSessionUnreadExemption, CEO_SESSION_UNREAD_EXEMPT_WINDOW_MS, CEO_SESSION_UNREAD_STORE_KEY };`,
+        `${APP_CODE}\nthis.__testExports = { S, syncCeoSessionUnreadState, markCeoSessionRead, markCeoSessionUnread, restoreCeoSessionUnreadState, sessionUnreadCount, armCeoSessionUnreadExemption, clearCeoSessionUnreadExemption, noteCeoSessionSelfDrivenRun, clearCeoSessionSelfDrivenRun, ceoSessionSelfDrivenActive, CEO_SESSION_UNREAD_EXEMPT_WINDOW_MS, CEO_SESSION_SELF_DRIVEN_WINDOW_MS, CEO_SESSION_UNREAD_STORE_KEY };`,
         context
     );
     // 可控时钟:豁免窗口过期用例需要推进时间。仅在加载完成后覆盖,顶层加载用真实 Date。
@@ -499,4 +499,45 @@ test("标记为未读:显示至少 1,点击会话后清零", () => {
     assert.equal(api.sessionUnreadCount("B"), 1);
     api.markCeoSessionRead("B", { messageCount: 2 });
     assert.equal(api.sessionUnreadCount("B"), 0);
+});
+
+test("自驱回合:暂停/插话打断后续跑的增量不记未读、不弹提醒", () => {
+    const loaded = setup();
+    const { api } = loaded;
+    const { S } = api;
+    const toasts = [];
+    loaded.context.showToast = (payload) => toasts.push(payload);
+
+    api.noteCeoSessionSelfDrivenRun("A");
+    assert.equal(api.ceoSessionSelfDrivenActive("A"), true);
+
+    // A 不是 active：续跑把计数从 5 抬到 6，仍是同一条回合，不能记未读。
+    api.syncCeoSessionUnreadState([mk("A", 6), mk("B", 2)], "B");
+    assert.equal(S.ceoSessionUnread.A, 0);
+    assert.equal(S.ceoSessionMessageCounts.A, 6);
+    assert.equal(toasts.length, 0);
+
+    // 归档行/续写继续涨：同样吞掉。
+    api.syncCeoSessionUnreadState([mk("A", 7), mk("B", 2)], "B");
+    assert.equal(S.ceoSessionUnread.A, 0);
+    assert.equal(toasts.length, 0);
+
+    // 点开该会话即清标记：之后真正的新消息恢复记数与提醒。
+    api.markCeoSessionRead("A", { messageCount: 7 });
+    api.syncCeoSessionUnreadState([mk("A", 9), mk("B", 2)], "B");
+    assert.equal(S.ceoSessionUnread.A, 2);
+    assert.equal(toasts.length, 1);
+    assert.equal(toasts[0].title, "有新消息");
+});
+
+test("自驱回合:窗口过期后恢复正常的未读记账", () => {
+    const loaded = setup();
+    const { api, clock } = loaded;
+
+    api.noteCeoSessionSelfDrivenRun("A");
+    clock.now += api.CEO_SESSION_SELF_DRIVEN_WINDOW_MS + 1;
+    api.syncCeoSessionUnreadState([mk("A", 6), mk("B", 2)], "B");
+
+    assert.equal(api.S.ceoSessionUnread.A, 1);
+    assert.equal(api.ceoSessionSelfDrivenActive("A"), false);
 });
