@@ -126,9 +126,12 @@ def _note_anchor_span(body: str, anchor: str) -> tuple[int, int, list[int], str]
         )
     start = matches[0]
     heading = re.match(r"^(#{1,6})\s+", lines[start].strip())
-    end = len(lines)
+    # One unique line means that line. Only a heading owns a section; letting a bullet
+    # run to EOF made a one-line edit swallow the rest of the note.
+    end = start + 1
     if heading:
         level = len(heading.group(1))
+        end = len(lines)
         for index in range(start + 1, len(lines)):
             candidate = re.match(r"^(#{1,6})\s+", lines[index].strip())
             if candidate and len(candidate.group(1)) <= level:

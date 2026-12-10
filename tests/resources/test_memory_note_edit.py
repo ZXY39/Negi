@@ -378,3 +378,39 @@ def test_admin_note_update_reaches_category_notes_and_ordinary_ones(tmp_path: Pa
             asyncio.run(manager.update_note("note_absent", body="x\n"))
     finally:
         manager.close()
+
+
+def test_single_line_anchor_replaces_only_that_line(tmp_path: Path) -> None:
+    """A unique non-heading line as `anchor` means that line, not the rest of the file.
+
+    The tool contract offers `anchor` as "one unique line or one unique section heading".
+    Treating a bullet as an open-ended span swallowed every following line up to EOF,
+    which is what a reviewer saw as "this edit deleted the next section" and refused to
+    confirm.
+    """
+    manager = _manager(tmp_path)
+    try:
+        _seed_note(
+            manager,
+            tmp_path,
+            "note_bullets",
+            "# 小节\n\n- 甲项\n- 乙项\n\n## 下一节\n保留内容\n",
+        )
+        module = _module()
+        session = module._MemoryToolSession(
+            snapshot_text=manager.snapshot_text(),
+            notes_dir=manager.notes_dir,
+            batch_op="write",
+        )
+
+        result = {tool.name: tool for tool in manager._memory_agent_tools(session)}[
+            "memory_apply_batch"
+        ].invoke({"note_edits": {"note_bullets": [{"anchor": "- 甲项", "new_text": "- 甲项（改）"}]}})
+
+        assert result.get("ok") is True, result
+        preview = result["preview"]["note_edit_preview"][0]
+        assert preview["applied"] is True, preview
+        assert preview["anchor_scope_lines"] == 1, preview
+        assert preview["old_text"] == "- 甲项\n", preview
+    finally:
+        manager.close()
