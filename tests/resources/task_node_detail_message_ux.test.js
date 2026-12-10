@@ -57,19 +57,34 @@ function cssBodiesOf(selector) {
     return cssBlocks().get(selector) || [];
 }
 
-test("空态不吃列表左右落指沟、高度与输出框对齐", () => {
-    // 消息列表 / 派生记录 / 执行流程三处空态：列表里有内容时才留 24px 落指沟，
-    // 空态要跟同页「提交输出 / 验收结果」的 .code-block 一样落在分区内容宽上。
-    for (const host of ["#ad-messages", "#ad-spawn-reviews", "#ad-input", "#ad-output", "#ad-check"]) {
-        const listSelector = `${host} .task-trace-list:has(> .task-trace-empty)`;
-        const body = cssBody(listSelector);
-        assert.match(body, /padding-left:\s*0/, `${listSelector} 的左侧落指沟没归零`);
-        assert.match(body, /padding-right:\s*0/, `${listSelector} 的右侧落指沟没归零`);
+// 用户实拍：派生记录的空态盒比同区的行框左右各宽出一截。根因是
+// `:has(> .task-trace-empty)` 把五处列表的 24px 落指沟按空态归零——空态因此吃满
+// 列表全宽，行框却只占内容宽（左右各让 24px）。现在统一成「空态盒宽 = 同区行框宽」：
+// 落指沟任何状态都保留，空态作为列表的直接子元素自然缩进到与行框同一条左右边界。
+const DETAIL_LIST_HOSTS = ["#ad-input", "#ad-messages", "#ad-spawn-reviews", "#ad-output", "#ad-check"];
 
+test("空态盒与同区行框同宽：落指沟不再按空态归零，五处一致", () => {
+    for (const host of DETAIL_LIST_HOSTS) {
+        assert.equal(
+            cssBodiesOf(`${host} .task-trace-list:has(> .task-trace-empty)`).length,
+            0,
+            `${host} 仍在按空态把列表的落指沟归零`,
+        );
+
+        // 空态缩进只靠列表 padding：它自己不许用外边距 / 独立左右内边距改宽度。
         const emptyBody = cssBody(`${host} .task-trace-list > .task-trace-empty`);
-        // 输出框是 72px（.task-trace-output / .task-trace-acceptance），空态与之同高。
+        assert.doesNotMatch(emptyBody, /margin(-left|-right|-inline)?:\s*[^0]/, `${host} 空态用外边距改宽度`);
+        assert.doesNotMatch(emptyBody, /padding(-left|-right)?:\s*[^0]/, `${host} 空态用内边距改宽度`);
+        // 高度与圆角仍是 72px / 14px（.task-trace-empty 基础档是 96px / 16px）。
         assert.match(emptyBody, /min-height:\s*72px/, `${host} 空态高度没跟输出框对齐`);
         assert.match(emptyBody, /border-radius:\s*14px/, `${host} 空态圆角没跟输出框对齐`);
+
+        // 列表本身：左右 24px 落指沟 + 始终预留滚动条槽。后者是「空态与行框左右边差 0」
+        // 在列表已经内滚时仍然成立的前提——不留槽时行框会被滚动条挤窄 12px。
+        const listBody = cssBody(`${host} .task-trace-list`);
+        assert.match(listBody, /padding-left:\s*24px/, `${host} 的列表没收窄到行框口径`);
+        assert.match(listBody, /padding-right:\s*24px/, `${host} 的列表没收窄到行框口径`);
+        assert.match(listBody, /scrollbar-gutter:\s*stable/, `${host} 的列表没固定预留滚动条槽`);
     }
 });
 

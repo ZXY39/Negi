@@ -6117,6 +6117,26 @@ def test_detail_boxes_are_line_capped_and_outputs_share_row_walls() -> None:
     assert "task-output-shell" not in html
     assert ".task-output-copy" not in css
     assert ".task-output-shell" not in css
+    # 空态盒与同区行框同宽：列表落指沟不再按空态归零（`:has(> .task-trace-empty)` 规则已删），
+    # 空态靠列表 padding 缩进到行框口径，列表同时固定预留滚动条槽，内滚时也不偏。
+    for host in ("#ad-input", "#ad-messages", "#ad-spawn-reviews", "#ad-output", "#ad-check"):
+        list_bodies = [
+            match.group("body")
+            for match in re.finditer(r"(?P<sel>[^{}]+)\{(?P<body>[^{}]*)\}", css)
+            if f"{host} .task-trace-list" in match.group("sel")
+        ]
+        assert list_bodies, host
+        assert any(
+            "padding-left: 24px" in body
+            and "padding-right: 24px" in body
+            and "scrollbar-gutter: stable" in body
+            for body in list_bodies
+        ), f"{host} 的列表需保留 24px 落指沟并固定预留滚动条槽"
+        assert not [
+            match.group("sel")
+            for match in re.finditer(r"(?P<sel>[^{}]+)\{(?P<body>[^{}]*)\}", css)
+            if f"{host} .task-trace-list:has(> .task-trace-empty)" in match.group("sel")
+        ], f"{host} 仍在按空态把落指沟归零"
     # 初始提示词独立成框；执行流程总框是可折叠 details，标题行放节点用量。
     assert 'id="ad-initial-prompt"' in html
     assert 'id="task-flow-box" class="task-flow-box"' in html

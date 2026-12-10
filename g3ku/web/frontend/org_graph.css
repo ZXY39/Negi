@@ -21458,7 +21458,10 @@ a.artifact-item-link:focus-visible {
 /* 节点详情四个内嵌列表的右侧落指沟：列表自身封顶滚动，卡片里的消息正文 /
    工具输出框又各自封顶滚动，两条滚动条只隔列表右留白 + 卡片右内边距。
    两者同步加宽（卡片左内边距本就是 18px），相邻滚动条之间才有足够间距，
-   卡内左右也保持平衡。CEO 回合轨共用 .task-trace-list，不在这一档里。 */
+   卡内左右也保持平衡。CEO 回合轨共用 .task-trace-list，不在这一档里。
+
+   scrollbar-gutter: stable 与之同档：滚动条槽任何状态都预留，空态（列表没有内滚）
+   与行框（内滚时）因此落在同一条左右边界上，滚动条显隐也不挤动行宽。 */
 #ad-input .task-trace-list,
 #ad-messages .task-trace-list,
 #ad-spawn-reviews .task-trace-list,
@@ -21466,23 +21469,18 @@ a.artifact-item-link:focus-visible {
 #ad-check .task-trace-list {
     padding-left: 24px;
     padding-right: 24px;
+    scrollbar-gutter: stable;
 }
 
-/* 空态不吃这层落指沟：沟是给列表内滚动条留的，空态没有滚动条，留着就比同页
-   有内容的列表左右各窄 24px（合计 48px）。四处列表宿主都只包一层 .task-trace-list，
-   空态是它的直接子元素。 */
-#ad-input .task-trace-list:has(> .task-trace-empty),
-#ad-messages .task-trace-list:has(> .task-trace-empty),
-#ad-spawn-reviews .task-trace-list:has(> .task-trace-empty),
-#ad-output .task-trace-list:has(> .task-trace-empty),
-#ad-check .task-trace-list:has(> .task-trace-empty) {
-    padding-left: 0;
-    padding-right: 0;
-}
+/* 空态盒宽 = 同区非空行框宽：空态是列表的直接子元素，靠上面那层左右 24px 落指沟
+   缩进到与行框同一条左右边界（真机 getBoundingClientRect 左右边差 0px）。
+   不要再按 :has(> .task-trace-empty) 把列表 padding 归零——归零后空态吃满列表全宽，
+   比同区行框左右各宽 24px（用户实拍：派生记录的空态比上下行框各宽出一截）。 */
 
-/* 空态框四处同一口径：72px 高、14px 圆角（.task-trace-empty 基础档是 96px / 16px）。
-   提交输出 / 验收结果改成折叠行后与消息列表并排，空态框必须与消息列表那个同宽同高，
-   「暂无提交输出」「暂无验收结果」「当前节点暂无消息」三处一眼看不出差异。 */
+/* 空态框五处同一口径：72px 高、14px 圆角（.task-trace-empty 基础档是 96px / 16px）。
+   提交输出 / 验收结果改成折叠行后与消息列表并排，空态框必须与消息列表那个同高，
+   宽由上面的落指沟给出——「暂无提交输出」「暂无验收结果」「当前节点暂无消息」
+   三处一眼看不出差异。 */
 #ad-input .task-trace-list > .task-trace-empty,
 #ad-messages .task-trace-list > .task-trace-empty,
 #ad-spawn-reviews .task-trace-list > .task-trace-empty,
