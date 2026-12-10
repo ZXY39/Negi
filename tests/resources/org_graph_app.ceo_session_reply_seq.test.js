@@ -115,6 +115,8 @@ const EXPORTS = `this.__testExports = {
     sessionReplySeq,
     applyCeoSessionPatch,
     applyCeoSessionsPayload,
+    createNewCeoSession,
+    handleCeoForkClick,
     CEO_SESSION_UNREAD_STORE_KEY,
 };`;
 
@@ -287,6 +289,80 @@ test("S12 本地 active 不在列表里时才采用 payload 的 active", () => {
         active_session_family: "local",
     });
     assert.equal(api.S.activeSessionId, "B");
+});
+
+// -- S14：本端「新建 / Fork」必须跟到服务端返回的新会话 ------------------------
+
+// 本端操作与「另一台设备的 patch」是两件事：新建 / Fork 的应答里 active_session_id
+// 就是刚建出来的会话，用户点了按钮就该切过去；把它按「后台刷新」静默掉，界面上
+// 只是左栏多一行、右栏还停在旧会话，等于按钮没反应。
+function loadAppForSessionActions(sessionPayload = {}) {
+    const loaded = loadAppForPatch();
+    loaded.context.__sessionPayload = sessionPayload;
+    vm.runInContext(
+        `
+        canCreateCeoSessions = () => true;
+        setCeoSessionTab = () => {};
+        closeCeoWs = () => {};
+        resetCeoSessionState = () => {};
+        initCeoWs = () => {};
+        setCeoComposerDraft = () => {};
+        restoreCeoComposerDraftForSession = () => {};
+        normalizeUploadList = (list) => (Array.isArray(list) ? list : []);
+        ApiClient = {
+            setActiveSessionId: () => {},
+            getActiveSessionId: () => "",
+            getCeoWsUrl: () => "",
+            createCeoSession: async () => __sessionPayload,
+            forkCeoSession: async () => __sessionPayload,
+        };
+        `,
+        loaded.context
+    );
+    return loaded;
+}
+
+test("S14 新建会话：旧会话仍在 items 时也要切到服务端返回的新会话", async () => {
+    const { api } = loadAppForSessionActions({
+        items: [
+            { session_id: "web:old", reply_seq: 3 },
+            { session_id: "web:new", reply_seq: 0, is_active: true },
+        ],
+        active_session_id: "web:new",
+        active_session_family: "local",
+    });
+    api.applyCeoSessionsPayload({
+        items: [{ session_id: "web:old", reply_seq: 3, is_active: true }],
+        active_session_id: "web:old",
+        active_session_family: "local",
+    });
+    assert.equal(api.S.activeSessionId, "web:old");
+
+    await api.createNewCeoSession();
+
+    assert.equal(api.S.activeSessionId, "web:new", "点了新建就该停在新建出来的会话上");
+});
+
+test("S14 Fork：源会话仍在 items 时也要切到新会话", async () => {
+    const { api } = loadAppForSessionActions({
+        items: [
+            { session_id: "web:source", reply_seq: 9 },
+            { session_id: "web:fork", reply_seq: 0, is_active: true },
+        ],
+        active_session_id: "web:fork",
+        active_session_family: "local",
+        fork: { session_id: "web:fork", composer: { text: "", uploads: [] } },
+    });
+    api.applyCeoSessionsPayload({
+        items: [{ session_id: "web:source", reply_seq: 9, is_active: true }],
+        active_session_id: "web:source",
+        active_session_family: "local",
+    });
+    assert.equal(api.S.activeSessionId, "web:source");
+
+    await api.handleCeoForkClick("turn-1");
+
+    assert.equal(api.S.activeSessionId, "web:fork", "Fork 是只读复制出新的会话，页签要跟过去");
 });
 
 // -- S13：v1 迁移不回溯；v2 持久化 -------------------------------------------

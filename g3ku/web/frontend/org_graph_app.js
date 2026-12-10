@@ -5436,7 +5436,8 @@ async function handleCeoForkClick(turnId) {
     syncCeoPrimaryButton();
     try {
         const payload = await ApiClient.forkCeoSession(sessionId, { turn_id: key });
-        const nextActiveId = applyCeoSessionsPayload(payload);
+        // 与新建同一条：fork 应答里的 active_session_id 是新会话，本端操作要跟过去。
+        const nextActiveId = applyCeoSessionsPayload(payload, { preferLocalActive: false });
         // Fork 出来的是新会话（与源会话同家族）：页签跟过去，用户才能看见它。
         setCeoSessionTab(S.activeSessionFamily, { pin: true });
         closeCeoWs();
@@ -11867,7 +11868,9 @@ async function createNewCeoSession() {
     syncCeoPrimaryButton();
     try {
         const payload = await ApiClient.createCeoSession({});
-        const nextActiveId = applyCeoSessionsPayload(payload);
+        // 新建的应答里 active_session_id 就是刚建出来的会话：本端操作不吃「本地 active 优先」，
+        // 否则左栏多一行、右栏还停在旧会话，看起来就是「点了没反应」。
+        const nextActiveId = applyCeoSessionsPayload(payload, { preferLocalActive: false });
         // 新建出的是本地会话：把左栏切到它所在的栏，否则停在渠道页签时看不到刚建的会话。
         setCeoSessionTab(S.activeSessionFamily, { pin: true });
         closeCeoWs();
