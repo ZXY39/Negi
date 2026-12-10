@@ -108,17 +108,21 @@ function loadApp() {
     return context.__testExports;
 }
 
-// 在飞的工具行：applyCeoToolStepState 只按类名取子节点，桩件按同一份选择器回。
+// 在飞 chip：applyCeoToolStepState 只按 chip 上记着的标签/标题节点写内容
+// （buildCeoLiveToolChip 的挂法：label → [图标…] → title）。
 function stubToolRow() {
     const item = new StubHTMLElement();
-    const parts = {
-        ".interaction-step-title": new StubHTMLElement(),
-        ".interaction-step-started": null,
-        ".interaction-step-status": new StubHTMLElement(),
-        ".tool-status-icon": new StubHTMLElement(),
-    };
-    item.querySelector = (selector) => (selector in parts ? parts[selector] : null);
-    return { item, titleEl: parts[".interaction-step-title"] };
+    const label = new StubHTMLElement();
+    label.className = "task-trace-round-chip-label";
+    const titleEl = new StubHTMLElement();
+    titleEl.className = "task-trace-round-chip-title";
+    label.appendChild(titleEl);
+    item.appendChild(label);
+    item.liveLabelEl = label;
+    item.liveTitleEl = titleEl;
+    item.liveIconEl = null;
+    item.liveKindIconEl = null;
+    return { item, titleEl };
 }
 
 const PURPOSE = "启动本地开发服务器并保持运行，后面的验收步骤还要连它";

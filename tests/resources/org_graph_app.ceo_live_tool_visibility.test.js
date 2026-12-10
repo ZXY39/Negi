@@ -88,6 +88,25 @@ class StubHTMLElement {
         return child;
     }
 
+    insertBefore(child, ref) {
+        const index = ref ? this.children.indexOf(ref) : -1;
+        child.parentElement = this;
+        if (index < 0) this.children.push(child);
+        else this.children.splice(index, 0, child);
+        return child;
+    }
+
+    replaceChild(next, previous) {
+        const index = this.children.indexOf(previous);
+        if (index < 0) this.children.push(next);
+        else {
+            this.children[index] = next;
+            previous.parentElement = null;
+        }
+        next.parentElement = this;
+        return previous;
+    }
+
     removeChild(child) {
         const index = this.children.indexOf(child);
         if (index >= 0) this.children.splice(index, 1);

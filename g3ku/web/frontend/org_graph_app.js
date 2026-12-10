@@ -1804,6 +1804,9 @@ const NESTED_SCROLL_KINDS = [
     ["task-trace-code", "code"],
     ["task-trace-round-strip", "strip"],
     ["task-trace-live-steps", "live"],
+    // 在飞 chip 的参数 / 输出面板挂在条带下方（.task-trace-round-panel，与账本同一个类）：
+    // 整段重建后要按同一套键把它内部的滚动位置带回去。
+    ["task-trace-round-panel", "panel"],
     ["interaction-step-detail", "detail"],
     ["interaction-step-title", "title"],
     ["task-trace-message-body", "message"],
@@ -6509,8 +6512,9 @@ function ceoTurnEarliestToolStartMs(turn) {
     };
     if (earliest === null) merge(ceoTurnsEarliestToolStartMs(turn?.lastExecutionTraceSummary?.turns));
     const host = turn?.liveToolStepsEl;
-    if (host && typeof host.querySelectorAll === "function") {
-        Array.from(host.querySelectorAll(".interaction-step") || []).forEach((item) => {
+    if (host && typeof host.children !== "undefined") {
+        // 在飞调用现在直接是条带上的 chip（button.task-trace-round-chip），不再按 .interaction-step 找。
+        Array.from(host.children || []).forEach((item) => {
             merge(Date.parse(String(item?.dataset?.startedAt || "")));
         });
     }
@@ -7563,8 +7567,10 @@ function createPendingCeoTurn(source = "user", { scrollMode = "preserve", reques
             lastExecutionTraceSummary: null,
             // 表情轮里"先流式显示、后调用看图工具"的那几段正文（脱离内嵌轨道后留在气泡里）。
             stickerSheetStreamTexts: [],
-            // 在飞工具行的容器（见 ceoLiveToolStepHost），卡片开合不由它决定
+            // 在飞工具条带与它的面板容器（见 ceoLiveToolStepHost / ceoLiveToolPanelsHost），
+            // 卡片开合不由它们决定
             liveToolStepsEl: null,
+            liveToolPanelsEl: null,
             liveStreamText: "",
             // 元数据(sticky):token 用量与完成时间,由 setCeoTurnUsage 维护。
             usage: null,
@@ -7719,7 +7725,8 @@ function discardActiveCeoTurn({ source = "", turnId = "" } = {}) {
 }
 
 function hasRunningCeoToolStep(turn) {
-    return !!turn?.listEl?.querySelector?.(".interaction-step.running");
+    // 在飞与账本用的是同一颗 chip（.task-trace-round-chip）：两处任一在跑都算这轮还有工具没落定。
+    return !!turn?.listEl?.querySelector?.(".task-trace-round-chip.running");
 }
 
 function discardPendingCeoTurns({ force = false, source = null, turnId = "" } = {}) {
@@ -8471,9 +8478,22 @@ function fillLiveToolField(fieldEl, labelText, codeText) {
     if (codeEl instanceof HTMLElement) setTextContentPreservingScroll(codeEl, codeText);
 }
 
+// 在飞 chip 与它的面板分居两个容器（条带上方 / 条带下方，与账本 .task-trace-round-tools 同构）。
+// 一次只开一颗：展开这一颗时把条带里其它已展开的面板收回。条带 children 不变，只改下方高度。
+function collapseSiblingCeoToolPanels(item) {
+    const strip = item?.parentElement;
+    if (!strip || typeof strip.children === "undefined") return;
+    Array.from(strip.children || []).forEach((sibling) => {
+        if (!sibling || sibling === item || typeof sibling !== "object") return;
+        if (sibling.dataset?.outputExpanded !== "true") return;
+        sibling.dataset.outputExpanded = "false";
+        syncCeoToolStepOutput(sibling);
+    });
+}
+
 function syncCeoToolStepOutput(item) {
     if (!(item instanceof HTMLElement)) return;
-    const panelEl = item.querySelector(".interaction-step-detail");
+    const panelEl = ceoLiveToolPanelFor(item);
     const expanded = item.dataset.outputExpanded === "true";
     const detailText = normalizeInteractionDetailText(item.dataset.detailText || "");
     const rawArgumentsText = String(item.dataset.argumentsText || "").trim();
@@ -8502,8 +8522,11 @@ function syncCeoToolStepOutput(item) {
         const hidePanel = !expanded;
         // hidden 的往返赋值同样会触发浏览器回收滚动位置,状态没变就不写。
         if (panelEl.hidden !== hidePanel) panelEl.hidden = hidePanel;
+        panelEl.classList?.toggle?.("is-active", expanded);
     }
-    item.classList.toggle("is-output-expanded", expanded);
+    // chip 用账本的选中态：底色由 .task-trace-round-chip.is-active 给，读屏靠 aria-pressed。
+    item.classList.toggle("is-active", expanded);
+    if (typeof item.setAttribute === "function") item.setAttribute("aria-pressed", expanded ? "true" : "false");
 }
 
 function setCeoToolStepOutput(item, detail = "") {
@@ -8514,11 +8537,13 @@ function setCeoToolStepOutput(item, detail = "") {
 
 function toggleCeoToolStepOutput(item) {
     if (!(item instanceof HTMLElement)) return;
-    item.dataset.outputExpanded = item.dataset.outputExpanded === "true" ? "false" : "true";
+    const next = item.dataset.outputExpanded === "true" ? "false" : "true";
+    if (next === "true") collapseSiblingCeoToolPanels(item);
+    item.dataset.outputExpanded = next;
     syncCeoToolStepOutput(item);
     if (item.dataset.outputExpanded === "true") {
         void ensureCeoToolStepFullOutput(item);
-        const argsCode = item.querySelector(".live-tool-field-arguments .task-trace-code");
+        const argsCode = ceoLiveToolPanelFor(item)?.querySelector?.(".live-tool-field-arguments .task-trace-code");
         if (argsCode) void ensureTraceArgumentsCodeBlockContent(argsCode);
     }
 }
@@ -8563,70 +8588,139 @@ async function copyCeoSessionId(button) {
     });
 }
 
+// 在飞 chip 与账本 / 节点详情共用一份内容模型（tasks/node-detail.js 的 buildRoundToolChipModel）：
+// 状态、标题、图标、has-purpose 宽度规则、data-tool-call-id 都从那里出，这里只负责把它建成 DOM。
+// 账本渲染模块缺席时（只装 app 的精简宿主）退回最小一档，别让整条实时线因为少一个模块就崩。
+function ceoLiveToolChipModel(step = {}) {
+    if (typeof buildRoundToolChipModel === "function") return buildRoundToolChipModel(step);
+    const status = String(step?.status || "running").trim().toLowerCase() || "running";
+    const spec = ceoToolStatusIconSpec(status);
+    return {
+        toolCallId: String(step?.tool_call_id || "").trim(),
+        status,
+        normalizedStatus: status,
+        titleText: toolDisplayTitle(step?.tool_name, normalizeToolPurposeText(step?.tool_purpose)),
+        leadingIcon: { kind: "status", className: `tool-status-icon ${spec.tone}`, iconName: spec.name },
+        kindIcon: null,
+        classes: ["task-trace-round-chip", status],
+    };
+}
+
+// 状态位图标与账本 chip 同一套：成功 √、失败 ！、暂停 ⏸、未收尾 ！(橙)、后台 🕒、在跑转圈。
+// 这份映射只在账本渲染模块缺席的降级档用到，正式档由 buildRoundToolChipModel 给。
+function ceoToolStatusIconSpec(status = "running") {
+    const normalized = String(status || "").trim().toLowerCase();
+    if (normalized === "success") return { name: "check", tone: "is-success" };
+    if (normalized === "error") return { name: "alert-circle", tone: "is-error" };
+    if (normalized === "paused") return { name: "pause", tone: "is-paused" };
+    if (normalized === "interrupted") return { name: "alert-circle", tone: "is-interrupted" };
+    if (normalized === "background" || normalized === "background_running") return { name: "clock-3", tone: "is-running" };
+    return { name: "loader", tone: "is-running" };
+}
+
+function createCeoLiveToolIconEl(icon = null) {
+    const el = document.createElement("span");
+    el.setAttribute("aria-hidden", "true");
+    el.className = String(icon?.className || "").trim() || "tool-status-icon is-running";
+    if (icon?.iconName) el.dataset.iconName = icon.iconName;
+    el.innerHTML = icon?.iconName ? `<i data-lucide="${esc(icon.iconName)}"></i>` : "";
+    return el;
+}
+
+// 与账本 renderExecutionRoundToolChip 的标签同一副骨架（label → 图标 → 标题）：
+// 在飞与落定后是同一颗 chip，只是画在不同容器里。
+function buildCeoLiveToolChip(chip) {
+    if (!(chip instanceof HTMLElement)) return null;
+    const label = document.createElement("span");
+    label.className = "task-trace-round-chip-label";
+    const titleEl = document.createElement("span");
+    titleEl.className = "task-trace-round-chip-title";
+    label.appendChild(titleEl);
+    chip.appendChild(label);
+    chip.liveLabelEl = label;
+    chip.liveTitleEl = titleEl;
+    chip.liveIconEl = null;
+    chip.liveKindIconEl = null;
+    return chip;
+}
+
+// 状态帧只换左侧图标：图标位按模型重贴到标题之前，chip 本身（宽度、顺序、行数）不动。
+function applyCeoLiveToolChipIcons(chip, model) {
+    if (!(chip instanceof HTMLElement) || !(chip.liveLabelEl instanceof HTMLElement)) return;
+    const label = chip.liveLabelEl;
+    const leading = model?.leadingIcon || null;
+    const kindIcon = model?.kindIcon || null;
+    const iconKey = [
+        leading ? `${leading.className}/${leading.iconName}` : "",
+        kindIcon ? `${kindIcon.className}/${kindIcon.iconName}` : "",
+    ].join("|");
+    if (chip.dataset.iconKey === iconKey && (chip.liveIconEl || chip.liveKindIconEl || !iconKey)) return;
+    // 旧图标先摘掉，再按顺序插回标题之前：图标位固定在左侧，标题永远在最后。
+    [chip.liveIconEl, chip.liveKindIconEl].forEach((el) => {
+        if (el instanceof HTMLElement && el.parentElement === label && typeof label.removeChild === "function") {
+            label.removeChild(el);
+        }
+    });
+    chip.liveIconEl = null;
+    chip.liveKindIconEl = null;
+    const insertIcon = (icon) => {
+        const el = createCeoLiveToolIconEl(icon);
+        if (typeof label.insertBefore === "function") label.insertBefore(el, chip.liveTitleEl || null);
+        else label.appendChild(el);
+        return el;
+    };
+    if (leading) chip.liveIconEl = insertIcon(leading);
+    if (kindIcon) chip.liveKindIconEl = insertIcon(kindIcon);
+    chip.dataset.iconKey = iconKey;
+}
+
 function applyCeoToolStepState(item, { status = "running", toolName = "tool", purpose = "", detail = "", toolCallId = "", kind = "", allowEmptyOutput = false } = {}) {
     if (!(item instanceof HTMLElement)) return;
     const statusLabel = ({ running: "进行中", success: "完成", error: "出错", background: "后台运行", background_running: "后台运行" })[status] || "更新";
-    item.className = `interaction-step ${status}`;
+    const chipStatus = String(status || "").trim().toLowerCase();
     item.dataset.stepState = status;
+    item.dataset.traceStatus = chipStatus;
     item.dataset.toolName = String(toolName || "tool").trim() || "tool";
     if (toolCallId) item.dataset.toolCallId = toolCallId;
     item.dataset.progressKind = String(kind || "").trim();
-    const titleEl = item.querySelector(".interaction-step-title");
-    const kindEl = item.querySelector(".interaction-step-kind");
-    const startedEl = item.querySelector(".interaction-step-started");
-    const statusEl = item.querySelector(".interaction-step-status");
-    const iconWrap = item.querySelector(".tool-status-icon");
+    // 面板建行时 chip 还没有 tool_call_id：这里补上，面板与 chip 按同一个 key 对得上。
+    const livePanelEl = item.livePanelEl;
+    if (livePanelEl instanceof HTMLElement && toolCallId) {
+        livePanelEl.dataset.toolKey = ceoToolCallKey(toolCallId) || toolCallId;
+    }
     // 标题用原始 tool_id：与账本里工具卡（chip 标题）同字，运行中与完成后不换名字。
     // exec 带 purpose 时两边都只画那一句动机（toolDisplayTitle）。purpose 只有
     // 开跑帧带，后台收尾那条路重贴状态时不带，所以记在行上，后续帧不会把标题擦回去。
     const incomingPurpose = normalizeToolPurposeText(purpose);
     if (incomingPurpose) item.dataset.toolPurpose = incomingPurpose;
     const purposeText = incomingPurpose || String(item.dataset.toolPurpose || "").trim();
-    const kindDisplay = typeof toolKindDisplay === "function"
-        ? toolKindDisplay({
-            tool_name: toolName,
-            tool_call_id: String(toolCallId || "").trim(),
-            arguments_text: item.dataset.argumentsText || "",
-            arguments_path: item.dataset.argumentsPath || "",
-        })
-        : null;
     // 实时帧只在开跑那一帧带路径；按 call id 记住，收尾帧/账本接手时标题不掉扩展名。
     if (typeof rememberTraceToolArgumentsPath === "function") {
         rememberTraceToolArgumentsPath(toolCallId, item.dataset.argumentsPath || "");
     }
-    if (titleEl) titleEl.textContent = kindDisplay?.title || toolDisplayTitle(toolName, purposeText);
-    if (kindEl) {
-        if (kindDisplay) {
-            kindEl.hidden = false;
-            if (kindEl.dataset.iconName !== kindDisplay.icon) {
-                kindEl.dataset.iconName = kindDisplay.icon;
-                kindEl.innerHTML = `<i data-lucide="${esc(kindDisplay.icon)}"></i>`;
-            }
-        } else {
-            kindEl.hidden = true;
-            kindEl.innerHTML = "";
-            delete kindEl.dataset.iconName;
-        }
+    // 与账本 / 节点详情同一份模型：标题、图标、has-purpose 宽度规则、状态类都在里面。
+    const model = ceoLiveToolChipModel({
+        tool_name: toolName,
+        tool_call_id: String(toolCallId || "").trim(),
+        status: chipStatus,
+        tool_purpose: purposeText,
+        arguments_text: item.dataset.argumentsText || "",
+        arguments_path: item.dataset.argumentsPath || "",
+    });
+    const classes = Array.isArray(model?.classes) && model.classes.length
+        ? [...model.classes]
+        : ["task-trace-round-chip", chipStatus];
+    if (item.dataset.outputExpanded === "true") classes.push("is-active");
+    item.className = classes.join(" ");
+    const titleText = String(model?.titleText || "");
+    if (item.liveTitleEl instanceof HTMLElement) {
+        if (item.liveTitleEl.textContent !== titleText) item.liveTitleEl.textContent = titleText;
+    } else {
+        const titleEl = typeof item.querySelector === "function" ? item.querySelector(".task-trace-round-chip-title") : null;
+        if (titleEl) titleEl.textContent = titleText;
     }
-    if (startedEl instanceof HTMLElement) {
-        const startedLabel = formatCompactTime(item.dataset.startedAt || "");
-        startedEl.hidden = !startedLabel;
-        startedEl.textContent = startedLabel ? `Started ${startedLabel}` : "";
-        if (startedLabel) startedEl.title = formatSessionTime(item.dataset.startedAt || "");
-        else startedEl.removeAttribute("title");
-    }
-    if (statusEl) statusEl.textContent = statusLabel;
+    applyCeoLiveToolChipIcons(item, model);
     setCeoToolStepOutput(item, allowEmptyOutput ? detail : (detail || `${ceoFriendlyToolName(toolName)}${statusLabel}`));
-    if (iconWrap) {
-        // 文件类工具的独有图标已经承担状态（颜色区分），不再显示 √ / ！ / loader。
-        const hideStatusIcon = !!kindDisplay;
-        iconWrap.hidden = hideStatusIcon;
-        if (!hideStatusIcon) {
-            const statusIcon = ceoToolStatusIcon(status);
-            iconWrap.className = `tool-status-icon ${statusIcon.tone}`;
-            renderCeoToolIcon(iconWrap, statusIcon.name);
-        }
-    }
 }
 
 function parseIsoTimestamp(value) {
@@ -8757,7 +8851,7 @@ function refreshCeoFlowUsage(turn) {
 function refreshLiveDurationBadges() {
     // 在飞行不再挂本行计时（总时长只看流程头部），但后台转运行的那句读数
     // 里的“已等待 N 秒”仍要每秒跟着走。
-    document.querySelectorAll(".task-trace-live-steps .interaction-step").forEach((item) => {
+    document.querySelectorAll(".task-trace-live-steps > .task-trace-round-chip").forEach((item) => {
         if (!(item instanceof HTMLElement)) return;
         updateCeoBackgroundDetail(item);
     });
@@ -8856,17 +8950,75 @@ function scrollCeoLiveToolListToBottom(turn) {
     });
 }
 
-// 在飞工具行的家：同一批工具共用一个宿主。批次开跑时锁定当时那一组，
+// 条带的横向跟随：追加新 chip 后贴右；用户主动往左滑超过同一道余量就停止跟随，
+// 自己滑回右端再恢复。纵向仍由上面那条列表跟随负责（多条批次）。
+function ceoLiveStripScrollGap(strip) {
+    if (!strip) return 0;
+    const scrollWidth = Number(strip.scrollWidth) || 0;
+    const clientWidth = Number(strip.clientWidth) || 0;
+    const scrollLeft = Number(strip.scrollLeft) || 0;
+    return Math.max(0, scrollWidth - clientWidth - scrollLeft);
+}
+
+// 右缘渐隐只在「还能继续右滚」时画：滑到最右就撤掉，不靠 CSS 静态判断（CSS 量不出内容宽度）。
+function syncCeoLiveStripEdgeFade(strip) {
+    if (!strip || !strip.classList) return;
+    const canScrollRight = ceoLiveStripScrollGap(strip) > 1;
+    strip.classList.toggle("is-scrollable-right", canScrollRight);
+}
+
+function bindCeoLiveStripFollow(turn) {
+    const strip = turn?.liveToolStepsEl;
+    if (!strip || turn.liveToolStripFollowBound) return;
+    if (typeof strip.addEventListener !== "function") return;
+    turn.liveToolStripFollowBound = true;
+    if (turn.liveToolStripFollowLatest === undefined) turn.liveToolStripFollowLatest = true;
+    strip.addEventListener("scroll", () => {
+        turn.liveToolStripFollowLatest = ceoLiveStripScrollGap(strip) <= CEO_LIVE_TOOL_FOLLOW_GAP_PX;
+        syncCeoLiveStripEdgeFade(strip);
+    }, { passive: true });
+}
+
+function scrollCeoLiveStripToEnd(turn) {
+    const strip = turn?.liveToolStepsEl;
+    if (!strip) return;
+    bindCeoLiveStripFollow(turn);
+    if (turn.liveToolStripFollowLatest === false) {
+        syncCeoLiveStripEdgeFade(strip);
+        return;
+    }
+    const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+    raf(() => {
+        const el = turn?.liveToolStepsEl;
+        if (!el || turn.liveToolStripFollowLatest === false) return;
+        el.scrollLeft = Number(el.scrollWidth) || 0;
+        syncCeoLiveStripEdgeFade(el);
+    });
+}
+
+// 面板容器：与账本 .task-trace-round-panels 同一个类，挂在条带下方；空时 CSS 把它整层收掉。
+function ceoLiveToolPanelsHost(turn) {
+    if (!turn) return null;
+    if (!(turn.liveToolPanelsEl instanceof HTMLElement)) {
+        const container = document.createElement("div");
+        container.className = "task-trace-round-panels";
+        turn.liveToolPanelsEl = container;
+    }
+    return turn.liveToolPanelsEl;
+}
+
+// 在飞工具条带的家：同一批工具共用一条条带。批次开跑时锁定当时那一组，
 // 账本帧重建出更多组也不搬家——否则「同一条 assistant 消息里的第二个工具」
 // 会被挂到下一组去，界面上就是一上一下。
-// 卡片开合是用户的选择：这里只挂行，不替他展开（收起时行随卡一起藏起来）。
+// 卡片开合是用户的选择：这里只挂 chip，不替他展开（收起时 chip 随卡一起藏起来）。
 function ceoLiveToolStepHost(turn) {
     if (!turn?.listEl) return null;
     if (!(turn.liveToolStepsEl instanceof HTMLElement)) {
         const container = document.createElement("div");
         container.className = "task-trace-live-steps";
-        // 行本身带 role=listitem，挂进组体后父节点换成这个容器，列表语义要跟着落在这里
-        container.setAttribute("role", "list");
+        // chip 是按钮，不再是列表项：条带按「一组工具」标注，读屏不会逐个念成列表。
+        container.setAttribute("role", "group");
+        container.setAttribute("aria-label", "本批工具");
         turn.liveToolStepsEl = container;
     }
     const host = turn.liveToolStepsEl;
@@ -8894,12 +9046,29 @@ function ceoLiveToolStepHost(turn) {
         ? body
         : (stepEl instanceof HTMLElement ? stepEl : turn.listEl);
     if (host.parentElement !== target) target.appendChild(host);
+    const panels = ceoLiveToolPanelsHost(turn);
+    if (panels && panels.parentElement !== target) {
+        // 面板容器紧跟条带：展开只改条带下方的高度，条带本身不重排。
+        if (typeof host.insertAdjacentElement === "function") host.insertAdjacentElement("afterend", panels);
+        else target.appendChild(panels);
+    }
     return host;
 }
 
-// 实时行的退场时机：当前批次内行原地保留，终态只换图标；批次结束后才交给账本。
-// 批次还开着时即使账本帧先画上了同一次调用，也不移除行——账本那一条在
+// 实时行的退场时机：当前批次内 chip 原地保留，终态只换图标；批次结束后才交给账本。
+// 批次还开着时即使账本帧先画上了同一次调用，也不移除 chip——账本那一条在
 // renderCeoTurnTrace 里被隐藏，两边不会同时出现，工具也就不会中途消失/跳位。
+// 面板引用建行时直接挂在 chip 上（livePanelEl）：展开时不从条带上再查一遍，
+// chip 退场时也能把它的面板一起带走。
+function ceoLiveToolPanelFor(item) {
+    if (!item || typeof item !== "object") return null;
+    const direct = item.livePanelEl;
+    if (direct && typeof direct === "object") return direct;
+    // 兼容旧结构：面板曾经挂在行内（.interaction-step-detail）。
+    const inner = typeof item.querySelector === "function" ? item.querySelector(".interaction-step-detail") : null;
+    return inner || null;
+}
+
 function pruneCeoLiveToolSteps(turn, summary = null) {
     const host = turn?.liveToolStepsEl;
     if (!host || typeof host.children === "undefined") return;
@@ -8908,22 +9077,34 @@ function pruneCeoLiveToolSteps(turn, summary = null) {
     Array.from(host.children).forEach((item) => {
         if (typeof item.remove !== "function") return;
         const key = ceoToolCallKey(item?.dataset?.toolCallId);
+        if (!key || !committed.has(key)) return;
         // 批次结束只移除账本已经接手的行；账本帧晚到的继续留着，等它到齐再退场。
-        if (key && committed.has(key)) item.remove();
+        const panel = ceoLiveToolPanelFor(item);
+        if (panel && typeof panel.remove === "function") panel.remove();
+        item.remove();
     });
     // 空容器留在 grid 里会占一格行距，行都退场后顺手摘掉（下一条工具帧再挂回来）
-    if (!host.children.length && host.parentElement && typeof host.remove === "function") host.remove();
+    if (!host.children.length && host.parentElement && typeof host.remove === "function") {
+        const panels = turn?.liveToolPanelsEl;
+        if (panels && panels.parentElement && typeof panels.remove === "function") panels.remove();
+        host.remove();
+    }
 }
 
 function clearCeoLiveToolSteps(turn) {
     turn.liveToolBatchOpen = false;
     turn.liveToolBatchGroupIndex = null;
-    const host = turn?.liveToolStepsEl;
-    if (host && typeof host.children !== "undefined") {
-        Array.from(host.children).forEach((item) => {
+    const clearChildren = (container) => {
+        if (!container || typeof container.children === "undefined") return;
+        Array.from(container.children).forEach((item) => {
             if (typeof item.remove === "function") item.remove();
         });
-    }
+    };
+    const host = turn?.liveToolStepsEl;
+    clearChildren(host);
+    const panels = turn?.liveToolPanelsEl;
+    clearChildren(panels);
+    if (panels?.parentElement && typeof panels.remove === "function") panels.remove();
     if (host?.parentElement && typeof host.remove === "function") host.remove();
 }
 
@@ -8960,6 +9141,62 @@ function activatePendingLedgerToolPanels(turn) {
         consumed.add(ceoToolCallKey(chip.dataset?.toolCallId || ""));
     });
     consumed.forEach((key) => pending.delete(key));
+}
+
+// 面板里的一个字段（「参数」或「工具输出」）：标签行 + 复制钮 + 代码框。
+// 结构与账本 renderTraceField 那一份对齐（同一批 class），样式不用另写。
+function buildCeoLiveToolField({ fieldClass = "", labelText = "" } = {}) {
+    const field = document.createElement("div");
+    field.className = `task-trace-field ${fieldClass}`.trim();
+    const labelRow = document.createElement("div");
+    labelRow.className = "task-trace-label-row";
+    const label = document.createElement("span");
+    label.className = "task-trace-label";
+    label.textContent = labelText;
+    const copy = document.createElement("button");
+    copy.setAttribute("type", "button");
+    copy.className = "task-trace-copy";
+    copy.setAttribute("aria-label", `复制 ${labelText}`);
+    copy.setAttribute("title", `复制 ${labelText}`);
+    copy.innerHTML = `<i data-lucide="copy"></i>`;
+    const code = document.createElement("div");
+    code.className = fieldClass.includes("output") ? "code-block task-trace-code task-trace-output-value" : "code-block task-trace-code";
+    code.dataset.emptyText = fieldClass.includes("output") ? CEO_TOOL_OUTPUT_PENDING_TEXT : "无参数";
+    labelRow.appendChild(label);
+    labelRow.appendChild(copy);
+    field.appendChild(labelRow);
+    field.appendChild(code);
+    return { field, copy };
+}
+
+// 在飞 chip 的面板：结构与账本 .task-trace-round-panel 同款，挂在条带下方（ceoLiveToolPanelsHost）。
+// 面板不塞进 chip —— 塞进去会把条带撑高、把兄弟 chip 推走；这也正是账本的分工。
+function createCeoLiveToolPanel(turn, chip) {
+    if (!(chip instanceof HTMLElement)) return null;
+    const panels = ceoLiveToolPanelsHost(turn);
+    if (!(panels instanceof HTMLElement)) return null;
+    const panel = document.createElement("section");
+    panel.className = "task-trace-round-panel";
+    const key = ceoToolCallKey(chip.dataset?.toolCallId || "") || String(chip.dataset?.toolCallId || "").trim();
+    if (key) panel.dataset.toolKey = key;
+    panel.hidden = true;
+    const argumentsField = buildCeoLiveToolField({ fieldClass: "live-tool-field-arguments", labelText: "参数" });
+    const outputField = buildCeoLiveToolField({ fieldClass: "live-tool-field-output", labelText: "工具输出" });
+    panel.appendChild(argumentsField.field);
+    panel.appendChild(outputField.field);
+    // 面板里的复制钮与账本工具卡同一条车道：复制各自字段的代码框正文。
+    [argumentsField.copy, outputField.copy].forEach((button) => {
+        button.addEventListener("click", (interactionEvent) => {
+            interactionEvent.preventDefault();
+            interactionEvent.stopPropagation();
+            const field = button.closest?.(".task-trace-field");
+            const label = String(field?.querySelector?.(".task-trace-label")?.textContent || "").trim() || "内容";
+            if (typeof copyTraceFieldValue === "function") void copyTraceFieldValue(button, label);
+        });
+    });
+    chip.livePanelEl = panel;
+    panels.appendChild(panel);
+    return panel;
 }
 
 function applyCeoToolEventToTurn(turn, event = {}) {
@@ -9049,59 +9286,28 @@ function applyCeoToolEventToTurn(turn, event = {}) {
     const host = ceoLiveToolStepHost(turn);
     const stage = ceoToolStage(toolName, rawText, status);
     if (!(item instanceof HTMLElement)) {
-        item = document.createElement("div");
-        item.setAttribute("role", "listitem");
-        item.innerHTML = `
-            <div class="interaction-step-header" role="button" tabindex="0" aria-expanded="false" title="展开输出">
-                <span class="interaction-step-lead">
-                    <span class="tool-status-icon is-running" data-icon-name="loader"><i data-lucide="loader"></i></span>
-                    <span class="interaction-step-kind" hidden></span>
-                    <span class="interaction-step-title"></span>
-                </span>
-            </div>
-            <div class="interaction-step-detail task-trace-round-panel" hidden>
-                <div class="task-trace-field live-tool-field-arguments">
-                    <div class="task-trace-label-row">
-                        <span class="task-trace-label">参数</span>
-                        <button type="button" class="task-trace-copy" aria-label="复制 参数" title="复制 参数"><i data-lucide="copy"></i></button>
-                    </div>
-                    <div class="code-block task-trace-code" data-empty-text="无参数"></div>
-                </div>
-                <div class="task-trace-field live-tool-field-output">
-                    <div class="task-trace-label-row">
-                        <span class="task-trace-label">工具输出</span>
-                        <button type="button" class="task-trace-copy" aria-label="复制 工具输出" title="复制 工具输出"><i data-lucide="copy"></i></button>
-                    </div>
-                    <div class="code-block task-trace-code task-trace-output-value" data-empty-text="${CEO_TOOL_OUTPUT_PENDING_TEXT}"></div>
-                </div>
-            </div>
-        `;
+        // 与账本工具卡同款：button.task-trace-round-chip，append-only。
+        // 同批的所有调用排在同一条横排条带里，新调用只往右加一颗。
+        item = document.createElement("button");
+        item.setAttribute("type", "button");
+        item.className = "task-trace-round-chip running";
+        if (callKey) item.dataset.toolKey = `live:${callKey}`;
         item.dataset.outputExpanded = "false";
-        const toggleFromHeader = () => {
+        item.setAttribute("aria-pressed", "false");
+        item.setAttribute("title", "展开输出");
+        buildCeoLiveToolChip(item);
+        const toggleFromChip = () => {
+            // button 自带回车/空格的 click：这里只挂 click，别再加 keydown（会翻两次）。
             mutateCeoFeed(() => {
                 toggleCeoToolStepOutput(item);
             }, { scrollMode: "preserve" });
         };
-        item.querySelector(".interaction-step-header")?.addEventListener("click", (interactionEvent) => {
+        item.addEventListener("click", (interactionEvent) => {
             interactionEvent.preventDefault();
-            toggleFromHeader();
-        });
-        item.querySelector(".interaction-step-header")?.addEventListener("keydown", (interactionEvent) => {
-            if (interactionEvent.key !== "Enter" && interactionEvent.key !== " ") return;
-            interactionEvent.preventDefault();
-            toggleFromHeader();
-        });
-        // 面板里的复制钮与账本工具卡同一条车道：复制各自字段的代码框正文。
-        item.querySelectorAll(".task-trace-copy").forEach((button) => {
-            button.addEventListener("click", (interactionEvent) => {
-                interactionEvent.preventDefault();
-                interactionEvent.stopPropagation();
-                const field = button.closest?.(".task-trace-field");
-                const label = String(field?.querySelector?.(".task-trace-label")?.textContent || "").trim() || "内容";
-                if (typeof copyTraceFieldValue === "function") void copyTraceFieldValue(button, label);
-            });
+            toggleFromChip();
         });
         host.appendChild(item);
+        createCeoLiveToolPanel(turn, item);
     }
     const eventTimestamp = String(event.timestamp || "").trim();
     const eventElapsed = Number.parseFloat(String(event.elapsed_seconds ?? ""));
@@ -9129,7 +9335,8 @@ function applyCeoToolEventToTurn(turn, event = {}) {
         String(event.arguments_text || "").trim() || (eventKind === "tool_start" ? rawText : "")
     );
     if (argumentsHint) item.dataset.argumentsText = argumentsHint;
-    const argsCode = item.querySelector?.(".live-tool-field-arguments .task-trace-code");
+    // 参数框在条带下方的面板里（chip 内不再有第二层正文），按 chip 直连的面板引用取。
+    const argsCode = ceoLiveToolPanelFor(item)?.querySelector?.(".live-tool-field-arguments .task-trace-code");
     if (argsCode) {
         if (toolCallId) argsCode.dataset.argumentsLookup = toolCallId;
         // 参数框里那颗「查看文件」钮按这个路径插：文本被续写/水合重写后会重新插回。
@@ -9155,8 +9362,10 @@ function applyCeoToolEventToTurn(turn, event = {}) {
     syncCeoBackgroundDetailState(item, { rawDetail: rawText });
     turn.flowEl.hidden = false;
     turn.hasError = turn.hasError || status === "error";
-    // 实时行不再有 5 条上限：steps 至少反映已落下的行数，收尾前 flow 也能显示。
+    // 实时条带没有 5 条上限：steps 至少反映已落下的 chip 数，收尾前 flow 也能显示。
     turn.steps = Math.max(Number(turn.steps) || 0, host?.children?.length || 0);
+    // 横向贴右（条带）与纵向贴底（多条批次）各管一条轴。
+    scrollCeoLiveStripToEnd(turn);
     scrollCeoLiveToolListToBottom(turn);
     // 有轨道时保住那行一直在动的计数，只在没有轨道（纯工具回合）才用状态句子
     updateCeoTurnMeta(turn, ceoRailMetaLabel(turn) || stage.meta);

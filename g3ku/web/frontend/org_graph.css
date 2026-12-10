@@ -4702,18 +4702,23 @@ textarea {
     margin-top: var(--space-2);
 }
 
-/* 在飞工具行的容器：挂在阶段卡体内（纯工具段挂进裸块），与正式轮次同一处出现
-   （org_graph_app.js ceoLiveToolStepHost）。按工具条带排：多件工具并行时并排。 */
-/* 实时工具行始终纵向逐行：同一批的并行调用也各占一行。横排会让「不同批的工具」
-   在视觉上挤进同一条带子，与切回会话后的账本行距也对不上（2026-12-09 实盘）。
-   账本的同批 chip 仍用 .task-trace-round-strip 横排，那是另一套容器。 */
+/* 在飞工具条带：挂在阶段卡体内（纯工具段挂进裸块），与正式轮次同一处出现
+   （org_graph_app.js ceoLiveToolStepHost）。同一批一条横排、append-only：
+   新调用只往右加一颗 chip，已有 chip 的宽度、顺序、行数都不再变化。
+   排法必须与账本 .task-trace-round-strip（节点详情用的是同一条）逐项一致——
+   交接时账本 chip 原样显形，视觉上只是「藏起来那份出现」，不跳位。
+   两份值由 tests/resources/org_graph_app.ceo_live_tool_row_layout.test.js 逐项比对。 */
 .task-trace-live-steps {
     display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 0;
+    gap: 6px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
     /* 与 .task-trace-round-strip 同一个左移量：工具卡的内边距由 8px 抵回来。 */
     margin-left: -8px;
+    padding-bottom: 0;
+    scrollbar-gutter: stable;
+    align-items: stretch;
 }
 
 /* 第一轮还没落账本时列表里还没有组卡，在飞行只能直接挂在列表下
@@ -4724,65 +4729,13 @@ textarea {
     padding-left: calc(4px + 16px + 6px);
 }
 
-/* 在飞行不用 .interaction-step 的轨道外壳：那条 2px 灰竖线和 16px 缩进会把图标
-   推离上方工具卡那一列，看起来像另一套样式。 */
-.task-trace-live-steps .interaction-step {
-    flex: 0 0 auto;
-    padding: 0;
-    border-left: 0;
-}
-
-/* 与工具卡同尺寸：3px 8px 内边距、8px 图标到名字的间距、1rem 图标格。运行时
-   左侧转圈，完成换成 √，失败换成 ！，其余排版与卡内工具一致。line-height 取
-   normal，行高才和按钮里的 chip 标题一样（正文继承的 1.75 会把这一行撑高）。
-   整行可点：点开才看输出，行下不再常驻预览，兄弟工具因此不会被挤出去。 */
-.task-trace-live-steps .interaction-step-header {
-    margin-bottom: 0;
-    /* block 级 flex：inline-flex 会在外层行盒里再叠一层 strut，行高多出约 3px。 */
-    display: flex;
-    width: fit-content;
-    max-width: 100%;
-    gap: 8px;
-    padding: 3px 8px;
-    border: 0;
-    border-radius: 6px;
-    background: none;
-    line-height: normal;
-    cursor: pointer;
-}
-
-.task-trace-live-steps .interaction-step-header:hover {
-    background: color-mix(in srgb, var(--text-secondary) 8%, transparent);
-}
-
-.task-trace-live-steps .interaction-step-lead {
-    gap: 8px;
-}
-
-/* 展开态吃满整条工具带：长路径/长命令在框内折行，不把条带撑宽；收起后回到紧凑一行。 */
-.task-trace-live-steps .interaction-step.is-output-expanded {
-    flex: 0 0 auto;
-    width: 100%;
-    min-width: 0;
-}
-
-/* 展开面板与账本工具卡点开的是同一套「参数 / 工具输出」字段（.task-trace-round-panel
-   自带边框与留白）；外层不再自己封顶滚动、也不铺正文样式，两个代码框各自封顶滚动。 */
-.task-trace-live-steps .interaction-step-detail {
-    width: 100%;
-    margin-top: 4px;
-    max-height: none;
-    overflow: visible;
-}
-
-/* 卡里不再印文字状态：状态由前置图标（转圈 / √ / ！）表达。 */
-.task-trace-live-steps .interaction-step-status {
-    display: none;
-}
-
-/* 在飞工具行不画左上角的轨道状态点：卡内正式轮次已经不画，实时行再留一颗跳动的蓝点只会多一层状态。 */
-.task-trace-live-steps .interaction-step::before {
-    display: none;
+/* 在飞 chip 与账本工具卡是同一颗：结构与内边距都由 .task-trace-round-chip 那一份给，
+   条带里不再单独铺尺寸。这里只留「还能往右滚」时的一层右缘渐隐——滑到最右
+   自动撤掉（org_graph_app.js syncCeoLiveStripEdgeFade 按真实溢出量挂/摘这个类）。
+   渐隐只画在右边缘 28px，不改变条带宽度，也不吃掉 chip 的可点区域。 */
+.task-trace-live-steps.is-scrollable-right {
+    mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 28px), transparent 100%);
+    -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 28px), transparent 100%);
 }
 
 /* 阶段刚提交、第一轮还没落账本时体内是空的：展开不留一格行距。 */
@@ -4828,6 +4781,9 @@ textarea {
     margin-top: 8px;
 }
 
+/* 账本工具条：账本与节点详情（同一个 renderExecutionRoundToolStrip）共用这一条。
+   在飞条带 .task-trace-live-steps 与它逐项同值——两边是同一批 chip 的两个容器，
+   排法不一致就会在交接那一刻跳位。同值由 layout 测试逐项比对。 */
 .task-trace-round-strip {
     display: flex;
     gap: 6px;

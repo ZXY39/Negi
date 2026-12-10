@@ -138,7 +138,7 @@ function ceoBgJobsApplyToFeed() {
     const doc = typeof document !== "undefined" ? document : null;
     if (!doc || typeof doc.querySelectorAll !== "function") return;
     let changed = false;
-    Array.from(doc.querySelectorAll(".task-trace-live-steps .interaction-step[data-tool-call-id]")).forEach((item) => {
+    Array.from(doc.querySelectorAll(".task-trace-live-steps .task-trace-round-chip[data-tool-call-id]")).forEach((item) => {
         if (!(item instanceof Element)) return;
         const current = String(item.dataset?.stepState || "").trim().toLowerCase();
         if (!ceoBgJobsPendingStatus(current)) return;

@@ -113,8 +113,10 @@ class StubDocument {
     }
 
     querySelectorAll(selector) {
-        if (String(selector).includes(".task-trace-round-chip")) return this._chips.slice();
+        // 在飞那一档的选择器现在同时含条带与 chip 两个类名（.task-trace-live-steps .task-trace-round-chip），
+        // 先判条带，别再被 chip 那一支抢走。
         if (String(selector).includes(".task-trace-live-steps")) return this._liveRows.slice();
+        if (String(selector).includes(".task-trace-round-chip")) return this._chips.slice();
         return [];
     }
 }

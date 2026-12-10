@@ -308,9 +308,11 @@ test("dot metrics follow the measured baseline and the ink box", () => {
 });
 
 test("live tool rows carry no rail status dot", () => {
-    const match = /\.task-trace-live-steps\s+\.interaction-step::before\s*\{([\s\S]*?)\n\}/.exec(CSS);
-    assert.ok(match, "live-step dot rule not found");
-    assert.match(match[1], /display:\s*none/);
+    // 在飞调用现在是账本同款 .task-trace-round-chip：竖排 .interaction-step 那一套已经整段退场，
+    // chip 自身也不带轨道状态点。
+    assert.doesNotMatch(CSS, /\.task-trace-live-steps \.interaction-step\s*\{/);
+    assert.doesNotMatch(CSS, /\.task-trace-live-steps \.interaction-step::before\s*\{/);
+    assert.doesNotMatch(CSS, /\.task-trace-round-chip::before\s*\{/);
 });
 
 test("flow dot and guide line are painted from one box", () => {

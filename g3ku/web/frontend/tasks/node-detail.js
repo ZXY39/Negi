@@ -861,8 +861,11 @@ function toolDisplayTitle(toolName, purposeText) {
     return name === "exec" ? purpose : `${name}:${purpose}`;
 }
 
-function renderExecutionRoundToolChip(round, step, toolIndex) {
-    const toolKey = buildExecutionRoundToolKey(round, step, toolIndex);
+// 三处 chip（在飞 / 账本 / 节点详情）共用这一份内容模型：状态、标题、图标、has-purpose
+// 宽度规则、data-tool-call-id 都从这里出。谁要画 chip 就取这份模型，别再各拼一份——
+// 不然「同一跳工具在运行中、落定后、抽屉里」会各长一样。
+// 账本与节点详情本来就走 renderExecutionRoundToolChip（同一个函数、同一份输出）。
+function buildRoundToolChipModel(step = {}, { toolKey = "" } = {}) {
     const status = String(step?.status || "info").trim() || "info";
     const normalizedStatus = status.toLowerCase();
     const contextLoad = contextLoadDisplayFor(step);
@@ -874,35 +877,87 @@ function renderExecutionRoundToolChip(round, step, toolIndex) {
     const baseTitleText = contextLoad
         ? contextLoad.title
         : (kind?.title || toolDisplayTitle(step?.tool_name, purposeText));
-    // 类型图标放在状态图标与标题之间：看文件 / 编辑 / 删除一眼可分。
-    const kindIconHtml = kind
-        ? `<span class="task-trace-round-chip-kind" aria-hidden="true"><i data-lucide="${esc(kind.icon)}"></i></span>`
-        : "";
     // 文案也要说清"这不是在跑"：图标之外再给一句话，用户不用点开就知道这一行没收尾。
     const titleText = normalizedStatus === "interrupted" ? `${baseTitleText} · 未收尾` : baseTitleText;
-    // 这三类文件工具左边只留自己的类型图标（看/编辑/删除），状态用颜色表达；
-    // 其他工具仍用 √ / ！ / loader 状态位。
-    const contextLoadIconHtml = renderContextLoadIcon(contextLoad);
-    const iconHtml = contextLoad
-        ? (String(status).trim().toLowerCase() === "success"
-            ? contextLoadIconHtml
-            : (renderTraceToolStatusIcon(status) || contextLoadIconHtml))
-        : (kind ? "" : renderTraceToolStatusIcon(status));
-    const titleAttr = contextLoad?.targetId && contextLoad.kind !== "note" ? ` title="${esc(contextLoad.targetId)}"` : "";
+    // 图标三档，顺序与旧输出一致：载入类（成功只留风险色图标，其余先状态位后载入图标）、
+    // 文件类（类型图标，状态用颜色表达）、其余（√ / ！ / loader 状态位）。
+    const statusIcon = renderTraceToolStatusIcon(status);
+    let leadingIcon = null;
+    if (contextLoad) {
+        const contextLoadIcon = contextLoad.iconName
+            ? { kind: "context-load", className: `context-load-icon risk-${contextLoad.riskLevel}`, iconName: contextLoad.iconName }
+            : null;
+        leadingIcon = normalizedStatus === "success" || !statusIcon
+            ? contextLoadIcon
+            : { kind: "status", className: `tool-status-icon ${roundToolStatusTone(normalizedStatus)}`, iconName: roundToolStatusIconName(normalizedStatus) };
+    } else if (kind?.icon) {
+        leadingIcon = { kind: "tool-kind", className: "task-trace-round-chip-kind", iconName: kind.icon };
+    } else if (statusIcon) {
+        leadingIcon = { kind: "status", className: `tool-status-icon ${roundToolStatusTone(normalizedStatus)}`, iconName: roundToolStatusIconName(normalizedStatus) };
+    }
+    // 类型图标那一格：文件类工具的类型图标在这里（非载入类时它同时就是上面那一格）。
+    const kindIcon = kind?.icon && contextLoad
+        ? { kind: "tool-kind", className: "task-trace-round-chip-kind", iconName: kind.icon }
+        : null;
+    const classes = ["task-trace-round-chip", status];
+    if (contextLoad) classes.push("is-context-load", `is-${contextLoad.kind}`);
+    if (purposeText) classes.push("has-purpose");
+    return {
+        toolKey: String(toolKey || "").trim(),
+        toolCallId: String(step?.tool_call_id || "").trim(),
+        status,
+        normalizedStatus,
+        contextLoad,
+        titleText,
+        hasPurpose: !!purposeText,
+        purposeText,
+        leadingIcon,
+        kindIcon,
+        classes,
+        // 载入类的目标 id 挂成 title 提示；其余类不挂。
+        titleAttr: contextLoad?.targetId && contextLoad.kind !== "note" ? contextLoad.targetId : "",
+    };
+}
+
+// 状态位图标与色调：三处共用一份映射（与 CSS 里的 .tool-status-icon.is-* 对应）。
+function roundToolStatusIconName(normalizedStatus = "") {
+    return traceToolStatusIconName(normalizedStatus) || "";
+}
+
+function roundToolStatusTone(normalizedStatus = "") {
+    const name = traceToolStatusIconName(normalizedStatus);
+    if (normalizedStatus === "interrupted") return "is-interrupted";
+    if (name === "check") return "is-success";
+    if (name === "alert-circle") return "is-error";
+    if (name === "pause") return "is-paused";
+    return "is-running";
+}
+
+// 一颗图标格的 HTML：账本 / 节点详情走这里拼，在飞按同一份 className + iconName 建 DOM。
+function roundToolChipIconHtml(icon = null) {
+    if (!icon?.className || !icon?.iconName) return "";
+    return `<span class="${esc(icon.className)}" aria-hidden="true"><i data-lucide="${esc(icon.iconName)}"></i></span>`;
+}
+
+// chip 正文：图标 → （类型图标）→ 标题。三处同一份。
+function roundToolChipLabelHtml(model) {
+    return `<span class="task-trace-round-chip-label">${roundToolChipIconHtml(model?.leadingIcon)}${roundToolChipIconHtml(model?.kindIcon)}<span class="task-trace-round-chip-title">${esc(model?.titleText || "")}</span></span>`;
+}
+
+function renderExecutionRoundToolChip(round, step, toolIndex) {
+    const toolKey = buildExecutionRoundToolKey(round, step, toolIndex);
+    const model = buildRoundToolChipModel(step, { toolKey });
+    const titleAttr = model.titleAttr ? ` title="${esc(model.titleAttr)}"` : "";
     return `
         <button
             type="button"
-            class="task-trace-round-chip ${esc(status)}${contextLoad ? ` is-context-load is-${esc(contextLoad.kind)}` : ""}${purposeText ? " has-purpose" : ""}"
+            class="${esc(model.classes.join(" "))}"
             data-tool-key="${esc(toolKey)}"
-            data-tool-call-id="${esc(String(step?.tool_call_id || "").trim())}"
-            data-trace-status="${esc(normalizedStatus)}"
+            data-tool-call-id="${esc(model.toolCallId)}"
+            data-trace-status="${esc(model.normalizedStatus)}"
             aria-pressed="false"${titleAttr}
         >
-            <span class="task-trace-round-chip-label">
-                ${iconHtml}
-                ${kindIconHtml}
-                <span class="task-trace-round-chip-title">${esc(titleText)}</span>
-            </span>
+            ${roundToolChipLabelHtml(model)}
         </button>
     `;
 }
