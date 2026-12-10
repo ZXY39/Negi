@@ -1,4 +1,4 @@
-const test = require("node:test");
+﻿const test = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const { readFrontendSources } = require("./support/frontend_sources.js");
@@ -132,7 +132,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { mutateCeoFeed, captureCeoFeedScrollSnapshot, S, U };`,
+        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { mutateCeoFeed, captureCeoFeedScrollSnapshot, handleCeoFeedUserGesture, S, U };`,
         context
     );
     const api = context.__testExports;
@@ -233,3 +233,39 @@ test("上一次落位仍挂着时，capture 沿用它的锚点而不是被夹过
 
     assert.equal(feed.scrollTop, 1200, "应沿用挂起锚点回到原位，而不是按夹取后的 0 落位");
 });
+
+test("没有手势却被改小的位置不采信：仍按确认过的位置重建", () => {
+    const { api, feed } = loadApp();
+    api.S.ceoFeedFollowLatest = false;
+    seedFeed(feed);
+    feed.scrollTop = 1200;
+    // 一次普通重建把 1200 记成确认位置。
+    api.mutateCeoFeed(() => {}, { scrollMode: "preserve" });
+    flushRaf();
+    assert.equal(feed.scrollTop, 1200);
+
+    // 环境把位置改小（浏览器夹取 / 别处误写），用户并没有滚动。
+    feed.scrollTop = 0;
+    api.mutateCeoFeed(() => {}, { scrollMode: "preserve" });
+    flushRaf();
+
+    assert.equal(feed.scrollTop, 1200, "无手势的改小不能成为新基准");
+});
+
+test("用户手势刚发生后位置被改小：按用户的新位置走，不拉回旧处", () => {
+    const { api, feed } = loadApp();
+    api.S.ceoFeedFollowLatest = false;
+    seedFeed(feed);
+    feed.scrollTop = 1200;
+    api.mutateCeoFeed(() => {}, { scrollMode: "preserve" });
+    flushRaf();
+
+    // 用户上翻到 200。
+    api.handleCeoFeedUserGesture({ type: "wheel", deltaY: -120, target: feed });
+    feed.scrollTop = 200;
+    api.mutateCeoFeed(() => {}, { scrollMode: "preserve" });
+    flushRaf();
+
+    assert.equal(feed.scrollTop, 200, "手势窗口内以用户滚到的位置为准");
+});
+

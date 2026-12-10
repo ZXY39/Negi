@@ -16,6 +16,11 @@ let ceoFeedBatchDepth = 0;
 // 跳位，还会被下一次 capture 当成新基准，把错误固化下来（"重置置顶"就是这么留下的）。
 let ceoFeedViewportTarget = null;
 let ceoFeedViewportHoldSeq = 0;
+// 用户可见位置：只由「手势」与「程序落位」更新。没有手势、却比它小一截的读数
+// 一律当作环境改写（重建塌陷、浏览器夹取、别处误写），不采信成新基准。
+let ceoFeedStableTop = 0;
+let ceoFeedStableAnchor = null;
+let ceoFeedStableSessionId = "";
 
 function loadOlderCeoFeedMessages({ upToKey = "", maxPages = 1 } = {}) {
     const source = S.ceoFeedWindowSource;
@@ -96,6 +101,14 @@ function ceoFeedMaxScrollTop(feed = U?.ceoFeed) {
     return Math.max(0, Number(feed?.scrollHeight || 0) - Number(feed?.clientHeight || 0));
 }
 
+function noteCeoFeedStablePosition(target = null) {
+    const feed = U?.ceoFeed;
+    if (!feed) return;
+    ceoFeedStableSessionId = String(S.ceoFeedRenderSessionId || "");
+    ceoFeedStableTop = Math.max(0, Number(feed.scrollTop || 0));
+    ceoFeedStableAnchor = target && target.kind === "anchor" ? (target.anchor || null) : null;
+}
+
 function ceoFeedViewportTargetFromSnapshot(snapshot = null) {
     if (!snapshot) return null;
     if (snapshot.atBottom) return { kind: "bottom" };
@@ -114,6 +127,7 @@ function applyCeoFeedViewportTarget(target = null) {
         if (S.ceoFeedFollowLatest === false) return true;
         markCeoFeedProgrammaticScroll();
         feed.scrollTop = feed.scrollHeight;
+        noteCeoFeedStablePosition(null);
         updateCeoScrollToLatestButton();
         return true;
     }
@@ -122,6 +136,7 @@ function applyCeoFeedViewportTarget(target = null) {
     if (wanted > ceoFeedMaxScrollTop(feed) + 1) return false;
     markCeoFeedProgrammaticScroll();
     feed.scrollTop = wanted;
+    noteCeoFeedStablePosition(target);
     updateCeoScrollToLatestButton();
     return true;
 }
@@ -139,7 +154,10 @@ const CEO_TOOL_FLOW_HEIGHT_HOLD_MAX_FRAMES = 180;
 function holdCeoToolFlowHeight(turn = null) {
     const list = turn?.listEl;
     if (!list) return;
-    const held = Math.max(Number(turn.liveFlowHeightHold || 0), Number(list.offsetHeight || 0));
+    // 已经在占位里就沿用它：这时 offsetHeight 量到的是自己撑出来的高度，
+    // 拿它当新目标会把历史最大高度锁死，内容合法变矮后释放那一下跳得更狠。
+    if (Number(turn.liveFlowHeightHold || 0) > 0) return;
+    const held = Number(list.offsetHeight || 0);
     if (!(held > 0)) return;
     turn.liveFlowHeightHold = held;
     if (list.style) list.style.minHeight = `${held}px`;
@@ -166,7 +184,16 @@ function releaseCeoToolFlowHeight(turn = null) {
     const finish = () => {
         if (seq !== turn.liveFlowHeightHoldSeq) return;
         turn.liveFlowHeightHold = 0;
+        // 撤占位本身就是一次高度变化：先在占位还撑着、位置还正确的时候记下锚点，
+        // 撤完按锚点重新落位。内容合法变矮（末组默认收起、中途文本进轨道）时，
+        // 这样位置是「跟着卡片走」，而不是被浏览器夹到变矮后的最远处。
+        const snapshot = typeof captureCeoFeedScrollSnapshot === "function"
+            ? captureCeoFeedScrollSnapshot()
+            : null;
         if (list.style) list.style.minHeight = "";
+        if (snapshot && typeof restoreCeoFeedScrollSnapshot === "function") {
+            restoreCeoFeedScrollSnapshot(snapshot);
+        }
     };
     const tick = () => {
         if (seq !== turn.liveFlowHeightHoldSeq) return;
@@ -185,8 +212,8 @@ function stopCeoFeedViewportHold() {
     ceoFeedViewportTarget = null;
 }
 
-// 突变后守住目标位置：每帧重试落位，连续几帧高度稳定就收工；一直长不回来就退到当前
-// 可达的最远位置（不是 0）。用户手势会通过 stopCeoFeedViewportHold 直接撤掉。
+// 突变后守住目标位置：每帧重试落位，连续几帧高度稳定就收工。目标一直不可达时
+// 只停止重试、不改写位置（见下面的超时分支）。用户手势会通过 stopCeoFeedViewportHold 直接撤掉。
 function holdCeoFeedViewportTarget(target = null) {
     if (!target || !U?.ceoFeed) return;
     ceoFeedViewportTarget = target;
@@ -249,14 +276,21 @@ function handleCeoFeedScrollEvent() {
     // 手势后窗口内的程序滚动会被误判成"用户回到底部"而重新武装跟随，
     // 直播高频突变下用户永远翻不出底部。
     const now = Date.now();
+    // 用户手势刚发生：即便落在这段「程序滚动窗口」里，读数也是用户滚出来的，
+    // 及时把它记成可见位置，下一次 capture 才不会把用户刚翻到的地方当环境改写。
+    if (now - ceoFeedUserScrollIntentAt < 1500 && S.ceoFeedFollowLatest === false) {
+        noteCeoFeedStablePosition(null);
+    }
     if (now < ceoFeedProgrammaticScrollUntil || now - ceoFeedLastMutationAt < 250) {
         updateCeoScrollToLatestButton();
         return;
     }
     if (ceoFeedNearBottom()) {
         setCeoFeedFollowLatest(true);
+        noteCeoFeedStablePosition(null);
     } else if (now - ceoFeedUserScrollIntentAt < 1500) {
         setCeoFeedFollowLatest(false);
+        noteCeoFeedStablePosition(null);
     }
     updateCeoScrollToLatestButton();
 }
@@ -280,6 +314,7 @@ function scrollCeoFeedToBottom() {
         if (S.ceoFeedFollowLatest === false) return;
         markCeoFeedProgrammaticScroll();
         U.ceoFeed.scrollTop = U.ceoFeed.scrollHeight;
+        noteCeoFeedStablePosition(null);
         updateCeoScrollToLatestButton();
     };
     applyBottom();
@@ -304,7 +339,14 @@ function scrollCeoFeedToBottom() {
 function captureCeoFeedScrollSnapshot() {
     if (!U || !U.ceoFeed) return null;
     const feed = U.ceoFeed;
-    const prevTop = Math.max(0, Number(feed.scrollTop || 0));
+    const domTop = Math.max(0, Number(feed.scrollTop || 0));
+    // 没有手势、却比上一次确认的位置小了一截：这是环境改写的读数（重建塌陷、
+    // 浏览器夹取、别处误写），不是用户意图。以确认过的位置为基准，别把丢失固化。
+    const gestureRecent = Date.now() - ceoFeedUserScrollIntentAt < 1500;
+    const shrunk = !gestureRecent
+        && String(S.ceoFeedRenderSessionId || "") === ceoFeedStableSessionId
+        && ceoFeedStableTop - domTop > 48;
+    const prevTop = shrunk ? ceoFeedStableTop : domTop;
     // 用意图位而非瞬时几何：直播突变每几百毫秒一次，用户拖动滚动条的过程中
     // 几何判定会反复误判「还在底部」并把视口钉回去（“翻许多次才翻得动”的根因）。
     let atBottom = S.ceoFeedFollowLatest !== false;
@@ -320,6 +362,9 @@ function captureCeoFeedScrollSnapshot() {
     const pending = ceoFeedViewportTarget;
     if (!atBottom && pending && pending.kind === "anchor" && pending.anchor) {
         return { prevTop, atBottom: false, anchor: pending.anchor };
+    }
+    if (!atBottom && shrunk && ceoFeedStableAnchor) {
+        return { prevTop, atBottom: false, anchor: ceoFeedStableAnchor };
     }
     return {
         prevTop,
