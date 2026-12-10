@@ -86,7 +86,7 @@ function loadApp({ onHydrate = null, fetchImpl = null } = {}) {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${CODE}\nthis.__testExports = { renderInlineMarkdown, renderStructuredChatAttachmentCard, resolveMediaViewerMode, openMediaAnchor, openMediaViewer, closeMediaViewer, isMediaViewerOpen, bindMediaViewer, mediaViewerState, downloadConfigBundleFile };`,
+        `${CODE}\nthis.__testExports = { renderInlineMarkdown, renderStructuredChatAttachmentCard, resolveMediaViewerMode, openMediaAnchor, openMediaViewer, closeMediaViewer, isMediaViewerOpen, bindMediaViewer, mediaViewerState, downloadConfigBundleFile, handleMediaViewerWheel };`,
         context
     );
     return { ...vm.runInContext("this.__testExports", context), context, document };
@@ -487,6 +487,47 @@ test("关闭预览层等淡出走完再收掉本层内容并回报是否真的�
     assert.equal(mediaViewerState.body.children.length, 1);
     await new Promise((resolve) => setTimeout(resolve, 240));
     assert.equal(mediaViewerState.body.children.length, 0, "淡出结束后 iframe/图片该被摘掉");
+});
+
+test("图片档滚轮缩放：拦下滚轮并改变缩放倍数", () => {
+    const { handleMediaViewerWheel, mediaViewerState } = loadApp();
+    mediaViewerState.open = true;
+    mediaViewerState.imageEl = { naturalWidth: 800, style: { removeProperty() {} } };
+    mediaViewerState.zoomLabel = null;
+    mediaViewerState.zoom = 1;
+    let prevented = 0;
+
+    assert.equal(
+        handleMediaViewerWheel({ deltaY: -100, preventDefault: () => { prevented += 1; } }),
+        true
+    );
+    assert.ok(mediaViewerState.zoom > 1, `滚轮向上要放大，实际 ${mediaViewerState.zoom}`);
+    assert.equal(prevented, 1, "图片档必须拦下滚轮，避免同时滚动正文");
+
+    handleMediaViewerWheel({ deltaY: 100, preventDefault() {} });
+    assert.ok(Math.abs(mediaViewerState.zoom - 1) < 0.001, "反向滚动要回到原倍数");
+
+    mediaViewerState.zoom = 3.9;
+    handleMediaViewerWheel({ deltaY: -1000, preventDefault() {} });
+    assert.equal(mediaViewerState.zoom, 4, "放大上限仍是 4 倍");
+
+    let modified = 0;
+    assert.equal(
+        handleMediaViewerWheel({ deltaY: -100, ctrlKey: true, preventDefault: () => { modified += 1; } }),
+        false,
+        "Ctrl+滚轮留给浏览器缩放"
+    );
+    assert.equal(modified, 0);
+});
+
+test("非图片档不吃滚轮", () => {
+    const { handleMediaViewerWheel, mediaViewerState } = loadApp();
+    mediaViewerState.open = true;
+    mediaViewerState.imageEl = null;
+    let prevented = 0;
+
+    assert.equal(handleMediaViewerWheel({ deltaY: -100, preventDefault: () => { prevented += 1; } }), false);
+    assert.equal(prevented, 0, "文本/视频档的滚轮要留给正文滚动");
 });
 
 test("导出配置包共用同一条下载车道", () => {

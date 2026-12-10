@@ -196,6 +196,8 @@ function ensureMediaViewerSurface() {
     mediaViewerState.wrapBtn = drawer.querySelector("#media-viewer-wrap-btn");
     mediaViewerState.zoomBar = drawer.querySelector("#media-viewer-zoombar");
     mediaViewerState.zoomLabel = drawer.querySelector("#media-viewer-zoom-label");
+    // wheel 必须 non-passive 才能 preventDefault：图片档拦下滚轮做缩放，其他档位放行滚动。
+    mediaViewerState.body?.addEventListener("wheel", handleMediaViewerWheel, { passive: false });
 
     drawer.querySelector("#media-viewer-close-btn")?.addEventListener("click", () => closeMediaViewer());
     mediaViewerState.saveBtn?.addEventListener("click", () => {
@@ -393,6 +395,19 @@ function stepMediaViewerZoom(factor) {
     const base = mediaViewerState.zoom === "fit" ? 1 : mediaViewerState.zoom;
     mediaViewerState.zoom = Math.min(4, Math.max(0.2, base * factor));
     applyMediaViewerZoom();
+}
+
+// 图片档的滚轮缩放：普通滚轮一格（deltaY≈100）约 ±12%，触控板的小增量也能连续缩放；
+// 非图片档不拦滚轮，正文照常滚动。
+function handleMediaViewerWheel(event) {
+    if (!mediaViewerState.open || !mediaViewerState.imageEl) return false;
+    // Ctrl/Cmd + 滚轮是浏览器自己的缩放，别抢。
+    if (event?.ctrlKey || event?.metaKey) return false;
+    const delta = Number(event?.deltaY) || 0;
+    if (!delta) return false;
+    if (typeof event.preventDefault === "function") event.preventDefault();
+    stepMediaViewerZoom(Math.exp(-delta * 0.0012));
+    return true;
 }
 
 function applyMediaViewerZoom() {
