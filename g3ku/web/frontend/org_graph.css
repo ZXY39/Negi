@@ -21602,7 +21602,12 @@ a.artifact-item-link:focus-visible {
    纵向的 y 由脚本按秒数实际盒子和字体墨迹中线量出（见 org_graph_app.js）；缺省值按
    Fira Sans、默认字号给出。 */
 .interaction-flow-usage {
-    flex: none;
+    /* 旁边报的是工具名字，长短不一：可缩、单行、超了打省略号，行高不跟着标题变。 */
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
     /* 32px = 列表 6 + 条目 4 + 正文列 22：秒数行与下方的中途正文、工具图标同一条竖轴。 */
     padding-left: 32px;
     font-size: calc(0.85rem * var(--reading-font-scale));

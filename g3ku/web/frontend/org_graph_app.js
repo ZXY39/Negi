@@ -6581,9 +6581,22 @@ function resolveCeoInflightRequestedAt({ snapshot = null, turnId = "", sessionId
     return Number.isFinite(cachedRequestedMs) ? new Date(cachedRequestedMs).toISOString() : "";
 }
 
-const CEO_FLOW_DOT_LIFT_CACHE = { key: "", lift: null };
+const CEO_FLOW_DOT_METRICS_CACHE = { key: "", metrics: null };
 const CEO_FLOW_INK_CACHE = { key: "", half: null };
 const CEO_FLOW_DOT_GEOMETRY_LAST = { y: "" };
+
+// body 上的 CSS zoom（浏览器轨的前端缩放）决定「视口读数 → 本地像素」的换算，
+// drawer.js 里已有同一个入口：手动定位的浮层都走它。桌面壳走宿主缩放，这里返回 1。
+function ceoUiZoomFactor() {
+    if (typeof bodyUiZoomFactor !== "function") return 1;
+    try {
+        const factor = bodyUiZoomFactor();
+        return Number.isFinite(factor) && factor > 0 ? factor : 1;
+    } catch (error) {
+        void error;
+        return 1;
+    }
+}
 
 // 数字墨迹半高（基线到墨迹中心的距离）。用 SVG <text> 的 getBBox() 量：
 // bbox 紧贴字形墨迹，且和页面正文走同一套字体解析（canvas 的 font 串可能解析成别的字体）。
@@ -6627,18 +6640,17 @@ function ceoFlowInkHalfPx(element) {
     return half;
 }
 
-// 圆点要抬多少像素才落在秒数墨迹的中线上。
+// 圆点的纵向依据只有两样：基线离盒子顶多远、数字墨迹半高多少。两者都是本地像素。
 // 基线不靠字体的 ascent/descent 推算（canvas 与布局可能给出不同的一套），而是塞一个
 // 零尺寸 inline-block 让浏览器把它摆在基线上、读它的底边——布局自己算的基线最准。
 // 墨迹半高由 SVG getBBox() 量出的紧框给出（数字串固定，秒数只变长短）。
-function ceoFlowDotLiftPx(element) {
+function ceoFlowDotMetricsPx(element) {
     if (!(element instanceof HTMLElement) || typeof getComputedStyle !== "function") return null;
     const cs = getComputedStyle(element);
-    const fontSpec = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
     const box = element.getBoundingClientRect();
     if (!(box.height > 0)) return null;
-    const cacheKey = `${fontSpec}|${Math.round(box.height * 100)}`;
-    if (CEO_FLOW_DOT_LIFT_CACHE.key === cacheKey) return CEO_FLOW_DOT_LIFT_CACHE.lift;
+    const cacheKey = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}|${Math.round(box.height * 100)}`;
+    if (CEO_FLOW_DOT_METRICS_CACHE.key === cacheKey) return CEO_FLOW_DOT_METRICS_CACHE.metrics;
     const inkHalf = ceoFlowInkHalfPx(element);
     if (inkHalf === null) return null;
     const probe = document.createElement("span");
@@ -6648,14 +6660,13 @@ function ceoFlowDotLiftPx(element) {
     const baseline = probe.getBoundingClientRect().bottom;
     probe.remove?.();
     if (!Number.isFinite(baseline)) return null;
-    // 圆心对准墨迹中心：盒中心 − (基线 − 墨迹半高)。
-    const lift = Math.round(((box.top + box.height / 2) - (baseline - inkHalf)) * 100) / 100;
-    CEO_FLOW_DOT_LIFT_CACHE.key = cacheKey;
-    CEO_FLOW_DOT_LIFT_CACHE.lift = lift;
-    return lift;
+    const metrics = { baselineFromBoxTop: baseline - box.top, inkHalf };
+    CEO_FLOW_DOT_METRICS_CACHE.key = cacheKey;
+    CEO_FLOW_DOT_METRICS_CACHE.metrics = metrics;
+    return metrics;
 }
 
-// 圆点与引导线共用 --ceo-flow-dot-y：这里按秒数盒子的实际位置 + 字体墨迹修正算出圆心。
+// 圆点与引导线共用 --ceo-flow-dot-y：这里按秒数的基线 + 墨迹半高算出圆心。
 // 两者都相对 flow 的定位盒，圆点圆心和线中心因此是同一个数，不存在两套原点。
 function syncCeoFlowDotGeometry() {
     const root = document.documentElement;
@@ -6666,15 +6677,20 @@ function syncCeoFlowDotGeometry() {
         return flow && flow.offsetParent !== null ? { usage: item, flow } : null;
     }).find(Boolean);
     if (!visible) return;
-    const lift = ceoFlowDotLiftPx(visible.usage);
-    if (lift === null) {
+    const metrics = ceoFlowDotMetricsPx(visible.usage);
+    if (!metrics) {
         root.style.removeProperty("--ceo-flow-dot-y");
         return;
     }
     const usageRect = visible.usage.getBoundingClientRect();
     const flowRect = visible.flow.getBoundingClientRect();
     if (!(usageRect.height > 0) || !(flowRect.height > 0)) return;
-    const y = usageRect.top - flowRect.top + usageRect.height / 2 - lift;
+    // getBoundingClientRect 在 CSS zoom 下给的是视口读数（已乘过 zoom），而 --ceo-flow-dot-y
+    // 落在 body 子树里、渲染时还会再乘一次：基线距 flow 顶先反除回本地像素；墨迹半高本来就是
+    // 本地像素（SVG 紧框与字号同一套本地单位），两者相减才是定位盒里的本地 y。
+    // 少这一步时缩放 0.9 圆点偏上、1.25 偏下，越放大越明显。
+    const baselineFromFlowTop = (usageRect.top - flowRect.top + metrics.baselineFromBoxTop) / ceoUiZoomFactor();
+    const y = baselineFromFlowTop - metrics.inkHalf;
     const value = `${Math.round(y * 100) / 100}px`;
     if (CEO_FLOW_DOT_GEOMETRY_LAST.y === value) return;
     CEO_FLOW_DOT_GEOMETRY_LAST.y = value;
@@ -6696,10 +6712,13 @@ function syncCeoFlowGuideLength(turn) {
     if (!last) return;
     const guideTop = guide.getBoundingClientRect().top;
     const listRect = list.getBoundingClientRect();
-    const listPadBottom = parseFloat(getComputedStyle(list).paddingBottom) || 0;
+    const zoom = ceoUiZoomFactor();
+    // 计算样式给的是本地像素，视口读数已乘过 zoom：内边距先乘回去才能和 rect 相减。
+    const listPadBottom = (parseFloat(getComputedStyle(list).paddingBottom) || 0) * zoom;
     // 列表可滚动时以可见区底为界，线不追到滚动内容下面去。
     const contentBottom = Math.min(last.getBoundingClientRect().bottom, listRect.bottom - listPadBottom);
-    const height = Math.round(contentBottom - guideTop);
+    // 线 height 写在 body 子树里，要的是本地像素，不是视口读数。
+    const height = Math.round((contentBottom - guideTop) / zoom);
     if (height > 0) guide.style.height = `${height}px`;
 }
 
@@ -8659,18 +8678,79 @@ function updateRuntimeBadge(element, runtimeEl, { runningPrefix = "已运行 ", 
     runtimeEl.textContent = `${status === "running" ? runningPrefix : donePrefix}${formatElapsedDuration(seconds)}`;
 }
 
+// 折叠后只剩汇总行，秒数旁边报「最新收尾的那一跳工具」（`39s   编辑 XX 文件`）：
+// 报中途文本条数没有信息量，模型调用轮数已经由 token 行的「轮数」表达。
+// 标题与展开时的行同一份写法，没有专门写法的工具退成「调用 xxx 工具」。
+const CEO_FLOW_TOOL_LABEL_MIN_GAP_MS = 200;
+const CEO_FLOW_TOOL_DONE_STATUS = new Set(["success", "error", "interrupted"]);
+
+function ceoFlowToolRowTitle(row) {
+    const titleEl = row?.querySelector?.(".interaction-step-title")
+        || row?.querySelector?.(".task-trace-round-chip-title");
+    return String(titleEl?.textContent || "").trim();
+}
+
+// 没有专门写法的工具，标题就是裸 tool_id（`create_async_task`）：补成人话的一句。
+function ceoFlowToolLabel(title) {
+    const text = String(title || "").trim();
+    if (!text) return "";
+    return /^[A-Za-z][A-Za-z0-9_.-]*$/.test(text) ? `调用 ${text} 工具` : text;
+}
+
+// 轨道里最新收尾的那一跳：实时行与账本 chip 两条车道共用一份标题，按完成时刻取最新；
+// 账本 chip 不带完成时刻，退成文档顺序（同一批并行时谁后发起就算谁后收尾）。
+function ceoFlowLatestToolLabel(turn) {
+    const listEl = turn?.listEl;
+    if (!listEl?.querySelectorAll) return "";
+    const rows = Array.from(
+        listEl.querySelectorAll(".task-trace-live-steps .interaction-step, .task-trace-round-chip") || []
+    );
+    let best = null;
+    rows.forEach((row) => {
+        if (!row || row.hidden) return;
+        // 批次被实时行接管时，账本里同一次调用的 chip 是藏着的（宿主的 hidden 或整组的
+        // is-tool-shadowed）：藏着的那份不算"看得见的最新"。
+        if (typeof row.closest === "function" && row.closest("[hidden], .is-tool-shadowed")) return;
+        const status = String(row.dataset?.stepState || row.dataset?.traceStatus || "").trim().toLowerCase();
+        if (!CEO_FLOW_TOOL_DONE_STATUS.has(status)) return;
+        const label = ceoFlowToolLabel(ceoFlowToolRowTitle(row));
+        if (!label) return;
+        const finishedMs = Date.parse(String(row.dataset?.finishedAt || ""));
+        const score = Number.isFinite(finishedMs) ? finishedMs : Number.NEGATIVE_INFINITY;
+        if (!best || score >= best.score) best = { score, label };
+    });
+    return best ? best.label : "";
+}
+
+// 一串工具连着收尾时按最短间隔合并：窗口里先按老的读数显示，窗口一结束直接落到最新那条，
+// 不逐条闪过去（快速连收尾时文字会像抽搐）。
+function resolveCeoFlowToolUsageLabel(turn, nowMs) {
+    const shown = String(turn?.flowUsageToolLabel || "");
+    const latest = ceoFlowLatestToolLabel(turn);
+    if (!latest || latest === shown) return shown;
+    const lastAt = Number(turn?.flowUsageToolLabelAt) || 0;
+    if (!shown || nowMs - lastAt >= CEO_FLOW_TOOL_LABEL_MIN_GAP_MS) {
+        turn.flowUsageToolLabel = latest;
+        turn.flowUsageToolLabelAt = nowMs;
+        return latest;
+    }
+    if (!turn.flowUsageToolLabelTimer && typeof setTimeout === "function") {
+        turn.flowUsageToolLabelTimer = setTimeout(() => {
+            turn.flowUsageToolLabelTimer = null;
+            refreshCeoFlowUsage(turn);
+        }, Math.max(0, CEO_FLOW_TOOL_LABEL_MIN_GAP_MS - (nowMs - lastAt)));
+    }
+    return shown;
+}
+
 // 头部秒数按本轮起点与终点现算：整帧重建只算一次，长回合跑着的时候读数会停在上一帧；
 // 每秒重算一次才会持续往上加，收尾帧落下 completedAt 后定稿。
 function refreshCeoFlowUsage(turn) {
     if (!turn?.flowUsageEl || !turn?.flowEl || turn.flowEl.hidden) return;
     const seconds = ceoTurnElapsedSeconds(turn);
     const base = seconds === null ? "--" : (formatCeoExecutionSeconds(seconds) || "--");
-    // 秒数旁边报的是轨道里折叠的中途文本条数（39s   4 条）：这个数回答"流程里还压着
-    // 几段过程叙述"，模型调用轮数已经由 token 行的「轮数」表达，两处不重复印同一个量。
-    const textCount = turn.listEl?.querySelectorAll
-        ? turn.listEl.querySelectorAll(".task-trace-step--turn-text").length
-        : 0;
-    const text = textCount > 0 ? `${base}\u00a0\u00a0\u00a0${textCount} 条` : base;
+    const label = resolveCeoFlowToolUsageLabel(turn, Date.now());
+    const text = label ? `${base}\u00a0\u00a0\u00a0${label}` : base;
     if (turn.flowUsageEl.textContent !== text) turn.flowUsageEl.textContent = text;
 }
 
@@ -9082,6 +9162,8 @@ function applyCeoToolEventToTurn(turn, event = {}) {
     updateCeoTurnMeta(turn, ceoRailMetaLabel(turn) || stage.meta);
     updateCeoBackgroundDetail(item);
     icons();
+    // 头部读数跟着这一跳走：工具一收尾，汇总行就换成它的名字，不等下一秒的 ticker。
+    refreshCeoFlowUsage(turn);
     if (status === "background" && typeof ceoBgJobsApplyToFeed === "function") ceoBgJobsApplyToFeed();
     return item;
 }

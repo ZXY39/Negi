@@ -42,6 +42,7 @@ function loadApp() {
         baseline: 116,
         inkAbove: 10,
         inkBelow: 0,
+        zoom: "1",
     };
     const context = {
         console,
@@ -59,6 +60,7 @@ function loadApp() {
             fontWeight: "600",
             fontSize: probe.fontSize,
             fontFamily: "Fira Sans",
+            zoom: probe.zoom,
         }),
         document: {
             body: { appendChild() {} },
@@ -122,7 +124,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${APP_CODE}\nthis.__testExports = { formatCeoExecutionSeconds, ceoTurnElapsedSeconds, refreshCeoFlowUsage, refreshLiveDurationBadges, buildCeoRequestedAtByTurn, ceoFlowDotLiftPx, syncCeoFlowDotGeometry, setCeoTurnUsage, S, HTMLElement };`,
+        `${APP_CODE}\nthis.__testExports = { formatCeoExecutionSeconds, ceoTurnElapsedSeconds, refreshCeoFlowUsage, refreshLiveDurationBadges, buildCeoRequestedAtByTurn, ceoFlowDotMetricsPx, syncCeoFlowDotGeometry, setCeoTurnUsage, S, HTMLElement };`,
         context
     );
     return { ...context.__testExports, __probe: probe, __document: context.document };
@@ -204,27 +206,66 @@ test("flow header renders the turn duration and the live ticker refreshes it", (
     assert.equal(turn.flowUsageEl.textContent, "65s");
 });
 
-test("flow header counts folded interim texts instead of model rounds", () => {
+function makeChipRow({ title = "", status = "success", finishedAt = "", hidden = false } = {}) {
+    return {
+        hidden,
+        dataset: { traceStatus: status, finishedAt },
+        querySelector: (selector) => (String(selector).includes("title") ? { textContent: title } : null),
+        closest: () => null,
+    };
+}
+
+test("flow header reports the tool that finished last instead of a step count", () => {
     const api = loadApp();
     const turn = makeTurn({ requestedAt: ISO(Date.now() - 65000) });
-    // call_count 仍住在 token 行；流程头部改报轨道里折叠的中途文本条数。
-    turn.usage = { call_count: 16 };
-    let queried = "";
-    turn.listEl = {
-        querySelectorAll: (selector) => {
-            queried = selector;
-            return [{}, {}, {}];
-        },
-    };
 
-    api.refreshCeoFlowUsage(turn);
-    assert.equal(queried, ".task-trace-step--turn-text");
-    assert.equal(turn.flowUsageEl.textContent, "65s\u00a0\u00a0\u00a03 条");
-
-    // 没有中途文本时只留秒数，不印一个 0。
+    // 还没有任何工具收尾时只留秒数，不印一个 0。
     turn.listEl = { querySelectorAll: () => [] };
     api.refreshCeoFlowUsage(turn);
     assert.equal(turn.flowUsageEl.textContent, "65s");
+
+    // 同一批并行调用按完成时间取最新那一跳，不按文档里最后追加的那一跳。
+    turn.listEl = {
+        querySelectorAll: () => [
+            makeChipRow({ title: "编辑 A 文件", status: "success", finishedAt: "2026-10-25T10:00:09+08:00" }),
+            makeChipRow({ title: "编辑 B 文件", status: "success", finishedAt: "2026-10-25T10:00:04+08:00" }),
+            makeChipRow({ title: "写入 C 文件", status: "running" }),
+        ],
+    };
+    api.refreshCeoFlowUsage(turn);
+    assert.equal(turn.flowUsageEl.textContent, "65s\u00a0\u00a0\u00a0编辑 A 文件");
+});
+
+test("a tool without a written title reads as a plain call sentence", () => {
+    const api = loadApp();
+    const turn = makeTurn({ requestedAt: ISO(Date.now() - 65000) });
+    turn.listEl = {
+        querySelectorAll: () => [
+            makeChipRow({ title: "读取记忆", status: "success" }),
+            makeChipRow({ title: "create_async_task", status: "success" }),
+        ],
+    };
+
+    api.refreshCeoFlowUsage(turn);
+    assert.equal(turn.flowUsageEl.textContent, "65s\u00a0\u00a0\u00a0调用 create_async_task 工具");
+});
+
+test("a burst of finished tools lands once instead of strobing the header", async () => {
+    const api = loadApp();
+    const turn = makeTurn({ requestedAt: ISO(Date.now() - 65000) });
+    const rowsOf = (rows) => ({ querySelectorAll: () => rows });
+
+    turn.listEl = rowsOf([makeChipRow({ title: "读取记忆", status: "success" })]);
+    api.refreshCeoFlowUsage(turn);
+    assert.equal(turn.flowUsageEl.textContent, "65s\u00a0\u00a0\u00a0读取记忆");
+
+    // 间隔窗口里换了下一条：先不动字，窗口结束后再落到最新那一条。
+    turn.listEl = rowsOf([makeChipRow({ title: "编辑 C 文件", status: "success" })]);
+    api.refreshCeoFlowUsage(turn);
+    assert.equal(turn.flowUsageEl.textContent, "65s\u00a0\u00a0\u00a0读取记忆");
+
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    assert.equal(turn.flowUsageEl.textContent, "65s\u00a0\u00a0\u00a0编辑 C 文件");
 });
 
 test("completion time freezes the header at the final duration", () => {
@@ -251,19 +292,19 @@ test("history pairing takes the earliest request row of a turn", () => {
     assert.equal(map.get("t2"), Date.parse("2026-10-25T11:00:00+08:00"));
 });
 
-test("dot lift follows the measured baseline and ink metrics", () => {
+test("dot metrics follow the measured baseline and the ink box", () => {
     const api = loadApp();
     const usage = new api.HTMLElement();
-    // 盒子 100..123（中心 111.5），基线 116，墨高 10/墨底 0 → 墨迹半高 5、墨迹中心 111 → 抬 0.5。
+    // 盒子 100..123，基线 116 → 基线距盒顶 16；墨高 10/墨底 0 → 墨迹半高 5。
     usage.getBoundingClientRect = () => ({ top: 100, bottom: 123, height: 23, left: 0, right: 20, width: 20 });
-    assert.equal(api.ceoFlowDotLiftPx(usage), 0.5);
+    assert.deepEqual({ ...api.ceoFlowDotMetricsPx(usage) }, { baselineFromBoxTop: 16, inkHalf: 5 });
 
-    // 换字号/字体：基线 120、墨高 12/墨底 1 → 墨迹半高 5.5、墨迹中心 114.5 → 抬 -3（圆点要往下）。
+    // 换字号/字体：基线 120、墨高 12/墨底 1 → 墨迹半高 5.5、基线距盒顶 20。
     api.__probe.fontSize = "20px";
     api.__probe.baseline = 120;
     api.__probe.inkAbove = 12;
     api.__probe.inkBelow = 1;
-    assert.equal(api.ceoFlowDotLiftPx(usage), -3);
+    assert.deepEqual({ ...api.ceoFlowDotMetricsPx(usage) }, { baselineFromBoxTop: 20, inkHalf: 5.5 });
 });
 
 test("live tool rows carry no rail status dot", () => {
@@ -277,6 +318,10 @@ test("flow dot and guide line are painted from one box", () => {
     assert.ok(usage, "usage rule not found");
     // 秒数行与下方正文/工具同轴：列表 6 + 条目 4 + 正文列 22。
     assert.match(usage[1], /padding-left:\s*32px/);
+    // 旁边报的是工具名字，长短不一：单行 + 省略号，行高不跟着标题长短变。
+    assert.match(usage[1], /white-space:\s*nowrap/);
+    assert.match(usage[1], /text-overflow:\s*ellipsis/);
+    assert.match(usage[1], /min-width:\s*0/);
 
     const guide = /\.interaction-flow-guide\s*\{([\s\S]*?)\n\}/.exec(CSS);
     assert.ok(guide, "guide rule not found");
@@ -317,4 +362,31 @@ test("dot geometry derives its center from the seconds box and the measured lift
 
     // 圆心 = 秒数盒中心 (100-60) + 23/2 = 51.5，再减 Fira Sans 的 0.5px 抬升。
     assert.equal(props["--ceo-flow-dot-y"], "51px");
+});
+
+test("dot center is measured in local pixels so any UI zoom keeps the same alignment", () => {
+    const api = loadApp();
+    const props = {};
+    api.__document.documentElement = {
+        style: {
+            setProperty: (name, value) => { props[name] = value; },
+            removeProperty: (name) => { delete props[name]; },
+        },
+    };
+    const flow = { offsetParent: {}, getBoundingClientRect: () => ({ top: 60, height: 47 }) };
+    const usage = new api.HTMLElement();
+    usage.closest = () => flow;
+    usage.getBoundingClientRect = () => ({ top: 100, height: 23 });
+    api.__document.querySelectorAll = () => [usage];
+
+    // 0.9 倍：getBoundingClientRect 给的是已乘过 zoom 的视口读数，基线距 flow 顶 56 视口像素
+    // 在本地是 62.22，再减本地墨迹半高 5 → 57.22。圆点写在 body 子树里会被再乘一次 zoom，
+    // 所以这里必须交本地像素，否则 0.9 倍时圆点整体偏上。
+    api.__probe.zoom = "0.9";
+    api.syncCeoFlowDotGeometry();
+    assert.equal(props["--ceo-flow-dot-y"], "57.22px");
+
+    api.__probe.zoom = "1.25";
+    api.syncCeoFlowDotGeometry();
+    assert.equal(props["--ceo-flow-dot-y"], "39.8px");
 });
