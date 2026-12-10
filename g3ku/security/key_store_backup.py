@@ -21,6 +21,8 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from g3ku.jsonl import dumps_jsonl_line, jsonl_lines
+
 BACKUP_DIR_NAME = "llm-config-backups"
 EVENT_LOG_NAME = "security-events.jsonl"
 KEEP_GENERATIONS = 12
@@ -59,7 +61,7 @@ def record_event(workspace: Path, event: str, **fields: Any) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            handle.write(dumps_jsonl_line(payload) + "\n")
     except OSError:
         pass
 
@@ -69,7 +71,7 @@ def read_events(workspace: Path, *, limit: int = 200) -> list[dict[str, Any]]:
     if not path.exists():
         return []
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()[-max(1, int(limit)):]
+        lines = jsonl_lines(path.read_text(encoding="utf-8"))[-max(1, int(limit)):]
     except OSError:
         return []
     items: list[dict[str, Any]] = []

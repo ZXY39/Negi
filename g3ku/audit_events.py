@@ -29,6 +29,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from g3ku.jsonl import dumps_jsonl_line, jsonl_lines
+
 AUDIT_DIR_NAME = ".g3ku"
 AUDIT_FILE_NAME = "audit.jsonl"
 
@@ -128,7 +130,7 @@ def emit_audit_event(
             "summary": normalized_summary,
             "detail": record_detail or {},
         }
-        line = json.dumps(record, ensure_ascii=False, default=str)
+        line = dumps_jsonl_line(record, default=str)
         with _lock:
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as fh:
@@ -214,7 +216,7 @@ def _read_events(root: Path) -> list[dict[str, Any]]:
     except OSError:
         return []
     events: list[dict[str, Any]] = []
-    for line in content.splitlines():
+    for line in jsonl_lines(content):
         line = line.strip()
         if not line:
             continue
@@ -241,7 +243,7 @@ def _trim_if_needed_locked(path: Path) -> None:
         content = path.read_text(encoding="utf-8")
     except OSError:
         return
-    lines = [line for line in content.splitlines() if line.strip()]
+    lines = jsonl_lines(content)
     if len(lines) <= AUDIT_TRIM_KEEP_EVENTS:
         return
     keep = lines[-AUDIT_TRIM_KEEP_EVENTS:]

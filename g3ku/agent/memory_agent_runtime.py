@@ -41,6 +41,7 @@ from g3ku.agent.markdown_memory import (
 )
 from g3ku.agent.persona import PERSONA_NOTE_REF, persona_digest, persona_note_handle
 from g3ku.config.live_runtime import get_runtime_config
+from g3ku.jsonl import dumps_jsonl_line, jsonl_lines
 from g3ku.providers.base import normalize_usage_payload
 from g3ku.providers.chatmodels import build_chat_model
 from g3ku.runtime.chunk_compression_plan import resolve_chunk_capacity
@@ -4684,15 +4685,14 @@ class MemoryManager:
         with self._io_lock:
             return [
                 self._normalize_queue_request(MemoryQueueRequest(**json.loads(line)))
-                for line in self.queue_file.read_text(encoding="utf-8").splitlines()
-                if line.strip()
+                for line in jsonl_lines(self.queue_file.read_text(encoding="utf-8"))
             ]
 
     def _read_queue_requests_with_diagnostics(self) -> tuple[list[MemoryQueueRequest], list[dict[str, Any]]]:
         if not self.queue_file.exists():
             return [], []
         with self._io_lock:
-            lines = self.queue_file.read_text(encoding="utf-8").splitlines()
+            lines = jsonl_lines(self.queue_file.read_text(encoding="utf-8"))
         rows: list[MemoryQueueRequest] = []
         parse_errors: list[dict[str, Any]] = []
         for line_number, line in enumerate(lines, start=1):
@@ -4715,12 +4715,12 @@ class MemoryManager:
 
     def _write_queue_requests(self, rows: list[MemoryQueueRequest]) -> None:
         with self._io_lock:
-            text = "\n".join(json.dumps(asdict(item), ensure_ascii=False) for item in rows)
+            text = "\n".join(dumps_jsonl_line(asdict(item)) for item in rows)
             self._atomic_write_text(self.queue_file, (f"{text}\n" if text else ""))
 
     def _write_processed_batches(self, rows: list[dict[str, Any]]) -> None:
         with self._io_lock:
-            text = "\n".join(json.dumps(item, ensure_ascii=False) for item in rows)
+            text = "\n".join(dumps_jsonl_line(item) for item in rows)
             self._atomic_write_text(self.ops_file, (f"{text}\n" if text else ""))
 
     def _read_processed_batches(self, *, prune_expired: bool = True, now_iso: str | None = None) -> list[dict[str, Any]]:
@@ -4729,8 +4729,7 @@ class MemoryManager:
         with self._io_lock:
             rows = [
                 json.loads(line)
-                for line in self.ops_file.read_text(encoding="utf-8").splitlines()
-                if line.strip()
+                for line in jsonl_lines(self.ops_file.read_text(encoding="utf-8"))
             ]
         if not prune_expired:
             return rows
@@ -4847,7 +4846,7 @@ class MemoryManager:
         if not text:
             raise ValueError("legacy import file is empty")
         if path.suffix.lower() == ".jsonl":
-            rows = [json.loads(line) for line in text.splitlines() if line.strip()]
+            rows = [json.loads(line) for line in jsonl_lines(text)]
         else:
             payload = json.loads(text)
             if isinstance(payload, list):
@@ -11359,7 +11358,7 @@ class MemoryManager:
         if not self.failed_file.exists():
             return []
         with self._io_lock:
-            lines = self.failed_file.read_text(encoding="utf-8").splitlines()
+            lines = jsonl_lines(self.failed_file.read_text(encoding="utf-8"))
         rows: list[dict[str, Any]] = []
         for line in lines:
             if not str(line or "").strip():
@@ -11374,7 +11373,7 @@ class MemoryManager:
 
     def _write_failed_records(self, rows: list[dict[str, Any]]) -> None:
         with self._io_lock:
-            text = "\n".join(json.dumps(row, ensure_ascii=False) for row in rows)
+            text = "\n".join(dumps_jsonl_line(row) for row in rows)
             self.failed_file.parent.mkdir(parents=True, exist_ok=True)
             self._atomic_write_text(self.failed_file, (f"{text}\n" if text else ""))
 
