@@ -26,7 +26,13 @@ from g3ku.runtime import protected_processes
 from g3ku.security import get_bootstrap_security_service
 from g3ku.shells.web import ensure_web_runtime_services, shutdown_web_runtime
 from g3ku.web.frontend_assets import ensure_frontend_vendor_assets, frontend_assets_available
-from g3ku.web.launcher import run_default_web_entrypoint
+from g3ku.web.launcher import (
+    active_web_port,
+    ensure_web_runtime_owned,
+    release_web_start_lock,
+    run_default_web_entrypoint,
+    runtime_identity,
+)
 from g3ku.web.server_control import request_server_shutdown, set_server_instance
 from g3ku.web.windows_asyncio import install_windows_connection_reset_filter
 from g3ku.web.ws_compression import install_loopback_websocket_compression_policy
@@ -141,6 +147,19 @@ async def lifespan(_app: FastAPI):
     restore_asyncio_filter = install_windows_connection_reset_filter()
     _install_process_shutdown_hooks()
     _set_runtime_shutdown_loop(asyncio.get_running_loop())
+    # 工作区所有权闸门：同一工作区只允许一个会干活的运行时。拿不到锁、也不是
+    # 持锁者的 reload 子进程、又没有 G3KU_ALLOW_SECONDARY=1 时直接拒绝启动，
+    # 而不是带着别人的会话去跑补放/定时/外发这些有副作用的启动车道。
+    try:
+        ensure_web_runtime_owned(port=active_web_port())
+    except RuntimeError as exc:
+        logger.error("web runtime refused to start: {}", exc)
+        raise
+    identity = runtime_identity()
+    print(
+        "[negi] workspace={workspace} data={data_root} port={port} owner={owner}".format(**identity),
+        flush=True,
+    )
     # 保护台账：自己与父链先登记，宿主进程终止护栏据此认身份（不靠命令行猜）。
     try:
         protected_processes.register("web", os.getpid(), source="startup")
@@ -185,19 +204,24 @@ async def lifespan(_app: FastAPI):
 
         yield
     finally:
-        warmup_task = _RUNTIME_WARMUP_TASK
-        _RUNTIME_WARMUP_TASK = None
-        if warmup_task is not None and not warmup_task.done():
-            warmup_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await warmup_task
-        if asset_refresh_task is not None and not asset_refresh_task.done():
-            asset_refresh_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await asset_refresh_task
-        await shutdown_web_runtime()
-        _set_runtime_shutdown_loop(None)
-        restore_asyncio_filter()
+        # 启动被取消（超时、Ctrl+C、测试里的 wait_for）时这里的 await 会立刻
+        # 抛 CancelledError；锁的释放放在内层 finally，保证任何出口都先放锁。
+        try:
+            warmup_task = _RUNTIME_WARMUP_TASK
+            _RUNTIME_WARMUP_TASK = None
+            if warmup_task is not None and not warmup_task.done():
+                warmup_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await warmup_task
+            if asset_refresh_task is not None and not asset_refresh_task.done():
+                asset_refresh_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await asset_refresh_task
+            await shutdown_web_runtime()
+        finally:
+            release_web_start_lock()
+            _set_runtime_shutdown_loop(None)
+            restore_asyncio_filter()
 
 
 app = FastAPI(title='G3ku Web GUI', lifespan=lifespan)

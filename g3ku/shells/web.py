@@ -142,11 +142,11 @@ def _should_start_web_cron() -> bool:
     就被静默跳过。``.g3ku/start.lock`` 在 bind 之前已经拿到或已经退出，读它是
     进程内一次属性判断，不起子进程、也不依赖时机。
     """
-    from g3ku.web.launcher import holds_web_start_lock
+    from g3ku.web.launcher import web_runtime_owns_workspace
 
-    if not holds_web_start_lock():
+    if not web_runtime_owns_workspace():
         logger.debug(
-            "Skipping web cron startup in pid={} because this process does not hold the workspace web start lock",
+            "Skipping web cron startup in pid={} because this process does not own the workspace",
             os.getpid(),
         )
         return False
@@ -319,7 +319,6 @@ def qq_official_service_statuses() -> list[dict]:
 
 async def _sync_qq_official_service() -> None:
     """Reconcile the per-account QQ official bridges with the current ``qqBot`` config.
-
     Lazy import: the adapter (and only the adapter) may pull in ``qq-botpy``,
     and only when a start actually happens inside ``sync_from_config``.
 
@@ -333,6 +332,11 @@ async def _sync_qq_official_service() -> None:
     from g3ku.config.loader import load_config
     from g3ku.qq_official.messages import bridge_id_for_app_id
     from g3ku.qq_official.service import QqOfficialService
+    from g3ku.web.launcher import web_runtime_owns_workspace
+
+    # 非 owner 进程不连机器人：同一套凭据起两个实例会互挤连接、抢消息。
+    if not web_runtime_owns_workspace():
+        return
 
     async with _get_qq_official_sync_lock():
         try:
@@ -1313,6 +1317,19 @@ def _runtime_services_boot_done(agent: AgentLoop | None = None) -> bool:
 async def ensure_web_runtime_services(agent: AgentLoop | None = None) -> None:
     global _global_web_heartbeat
     global _global_runtime_services_boot_completed, _global_runtime_services_boot_in_flight
+    # 所有权闸门放在最前：非 owner 进程连启动体都不进，补放、中断恢复、外发
+    # 重放、定时任务、QQ 桥接与托盘全部跳过。正常启动由 lifespan 的
+    # ensure_web_runtime_owned() 挡住非 owner，这里兜住脚本/测试里直接调用的情况。
+    from g3ku.web.launcher import web_runtime_owns_workspace
+    from g3ku.web.workspace_lease import workspace_dir
+
+    if not web_runtime_owns_workspace():
+        logger.warning(
+            "web runtime services skipped: pid={} does not own workspace {}",
+            os.getpid(),
+            workspace_dir(),
+        )
+        return
     if _runtime_services_boot_done(agent) and _cron_runtime_ready(agent):
         return
 

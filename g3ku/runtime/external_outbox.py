@@ -59,6 +59,8 @@ from typing import Any
 
 from loguru import logger
 
+from g3ku.deployment.workspace_dir import env_workspace_dir
+
 OUTBOX_DIRNAME = Path(".g3ku") / "external-outbox"
 OUTBOX_FILENAME = "outbox.jsonl"
 
@@ -94,6 +96,9 @@ def configure_external_outbox_root(root: Path | str | None) -> None:
 
 def _workspace_root() -> Path:
     # 与 external_sessions._registry_workspace 同一解析口径。
+    override = env_workspace_dir()
+    if override is not None:
+        return override
     try:
         from g3ku.config.live_runtime import get_runtime_config
 

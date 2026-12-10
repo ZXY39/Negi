@@ -77,6 +77,12 @@ def _status_payload(*, include_preview: bool = True) -> dict[str, Any]:
     payload["runtime_ready"] = bool(runtime.get("ready"))
     payload["runtime_bootstrapping"] = bool(runtime.get("bootstrapping"))
     payload["data_root"] = describe_data_root()
+    try:
+        from g3ku.web.launcher import runtime_identity
+
+        payload["runtime_identity"] = runtime_identity()
+    except Exception:
+        payload["runtime_identity"] = {}
     payload["dir_picker"] = {"available": dir_picker_available()}
     if include_preview and payload.get("legacy_detected"):
         try:

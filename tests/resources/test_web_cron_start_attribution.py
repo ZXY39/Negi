@@ -31,7 +31,7 @@ class _CronService:
 
 
 def _hold_web_start_lock(monkeypatch, held: bool) -> None:
-    monkeypatch.setattr(launcher, "_START_LOCK_HANDLE", object() if held else None)
+    monkeypatch.setattr(launcher.workspace_lease, "_handle", object() if held else None)
 
 
 def test_cron_attribution_follows_start_lock(monkeypatch) -> None:

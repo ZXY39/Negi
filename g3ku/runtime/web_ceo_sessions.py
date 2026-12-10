@@ -17,6 +17,7 @@ from loguru import logger
 from g3ku.config.live_runtime import get_runtime_config
 from g3ku.config.loader import get_config_path, load_config
 from g3ku.deployment.data_root import data_root
+from g3ku.deployment.workspace_dir import env_workspace_dir
 from g3ku.runtime.external_sessions import ExternalSessionEntry, ExternalSessionRegistry
 from g3ku.runtime.frontdoor.turns import normalize_frontdoor_turns
 from g3ku.runtime.memory_scope import DEFAULT_WEB_MEMORY_SCOPE, normalize_memory_scope
@@ -754,6 +755,9 @@ def count_frontdoor_turns(session: Any) -> int:
 
 
 def workspace_path() -> Path:
+    override = env_workspace_dir()
+    if override is not None:
+        return override
     return Path(_ceo_config_snapshot().get('workspace_path') or Path.cwd()).resolve()
 
 

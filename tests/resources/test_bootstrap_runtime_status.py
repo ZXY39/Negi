@@ -14,6 +14,13 @@ from g3ku.config.schema import MultiAgentConfig
 from g3ku.runtime.bootstrap_bridge import RuntimeBootstrapBridge
 from g3ku.runtime.frontdoor.ceo_runner import CeoFrontDoorRunner
 from g3ku.session.manager import SessionManager
+from g3ku.web import workspace_lease
+
+
+@pytest.fixture(autouse=True)
+def _own_workspace(monkeypatch):
+    """启动体的用例默认扮演持锁者；不持锁时启动体整段跳过（见所有权闸门）。"""
+    monkeypatch.setattr(workspace_lease, "_handle", object())
 
 
 def _build_app() -> FastAPI:

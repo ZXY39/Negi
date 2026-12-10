@@ -5,6 +5,7 @@ import atexit
 import json
 import os
 import secrets
+import sys
 import time
 import urllib.request
 from pathlib import Path
@@ -24,6 +25,7 @@ from g3ku.runtime.bootstrap_factory import make_provider as _make_provider
 from g3ku.security import BOOTSTRAP_MASTER_KEY_ENV, get_bootstrap_security_service
 from g3ku.utils.helpers import sync_workspace_templates
 from g3ku.utils.sdk_logging import configure_openai_sdk_logging
+from g3ku.web import workspace_lease
 from g3ku.web.worker_control import WEB_AUTO_WORKER_ENV
 from main.service.task_terminal_callback import (
     TASK_TERMINAL_CALLBACK_PATH,
@@ -35,7 +37,6 @@ from main.service.task_terminal_callback import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 FRONTEND_ENTRY = PROJECT_ROOT / "g3ku" / "web" / "frontend" / "org_graph.html"
-_START_LOCK_HANDLE = None
 
 
 def _resolve_project_root() -> Path:
@@ -146,25 +147,6 @@ def _resolve_web_bind(host: str | None, port: int | None) -> tuple[str, int]:
     return resolved_host, resolved_port
 
 
-def _start_lock_path(root: Path) -> Path:
-    return root / ".g3ku" / "start.lock"
-
-
-def _read_lock_metadata(handle) -> dict[str, object]:
-    try:
-        handle.seek(0)
-        raw = handle.read().strip()
-    except Exception:
-        return {}
-    if not raw:
-        return {}
-    try:
-        data = json.loads(raw)
-    except Exception:
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
 def _web_runtime_cmdline_matches(cmdline: list[str]) -> bool:
     args = [str(item) for item in list(cmdline or [])]
     for index, part in enumerate(args):
@@ -269,77 +251,80 @@ def _terminate_stale_web_runtime_processes(*, port: int | None = None) -> list[i
 def holds_web_start_lock() -> bool:
     """本进程是否就是"这个工作区的 web 服务"。
 
-    锁句柄只在 ``_acquire_web_start_lock`` 成功之后赋值、释放或退出时清空，所以它
-    是进程内的一个事实，不需要问操作系统：worker、脚本、测试里直接构造运行时的进程
-    恒为 False。web cron 用它判"该不该由我起"——这是这条判据唯一在问的问题，端口
-    在监听面上是否已经出现并不影响它。
+    锁句柄只在 ``workspace_lease`` 成功拿到工作区锁之后存在，所以它是进程内的
+    一个事实，不需要问操作系统：worker、脚本、测试里直接构造运行时的进程恒为
+    False。web cron 与启动闸门用它判"该不该由我起"。
     """
-    return _START_LOCK_HANDLE is not None
+    return workspace_lease.holds()
+
+
+def web_runtime_owns_workspace() -> bool:
+    """本进程是否有权跑这个工作区的副作用启动车道。"""
+    return workspace_lease.owns_workspace()
+
+
+def ensure_web_runtime_owned(*, port: int = 0) -> dict[str, object]:
+    """启动闸门：拿到所有权，或按旧行为放行，或抛错拒绝启动。"""
+    return workspace_lease.ensure_owned(port=port)
 
 
 def release_web_start_lock() -> None:
-    global _START_LOCK_HANDLE
-    handle = _START_LOCK_HANDLE
-    _START_LOCK_HANDLE = None
-    if handle is None:
-        return
+    workspace_lease.release()
+
+
+def _argv_port() -> int:
+    """``python -m uvicorn ... --port N`` 直起时，横幅要显示的端口。
+
+    程序内 ``uvicorn.run`` 不走这条路；启动器路径优先用 ``active_web_port()``。
+    """
     try:
-        handle.seek(0)
-        if os.name == "nt":
-            import msvcrt
-
-            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        args = [str(item) for item in sys.argv]
+        for index, part in enumerate(args):
+            if part == "--port" and index + 1 < len(args):
+                return int(args[index + 1])
+            if part.startswith("--port="):
+                return int(part.split("=", 1)[1])
     except Exception:
-        pass
-    try:
-        handle.close()
-    except Exception:
-        pass
+        return 0
+    return 0
 
 
-def _acquire_web_start_lock(root: Path, *, port: int) -> None:
-    global _START_LOCK_HANDLE
+def runtime_identity() -> dict[str, object]:
+    """启动横幅与 /api/bootstrap/status 共用的身份信息。"""
+    metadata = workspace_lease.read_metadata()
+    if workspace_lease.holds():
+        owner = "self"
+        owner_pid = int(metadata.get("pid") or 0)
+    elif workspace_lease.owner_from_env():
+        owner = "reload-child"
+        owner_pid = int(metadata.get("pid") or 0)
+    elif workspace_lease.allow_secondary():
+        owner = "secondary"
+        owner_pid = 0
+    else:
+        owner = "none"
+        owner_pid = 0
+    return {
+        "workspace": str(workspace_lease.workspace_dir()),
+        "data_root": str(data_root()),
+        "port": int(active_web_port() or _argv_port() or metadata.get("port") or 0),
+        "owner": owner,
+        "owner_pid": owner_pid,
+        "lock": str(workspace_lease.lock_path()),
+    }
+
+
+def _acquire_web_start_lock(*, port: int) -> dict[str, object]:
     release_web_start_lock()
-
-    lock_path = _start_lock_path(root)
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    handle = lock_path.open("a+", encoding="utf-8")
     try:
-        handle.seek(0)
-        if os.name == "nt":
-            import msvcrt
-
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        metadata = _read_lock_metadata(handle)
-        holder = metadata.get("pid", "unknown")
-        holder_port = metadata.get("port", "unknown")
-        handle.close()
+        metadata = workspace_lease.ensure_owned(port=port)
+    except RuntimeError as exc:
         raise typer.BadParameter(
             "Another `negi web` process is already running for this workspace "
-            f"(pid={holder}, port={holder_port}, lock={lock_path})."
-        )
-
-    metadata = {"pid": os.getpid(), "port": port, "root": str(root)}
-    handle.seek(0)
-    handle.truncate(0)
-    handle.write(json.dumps(metadata, ensure_ascii=False))
-    handle.flush()
-    try:
-        os.fsync(handle.fileno())
-    except OSError:
-        pass
-
-    _START_LOCK_HANDLE = handle
+            f"({exc})."
+        ) from exc
     atexit.register(release_web_start_lock)
+    return metadata
 
 
 def prepare_web_server_start(
@@ -363,7 +348,13 @@ def prepare_web_server_start(
             "[negi] terminated stale `negi web` runtime process(es): "
             + ", ".join(f"pid={pid}" for pid in stale_pids)
         )
-    _acquire_web_start_lock(root, port=resolved_port)
+    lock_metadata = _acquire_web_start_lock(port=resolved_port)
+    if workspace_lease.holds():
+        # uvicorn --reload 的子进程不继承模块里的锁句柄，用环境变量把
+        # "我是持锁者的 reload 子进程" 这条事实传下去；子进程还要校验
+        # token 与端口，二者都对得上才算 owner。
+        os.environ[workspace_lease.OWNER_TOKEN_ENV] = str(lock_metadata.get("token") or "")
+        os.environ[workspace_lease.OWNER_PORT_ENV] = str(resolved_port)
 
     callback_url = _resolve_callback_url(
         str(os.getenv(TASK_TERMINAL_CALLBACK_URL_ENV, "") or ""), resolved_port

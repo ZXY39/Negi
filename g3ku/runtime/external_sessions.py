@@ -21,6 +21,7 @@ from loguru import logger
 
 from g3ku.bus.events import OutboundMessage
 from g3ku.config.live_runtime import get_runtime_config
+from g3ku.deployment.workspace_dir import env_workspace_dir
 from g3ku.runtime.session_keys import build_external_session_key, normalize_bridge_id
 from g3ku.utils.helpers import ensure_dir
 
@@ -56,6 +57,9 @@ class ExternalSessionEntry:
 
 
 def _registry_workspace() -> Path:
+    override = env_workspace_dir()
+    if override is not None:
+        return override
     try:
         config = get_runtime_config(force=False)[0]
         workspace = getattr(config, "workspace_path", None)

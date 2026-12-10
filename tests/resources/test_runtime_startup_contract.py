@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import asyncio
 import json
@@ -176,7 +176,7 @@ def test_prepare_web_server_start_uses_explicit_callback_env(monkeypatch, tmp_pa
     monkeypatch.setattr(launcher, "ensure_startup_config_ready", lambda: False)
     monkeypatch.setattr(launcher, "_ensure_frontend_ready", lambda: None)
     monkeypatch.setattr(launcher, "_resolve_web_bind", lambda host, port: ("0.0.0.0", 18790))
-    monkeypatch.setattr(launcher, "_acquire_web_start_lock", lambda root, port: None)
+    monkeypatch.setattr(launcher, "_acquire_web_start_lock", lambda *, port: None)
 
     launcher.prepare_web_server_start(host=None, port=None, reload=False, with_worker=False)
 
@@ -193,7 +193,7 @@ def test_prepare_web_server_start_primes_workspace_and_attempts_env_unlock(monke
     monkeypatch.setattr(launcher, "ensure_startup_config_ready", lambda: False)
     monkeypatch.setattr(launcher, "_ensure_frontend_ready", lambda: None)
     monkeypatch.setattr(launcher, "_resolve_web_bind", lambda host, port: ("0.0.0.0", 18790))
-    monkeypatch.setattr(launcher, "_acquire_web_start_lock", lambda root, port: None)
+    monkeypatch.setattr(launcher, "_acquire_web_start_lock", lambda *, port: None)
     monkeypatch.setattr(launcher, "ensure_persistent_workspace_dirs", lambda root: calls.append(f"dirs:{root}"))
     monkeypatch.setattr(launcher, "seed_workspace_resources", lambda root, **kwargs: calls.append(f"seed:{root}"))
     monkeypatch.setattr(launcher, "auto_unlock_from_env", lambda workspace=None: calls.append(f"unlock:{workspace}") or "password")
@@ -207,7 +207,8 @@ def test_prepare_web_server_start_primes_workspace_and_attempts_env_unlock(monke
     ]
 
 
-def test_web_lifespan_attempts_env_auto_unlock_before_runtime_boot(monkeypatch) -> None:
+def test_web_lifespan_attempts_env_auto_unlock_before_runtime_boot(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("G3KU_WORKSPACE_DIR", str(tmp_path / "ws"))
     calls: list[str] = []
 
     monkeypatch.setattr(web_main, "frontend_assets_available", lambda: True)
@@ -226,7 +227,8 @@ def test_web_lifespan_attempts_env_auto_unlock_before_runtime_boot(monkeypatch) 
     assert calls == ["unlock"]
 
 
-def test_web_lifespan_yields_while_runtime_warmup_still_running(monkeypatch) -> None:
+def test_web_lifespan_yields_while_runtime_warmup_still_running(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("G3KU_WORKSPACE_DIR", str(tmp_path / "ws"))
     """预热链里的模型回合不许挡在 bind 之前。
 
     uvicorn 只有在 lifespan 走到 yield 后才创建监听套接字，所以启动探活实际测的是
@@ -357,3 +359,4 @@ def test_empty_config_host_falls_back_to_loopback(monkeypatch) -> None:
 def test_explicit_host_beats_config(monkeypatch) -> None:
     monkeypatch.setattr(launcher, "load_config", lambda: _bind_config("192.168.1.5", 19999))
     assert launcher._resolve_web_bind("127.0.0.1", None) == ("127.0.0.1", 19999)
+
