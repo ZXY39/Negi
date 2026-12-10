@@ -80,10 +80,33 @@ class StubDocument {
     addEventListener() {}
 }
 
-function loadApp() {
+function stubRect(left, top, width, height) {
+    return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top };
+}
+
+function stubComputed(overrides = {}) {
+    return {
+        transform: "none",
+        filter: "none",
+        perspective: "none",
+        willChange: "auto",
+        contain: "none",
+        borderLeftWidth: "0px",
+        borderTopWidth: "0px",
+        borderRightWidth: "0px",
+        borderBottomWidth: "0px",
+        zoom: "1",
+        ...overrides,
+    };
+}
+
+function loadApp(layout = null) {
     const artifactContent = new StubHTMLElement();
     const context = {
         console,
+        innerWidth: 1256,
+        innerHeight: 628,
+        getComputedStyle: (element) => (element && element.__computed) || stubComputed(),
         setTimeout,
         clearTimeout,
         setInterval,
@@ -122,7 +145,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { renderNodeContextPlaceholder, renderTaskNodeModelRetryToast, U };`,
+        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { renderNodeContextPlaceholder, renderTaskNodeModelRetryToast, positionTaskNodeModelRetryPopover, setTaskNodeModelRetryFloatOpen, U };`,
         context
     );
     context.__testExports.U.artifactContent = artifactContent;
@@ -137,7 +160,27 @@ function loadApp() {
     context.__testExports.U.taskNodeModelRetryPopover = retryPopover;
     context.__testExports.U.taskNodeModelRetryPopoverMeta = new StubHTMLElement();
     context.__testExports.U.taskNodeModelRetryPopoverDetail = new StubHTMLElement();
-    return { ...context.__testExports, artifactContent, retryFloat, retryPill, retryLabel, retryPopover };
+    let retryDrawer = null;
+    if (layout) {
+        if (layout.drawer) {
+            retryDrawer = new StubHTMLElement();
+            retryDrawer.id = "task-detail-drawer";
+            retryDrawer.__computed = stubComputed({
+                transform: "matrix(1, 0, 0, 1, -560, -290)",
+                borderLeftWidth: "1px",
+                borderTopWidth: "1px",
+                borderRightWidth: "1px",
+                borderBottomWidth: "1px",
+            });
+            retryDrawer.getBoundingClientRect = () => layout.drawer;
+            retryFloat.parentElement = retryDrawer;
+        }
+        retryPill.parentElement = retryFloat;
+        retryPopover.parentElement = retryFloat;
+        retryPill.getBoundingClientRect = () => layout.pill;
+        retryPopover.getBoundingClientRect = () => layout.popover;
+    }
+    return { ...context.__testExports, artifactContent, retryFloat, retryPill, retryLabel, retryPopover, retryDrawer };
 }
 
 test("renderNodeContextPlaceholder decodes escaped display text for node context", () => {
@@ -254,7 +297,7 @@ test("task node retry toast renders upstream wait seconds and chunk count", () =
     assert.equal(U.taskNodeModelRetryPopoverDetail.textContent, "");
 });
 
-test("task node retry toast hides upstream wait state once the frame clears", () => {
+test("task node retry popover hides upstream wait state once the frame clears", () => {
     const { renderTaskNodeModelRetryToast, U } = loadApp();
 
     renderTaskNodeModelRetryToast({ model_retry_status: { state: "waiting_upstream", waiting_seconds: 61 } });
@@ -264,4 +307,39 @@ test("task node retry toast hides upstream wait state once the frame clears", ()
     assert.equal(U.taskNodeModelRetryFloat.hidden, true);
     assert.equal(U.taskNodeModelRetryPopoverMeta.textContent, "");
     assert.equal(U.taskNodeModelRetryPopoverDetail.textContent, "");
+});
+
+// 实测现场（18791）：抽屉 1120×580 居中在 (68,24)，带 1px 边框与 translate(-50%,-50%)；
+// 胶囊被 margin-left:auto 顶到标题行右端 (left 1019, bottom 134.4)。抽屉的 transform
+// 让它成为浮窗（position:fixed）的包含块，坐标必须相对抽屉内沿算，否则整体被再平移一次。
+test("task node retry popover sits under the pill inside the transformed drawer", () => {
+    const { retryPopover, setTaskNodeModelRetryFloatOpen } = loadApp({
+        drawer: stubRect(68, 24, 1120, 580),
+        pill: stubRect(1019, 106.375, 98, 28),
+        popover: stubRect(0, 0, 460, 80),
+    });
+
+    setTaskNodeModelRetryFloatOpen(true);
+
+    // 抽屉内沿：左 69 / 上 25 / 宽 1118 / 高 578。
+    // 浮窗右沿要留 12px：1118 - 460 - 12 = 646；纵向贴胶囊底 8px：134.375 - 25 + 8 ≈ 117。
+    assert.equal(retryPopover.style.left, "646px");
+    assert.equal(retryPopover.style.top, "117px");
+    // 抽屉比视口窄，浮窗宽度也得跟着收：1118 - 12 * 2 = 1094。
+    assert.equal(retryPopover.style.maxWidth, "1094px");
+});
+
+test("task node retry popover keeps viewport coordinates when no ancestor forms a containing block", () => {
+    const { retryPopover, setTaskNodeModelRetryFloatOpen } = loadApp({
+        drawer: null,
+        pill: stubRect(1019, 106.375, 98, 28),
+        popover: stubRect(0, 0, 460, 80),
+    });
+
+    setTaskNodeModelRetryFloatOpen(true);
+
+    // 视口 1256 宽：1019 摆不下 460，回收成 1256 - 460 - 12 = 784；纵向 134.375 + 8 ≈ 142。
+    assert.equal(retryPopover.style.left, "784px");
+    assert.equal(retryPopover.style.top, "142px");
+    assert.equal(retryPopover.style.maxWidth, undefined);
 });

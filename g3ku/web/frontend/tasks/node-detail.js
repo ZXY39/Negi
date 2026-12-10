@@ -2795,6 +2795,28 @@ function setTaskNodeModelRetryFloatOpen(open) {
     if (next) positionTaskNodeModelRetryPopover();
 }
 
+// 浮窗是 fixed 定位，但祖先若有 transform / filter / contain，包含块就不是视口而是那个祖先：
+// 节点详情把它挂在 .detail-drawer（fixed + translate(-50%, -50%)）里，继续按视口算 left/top
+// 会被抽屉再平移一次，浮窗飞到右边、再被抽屉的 overflow:hidden 裁掉。这里先找出真正的
+// 包含块，坐标与夹取范围都换算成相对它 padding box 的值。
+function taskNodeModelRetryContainingBlock(popover) {
+    let el = popover ? popover.parentElement : null;
+    while (el && el !== document.body && el !== document.documentElement) {
+        const style = window.getComputedStyle(el);
+        const willChange = String(style.willChange || "");
+        const contain = String(style.contain || "");
+        if ((style.transform || "none") !== "none"
+            || (style.filter || "none") !== "none"
+            || (style.perspective || "none") !== "none"
+            || /transform|filter|perspective/.test(willChange)
+            || /paint|layout|strict|content/.test(contain)) {
+            return el;
+        }
+        el = el.parentElement;
+    }
+    return null;
+}
+
 function positionTaskNodeModelRetryPopover() {
     const pill = U.taskNodeModelRetryPill;
     const popover = U.taskNodeModelRetryPopover;
@@ -2804,17 +2826,41 @@ function positionTaskNodeModelRetryPopover() {
     const innerHeight = Number(window.innerHeight);
     if (!Number.isFinite(innerWidth) || innerWidth <= 0) return;
     const rect = pill.getBoundingClientRect();
+    // 抽屉还没展开时胶囊量到的是 0：别按 0 坐标把浮窗摆到左上角。
+    if (!rect.width && !rect.height) return;
+    const edge = 12;
+    const block = taskNodeModelRetryContainingBlock(popover);
+    let originLeft = 0;
+    let originTop = 0;
+    let blockWidth = innerWidth / zoom;
+    let blockHeight = Number.isFinite(innerHeight) && innerHeight > 0 ? innerHeight / zoom : 0;
+    if (block) {
+        const blockRect = block.getBoundingClientRect();
+        const blockStyle = window.getComputedStyle(block);
+        const borderLeft = parseFloat(blockStyle.borderLeftWidth) || 0;
+        const borderTop = parseFloat(blockStyle.borderTopWidth) || 0;
+        const borderRight = parseFloat(blockStyle.borderRightWidth) || 0;
+        const borderBottom = parseFloat(blockStyle.borderBottomWidth) || 0;
+        originLeft = blockRect.left / zoom + borderLeft;
+        originTop = blockRect.top / zoom + borderTop;
+        blockWidth = Math.max(0, blockRect.width / zoom - borderLeft - borderRight);
+        blockHeight = Math.max(0, blockRect.height / zoom - borderTop - borderBottom);
+        // 抽屉比视口窄：浮窗宽度也跟着收，否则夹到抽屉右沿仍会被 overflow:hidden 切掉。
+        const maxWidth = Math.max(0, Math.round(blockWidth - edge * 2));
+        if (maxWidth > 0 && popover.style.maxWidth !== `${maxWidth}px`) {
+            popover.style.maxWidth = `${maxWidth}px`;
+        }
+    } else if (popover.style.maxWidth) {
+        popover.style.maxWidth = "";
+    }
     const box = popover.getBoundingClientRect();
     const width = box.width / zoom;
     const height = box.height / zoom;
-    const edge = 12;
-    const viewportWidth = innerWidth / zoom;
-    const viewportHeight = Number.isFinite(innerHeight) && innerHeight > 0 ? innerHeight / zoom : 0;
-    const left = Math.max(edge, Math.min(rect.left / zoom, viewportWidth - width - edge));
+    const left = Math.max(edge, Math.min(rect.left / zoom - originLeft, Math.max(edge, blockWidth - width - edge)));
     // 节点详情按用户指定「点击在下方悬浮显示」：下方优先，放不下才翻到上方。
-    const below = rect.bottom / zoom + 8;
-    const above = rect.top / zoom - height - 8;
-    const top = viewportHeight > 0 && below + height <= viewportHeight - edge
+    const below = rect.bottom / zoom - originTop + 8;
+    const above = rect.top / zoom - originTop - height - 8;
+    const top = blockHeight > 0 && below + height <= blockHeight - edge
         ? below
         : Math.max(edge, above);
     popover.style.left = `${Math.round(left)}px`;
