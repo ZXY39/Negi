@@ -154,6 +154,9 @@ function loadApp() {
         DOMPurify: { sanitize: (value) => String(value) },
         structuredClone: global.structuredClone,
         performance: { now: () => 0 },
+        // 真实浏览器里内层滚动容器靠计算样式判 overflow；桩按元素的 __overflowY 给值，
+        // 没设值时返回空串（等同旧判据：只能看 scrollHeight/clientHeight）。
+        getComputedStyle: (node) => ({ overflowY: String(node?.__overflowY || "") }),
         requestAnimationFrame: (callback) => {
             callback();
             return 1;
@@ -641,4 +644,119 @@ test("内层滚动框展开内容把会话面顶离底部时不误伤跟随", ()
 
     assert.equal(api.S.ceoFeedFollowLatest, true, "点击展开不是离开底部的意图,仍应跟随");
     assert.equal(feed.scrollTop, 1200);
+});
+
+// -- 流式车道的拖条 / 触摸：方向不可判的手势也要能脱离 ------------------------
+//
+// 流式 delta 每帧一次 mutate：restore 的 bottom 分支会把 scrollTop 写成 scrollHeight，
+// 并且每次写入都把「程序滚动」窗口续期。scroll 事件因此一直被吞，拖滚动条（pointerdown，
+// 没有方向）脱不开跟随，表现就是拖一下被弹回、再拖再弹回。
+
+test("流式帧:拖条把位置拖离底部后,下一帧不得再钉回", () => {
+    const childA = makeFeedChild({ key: "m:1", contentTop: 0, height: 1000 });
+    const feed = makeFeed({ children: [childA], scrollTop: 800, scrollHeight: 1000, clientHeight: 200 });
+    const api = setupScrollApi(feed);
+
+    // 第 1 帧：跟随态下内容长高，钉底并记下程序写入的位置。
+    api.mutateCeoFeed(() => {
+        childA._height = 1040;
+        feed.scrollHeight = 1040;
+    }, { scrollMode: "preserve" });
+    assert.equal(feed.scrollTop, 1040);
+
+    // 用户按住滚动条拖到 300。pointerdown 没有方向，不能靠手势本身判脱离。
+    api.handleCeoFeedUserGesture({ type: "pointerdown", target: feed });
+    feed.scrollTop = 300;
+    api.handleCeoFeedScrollEvent();
+
+    // 第 2 帧：流式 mutation 继续。
+    api.mutateCeoFeed(() => {
+        childA._height = 1080;
+        feed.scrollHeight = 1080;
+    }, { scrollMode: "preserve" });
+
+    assert.equal(api.S.ceoFeedFollowLatest, false, "拖条也是用户意图，不能继续跟随");
+    assert.equal(feed.scrollTop, 300, "视口应停在用户拖到的位置");
+});
+
+test("流式帧:拖条后的下一帧即使没有 scroll 事件也不得钉回", () => {
+    const childA = makeFeedChild({ key: "m:1", contentTop: 0, height: 1000 });
+    const feed = makeFeed({ children: [childA], scrollTop: 800, scrollHeight: 1000, clientHeight: 200 });
+    const api = setupScrollApi(feed);
+
+    api.mutateCeoFeed(() => {
+        childA._height = 1040;
+        feed.scrollHeight = 1040;
+    }, { scrollMode: "preserve" });
+    assert.equal(feed.scrollTop, 1040);
+
+    api.handleCeoFeedUserGesture({ type: "pointerdown", target: feed });
+    feed.scrollTop = 300;
+    // 浏览器可能节流 scroll 事件：脱不脱离必须能在 mutation 前按读数判出来。
+    api.mutateCeoFeed(() => {
+        childA._height = 1080;
+        feed.scrollHeight = 1080;
+    }, { scrollMode: "preserve" });
+
+    assert.equal(api.S.ceoFeedFollowLatest, false);
+    assert.equal(feed.scrollTop, 300);
+});
+
+test("只是点击没有滚动:指针手势不误判成离开底部", () => {
+    const childA = makeFeedChild({ key: "m:1", contentTop: 0, height: 1000 });
+    const feed = makeFeed({ children: [childA], scrollTop: 800, scrollHeight: 1000, clientHeight: 200 });
+    const api = setupScrollApi(feed);
+
+    api.mutateCeoFeed(() => {
+        childA._height = 1200;
+        feed.scrollHeight = 1200;
+    }, { scrollMode: "preserve" });
+
+    api.handleCeoFeedUserGesture({ type: "pointerdown", target: feed });
+    api.handleCeoFeedScrollEvent();
+
+    assert.equal(api.S.ceoFeedFollowLatest, true, "按下没有滚动，读数也没变，仍应跟随");
+});
+
+test("向下滚动追最新:读数在程序落定值下方时不判离开跟随", () => {
+    const childA = makeFeedChild({ key: "m:1", contentTop: 0, height: 1000 });
+    const feed = makeFeed({ children: [childA], scrollTop: 800, scrollHeight: 1000, clientHeight: 200 });
+    const api = setupScrollApi(feed);
+
+    api.mutateCeoFeed(() => {
+        childA._height = 1040;
+        feed.scrollHeight = 1040;
+    }, { scrollMode: "preserve" });
+    assert.equal(feed.scrollTop, 1040);
+
+    // 用户拖滚动条往下（目标是底部，不是离开最新）：位置在程序落定值之下。
+    api.handleCeoFeedUserGesture({ type: "pointerdown", target: feed });
+    feed.scrollTop = 1060;
+    api.handleCeoFeedScrollEvent();
+
+    assert.equal(api.S.ceoFeedFollowLatest, true, "向下追最新不能反被当成离开跟随");
+});
+
+test("外层 overflow:hidden 的容器不吞滚轮手势", () => {
+    const childA = makeFeedChild({ key: "m:1", contentTop: 0, height: 1000 });
+    const feed = makeFeed({ children: [childA], scrollTop: 800, scrollHeight: 1000, clientHeight: 200 });
+    const api = setupScrollApi(feed);
+    // scrollHeight 比 clientHeight 大，但 overflow:hidden 的容器滚轮根本滚不动，
+    // 这一格滚动实际落在会话面上。
+    const inner = { scrollHeight: 500, clientHeight: 100, scrollTop: 40, parentElement: feed, __overflowY: "hidden" };
+
+    api.handleCeoFeedUserGesture({ type: "wheel", deltaY: -120, target: inner });
+
+    assert.equal(api.S.ceoFeedFollowLatest, false, "overflow:hidden 不能消费滚动，手势应落到会话面");
+});
+
+test("外层 overflow:auto 的容器仍然消费滚轮手势", () => {
+    const childA = makeFeedChild({ key: "m:1", contentTop: 0, height: 1000 });
+    const feed = makeFeed({ children: [childA], scrollTop: 800, scrollHeight: 1000, clientHeight: 200 });
+    const api = setupScrollApi(feed);
+    const inner = { scrollHeight: 500, clientHeight: 100, scrollTop: 40, parentElement: feed, __overflowY: "auto" };
+
+    api.handleCeoFeedUserGesture({ type: "wheel", deltaY: -120, target: inner });
+
+    assert.equal(api.S.ceoFeedFollowLatest, true, "内层真的能滚，这一格不该算离开会话底部");
 });

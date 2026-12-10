@@ -5736,8 +5736,17 @@ function scheduleCeoLiveStreamRender(turn) {
         turn.liveStreamRenderQueued = false;
         renderCeoLiveStreamTextIntoTurn(turn);
         // 渲染被推迟到帧末，滚动快照已经还原过；跟随最新时补一次钉底。
+        // 用户在这半帧里拖走滚动条的不许再压回去：钉底前先看读数是不是已经被拿走，
+        // 是就把跟随位摘掉（流式每帧续期的程序滚动窗口会把 scroll 事件吞掉，不能等它）。
         if (S.ceoFeedFollowLatest !== false && U?.ceoFeed) {
-            U.ceoFeed.scrollTop = U.ceoFeed.scrollHeight;
+            if (typeof ceoFeedUserMovedFromProgrammaticTop === "function"
+                && ceoFeedUserMovedFromProgrammaticTop(U.ceoFeed)) {
+                setCeoFeedFollowLatest(false);
+            } else if (typeof writeCeoFeedScrollTop === "function") {
+                writeCeoFeedScrollTop(U.ceoFeed, U.ceoFeed.scrollHeight);
+            } else {
+                U.ceoFeed.scrollTop = U.ceoFeed.scrollHeight;
+            }
         }
     });
 }

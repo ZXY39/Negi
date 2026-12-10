@@ -22,6 +22,10 @@ let ceoFeedStableTop = 0;
 let ceoFeedStableAnchor = null;
 let ceoFeedStableSessionId = "";
 let ceoFeedMutationDepth = 0;
+// 程序上一次写进 scrollTop 的「落定值」（写完后读回，已含浏览器夹取），以及写入时
+// 渲染的是哪个会话。用户拖条/触摸把读数改走时，用这个基线判断「这一下是谁滚的」。
+let ceoFeedLastProgrammaticTop = -1;
+let ceoFeedLastProgrammaticSessionId = "";
 
 function loadOlderCeoFeedMessages({ upToKey = "", maxPages = 1 } = {}) {
     const source = S.ceoFeedWindowSource;
@@ -47,7 +51,7 @@ function loadOlderCeoFeedMessages({ upToKey = "", maxPages = 1 } = {}) {
         const grew = (U.ceoFeed.scrollHeight || 0) - beforeHeight;
         if (grew > 0) {
             markCeoFeedProgrammaticScroll();
-            U.ceoFeed.scrollTop = Math.max(0, (Number(U.ceoFeed.scrollTop || 0) + grew));
+            writeCeoFeedScrollTop(U.ceoFeed, Math.max(0, (Number(U.ceoFeed.scrollTop || 0) + grew)));
         }
         // 有挂起的还原目标时以目标为准：补页那一刻的 scrollTop 可能还是被夹小的中间态，
         // 像素补偿会把这个错误位置固化下来。
@@ -79,12 +83,34 @@ function ceoFeedNearBottom(threshold = 64) {
     return U.ceoFeed.scrollHeight - U.ceoFeed.scrollTop - U.ceoFeed.clientHeight <= threshold;
 }
 
+// 一个节点是否真的能被滚轮纵向滚动消费。只看 scrollHeight > clientHeight 不够：
+// overflow:hidden / visible 的容器内容超出时 scrollHeight 也会变大，但滚轮滚不动它，
+// 把这种节点当成「内层可滚」会把整个手势吞掉（用户以为在滚会话面，其实什么都没动）。
+// 计算样式拿不到时退回旧判据，保持无 CSSOM 环境（vm 桩、旧浏览器）的行为。
+function ceoNodeConsumesVerticalScroll(node) {
+    if (!node) return false;
+    const scrollHeight = Number(node.scrollHeight || 0);
+    const clientHeight = Number(node.clientHeight || 0);
+    if (!(scrollHeight > clientHeight)) return false;
+    if (typeof getComputedStyle === "function") {
+        try {
+            const overflowY = String(getComputedStyle(node)?.overflowY || "").trim().toLowerCase();
+            if (overflowY && overflowY !== "auto" && overflowY !== "scroll" && overflowY !== "overlay") {
+                return false;
+            }
+        } catch (error) {
+            void error;
+        }
+    }
+    return true;
+}
+
 function ceoFeedGestureReachesFeed(event, scrollingUp) {
     let node = event?.target;
     while (node && node !== U.ceoFeed) {
-        const scrollHeight = Number(node.scrollHeight || 0);
-        const clientHeight = Number(node.clientHeight || 0);
-        if (scrollHeight > clientHeight) {
+        if (ceoNodeConsumesVerticalScroll(node)) {
+            const scrollHeight = Number(node.scrollHeight || 0);
+            const clientHeight = Number(node.clientHeight || 0);
             const top = Number(node.scrollTop || 0);
             const canConsume = scrollingUp ? top > 0 : top + clientHeight < scrollHeight - 1;
             if (canConsume) return false;
@@ -100,6 +126,27 @@ function markCeoFeedProgrammaticScroll() {
 
 function ceoFeedMaxScrollTop(feed = U?.ceoFeed) {
     return Math.max(0, Number(feed?.scrollHeight || 0) - Number(feed?.clientHeight || 0));
+}
+
+// 程序滚动只走这里：写完读回落定值（浏览器会把越界写入夹到 maxTop），供手势判定
+// 分辨「读数变化是程序钉的底，还是用户拖出来的」。记会话 id 防切会话后拿旧基线误判。
+function writeCeoFeedScrollTop(feed, value) {
+    if (!feed) return;
+    feed.scrollTop = value;
+    ceoFeedLastProgrammaticTop = Math.max(0, Number(feed.scrollTop || 0));
+    ceoFeedLastProgrammaticSessionId = String(S.ceoFeedRenderSessionId || "");
+}
+
+// 方向不可判的手势（拖滚动条 / 触摸滑动）之后，读数跑到程序上次落定值上方，就是用户
+// 在往回看。只认 1.5s 手势窗口：窗口外的读数变化属于环境改写（重建塌陷、浏览器夹取）。
+// 只判「比基线更小」：向下滚是用户想看最新内容，不该被当成离开跟随。
+function ceoFeedUserMovedFromProgrammaticTop(feed = U?.ceoFeed) {
+    if (!feed || ceoFeedLastProgrammaticTop < 0) return false;
+    if (String(S.ceoFeedRenderSessionId || "") !== ceoFeedLastProgrammaticSessionId) return false;
+    if (Date.now() - ceoFeedUserScrollIntentAt >= 1500) return false;
+    const top = Math.max(0, Number(feed.scrollTop || 0));
+    // 1px 内是子像素与夹取的正常误差。
+    return top < ceoFeedLastProgrammaticTop - 2;
 }
 
 function noteCeoFeedStablePosition(target = null) {
@@ -126,8 +173,16 @@ function applyCeoFeedViewportTarget(target = null) {
     if (target.kind === "bottom") {
         // 跟随位已经脱离（用户上翻过）就不再钉底，免得把刚离开的用户拽回去。
         if (S.ceoFeedFollowLatest === false) return true;
+        // 用户刚把位置拖走：这一帧不是跟随帧。直接把跟随位摘掉——若先写底再等
+        // scroll 事件去改判，流式每帧续期的程序滚动窗口会把事件吞掉，位置又被钉回，
+        // 表现就是拖一下弹回、再拖再弹回。
+        if (ceoFeedUserMovedFromProgrammaticTop(feed)) {
+            setCeoFeedFollowLatest(false);
+            stopCeoFeedViewportHold();
+            return true;
+        }
         markCeoFeedProgrammaticScroll();
-        feed.scrollTop = feed.scrollHeight;
+        writeCeoFeedScrollTop(feed, feed.scrollHeight);
         noteCeoFeedStablePosition(null);
         updateCeoScrollToLatestButton();
         return true;
@@ -136,7 +191,7 @@ function applyCeoFeedViewportTarget(target = null) {
     const wanted = Math.max(0, Number.isFinite(anchored) ? anchored : Number(target.prevTop || 0));
     if (wanted > ceoFeedMaxScrollTop(feed) + 1) return false;
     markCeoFeedProgrammaticScroll();
-    feed.scrollTop = wanted;
+    writeCeoFeedScrollTop(feed, wanted);
     noteCeoFeedStablePosition(target);
     updateCeoScrollToLatestButton();
     return true;
@@ -284,6 +339,15 @@ function handleCeoFeedUserGesture(event = null) {
 }
 
 function handleCeoFeedScrollEvent() {
+    const now = Date.now();
+    // 方向不可判的拖动（拖滚动条 / 触摸滑动）只能靠读数本身判：当前读数跑到程序上次
+    // 落定值上方，说明这一格是用户往回滚的。必须放在「补页补偿 / 程序滚动窗口 /
+    // 突变静默期」之前——补页补偿会改写基线、后两条在流式期间永远为真。
+    if (S.ceoFeedFollowLatest !== false && ceoFeedUserMovedFromProgrammaticTop(U.ceoFeed)) {
+        setCeoFeedFollowLatest(false);
+        stopCeoFeedViewportHold();
+        noteCeoFeedStablePosition(null);
+    }
     // 接近顶部且还有未渲染的历史：从内存数组补一片（补偿滚动，视口不动）。
     if (U.ceoFeed && Number(U.ceoFeed.scrollTop || 0) < 400) {
         loadOlderCeoFeedMessages();
@@ -292,7 +356,6 @@ function handleCeoFeedScrollEvent() {
     // atBottom 分支的钉底/图片异步 re-pin 都会派发 scroll，若不隔离，
     // 手势后窗口内的程序滚动会被误判成"用户回到底部"而重新武装跟随，
     // 直播高频突变下用户永远翻不出底部。
-    const now = Date.now();
     // 用户手势刚发生：即便落在这段「程序滚动窗口」里，读数也是用户滚出来的，
     // 及时把它记成可见位置，下一次 capture 才不会把用户刚翻到的地方当环境改写。
     if (now - ceoFeedUserScrollIntentAt < 1500 && S.ceoFeedFollowLatest === false) {
@@ -330,7 +393,7 @@ function scrollCeoFeedToBottom() {
         // 挂起的 rAF/图片 re-pin 迟到时用户可能已上滚：跟随位一旦脱离立即作废本次钉底。
         if (S.ceoFeedFollowLatest === false) return;
         markCeoFeedProgrammaticScroll();
-        U.ceoFeed.scrollTop = U.ceoFeed.scrollHeight;
+        writeCeoFeedScrollTop(U.ceoFeed, U.ceoFeed.scrollHeight);
         noteCeoFeedStablePosition(null);
         updateCeoScrollToLatestButton();
     };
