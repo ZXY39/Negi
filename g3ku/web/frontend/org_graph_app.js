@@ -11770,6 +11770,10 @@ function applyCeoSessionsPayload(payload = {}, { preferLocalActive = true } = {}
     S.ceoChannelGroups = channelGroups;
     S.ceoSessions = sessions;
     S.activeSessionId = nextActiveId;
+    // 切会话（含新建/Fork 的 active 变化）时浮标要按新会话重算：它的可见性来自
+    // active 会话自己的快照条目。不重生一次，上一个会话的重试会留在新会话上方，
+    // 直到新会话首帧快照写缓存才消失。后台刷新 active 不变时不重算。
+    if (previousActiveId !== nextActiveId) syncCeoModelRetryToast();
     void refreshCeoSessionLinkSummary(nextActiveId);
     const activeItem = sessions.find((item) => String(item?.session_id || "").trim() === nextActiveId) || null;
     S.activeSessionFamily = String(payload?.active_session_family || activeItem?.session_family || "local").trim() || "local";

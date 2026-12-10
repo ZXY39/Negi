@@ -92,7 +92,7 @@ function loadApp() {
     vm.createContext(context);
     vm.runInContext(
         `${APP_CODE}
-        this.__testExports = { S, U, syncCeoCompressionDivider, syncCeoModelRetryToast, toggleCeoModelRetryFloat, setCeoModelRetryFloatOpen, ceoModelRetryPopoverParts, setCeoSessionSnapshotCache, handleCeoError, syncCeoPrimaryButton, normalizeCeoSnapshotCompressionMarker, ceoCompressionDividerInner, syncCeoCompressionRetryAffordances, convertCeoRunningDividerToTerminal };`,
+        this.__testExports = { S, U, syncCeoCompressionDivider, syncCeoModelRetryToast, toggleCeoModelRetryFloat, setCeoModelRetryFloatOpen, ceoModelRetryPopoverParts, setCeoSessionSnapshotCache, handleCeoError, syncCeoPrimaryButton, normalizeCeoSnapshotCompressionMarker, ceoCompressionDividerInner, syncCeoCompressionRetryAffordances, convertCeoRunningDividerToTerminal, applyCeoSessionsPayload };`,
         context
     );
     context.__testExports.U.ceoModelRetryFloat = new StubHTMLElement();
@@ -107,6 +107,9 @@ function loadApp() {
     context.__testExports.S.ceoUploads = [];
     context.__testExports.__toasts = [];
     context.showToast = (payload) => context.__testExports.__toasts.push(payload);
+    context.ApiClient = { setActiveSessionId: () => {} };
+    context.refreshCeoSessionLinkSummary = () => {};
+    context.resetCeoComposerForSessionChange = () => {};
     context.patchCeoSessionRuntimeState = () => false;
     context.renderCeoSessions = () => {};
     context.syncCeoSessionActions = () => {};
@@ -421,4 +424,33 @@ test("轮询到 failed 时把进行中的线就地转成终态，不先删再等
     assert.equal(running.innerHTML.includes("ceo-compression-divider-alert"), false);
     assert.equal(running.innerHTML.includes("upstream refused the summary"), true);
     assert.equal(running.innerHTML.includes("ceo-compression-divider-detail"), true);
+});
+
+test("新建会话切到没有重试的新会话时，浮标不能留在新会话上方", () => {
+    const { S, U, setCeoSessionSnapshotCache, syncCeoModelRetryToast, applyCeoSessionsPayload } = loadApp();
+    S.ceoSessions = [{ session_id: "web:old" }, { session_id: "web:new" }];
+    S.activeSessionId = "web:old";
+    setCeoSessionSnapshotCache("web:old", {
+        inflight_turn: {
+            status: "running",
+            turn_id: "turn:old",
+            model_retry_status: { state: "retrying", retry_count: 8, error_message: "Error code: 429 - tpm exhausted" },
+        },
+    });
+    syncCeoModelRetryToast();
+    assert.equal(U.ceoModelRetryFloat.hidden, false);
+
+    // 新建会话的应答切到新会话：新会话没有 cache 条目，也没有重试。
+    applyCeoSessionsPayload(
+        {
+            items: [{ session_id: "web:old" }, { session_id: "web:new" }],
+            active_session_id: "web:new",
+        },
+        { preferLocalActive: false }
+    );
+
+    assert.equal(S.activeSessionId, "web:new");
+    assert.equal(U.ceoModelRetryFloat.hidden, true, "新会话没有重试，浮标不能跟过来");
+    assert.equal(U.ceoModelRetryPopoverMeta.textContent, "");
+    assert.equal(U.ceoModelRetryPopoverDetail.textContent, "");
 });
