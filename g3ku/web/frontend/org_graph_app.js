@@ -2573,16 +2573,22 @@ function normalizeTaskDetailViewState(value) {
     const traceItems = normalizeTraceItems(value.traceItems);
     const messageItems = normalizeTraceItems(value.messageItems);
     const spawnReviewItems = normalizeTraceItems(value.spawnReviewItems);
+    const outputItems = normalizeTraceItems(value.outputItems);
+    const acceptanceItems = normalizeTraceItems(value.acceptanceItems);
     return {
         detailScrollTop: normalizeScrollTop(value.detailScrollTop),
         traceScrollTop: normalizeScrollTop(value.traceScrollTop),
         messageScrollTop: normalizeScrollTop(value.messageScrollTop),
         spawnReviewScrollTop: normalizeScrollTop(value.spawnReviewScrollTop),
+        outputScrollTop: normalizeScrollTop(value.outputScrollTop),
+        acceptanceScrollTop: normalizeScrollTop(value.acceptanceScrollTop),
         artifactListScrollTop: normalizeScrollTop(value.artifactListScrollTop),
         artifactContentScrollTop: normalizeScrollTop(value.artifactContentScrollTop),
         traceItems,
         messageItems,
         spawnReviewItems,
+        outputItems,
+        acceptanceItems,
     };
 }
 
@@ -2716,16 +2722,23 @@ function captureTaskDetailViewState() {
     const traceState = captureTraceSectionViewState(U.adFlow);
     const messageState = captureTraceSectionViewState(U.adMessages);
     const spawnReviewState = captureTraceSectionViewState(U.adSpawnReviews);
+    // 两区是与消息列表同构的折叠行列表，展开态/滚动位置走同一套捕获，切 tab 不丢。
+    const outputState = captureTraceSectionViewState(U.adOutput);
+    const acceptanceState = captureTraceSectionViewState(U.adAcceptance);
     return {
         detailScrollTop: U.detail instanceof HTMLElement ? U.detail.scrollTop : 0,
         traceScrollTop: traceState.scrollTop,
         messageScrollTop: messageState.scrollTop,
         spawnReviewScrollTop: spawnReviewState.scrollTop,
+        outputScrollTop: outputState.scrollTop,
+        acceptanceScrollTop: acceptanceState.scrollTop,
         artifactListScrollTop: U.artifactList instanceof HTMLElement ? U.artifactList.scrollTop : 0,
         artifactContentScrollTop: U.artifactContent instanceof HTMLElement ? U.artifactContent.scrollTop : 0,
         traceItems: traceState.items,
         messageItems: messageState.items,
         spawnReviewItems: spawnReviewState.items,
+        outputItems: outputState.items,
+        acceptanceItems: acceptanceState.items,
     };
 }
 
@@ -2806,6 +2819,10 @@ function restoreTaskDetailViewState(
         messageItems = true,
         spawnReviews = true,
         spawnReviewItems = true,
+        output = true,
+        outputItems = true,
+        acceptance = true,
+        acceptanceItems = true,
         artifactList = true,
         artifactContent = true,
     } = {},
@@ -2814,6 +2831,8 @@ function restoreTaskDetailViewState(
     const getTraceList = () => U.adFlow?.querySelector(".task-trace-list");
     const getMessageList = () => U.adMessages?.querySelector(".task-trace-list");
     const getSpawnReviewList = () => U.adSpawnReviews?.querySelector(".task-trace-list");
+    const getOutputList = () => U.adOutput?.querySelector(".task-trace-list");
+    const getAcceptanceList = () => U.adAcceptance?.querySelector(".task-trace-list");
     const getArtifactList = () => U.artifactList;
     const getArtifactContent = () => U.artifactContent;
     const applyScrollPositions = () => {
@@ -2824,12 +2843,16 @@ function restoreTaskDetailViewState(
         if (trace) setElementScrollTop(traceList, state.traceScrollTop);
         if (messages) setElementScrollTop(messageList, state.messageScrollTop);
         if (spawnReviews) setElementScrollTop(spawnReviewList, state.spawnReviewScrollTop);
+        if (output) setElementScrollTop(getOutputList(), state.outputScrollTop);
+        if (acceptance) setElementScrollTop(getAcceptanceList(), state.acceptanceScrollTop);
         if (artifactList) setElementScrollTop(getArtifactList(), state.artifactListScrollTop);
         if (artifactContent) setElementScrollTop(getArtifactContent(), state.artifactContentScrollTop);
     };
     if (trace && traceItems) applyTaskTraceItemViewState(getTraceList(), state.traceItems);
     if (messages && messageItems) applyTaskTraceItemViewState(getMessageList(), state.messageItems);
     if (spawnReviews && spawnReviewItems) applyTaskTraceItemViewState(getSpawnReviewList(), state.spawnReviewItems);
+    if (output && outputItems) applyTaskTraceItemViewState(getOutputList(), state.outputItems);
+    if (acceptance && acceptanceItems) applyTaskTraceItemViewState(getAcceptanceList(), state.acceptanceItems);
     applyScrollPositions();
     window.requestAnimationFrame(() => {
         applyScrollPositions();
@@ -9861,10 +9884,9 @@ function configureTaskDetailSections() {
     renderArtifactHeading(0);
     if (U.adOutputHeading) U.adOutputHeading.innerHTML = '<i data-lucide="arrow-up-from-line"></i> 提交输出';
     if (U.adOutput) {
-        // 两区现在是倒序历史列表的宿主：每一条自己带一块 .code-block 正文，
-        // 宿主不再是一块代码框（否则会框套框）。
+        // 两区是与消息列表同构的折叠行列表：宿主只当列表容器，不再是代码框本身。
         U.adOutput.classList.remove("code-block");
-        U.adOutput.classList.add("task-trace-output", "task-output-history-host");
+        U.adOutput.classList.add("task-trace-host");
     }
     if (U.adAcceptanceHeading) U.adAcceptanceHeading.innerHTML = '<i data-lucide="shield-check"></i> 验收结果';
     if (U.adFlow) {
@@ -9881,7 +9903,7 @@ function configureTaskDetailSections() {
     }
     if (U.adAcceptance) {
         U.adAcceptance.classList.remove("code-block");
-        U.adAcceptance.classList.add("task-trace-acceptance", "task-output-history-host");
+        U.adAcceptance.classList.add("task-trace-host");
     }
     if (U.nodeEmpty) U.nodeEmpty.textContent = "选择任务树中的节点后，这里会显示执行流程、提交输出、验收结果和工件。";
     if (typeof bindTaskMessageTabs === "function") bindTaskMessageTabs();

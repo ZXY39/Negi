@@ -1,7 +1,7 @@
 "use strict";
 
 // 节点详情页五项优化的前端契约（空的节点详情面板、Fork/编辑按钮字号、正文可点内容基线、
-// 打回消息的展示层词表、提交输出/验收结果两区的倒序陈列）。
+// 打回消息的展示层词表、提交输出/验收结果两区与消息列表同构的折叠行）。
 //
 // 这里只钉 CSS 与纯函数渲染的契约；真实几何（同宽同高、基线差 1px 内）由隔离实例上的
 // 无头浏览器量，vm 沙箱里没有布局引擎。
@@ -56,7 +56,7 @@ function cssBodiesOf(selector) {
 test("空态不吃列表左右落指沟、高度与输出框对齐", () => {
     // 消息列表 / 派生记录 / 执行流程三处空态：列表里有内容时才留 24px 落指沟，
     // 空态要跟同页「提交输出 / 验收结果」的 .code-block 一样落在分区内容宽上。
-    for (const host of ["#ad-messages", "#ad-spawn-reviews", "#ad-input"]) {
+    for (const host of ["#ad-messages", "#ad-spawn-reviews", "#ad-input", "#ad-output", "#ad-check"]) {
         const listSelector = `${host} .task-trace-list:has(> .task-trace-empty)`;
         const body = cssBody(listSelector);
         assert.match(body, /padding-left:\s*0/, `${listSelector} 的左侧落指沟没归零`);
@@ -99,110 +99,192 @@ function sliceBetween(source, startToken, endToken) {
     return source.slice(start, end);
 }
 
-function loadOutputHistory() {
+// 两区折叠行的纯函数切片：消息行工具（预览/正文/药丸）+ 行渲染器 + 两区构建器。
+// 三段用注释锚点切开，锚点在 node-detail.js 里是稳定的段落边界。
+function loadOutputRows() {
     const context = {
         console,
         esc: escapeHtml,
         formatAuditTimestamp: (value) => `T(${value})`,
+        // showStatus=false 时不会被调用；留桩只为切片里那处引用能解析。
+        traceStatusLabel: (status) => String(status || ""),
     };
     vm.createContext(context);
     vm.runInContext([
-        sliceBetween(DETAIL_CODE, "function taskNodeDisplayId(", "function renderChatboxRef("),
-        sliceBetween(DETAIL_CODE, "const TASK_OUTPUT_EVENT_LABELS = {", "function renderFinalOutput("),
-        "this.__out = { buildTaskOutputHistoryHtml };",
+        sliceBetween(DETAIL_CODE, "function taskMessagePreviewText(", "function renderChatboxRef("),
+        sliceBetween(DETAIL_CODE, "function renderTraceStep(", "function resolveTraceStepOpenState("),
+        sliceBetween(DETAIL_CODE, "// ---- 两区折叠行", "function renderFinalOutput("),
+        "this.__out = {",
+        "    buildTaskOutputSteps,",
+        "    taskOutputStepDescriptors,",
+        "    buildTaskOutputListInnerHtml,",
+        "    taskOutputCopyPlainText,",
+        "    renderTraceStep,",
+        "};",
     ].join("\n"), context);
     return context.__out;
 }
 
-test("提交输出 / 验收结果按倒序陈列，每条带类型标记与去向药丸", () => {
-    const { buildTaskOutputHistoryHtml } = loadOutputHistory();
-    const html = buildTaskOutputHistoryHtml([
-        {
-            at: "2026-12-08T00:10:00+08:00",
-            label: "submit",
-            label_text: "提交",
-            verdict: "reject",
-            text: "第一版交付摘要",
-            target_kind: "node",
-            target_node_id: "node:acceptance-child",
-            target_title: "验收 child",
-        },
-        {
-            at: "2026-12-08T00:30:00+08:00",
-            label: "submit",
-            label_text: "提交",
-            verdict: "",
-            text: "第二版交付摘要",
-            target_kind: "node",
-            target_node_id: "node:acceptance-child",
-            target_title: "验收 child",
-        },
-    ], { fallbackText: "无", emptyText: "暂无提交输出" });
+// 提交历史：载荷给的是旧→新，两区必须铺成最新在前。
+const OUTPUT_ENTRIES = [
+    {
+        at: "2026-12-08T00:10:00+08:00",
+        label: "submit",
+        label_text: "提交",
+        verdict: "reject",
+        text: "第一版交付摘要",
+        submission_id: "sub-1",
+        target_kind: "node",
+        target_node_id: "node:acceptance-child",
+        target_title: "验收 child",
+    },
+    {
+        at: "2026-12-08T00:30:00+08:00",
+        label: "submit",
+        label_text: "提交",
+        verdict: "",
+        text: "第二版交付摘要",
+        submission_id: "sub-2",
+        target_kind: "node",
+        target_node_id: "node:acceptance-child",
+        target_title: "验收 child",
+    },
+];
 
-    // 倒序：给定的是旧→新，铺出来必须是最新在前。
+test("两区每条是一行与消息列表同型的折叠行，倒序、首条展开", () => {
+    const { buildTaskOutputSteps, renderTraceStep } = loadOutputRows();
+    const steps = buildTaskOutputSteps(OUTPUT_ENTRIES, { tracePrefix: "output" });
+    assert.equal(steps.length, 2, "两条历史没有铺成两行");
+    const html = steps.map((step) => renderTraceStep(step)).join("");
+
+    // 行容器与消息行同一组 class：details + interaction-step + task-trace-step--message。
+    assert.equal((html.match(/<details /g) || []).length, 2, "两区不是一条一行");
+    assert.match(html, /<details class="interaction-step task-trace-step info task-trace-step--message"/);
+    assert.match(html, /class="task-trace-summary"/);
+    assert.match(html, /class="task-trace-body"/);
+
+    // 倒序：最新在前。
     const newestAt = html.indexOf("第二版交付摘要");
     const oldestAt = html.indexOf("第一版交付摘要");
     assert.ok(newestAt >= 0 && oldestAt > newestAt, "两区没有按倒序陈列");
-    // 类型标记 + 去向药丸。
-    assert.match(html, /data-tone="submit"/);
-    assert.match(html, />提交</);
+
+    // 折叠态：只有第一条默认展开，其余折叠。
+    assert.match(html, /data-trace-key="output:sub-2"[^>]*data-default-open="true" open/);
+    assert.match(html, /data-trace-key="output:sub-1"[^>]*data-default-open="false"/);
+    assert.equal((steps.filter((step) => step.open).length), 1, "只有最新一条默认展开");
+
+    // 摘要行只有「时间 + 指向药丸」，药丸带方向图标。
+    assert.match(html, /class="task-message-time">T\(2026-12-08T00:30:00\+08:00\)</);
     assert.match(html, /data-node-jump="node:acceptance-child"/);
-    assert.match(html, /class="task-node-ref-id">acceptance-child</);
-    // 被裁决过的那条带状态。
-    assert.match(html, /已打回/);
-    // 每条正文仍复用提交输出的代码块样式。
-    assert.match(html, /class="code-block task-output-entry-body"/);
+    assert.match(html, /data-lucide="arrow-up-right"/);
+
+    // 不画状态图标，也不写「已打回/去向/来源/提交/打回/最终提交」这些标签。
+    assert.doesNotMatch(html, /task-message-status/, "两区不该有状态图标");
+    assert.doesNotMatch(html, /interaction-step-status/, "摘要行不该有状态文案");
+    assert.doesNotMatch(html, /已打回|去向|来源/);
+    assert.doesNotMatch(html, /data-tone=|task-output-entry/);
+    assert.doesNotMatch(html, />提交<|>打回<|>最终提交<|>最终通过</);
 });
 
-test("最终提交的去向指向上级节点或任务会话", () => {
-    const { buildTaskOutputHistoryHtml } = loadOutputHistory();
-    const nodeTarget = buildTaskOutputHistoryHtml([{
-        at: "2026-12-08T00:30:00+08:00",
+test("验收结果指向会话时用会话药丸，同样不带方向文字", () => {
+    const { buildTaskOutputSteps, renderTraceStep } = loadOutputRows();
+    const steps = buildTaskOutputSteps([{
+        at: "2026-12-09T09:00:00+08:00",
         label: "final_submit",
         label_text: "最终提交",
         text: "通过：整份交付可用。",
-        target_kind: "node",
-        target_node_id: "node:root",
-        target_title: "root",
-    }], { fallbackText: "", emptyText: "暂无提交输出" });
-    assert.match(nodeTarget, /data-tone="final_submit"/);
-    assert.match(nodeTarget, />最终提交</);
-    assert.match(nodeTarget, /data-node-jump="node:root"/);
-
-    const sessionTarget = buildTaskOutputHistoryHtml([{
-        at: "2026-12-08T00:30:00+08:00",
-        label: "final_submit",
-        label_text: "最终提交",
-        text: "通过：整份交付可用。",
+        submission_id: "sub-final",
         target_kind: "session",
         target_session_id: "web:ceo-abc123",
-    }], { fallbackText: "", emptyText: "暂无提交输出" });
-    assert.match(sessionTarget, /data-session-jump="web:ceo-abc123"/);
+    }], { tracePrefix: "output" });
+    const html = renderTraceStep(steps[0]);
+    assert.match(html, /data-session-jump="web:ceo-abc123"/);
+    assert.match(html, /class="task-node-ref-type">会话</);
+    assert.doesNotMatch(html, /已打回|去向|来源|最终提交/);
 });
 
-test("没有历史记录时退回原来那块提交输出文本", () => {
-    const { buildTaskOutputHistoryHtml } = loadOutputHistory();
-    const html = buildTaskOutputHistoryHtml([], { fallbackText: "整份交付正文", emptyText: "暂无提交输出" });
-    assert.match(html, /class="code-block task-output-entry-body"/);
-    assert.match(html, /整份交付正文/);
-    assert.doesNotMatch(html, /data-tone=/);
-
-    const empty = buildTaskOutputHistoryHtml([], { fallbackText: "", emptyText: "暂无提交输出" });
+test("没有历史记录时铺与消息列表同款的空态", () => {
+    const { buildTaskOutputListInnerHtml } = loadOutputRows();
+    const empty = buildTaskOutputListInnerHtml([], { emptyText: "暂无提交输出" });
+    assert.match(empty, /class="empty-state task-trace-empty"/);
     assert.match(empty, /暂无提交输出/);
+
+    const filled = buildTaskOutputListInnerHtml(["<details></details>"], { emptyText: "暂无提交输出" });
+    assert.equal(filled, "<details></details>", "有行时不该再铺空态");
 });
 
-test("两区单条正文的尺寸口径与原提交输出框一致", () => {
-    // 宿主不再是代码框，单条正文自己带 .code-block：72px 起、15 行封顶，
-    // 空态框与它同高那条对齐才算成立。
-    const body = cssBody(".task-output-entry-body");
-    assert.match(body, /min-height:\s*72px/);
-    assert.match(body, /max-height:\s*calc\(15 \* 1\.65em\)/);
-    assert.match(cssBody(".task-output-history"), /flex-direction:\s*column/);
+test("没有历史但仍有一整份正文时，那段正文自己占一行", () => {
+    const { taskOutputStepDescriptors, renderTraceStep } = loadOutputRows();
+    const steps = taskOutputStepDescriptors([], { tracePrefix: "output", fallbackText: "整份交付正文" });
+    assert.equal(steps.length, 1, "有整份正文时不该退成空态");
+    assert.equal(steps[0].traceKey, "output:fallback");
+    assert.ok(steps[0].open, "唯一一行默认展开");
+    const html = renderTraceStep(steps[0]);
+    assert.match(html, /整份交付正文/);
+    assert.match(html, /task-trace-step--message/, "整份正文也走同一种行");
+    assert.doesNotMatch(html, /task-message-time|data-node-jump/, "这一行没有时间与药丸");
+    // 只有正文与历史都空，才是空态。
+    assert.equal(taskOutputStepDescriptors([], { tracePrefix: "output", fallbackText: "   " }).length, 0);
 });
 
-test("代码块没有把这两个空态调回内缩的并行规则", () => {
-    // 24px 落指沟那条规则本身要留着（有内容时滚动条要间距），只是不许再命中空态。
-    const listBody = cssBody("#ad-messages .task-trace-list");
-    assert.match(listBody, /padding-left:\s*24px/);
-    assert.doesNotMatch(listBody, /:has\(/, "落指沟规则不该被整段改写");
+test("区级复制口径：复制该区全部行的正文（新→旧、行间空一行）", () => {
+    const { taskOutputCopyPlainText } = loadOutputRows();
+    assert.equal(
+        taskOutputCopyPlainText(OUTPUT_ENTRIES),
+        "第二版交付摘要\n\n第一版交付摘要",
+        "复制口径不是「全部行正文、新→旧、行间空一行」",
+    );
+    // 空白条目不算内容，空态复制回来是空串（按钮据此不出现）。
+    assert.equal(taskOutputCopyPlainText([{ at: "2026-12-08T00:00:00+08:00", text: "   " }]), "");
+    assert.equal(taskOutputCopyPlainText([]), "");
+    // 复制按钮仍在，空态隐藏口径不变。
+    assert.match(cssBody(".task-output-copy"), /position:\s*absolute/);
+});
+
+test("两区列表吃消息列表那套落指沟与内滚封顶", () => {
+    for (const host of ["#ad-output", "#ad-check"]) {
+        const listBody = cssBody(`${host} .task-trace-list`);
+        assert.match(listBody, /padding-left:\s*24px/, `${host} 的列表没吃落指沟`);
+        assert.match(listBody, /padding-right:\s*24px/, `${host} 的列表没吃落指沟`);
+        assert.match(listBody, /overflow-y:\s*auto/, `${host} 的列表没封顶内滚`);
+        assert.match(
+            listBody,
+            /max-height:\s*calc\(10\.5 \* 48px \+ 10 \* var\(--space-3\)\)/,
+            `${host} 的封顶档位与消息列表不一致`,
+        );
+
+        const stepBody = cssBody(`${host} .task-trace-step`);
+        assert.match(stepBody, /padding-right:\s*30px/, `${host} 的行内右让位与消息行不一致`);
+    }
+});
+
+test("旧的常驻大块陈列彻底退役", () => {
+    for (const selector of [
+        ".task-output-entry",
+        ".task-output-entry-head",
+        ".task-output-entry-body",
+        ".task-output-entry-tag",
+        ".task-output-entry-verdict",
+        ".task-output-history",
+        ".task-output-shell > .code-block",
+    ]) {
+        assert.equal(cssBodiesOf(selector).length, 0, `${selector} 规则应随旧版陈列一起删掉`);
+    }
+    // 渲染车道里也不再留旧版大块的痕迹。
+    assert.equal(DETAIL_CODE.includes("task-output-entry"), false, "旧版大块的渲染器没删干净");
+    assert.equal(DETAIL_CODE.includes("buildTaskOutputHistoryHtml"), false, "旧版陈列器没删干净");
+    assert.equal(DETAIL_CODE.includes("TASK_OUTPUT_EVENT_LABELS"), false, "「提交/打回/最终提交」词表没删干净");
+    assert.equal(DETAIL_CODE.includes("taskOutputVerdictLabel"), false, "「已打回」标签词表没删干净");
+});
+
+test("宿主不再是代码框，与消息列表一样只当列表容器", () => {
+    const html = fs.readFileSync(path.join(FRONTEND, "org_graph.html"), "utf8").replace(/\r\n/g, "\n");
+    for (const id of ["ad-output", "ad-check"]) {
+        const tag = html.match(new RegExp(`<div class="([^"]*)" id="${id}">`));
+        assert.ok(tag, `org_graph.html 里找不到 #${id}`);
+        assert.doesNotMatch(tag[1], /code-block/, `#${id} 仍是代码框`);
+        assert.match(tag[1], /task-trace-host/, `#${id} 没按消息列表那样当容器`);
+        // id 与复制按钮都在。
+        assert.match(html, new RegExp(`id="${id}-copy"`));
+    }
 });

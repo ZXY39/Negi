@@ -5256,14 +5256,6 @@ textarea {
     background: color-mix(in srgb, var(--bg-panel) 62%, var(--bg-app));
 }
 
-.task-trace-output {
-    min-height: 72px;
-}
-
-.task-trace-acceptance {
-    min-height: 72px;
-}
-
 .task-trace-empty {
     min-height: 96px;
     margin: 0;
@@ -21425,11 +21417,14 @@ a.artifact-item-link:focus-visible {
     outline-offset: 2px;
 }
 
-/* 节点详情：消息列表 / 派生记录各自在 10.5 条处封顶，内部滚动；
+/* 节点详情：消息列表 / 派生记录 / 提交输出 / 验收结果各自在 10.5 条处封顶，内部滚动；
    max-height 不留预占位，条目不足 11 条时按内容自适应。
-   封的是 .task-trace-list（滚动位置由详情视图状态按它捕获/还原）。 */
+   封的是 .task-trace-list（滚动位置由详情视图状态按它捕获/还原）。
+   提交输出与验收结果改成折叠行后与消息列表同构，吃的是同一套档位。 */
 #ad-messages .task-trace-list,
-#ad-spawn-reviews .task-trace-list {
+#ad-spawn-reviews .task-trace-list,
+#ad-output .task-trace-list,
+#ad-check .task-trace-list {
     max-height: calc(10.5 * 48px + 10 * var(--space-3));
     overflow-y: auto;
 }
@@ -21460,126 +21455,56 @@ a.artifact-item-link:focus-visible {
     overflow-y: auto;
 }
 
-/* 节点详情三个内嵌列表的右侧落指沟：列表自身封顶滚动，卡片里的消息正文 /
+/* 节点详情四个内嵌列表的右侧落指沟：列表自身封顶滚动，卡片里的消息正文 /
    工具输出框又各自封顶滚动，两条滚动条只隔列表右留白 + 卡片右内边距。
    两者同步加宽（卡片左内边距本就是 18px），相邻滚动条之间才有足够间距，
    卡内左右也保持平衡。CEO 回合轨共用 .task-trace-list，不在这一档里。 */
 #ad-input .task-trace-list,
 #ad-messages .task-trace-list,
-#ad-spawn-reviews .task-trace-list {
+#ad-spawn-reviews .task-trace-list,
+#ad-output .task-trace-list,
+#ad-check .task-trace-list {
     padding-left: 24px;
     padding-right: 24px;
 }
 
 /* 空态不吃这层落指沟：沟是给列表内滚动条留的，空态没有滚动条，留着就比同页
-   「提交输出 / 验收结果」那两块 .code-block 左右各窄 24px（合计 48px）。
-   三处列表宿主都只包一层 .task-trace-list，空态是它的直接子元素。 */
+   有内容的列表左右各窄 24px（合计 48px）。四处列表宿主都只包一层 .task-trace-list，
+   空态是它的直接子元素。 */
 #ad-input .task-trace-list:has(> .task-trace-empty),
 #ad-messages .task-trace-list:has(> .task-trace-empty),
-#ad-spawn-reviews .task-trace-list:has(> .task-trace-empty) {
+#ad-spawn-reviews .task-trace-list:has(> .task-trace-empty),
+#ad-output .task-trace-list:has(> .task-trace-empty),
+#ad-check .task-trace-list:has(> .task-trace-empty) {
     padding-left: 0;
     padding-right: 0;
 }
 
-/* 空态框与输出框同高同圆角：输出框是 72px / 14px（.task-trace-output、
-   .task-trace-acceptance 与 .code-block），空态原本是 96px / 16px，
-   两处并排时高度差 24px 一眼可见。 */
+/* 空态框四处同一口径：72px 高、14px 圆角（.task-trace-empty 基础档是 96px / 16px）。
+   提交输出 / 验收结果改成折叠行后与消息列表并排，空态框必须与消息列表那个同宽同高，
+   「暂无提交输出」「暂无验收结果」「当前节点暂无消息」三处一眼看不出差异。 */
 #ad-input .task-trace-list > .task-trace-empty,
 #ad-messages .task-trace-list > .task-trace-empty,
-#ad-spawn-reviews .task-trace-list > .task-trace-empty {
+#ad-spawn-reviews .task-trace-list > .task-trace-empty,
+#ad-output .task-trace-list > .task-trace-empty,
+#ad-check .task-trace-list > .task-trace-empty {
     min-height: 72px;
     border-radius: 14px;
 }
 
 #ad-input .task-trace-step,
 #ad-messages .task-trace-step,
-#ad-spawn-reviews .task-trace-step {
+#ad-spawn-reviews .task-trace-step,
+#ad-output .task-trace-step,
+#ad-check .task-trace-step {
     padding-right: 30px;
 }
 
-/* 提交输出 / 验收结果：15 行视窗，右上角一个裸图标复制按钮（滚动时浮在框上，空态不画）。 */
+/* 提交输出 / 验收结果：右上角一个裸图标复制按钮（滚动时浮在框上，空态不画）。
+   两区的内容是与消息列表同构的折叠行列表，行的样式全由 .task-trace-step 给出，
+   这里只负责按钮与宿主容器的定位。 */
 .task-output-shell {
     position: relative;
-}
-
-.task-output-shell > .code-block {
-    max-height: calc(15 * 1.65em);
-    overflow-y: auto;
-    padding-right: 46px;
-}
-
-/* 两区改成倒序历史列表后，宿主不再是代码框（每条自己带一块 .code-block），
-   单条正文的尺寸口径与原来那块框一致：72px 起、15 行封顶、内部滚动。
-   复制按钮浮在右上角，正文右侧同样让出那一列。 */
-.task-output-entry-body {
-    min-height: 72px;
-    max-height: calc(15 * 1.65em);
-    overflow-y: auto;
-    padding-right: 46px;
-}
-
-.task-output-history {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-}
-
-.task-output-entry {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
-
-.task-output-entry-head {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    font-size: calc(0.72rem * var(--reading-font-scale));
-    line-height: 1.4;
-    color: var(--text-muted);
-    letter-spacing: 0.01em;
-}
-
-/* 类型标记：提交 / 打回 / 最终提交 / 最终通过。色调与消息状态药丸同一套 token。 */
-.task-output-entry-tag {
-    padding: 1px 8px;
-    border-radius: 999px;
-    border: 1px solid color-mix(in srgb, currentColor 34%, transparent);
-    background: var(--status-pending-bg);
-    color: var(--status-pending-text);
-    font-weight: 600;
-    line-height: 1.5;
-    white-space: nowrap;
-}
-
-.task-output-entry-tag[data-tone="submit"] {
-    background: var(--status-running-bg);
-    color: var(--status-running-text);
-}
-
-.task-output-entry-tag[data-tone="reject"] {
-    background: var(--status-failed-bg);
-    color: var(--status-failed-text);
-}
-
-.task-output-entry-tag[data-tone="final_submit"],
-.task-output-entry-tag[data-tone="pass"] {
-    background: var(--status-success-bg);
-    color: var(--status-success-text);
-}
-
-.task-output-entry-verdict {
-    white-space: nowrap;
-}
-
-.task-output-entry-verdict[data-verdict="reject"],
-.task-output-entry-verdict[data-verdict="reject_no_progress"] {
-    color: var(--status-failed-text);
-}
-
-.task-output-entry-verdict[data-verdict="pass"] {
-    color: var(--status-success-text);
 }
 
 .task-output-copy {

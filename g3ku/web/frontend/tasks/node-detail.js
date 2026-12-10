@@ -2413,8 +2413,24 @@ const TASK_OUTPUT_COPY_TARGETS = [
     { targetId: "ad-check", buttonId: "ad-check-copy", label: "验收结果", emptyText: "暂无验收结果" },
 ];
 
+// 两区渲染时记下的复制正文：宿主 id → 这一区的「全部行正文」+ 当时铺进去的那个列表。
+// 复制不依赖展开态（折叠态的行正文也在 DOM 里），也不从药丸/时间里倒推。
+const taskOutputCopyLedgers = new Map();
+
+function taskOutputHostList(host) {
+    return host && typeof host.querySelector === "function" ? host.querySelector(".task-trace-list") : null;
+}
+
+// 复制口径与 taskOutputCopyPlainText 同一份：该区**全部行**的正文（新→旧、行间空一行），
+// 不带时间与指向药丸。宿主被别的车道改回纯文本（如 org_graph_tasks 直接写 textContent）时
+// 那份记录随列表一起失效，改读宿主文本——空态占位串照旧算「没有内容」，按钮不出现。
 function taskOutputCopyText(entry) {
-    return String(document.getElementById(entry.targetId)?.textContent || "").trim();
+    const host = document.getElementById(entry.targetId);
+    const ledger = taskOutputCopyLedgers.get(entry.targetId);
+    if (ledger && ledger.text && ledger.list && taskOutputHostList(host) === ledger.list) {
+        return ledger.text;
+    }
+    return String(host?.textContent || "").trim();
 }
 
 // 判空与复制同源：读同一份 textContent，空态不画按钮，而不是留一颗点了报错的。
@@ -2783,119 +2799,189 @@ function renderExecutionTrace(node, { viewState = null } = {}) {
     return shouldReplace;
 }
 
-// 「提交 / 打回 / 最终提交 / 最终通过」四档的展示标记。后端在条目里带 label_text，
-// 这里保留一份同口径兜底词表：旧载荷（没带 label_text）或字段缺省时不至于渲染空白。
-const TASK_OUTPUT_EVENT_LABELS = {
-    submit: "提交",
-    reject: "打回",
-    final_submit: "最终提交",
-    pass: "最终通过",
-};
+// ---- 两区折叠行：提交输出 / 验收结果 ----
+// 两区不再是常驻展开的大块，而是和「消息列表」完全同一种行：
+// <details class="interaction-step task-trace-step info task-trace-step--message">，
+// summary 里只放「时间 + 指向药丸」，title 是正文首行预览，点开展开正文。
+// 不画状态图标（renderTaskMessageStatus 不参与），也不写「提交/打回/最终提交/去向」
+// 这些标签——类型差异只由正文自己体现。
 
-// 提交条目上的裁决状态：这条提交后来被打了回还是通过了。
-const TASK_OUTPUT_VERDICT_LABELS = {
-    reject: "已打回",
-    reject_no_progress: "打回·无进展",
-    pass: "已通过",
-};
-
-function taskOutputEventLabelText(entry) {
-    const label = String(entry?.label || "").trim().toLowerCase();
-    return String(entry?.label_text || "").trim() || TASK_OUTPUT_EVENT_LABELS[label] || "记录";
+// 新→旧：后端已排过一次，这里再排一次防止载荷乱序。
+function sortedTaskOutputEntries(entries) {
+    return (Array.isArray(entries) ? entries : [])
+        .filter((entry) => entry && typeof entry === "object")
+        .slice()
+        .sort((left, right) => String(right.at || "").localeCompare(String(left.at || "")));
 }
 
-function taskOutputVerdictLabel(verdict) {
-    return TASK_OUTPUT_VERDICT_LABELS[String(verdict || "").trim().toLowerCase()] || "";
+function taskOutputTimeText(entry) {
+    const at = String(entry?.at || "").trim();
+    if (!at) return "";
+    const formatted = typeof formatAuditTimestamp === "function"
+        ? String(formatAuditTimestamp(at) || "").trim()
+        : "";
+    return formatted || at;
 }
 
-// 去向药丸：提交交给验收节点 / 上级节点 / 任务会话，打回交给被校验节点。
-// 指回本节点的不画（执行节点的「验收结果」里每条打回都是投给自己的）。
+// 指向药丸：提交交给验收节点/上级节点/任务会话，验收结果投给被校验节点。
+// 不写「去向」「来源」这类文字，方向由图标表达（与消息列表的发出/来信同一套图标）。
 function taskOutputTargetRef(entry) {
     const kind = String(entry?.target_kind || "").trim().toLowerCase();
     if (kind === "session") {
         const sessionId = String(entry?.target_session_id || "").trim();
-        return sessionId
-            ? `<span class="task-output-entry-target">去向</span>${renderTaskSessionRef(sessionId)}`
-            : "";
+        return sessionId ? renderTaskSessionRef(sessionId, { icon: "arrow-up-right" }) : "";
     }
     if (kind === "node") {
         const nodeId = String(entry?.target_node_id || "").trim();
-        return nodeId
-            ? `<span class="task-output-entry-target">去向</span>${renderTaskNodeRef(nodeId, {
-                icon: "arrow-up-right",
-                relation: "节点",
-            })}`
-            : "";
+        return nodeId ? renderTaskNodeRef(nodeId, { icon: "arrow-up-right", relation: "节点" }) : "";
     }
     return "";
 }
 
-// 一条历史记录：类型标记 + 时间 (+ 裁决状态) + 去向药丸，正文复用提交输出那块
-// 代码块的样式（`.code-block`），所以「每一条都长得像原来的提交输出」。
-function renderTaskOutputEntryHtml(entry) {
-    const label = String(entry?.label || "").trim().toLowerCase() || "submit";
-    const at = String(entry?.at || "").trim();
-    const timeText = at && typeof formatAuditTimestamp === "function"
-        ? String(formatAuditTimestamp(at) || "").trim()
-        : at;
-    const verdictText = taskOutputVerdictLabel(entry?.verdict);
-    const headHtml = [
-        `<span class="task-output-entry-tag" data-tone="${esc(label)}">${esc(taskOutputEventLabelText(entry))}</span>`,
-        timeText ? `<span class="task-output-entry-time">${esc(timeText)}</span>` : "",
-        verdictText ? `<span class="task-output-entry-verdict" data-verdict="${esc(entry?.verdict || "")}">${esc(verdictText)}</span>` : "",
-        taskOutputTargetRef(entry),
-    ].filter(Boolean).join("");
-    const text = String(entry?.text || "");
-    return `
-        <article class="task-output-entry" data-label="${esc(label)}">
-            <header class="task-output-entry-head">${headHtml}</header>
-            <div class="code-block task-output-entry-body">${esc(text)}</div>
-        </article>
-    `;
+// 一条历史 = 一个折叠行描述子，与 buildNodeMessageListSteps 同形，交给 renderTraceStep 铺。
+function buildTaskOutputSteps(entries, { tracePrefix = "output" } = {}) {
+    return sortedTaskOutputEntries(entries).map((entry, index) => {
+        const text = String(entry?.text || "");
+        const timeText = taskOutputTimeText(entry);
+        const leadHtml = [
+            timeText ? `<span class="task-message-time">${esc(timeText)}</span>` : "",
+            taskOutputTargetRef(entry),
+        ].join("");
+        return {
+            traceKey: `${tracePrefix}:${String(entry?.submission_id || entry?.at || index).trim() || index}`,
+            // 折叠态一行：时间 + 指向药丸 + 正文首行预览；行右端不挂状态。
+            title: taskMessagePreviewText(text),
+            leadHtml,
+            status: "info",
+            showStatus: false,
+            open: index === 0,
+            extraClass: "task-trace-step--message",
+            bodyHtml: renderTaskMessageBody(text),
+        };
+    });
 }
 
-// 两区共用的陈列器：新→旧（后端已排好，这里再排一次防止载荷乱序），每条只出现一次。
-// 没有历史记录时退回改造前那块单份正文，空态仍是「暂无提交输出 / 暂无验收结果」。
-function buildTaskOutputHistoryHtml(entries, { fallbackText = "", emptyText = "" } = {}) {
-    const rows = (Array.isArray(entries) ? entries : [])
-        .filter((entry) => entry && typeof entry === "object")
-        .slice()
-        .sort((left, right) => String(right.at || "").localeCompare(String(left.at || "")));
-    if (!rows.length) {
-        const text = String(fallbackText || "").trim() || String(emptyText || "").trim();
-        return `<div class="code-block task-output-entry-body">${esc(text)}</div>`;
+// 行描述子：历史条目各一行；没有历史但还留着整份正文（提交了还没进验收、或旧数据）时，
+// 那段正文自己也占一行——中间态不该整块消失，也不退回常驻大块。
+function taskOutputStepDescriptors(entries, { tracePrefix = "output", fallbackText = "" } = {}) {
+    const descriptors = buildTaskOutputSteps(entries, { tracePrefix });
+    const fallback = String(fallbackText || "").trim();
+    if (!descriptors.length && fallback) {
+        descriptors.push({
+            traceKey: `${tracePrefix}:fallback`,
+            title: taskMessagePreviewText(fallback),
+            leadHtml: "",
+            status: "info",
+            showStatus: false,
+            open: true,
+            extraClass: "task-trace-step--message",
+            bodyHtml: renderTaskMessageBody(fallback),
+        });
     }
-    return `<div class="task-output-history">${rows.map(renderTaskOutputEntryHtml).join("")}</div>`;
+    return descriptors;
 }
 
-function renderTaskOutputSection(host, entries, fallbackText, emptyText) {
-    if (!host) return false;
-    const nextHtml = buildTaskOutputHistoryHtml(entries, { fallbackText, emptyText });
-    const changed = host.innerHTML !== nextHtml;
-    if (changed) host.innerHTML = nextHtml;
-    return changed;
+// 列表内容：有行铺行，没有行就是一条与消息列表同款的空态。
+function buildTaskOutputListInnerHtml(stepHtmlList, { emptyText = "" } = {}) {
+    const steps = Array.isArray(stepHtmlList) ? stepHtmlList : [];
+    return steps.length ? steps.join("") : `<div class="empty-state task-trace-empty">${esc(emptyText)}</div>`;
 }
 
-function renderFinalOutput(text, entries = []) {
+// 区级复制口径：**该区全部行的正文**（新→旧、行间空一行），不带时间与指向药丸。
+// 选「全部」而不是「最新一条」：两区是按事件攒起来的历史，操作员点复制通常要把这一段
+// 提交/裁决整串贴走；只要最新一条时，行内自己就能选中复制。
+function joinTaskOutputBodies(bodies) {
+    return (Array.isArray(bodies) ? bodies : [])
+        .map((text) => String(text || "").trim())
+        .filter(Boolean)
+        .join("\n\n");
+}
+
+function taskOutputCopyPlainText(entries) {
+    return joinTaskOutputBodies(sortedTaskOutputEntries(entries).map((entry) => entry?.text));
+}
+
+// 两区宿主共用这一条渲染车道：与 renderMessageList 同构（内层 .task-trace-list、
+// 渲染签名、展开态按视图状态还原、滚动位置还原），只是数据源换成了历史条目。
+function renderTaskOutputList(host, { entries, emptyText = "", fallbackText = "", viewState = null, tracePrefix = "output" } = {}) {
+    if (!(host instanceof HTMLElement)) return false;
+    const effectiveViewState = normalizeTaskDetailViewState(viewState || captureTaskDetailViewState());
+    const itemsKey = `${tracePrefix}Items`;
+    const scrollKey = `${tracePrefix}ScrollTop`;
+    const preservedScrollTop = Number(effectiveViewState?.[scrollKey] || 0);
+    const stepDescriptors = taskOutputStepDescriptors(entries, { tracePrefix, fallbackText });
+    const steps = stepDescriptors.map((step, index) => renderTraceStep({
+        ...step,
+        open: resolveTraceStepOpenState(
+            step,
+            {
+                traceItems: Array.isArray(effectiveViewState?.[itemsKey]) ? effectiveViewState[itemsKey] : [],
+            },
+            index,
+        ),
+    }));
+    let traceList = host.querySelector(".task-trace-list");
+    if (!(traceList instanceof HTMLElement)) {
+        traceList = document.createElement("div");
+        traceList.className = "task-trace-list";
+        host.replaceChildren();
+        host.appendChild(traceList);
+    }
+    // 复制按钮的正文与「铺进去的那个列表」一起记账：列表被换掉（换节点、空态重铺、
+    // 别的车道直接改写宿主）时这份记录自然失效。
+    taskOutputCopyLedgers.set(String(host.id || tracePrefix), {
+        list: traceList,
+        text: taskOutputCopyPlainText(entries) || String(fallbackText || "").trim(),
+    });
+    const renderSignature = buildTraceRenderSignature(stepDescriptors);
+    const renderNodeId = String(S.selectedNodeId || "").trim();
+    const shouldReplace = traceList.dataset.renderSignature !== renderSignature
+        || traceList.dataset.renderNodeId !== renderNodeId;
+    if (shouldReplace) {
+        traceList.innerHTML = buildTaskOutputListInnerHtml(steps, { emptyText });
+        traceList.dataset.renderSignature = renderSignature;
+        traceList.dataset.renderNodeId = renderNodeId;
+        // 指向药丸是 lucide 占位，重建后立即水合（切 tab 时 showAgent 不会再兜底）。
+        if (typeof icons === "function") icons();
+    }
+    bindTaskTraceListInteractions(traceList);
+    if (shouldReplace) {
+        const restoreScroll = () => {
+            const currentTraceList = host.querySelector(".task-trace-list");
+            if (!(currentTraceList instanceof HTMLElement)) return;
+            setElementScrollTop(currentTraceList, preservedScrollTop);
+        };
+        restoreScroll();
+        window.requestAnimationFrame(() => {
+            restoreScroll();
+            window.requestAnimationFrame(restoreScroll);
+        });
+    }
+    return shouldReplace;
+}
+
+function renderFinalOutput(text, entries = [], { viewState = null } = {}) {
     if (!U.adOutput) return false;
-    const changed = renderTaskOutputSection(
-        U.adOutput,
+    const changed = renderTaskOutputList(U.adOutput, {
         entries,
-        readableText(text, { decodeEscapes: true, emptyText: "" }),
-        "暂无提交输出",
-    );
+        fallbackText: readableText(text, { decodeEscapes: true, emptyText: "" }),
+        emptyText: "暂无提交输出",
+        viewState,
+        tracePrefix: "output",
+    });
     syncTaskOutputCopyButtons();
     return changed;
 }
 
-function renderAcceptanceResult(text, entries = []) {
+function renderAcceptanceResult(text, entries = [], { viewState = null } = {}) {
     if (!U.adAcceptance) return false;
-    const changed = renderTaskOutputSection(
-        U.adAcceptance,
+    const changed = renderTaskOutputList(U.adAcceptance, {
         entries,
-        readableText(text, { decodeEscapes: true, emptyText: "" }),
-        "暂无验收结果",
-    );
+        fallbackText: readableText(text, { decodeEscapes: true, emptyText: "" }),
+        emptyText: "暂无验收结果",
+        viewState,
+        tracePrefix: "acceptance",
+    });
     syncTaskOutputCopyButtons();
     return changed;
 }

@@ -2127,18 +2127,23 @@ async function showAgent(node, { preserveViewState = true, forceRefresh = false 
     const hasLiveRows = !!(liveViewState
         && (liveViewState.traceItems.length
             || liveViewState.messageItems.length
-            || liveViewState.spawnReviewItems.length));
+            || liveViewState.spawnReviewItems.length
+            || liveViewState.outputItems.length
+            || liveViewState.acceptanceItems.length));
     const viewState = hasLiveRows ? liveViewState : entryViewState;
     const traceChanged = !!renderExecutionTrace(mergedNode, { viewState });
     const messagesChanged = !!renderMessageList(mergedNode, { viewState });
     const spawnReviewChanged = !!renderSpawnReviewTrace(mergedNode, { viewState });
+    // 两区与消息列表同构：展开态/滚动位置一起入详情视图状态，切 tab 不丢。
     const outputChanged = !!renderFinalOutput(
         mergedNode.executionTrace?.final_output || "",
         mergedNode.submission_history || [],
+        { viewState },
     );
     const acceptanceChanged = !!renderAcceptanceResult(
         mergedNode.executionTrace?.acceptance_result || "",
         mergedNode.verdict_history || [],
+        { viewState },
     );
     void renderNodeErrorHistory(mergedNode);
     U.feedTitle.textContent = formatNodeDetailHeading(mergedNode);

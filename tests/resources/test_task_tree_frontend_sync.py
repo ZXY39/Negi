@@ -6078,7 +6078,8 @@ def test_detail_boxes_are_line_capped_and_outputs_have_copy_buttons() -> None:
         ".task-trace-code",
         ".task-trace-message-body",
         ".spawn-node-text",
-        ".task-output-shell > .code-block",
+        "#ad-output .task-trace-list",
+        "#ad-check .task-trace-list",
         ".task-prompt-disclosure[open] .task-prompt-text",
         ".ceo-thinking-line-pane",
         ".toolskill-disclosure .resource-disclosure-body",
@@ -6090,9 +6091,25 @@ def test_detail_boxes_are_line_capped_and_outputs_have_copy_buttons() -> None:
     # 视图自己的主滚动区仍保留 contain，作为该视图的滚动边界。
     feed_bodies = [body for sel, body in css_rules if ".chat-feed" in sel]
     assert any("overscroll-behavior: contain" in body for body in feed_bodies)
-    # 提交输出 / 验收结果：15 行封顶。
-    assert "max-height: calc(15 * 1.65em)" in css
+    # 提交输出 / 验收结果：与消息列表同构的折叠行列表，吃同一套 10.5 条封顶档位。
+    for selector in ("#ad-output .task-trace-list", "#ad-check .task-trace-list"):
+        list_bodies = [
+            match.group("body")
+            for match in re.finditer(r"(?P<sel>[^{}]+)\{(?P<body>[^{}]*)\}", css)
+            if selector in match.group("sel")
+        ]
+        assert list_bodies, selector
+        assert any(
+            "max-height: calc(10.5 * 48px + 10 * var(--space-3))" in body
+            and "overflow-y: auto" in body
+            for body in list_bodies
+        ), f"{selector} 需与消息列表同一档位（10.5 条封顶 + 框内滚动）"
     html = (REPO_ROOT / "g3ku/web/frontend/org_graph.html").read_text(encoding="utf-8")
+    # 两区宿主不再是代码框：按消息列表那样只当列表容器，id 与复制按钮不变。
+    assert 'class="task-trace-host" id="ad-output"' in html
+    assert 'class="task-trace-host" id="ad-check"' in html
+    assert 'class="code-block" id="ad-output"' not in html
+    assert 'class="code-block" id="ad-check"' not in html
     assert 'id="ad-output-copy"' in html
     assert 'id="ad-check-copy"' in html
     # 初始提示词独立成框；执行流程总框是可折叠 details，标题行放节点用量。
