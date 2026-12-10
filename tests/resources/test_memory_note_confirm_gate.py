@@ -332,3 +332,44 @@ def test_consolidation_staged_batch_is_terminal_only_in_its_own_lane(tmp_path: P
         assert module.MemoryManager._memory_batch_is_final(session, [envelope], consolidation=False) is False
     finally:
         manager.close()
+
+
+def test_preview_keeps_consolidation_block_and_prices_the_same_document(tmp_path: Path) -> None:
+    """A note edit must not read as "the consolidation block was deleted".
+
+    The commit path rebuilds the document from resident rows and appends the derived
+    consolidation block, so a preview that compares the full snapshot against
+    entries-only text shows a deletion that can never happen. That false diff is what
+    made one batch refuse confirmation for 3 x 8 rounds and park as protocol error.
+    """
+    manager = _manager(tmp_path)
+    try:
+        memory_id = manager._memory_repo.create_memory(
+            memory_body="一条会被归并的记忆",
+            minimal_memory="一条会被归并的记忆",
+            source="self",
+            from_user=False,
+            now_iso="2026-04-25T00:00:00+08:00",
+        )["memory_id"]
+        (manager.index_dir / "note_cat.md").write_text("# 分类视线\n- 触发词\n", encoding="utf-8")
+        manager._memory_repo.mark_consolidated([memory_id], category_ref="note_cat")
+        manager._rebuild_memory_snapshot_from_sqlite(now_iso="2026-04-25T00:00:01+08:00")
+        (manager.notes_dir / "note_plain.md").write_text("# 普通笔记\n旧行\n", encoding="utf-8")
+
+        session = _session(manager)
+        tools = _tools(manager, session)
+        staged = tools["memory_apply_batch"].invoke(
+            {"note_edits": {"note_plain": [{"old_text": "旧行", "new_text": "新行"}]}}
+        )
+
+        assert staged.get("ok") is True, staged
+        preview = staged["preview"]
+        assert "## 归并记忆" in manager.snapshot_text()
+        assert not any(
+            line.startswith("-## 归并记忆") or line.strip() == "-note 是过去沉淀的经验"
+            for line in preview["diff"]
+        ), preview["diff"]
+        assert preview["chars_after"] == preview["chars_before"], preview
+        assert preview["memory_chars_after"] == 0, preview
+    finally:
+        manager.close()

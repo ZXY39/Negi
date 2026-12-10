@@ -9271,7 +9271,15 @@ class MemoryManager:
         except _MemoryAgentValidationError as exc:
             return {"status": "unbuildable", "error": str(exc)}
         before_lines = before_text.splitlines()
-        after_lines = validated.document_text.splitlines()
+        # The commit side never writes `validated.document_text` directly: it applies the
+        # rows and then rebuilds the mirror, which appends the derived consolidation block.
+        # Pricing the entries-only text against the full snapshot therefore shows a block
+        # deletion that no commit can ever produce - the diff that made a batch refuse
+        # confirmation until every repair round was gone.
+        after_text = self._normalize_document_text(
+            self._managed_document_text(validated.document_text)
+        )
+        after_lines = after_text.splitlines()
         diff = [line for line in difflib.unified_diff(before_lines, after_lines, "当前", "改后", lineterm="", n=0)]
         truncated = max(len(diff) - self.PREVIEW_MAX_DIFF_LINES, 0)
         # The line diff above only covers resident rows, so a note-only batch would read
@@ -9368,8 +9376,11 @@ class MemoryManager:
                 {"note_ref": str(item.get("note_ref") or ""), "rows": len(list(item.get("memory_ids") or []))}
                 for item in list(validated.purged_categories or [])
             ],
-            "chars_before": len(before_lines and "\n".join(before_lines) or ""),
-            "chars_after": validated.memory_chars_after,
+            "chars_before": len(before_text),
+            # Same unit as `chars_before`: the document the reader will actually get.
+            # `memory_chars_after` stays the capacity ruler (resident entries only).
+            "chars_after": len(after_text),
+            "memory_chars_after": validated.memory_chars_after,
             "line_count_after": len(after_lines),
             "diff": diff[: self.PREVIEW_MAX_DIFF_LINES],
             "diff_truncated_lines": truncated,
