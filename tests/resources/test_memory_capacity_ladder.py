@@ -711,6 +711,29 @@ def test_consolidation_payload_takes_a_fixed_slice_and_skips_excluded(tmp_path: 
         manager.close()
 
 
+def test_consolidation_payload_stops_when_enough_room_is_freed(tmp_path: Path) -> None:
+    """The consolidator is a capacity move, not a full sweep of the candidate pool.
+
+    Rows are offered in survival order only until their rendered length covers
+    `resident - target`; the 80-item cap exists for the model's output budget.
+    """
+    manager = _manager(tmp_path, trigger=10**9, target=1)
+    try:
+        ids = [
+            _add(manager, body=f"记忆 {index} 的正文", minimal=f"记忆{index}")
+            for index in range(10)
+        ]
+        _set_compressed(manager, ids)
+        _paint(manager)
+        resident = manager._resident_memory_chars()
+
+        _, picked = manager._build_consolidation_payload(trigger=10**9, target=resident - 40)
+
+        assert 1 <= len(picked) < len(ids), picked
+    finally:
+        manager.close()
+
+
 def test_consolidation_pass_queues_the_next_slice(tmp_path: Path) -> None:
     manager = _manager(tmp_path, trigger=10**9, target=1)
     try:

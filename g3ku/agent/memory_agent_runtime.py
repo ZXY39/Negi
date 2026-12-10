@@ -6223,6 +6223,11 @@ class MemoryManager:
         exclude_ids: list[str] | None = None,
     ) -> tuple[str, list[str]]:
         resident = self._resident_memory_chars()
+        # How much room this batch has to free. The consolidator is still a capacity move:
+        # it receives the least-used compressed rows only until their rendered length covers
+        # that room. The 80-item cap is an output-budget limit for one model call, not the
+        # batch target; a pass continues in slices only when one slice cannot free enough.
+        need = max(resident - target, 1)
         excluded = {
             str(item or "").strip()
             for item in list(exclude_ids or [])
@@ -6230,6 +6235,7 @@ class MemoryManager:
         }
         picked: list[str] = []
         blocks: list[str] = []
+        taken = 0
         for row in self._consolidation_candidate_rows():
             if len(picked) >= _CONSOLIDATION_SLICE_SIZE:
                 break
@@ -6239,10 +6245,15 @@ class MemoryManager:
                 continue
             note_ref = str(row.get("note_ref") or "").strip()
             picked.append(memory_id)
+            # Price the room by what the row occupies now: a downgraded row only prints its
+            # summary line, so pricing by `memory_body` would claim room the block never frees.
+            taken += self._row_rendered_chars(row)
             head = f"{len(blocks) + 1})"
             if note_ref:
                 head += f" (note: {note_ref})"
             blocks.append(f"{head} {body}")
+            if taken >= need:
+                break
         if not picked:
             return "", []
         categories = sorted(
@@ -6255,7 +6266,7 @@ class MemoryManager:
         category_lines = "\n".join(f"- {name} | {scope}" for name, scope in categories) or "-（还没有分类 note）"
         payload = (
             f"长期记忆到达归并线：常驻 {resident} 字，触发线 {trigger} 字，目标 {target} 字。\n"
-            f"本次按固定分片归并：本批 {len(picked)} 条，单批上限 {_CONSOLIDATION_SLICE_SIZE} 条。\n"
+            f"本批需要释放约 {need} 字；按存活序取最前面的 {len(picked)} 条，单批最多 {_CONSOLIDATION_SLICE_SIZE} 条。\n"
             "下面每条都要在分类 note 里找到去处；找不到去处的不要退场。\n\n"
             "## 待归并记忆\n" + "\n\n".join(blocks) + "\n\n"
             "## 现有分类 note\n" + category_lines + "\n"
