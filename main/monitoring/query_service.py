@@ -54,6 +54,7 @@ from main.runtime.append_notice_context import (
 )
 from main.runtime.execution_trace_compaction import build_execution_trace_summary
 from main.runtime.node_message_kind import KIND_FRONTDOOR_NOTICE, NON_MESSAGE_KINDS
+from main.runtime.node_message_text import notification_is_acceptance_handoff, notification_mirrored_from
 from main.token_usage import aggregate_node_token_usage
 
 _CONTROL_TOOL_NAMES = {'wait_tool_execution', 'stop_tool_execution'}
@@ -258,6 +259,8 @@ class TaskQueryService:
         for item in list(self._store.list_task_delivered_notifications(task_id) or []):
             if is_system_relay_notice(item):
                 continue
+            if notification_mirrored_from(item) or notification_is_acceptance_handoff(item):
+                continue
             if str(getattr(item, 'kind', '') or '').strip() in NON_MESSAGE_KINDS:
                 continue
             node_id = str(getattr(item, 'node_id', '') or '').strip()
@@ -372,11 +375,22 @@ class TaskQueryService:
         # 消息三态数据源：delivered=待处理；consumed 且 merged_at 为空=已消费
         # （控制/决策回合处理过、内容尚未并入）；consumed 且已 merged 的行也
         # 保留（正常情况下会被同名归档记录 replace 成 merged 展示）。
+        node_notifications = list(self._store.list_task_node_notifications(task_id, node_id) or [])
         pending_child_notifications = [
             item.model_dump(mode='json')
-            for item in list(self._store.list_task_node_notifications(task_id, node_id) or [])
+            for item in node_notifications
             if str(item.status or '').strip() in {'delivered', 'consumed'}
         ]
+        # 验收镜像行（`payload.mirrored_from`）是发给被验执行节点的原信在验收节点
+        # 信箱里的副本；待验交付交接单（`payload.acceptance_handoff`）是执行节点
+        # 提交结果的指针。两者都只服务验收判定：节点详情不列行、不计
+        # `message_list_total` 与「加载更多」，树上两种未读角标也同口径不抬。
+        # 台账行与模型上下文照常保留。
+        hidden_notification_ids = {
+            str(item.notification_id or '').strip()
+            for item in node_notifications
+            if notification_mirrored_from(item) or notification_is_acceptance_handoff(item)
+        }
         node_titles = {
             str(item.node_id or '').strip(): str(item.title or item.node_id or '').strip()
             for item in list(self._store.list_task_nodes(task_id) or [])
@@ -510,6 +524,7 @@ class TaskQueryService:
             entry
             for entry in entries_by_id.values()
             if str(entry.get('kind') or '').strip() not in NON_MESSAGE_KINDS
+            and str(entry.get('notification_id') or '').strip() not in hidden_notification_ids
         ]
         # 前门来信的会话地址：任务归属会话就是发信的那条会话（投递侧按
         # `task.session_id` 校验发送方），消息行据此挂「会话」药丸并跳会话页。
@@ -556,6 +571,9 @@ class TaskQueryService:
                 continue
             message = str(item.message or '').strip()
             if not message or is_system_relay_notice(item):
+                continue
+            # 待验交付交接单只服务验收判定：节点详情「发出」列表不列行、不计条数。
+            if notification_is_acceptance_handoff(item):
                 continue
             ledger_status = str(item.status or '').strip()
             consumed_at = str(item.consumed_at or '').strip()

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,6 +21,7 @@ from main.runtime.node_message_kind import (
     KIND_CHILD_FINAL,
     KIND_FRONTDOOR_NOTICE,
     KIND_PARENT_NOTICE,
+    KIND_USER_DIRECT,
     KIND_WAKE_TIMER,
     NON_MESSAGE_KINDS,
 )
@@ -29,6 +31,7 @@ TASK = 'task:real-messages'
 ROOT = 'node:root'
 CHILD = 'node:child'
 GRANDCHILD = 'node:grandchild'
+ACCEPTANCE = 'node:acceptance'
 SESSION = 'web:real-messages'
 STAMP = '2026-12-08T00:00:00+08:00'
 
@@ -45,14 +48,20 @@ def _service(tmp_path: Path) -> MainRuntimeService:
     )
 
 
-def _node(node_id: str, *, parent: str | None = None, depth: int = 0) -> NodeRecord:
+def _node(
+    node_id: str,
+    *,
+    parent: str | None = None,
+    depth: int = 0,
+    node_kind: str = 'execution',
+) -> NodeRecord:
     return NodeRecord(
         node_id=node_id,
         task_id=TASK,
         parent_node_id=parent,
         root_node_id=ROOT,
         depth=depth,
-        node_kind='execution',
+        node_kind=node_kind,
         goal=f'goal-{node_id}',
         prompt='p',
         created_at=STAMP,
@@ -75,6 +84,7 @@ def _seed(service: MainRuntimeService) -> None:
     service.store.upsert_node(_node(ROOT))
     service.store.upsert_node(_node(CHILD, parent=ROOT, depth=1))
     service.store.upsert_node(_node(GRANDCHILD, parent=CHILD, depth=2))
+    service.store.upsert_node(_node(ACCEPTANCE, parent=ROOT, depth=1, node_kind='acceptance'))
 
 
 def _notice(
@@ -87,6 +97,7 @@ def _notice(
     message: str = '正文',
     status: str = 'delivered',
     minute: int = 0,
+    payload: dict | None = None,
 ):
     return service.store.upsert_task_node_notification(
         TaskNodeNotification(
@@ -100,6 +111,7 @@ def _notice(
             created_at=f'2026-12-08T00:{minute:02d}:00+08:00',
             delivered_at=f'2026-12-08T00:{minute:02d}:00+08:00',
             kind=kind,
+            payload=dict(payload or {}),
         )
     )
 
@@ -240,3 +252,139 @@ def test_tree_unread_badge_ignores_non_message_kinds(tmp_path):
         task_id=TASK,
         node=runtime_node,
     ) == 1
+
+
+def test_acceptance_node_inbox_hides_mirrored_messages_from_list_and_badge(tmp_path):
+    """验收节点收到的「执行节点接收的消息」镜像行只服务验收判定。
+
+    它不在节点详情消息列表列行、不计 `message_list_total`、「加载更多」翻不到，
+    树上两种节点未读角标也都不加。
+    """
+    service = _service(tmp_path)
+    _seed(service)
+
+    _notice(
+        service,
+        notification_id='notif:mirror',
+        kind=KIND_USER_DIRECT,
+        message='请先停一下',
+        target_node_id=ACCEPTANCE,
+        payload={'mirrored_from': 'notif:origin'},
+        minute=1,
+    )
+
+    payload = service.query_service.get_node_messages(TASK, ACCEPTANCE)
+    assert payload is not None
+    assert payload['message_list'] == []
+    assert payload['message_list_total'] == 0
+
+    page = service.query_service.get_node_message_page(TASK, ACCEPTANCE, direction='inbox')
+    assert page is not None
+    assert page['entries'] == []
+    assert page['total'] == 0
+
+    assert service.query_service._delivered_notice_counts_by_node(TASK) == {}
+    runtime_node = service.store.get_node(ACCEPTANCE)
+    assert runtime_node is not None
+    assert service.log_service._node_pending_notice_badge_count(
+        task_id=TASK,
+        node=runtime_node,
+    ) == 0
+
+
+def test_acceptance_handoff_hidden_from_execution_outbox_and_acceptance_inbox(tmp_path):
+    """执行节点提交的待验交付只在验收上下文里用，两侧消息列表都不列行。
+
+    投递口打 `acceptance_handoff` 标记；执行节点「发出」与验收节点「接收」都不显示、
+    不计条数，验收节点未读角标也不抬。
+    """
+    service = _service(tmp_path)
+    _seed(service)
+
+    receipt = asyncio.run(
+        service.deliver_node_message(
+            task_id=TASK,
+            target_node_id=ACCEPTANCE,
+            message='执行节点提交了新的待验交付。',
+            origin='node',
+            relation='parent',
+            source_node_id=CHILD,
+            wake=False,
+            acceptance_handoff=True,
+        )
+    )
+    assert receipt['status'] == 'delivered'
+
+    execution_payload = service.query_service.get_node_messages(TASK, CHILD)
+    assert execution_payload is not None
+    assert execution_payload['sent_message_list'] == []
+    assert execution_payload['sent_message_list_total'] == 0
+
+    acceptance_payload = service.query_service.get_node_messages(TASK, ACCEPTANCE)
+    assert acceptance_payload is not None
+    assert acceptance_payload['message_list'] == []
+    assert acceptance_payload['message_list_total'] == 0
+
+    assert service.query_service._delivered_notice_counts_by_node(TASK) == {}
+    runtime_node = service.store.get_node(ACCEPTANCE)
+    assert runtime_node is not None
+    assert service.log_service._node_pending_notice_badge_count(
+        task_id=TASK,
+        node=runtime_node,
+    ) == 0
+
+
+def test_acceptance_node_keeps_real_messages_and_plain_parent_notice(tmp_path):
+    """过滤只针对镜像行与交接单：验收节点自己的真实来信与普通父通知照常列行计数。"""
+    service = _service(tmp_path)
+    _seed(service)
+
+    _notice(
+        service,
+        notification_id='notif:direct',
+        kind=KIND_CHATBOX_DIRECT,
+        target_node_id=ACCEPTANCE,
+        message='验收节点页面直接发的',
+        minute=1,
+    )
+    _notice(
+        service,
+        notification_id='notif:parent',
+        kind=KIND_PARENT_NOTICE,
+        source_node_id=ROOT,
+        target_node_id=ACCEPTANCE,
+        message='父节点普通通知',
+        minute=2,
+    )
+
+    payload = service.query_service.get_node_messages(TASK, ACCEPTANCE)
+    assert payload is not None
+    assert [entry['notification_id'] for entry in payload['message_list']] == [
+        'notif:parent',
+        'notif:direct',
+    ]
+    assert payload['message_list_total'] == 2
+
+    _notice(
+        service,
+        notification_id='notif:child-sent',
+        kind=KIND_PARENT_NOTICE,
+        source_node_id=CHILD,
+        target_node_id=ROOT,
+        message='执行节点给父节点的汇报',
+        minute=3,
+    )
+    execution_payload = service.query_service.get_node_messages(TASK, CHILD)
+    assert execution_payload is not None
+    assert [entry['notification_id'] for entry in execution_payload['sent_message_list']] == [
+        'notif:child-sent'
+    ]
+    assert execution_payload['sent_message_list_total'] == 1
+
+    assert service.query_service._delivered_notice_counts_by_node(TASK).get(ACCEPTANCE) == 2
+    runtime_node = service.store.get_node(ACCEPTANCE)
+    assert runtime_node is not None
+    assert service.log_service._node_pending_notice_badge_count(
+        task_id=TASK,
+        node=runtime_node,
+    ) == 2

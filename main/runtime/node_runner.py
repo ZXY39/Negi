@@ -2605,6 +2605,7 @@ class NodeRunner:
             relation=RELATION_PARENT,
             source_node_id=str(node.node_id or '').strip(),
             wake=False,
+            acceptance_handoff=True,
         )
         if str(delivered.get('status') or '') not in {'delivered', 'deduplicated'}:
             logger.warning(

@@ -124,6 +124,16 @@ def notification_mirrored_from(record: Any) -> str:
     return str(payload.get('mirrored_from') or '').strip()
 
 
+def notification_is_acceptance_handoff(record: Any) -> bool:
+    """验收交接单标记：执行节点提交待验交付时由运行时写入，模型无法声明。
+
+    这一行只服务验收判定（指针 + 摘要），执行节点「发出」与验收节点「接收」两侧
+    的节点详情都不列行、不计条数；台账与模型上下文照常保留。
+    """
+    payload = record.get('payload') if isinstance(record, dict) else getattr(record, 'payload', None)
+    return bool(payload.get('acceptance_handoff')) if isinstance(payload, dict) else False
+
+
 def notification_expects_reply(record: Any) -> bool:
     """通知行是否带「要求回投」标记：只读 payload，正文一个字都不参与判定。"""
     payload = record.get('payload') if isinstance(record, dict) else getattr(record, 'payload', None)

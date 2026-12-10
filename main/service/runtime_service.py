@@ -6672,6 +6672,7 @@ class MainRuntimeService:
         external_event_id: str = '',
         mirror_of: str = '',
         source_session_key: str = '',
+        acceptance_handoff: bool = False,
     ) -> dict[str, Any]:
         """一条定向投递：判定矩阵 → 机械推导 → 指纹去重 → 落箱 → 唤醒。
 
@@ -6684,6 +6685,9 @@ class MainRuntimeService:
         `mirror_of` 只由本方法自己递归传入：它标记这一行是投给等验收执行节点的
         消息在验收节点信箱里的镜像（值=被验节点上的原行 id），渲染时据此补定位
         说明，I2 复核与尾块未读段据此识别镜像行。
+        `acceptance_handoff` 同样只有运行时能传：执行节点提交待验交付时，交接单
+        带这个标记落进验收节点信箱；节点详情的「发出」/「接收」两侧都不列行、
+        不计条数，验收判定与模型上下文照常读取这一行。
         `source_session_key` 同样只有运行时能传：它记下发信会话，渲染时给收件节点
         一个可回投的会话 id；镜像行不写回投键。
 
@@ -6884,6 +6888,7 @@ class MainRuntimeService:
                     **({'expects_reply': True} if expects_reply else {}),
                     **({'reply_via': 'chatbox'} if normalized_reply_via else {}),
                     **({'mirrored_from': normalized_mirror_of} if normalized_mirror_of else {}),
+                    **({'acceptance_handoff': True} if acceptance_handoff else {}),
                     **(
                         {'source_awaits_inspection': True}
                         if source_awaits_inspection
