@@ -3731,6 +3731,116 @@ async def test_runtime_agent_session_archives_running_assistant_before_chained_f
     assert reloaded.messages[2]["metadata"]["_transcript_state"] == "pending"
 
 
+def _follow_up_archive_loop(tmp_path: Path) -> SimpleNamespace:
+    return SimpleNamespace(
+        model="gpt-test",
+        reasoning_effort=None,
+        sessions=SessionManager(tmp_path),
+        multi_agent_runner=None,
+        memory_manager=None,
+        commit_service=None,
+        prompt_trace=False,
+        create_session_cancellation_token=lambda _session_key: None,
+        release_session_cancellation_token=lambda _session_key, _token: None,
+        cancel_session_tasks=lambda _session_key: 0,
+        _use_rag_memory=lambda: False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_runtime_agent_session_skips_follow_up_archive_when_turn_has_reply_row(
+    tmp_path: Path,
+) -> None:
+    """本轮已经写了自己的收尾行时，drain 不能再补一条占位归档行。
+
+    实盘形态：中途输入走 after_turn 排队 → 本轮自然答完、收尾行先落盘 → drain 时若
+    照旧补归档行，同一段历史就有两份表示，占位行会一直显示「处理中…」。
+    """
+    loop = _follow_up_archive_loop(tmp_path)
+    session_id = "web:ceo-follow-up-archive-skip"
+    session = RuntimeAgentSession(loop, session_key=session_id, channel="web", chat_id="ceo-follow-up-archive-skip")
+
+    original = UserInputMessage(content="Original request")
+    session._configure_user_batch([original], batch_id="batch-original")
+    session._last_prompt = original
+    session._state.is_running = True
+    session._state.latest_message = "Inspecting repo"
+    await session._persist_pending_user_messages(user_inputs=[original])
+
+    turn_id = str((original.metadata or {}).get("_transcript_turn_id") or "").strip()
+    assert turn_id
+    persisted = loop.sessions.get_or_create(session_id)
+    persisted.add_message("assistant", "Final answer", turn_id=turn_id)
+    loop.sessions.save(persisted)
+
+    queued = await session.queue_follow_up_batch(
+        [UserInputMessage(content="Queued follow-up")],
+        persist_transcript=True,
+    )
+    pending_turn_ids = {
+        str((item.metadata or {}).get("_transcript_turn_id") or "").strip()
+        for item in queued
+    }
+    await session.archive_follow_up_chain_transition(pending_follow_up_turn_ids=pending_turn_ids)
+
+    reloaded = SessionManager(tmp_path).get_or_create(session_id)
+    archived = [
+        message
+        for message in reloaded.messages
+        if str((message.get("metadata") or {}).get("source") or "").strip().lower() == "follow_up_archive"
+    ]
+    assert archived == []
+    assert [message["role"] for message in reloaded.messages] == ["user", "assistant", "user"]
+
+
+@pytest.mark.asyncio
+async def test_runtime_agent_session_archive_without_text_writes_no_placeholder(
+    tmp_path: Path,
+) -> None:
+    """没有正文可归档时落空正文 + follow_up_interrupt，不能把「处理中...」当内容落盘。"""
+    loop = _follow_up_archive_loop(tmp_path)
+    session_id = "web:ceo-follow-up-archive-empty-text"
+    session = RuntimeAgentSession(loop, session_key=session_id, channel="web", chat_id="ceo-follow-up-archive-empty-text")
+
+    original = UserInputMessage(content="Original request")
+    session._configure_user_batch([original], batch_id="batch-original")
+    session._last_prompt = original
+    session._state.is_running = True
+    await session._persist_pending_user_messages(user_inputs=[original])
+
+    turn_id = str((original.metadata or {}).get("_transcript_turn_id") or "").strip()
+    assert turn_id
+    session._frontdoor_turns = [
+        {
+            "seq": 1,
+            "turn_id": turn_id,
+            "text": "",
+            "status": "completed",
+            "tools": [{"tool_call_id": "call-1", "tool_name": "exec", "status": "success"}],
+        }
+    ]
+
+    queued = await session.queue_follow_up_batch(
+        [UserInputMessage(content="Queued follow-up")],
+        persist_transcript=True,
+    )
+    pending_turn_ids = {
+        str((item.metadata or {}).get("_transcript_turn_id") or "").strip()
+        for item in queued
+    }
+    await session.archive_follow_up_chain_transition(pending_follow_up_turn_ids=pending_turn_ids)
+
+    reloaded = SessionManager(tmp_path).get_or_create(session_id)
+    archived = [
+        message
+        for message in reloaded.messages
+        if str((message.get("metadata") or {}).get("source") or "").strip().lower() == "follow_up_archive"
+    ]
+    assert len(archived) == 1
+    assert archived[0]["content"] == ""
+    assert archived[0]["metadata"]["follow_up_interrupt"] is True
+
+
 @pytest.mark.asyncio
 async def test_runtime_agent_session_persists_failed_turn_for_follow_up_context(
     tmp_path: Path,

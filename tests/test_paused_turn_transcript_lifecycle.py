@@ -426,8 +426,18 @@ def test_error_path_keeps_unconsumed_pending_rows():
 
     # 本轮驱动行按既有行为回写；与本轮无关的 pending 行在错误路径不得退役，否则基线
     # 未回写时它会从模型上下文里永久消失。
-    assert session.messages[0]["metadata"]["_transcript_state"] == _TRANSCRIPT_STATE_COMPLETED
-    assert session.messages[1]["metadata"]["_transcript_state"] == _TRANSCRIPT_STATE_PENDING
+    # 收尾行按回合归属落在本轮提问行之后（不再 append 到转录末尾），所以按 turn_id
+    # 定位，不按位置断言。
+    def _row_by_turn(turn_id: str) -> dict:
+        return next(
+            message
+            for message in session.messages
+            if isinstance(message, dict)
+            and str((message.get("metadata") or {}).get("_transcript_turn_id") or "").strip() == turn_id
+        )
+
+    assert _row_by_turn("turn-a")["metadata"]["_transcript_state"] == _TRANSCRIPT_STATE_COMPLETED
+    assert _row_by_turn("turn-b")["metadata"]["_transcript_state"] == _TRANSCRIPT_STATE_PENDING
 
 
 def test_internal_turn_completion_stops_the_rehydrate_resurrection_loop():

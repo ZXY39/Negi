@@ -2006,6 +2006,27 @@ class RuntimeAgentSession:
             )
         return flipped
 
+    @staticmethod
+    def _transcript_has_assistant_row_for_turn(persisted_session: Any, turn_id: str) -> bool:
+        """该轮是否已经在转录里写了自己的收尾行（归档行本身不算）。"""
+        resolved_turn_id = str(turn_id or "").strip()
+        if not resolved_turn_id:
+            return False
+        messages = getattr(persisted_session, "messages", None)
+        if not isinstance(messages, list):
+            return False
+        for raw in list(messages):
+            if not isinstance(raw, dict):
+                continue
+            if str(raw.get("role") or "").strip().lower() != "assistant":
+                continue
+            metadata = raw.get("metadata") if isinstance(raw.get("metadata"), dict) else {}
+            if str(metadata.get("source") or "").strip().lower() == "follow_up_archive":
+                continue
+            if str(raw.get("turn_id") or "").strip() == resolved_turn_id:
+                return True
+        return False
+
     async def _archive_inflight_assistant_for_follow_up_ui_history(
         self,
         *,
@@ -2027,7 +2048,9 @@ class RuntimeAgentSession:
         assistant_text = str(snapshot.get("assistant_text") or "").strip()
         if not assistant_text and not snapshot_turns and not compression:
             return None
-        archived_text = assistant_text or "处理中..."
+        # 没有正文可归档就落空正文：占位文案不是内容，落进转录后会变成一条永远停在
+        # 「处理中…」的假消息。空正文由 follow_up_interrupt 交给前端按「无最终正文」画。
+        archived_text = assistant_text
         archived_from_turn_id = str(snapshot.get("turn_id") or "").strip()
         metadata = {
             "source": "follow_up_archive",
@@ -2038,11 +2061,20 @@ class RuntimeAgentSession:
         }
         if archived_from_turn_id:
             metadata["archived_from_turn_id"] = archived_from_turn_id
+        if not archived_text:
+            metadata["follow_up_interrupt"] = True
         archived_task_ids = self._task_ids_from_turns(snapshot_turns)
         if archived_task_ids:
             metadata["task_ids"] = archived_task_ids
         try:
             persisted_session = self._loop.sessions.get_or_create(self._state.session_key)
+            if archived_from_turn_id and self._transcript_has_assistant_row_for_turn(
+                persisted_session,
+                archived_from_turn_id,
+            ):
+                # 这一轮已经写了自己的收尾行（正常答完或暂停归档）：再补一条归档行就是
+                # 同一段历史的第二份表示，占位行那条旧形态只服务「同轮内插话」。
+                return None
             last_message = (
                 persisted_session.messages[-1]
                 if getattr(persisted_session, "messages", None)
@@ -3891,6 +3923,31 @@ class RuntimeAgentSession:
                 metadata[key] = value
         return metadata, str(output or "")
 
+    def _relocate_transcript_assistant_row(self, persisted_session: Any, turn_id: str) -> None:
+        """把刚 append 的收尾行搬回本轮最后一行之后（只有后面还排着别的行时才搬）。
+
+        补充消息入队时就落 pending 用户行，而收尾行要到轮末才写；不搬的话转录物理顺序
+        是 [提问, 排队补充, 答复]，界面重放、历史编辑与 Fork 都会看到错序，编辑排队行
+        时截断还会把排在后面的上一轮答复当成被删轮一起切掉。
+        """
+        resolved_turn_id = str(turn_id or "").strip()
+        messages = getattr(persisted_session, "messages", None)
+        if not resolved_turn_id or not isinstance(messages, list) or not messages:
+            return
+        last_own_index = -1
+        # 不含刚 append 的那一行：它自己也带本轮的 turn_id，会把目标位置推到末尾。
+        for index, raw in enumerate(list(messages)[:-1]):
+            if not isinstance(raw, dict):
+                continue
+            row_turn_id = str(raw.get("turn_id") or "").strip() or self._message_turn_id(raw)
+            if row_turn_id == resolved_turn_id:
+                last_own_index = index
+        target_index = last_own_index + 1
+        if target_index <= 0 or target_index >= len(messages) - 1:
+            return
+        relocated = messages.pop()
+        messages.insert(target_index, relocated)
+
     async def _persist_turn_transcript(
         self,
         *,
@@ -3983,6 +4040,9 @@ class RuntimeAgentSession:
                     logger.exception("reply_seq bump failed for {}", self._state.session_key)
             if archived_index is None:
                 persisted_session.add_message("assistant", assistant_text, **assistant_payload)
+                # 本轮之后已经排进别的行（插话时先落盘的排队用户行）时搬回逻辑位置：
+                # 物理顺序必须与回合归属一致，否则截断/重放/Fork 都会读到错序。
+                self._relocate_transcript_assistant_row(persisted_session, turn_id)
             else:
                 self._overwrite_archived_paused_assistant_row(
                     persisted_session,
