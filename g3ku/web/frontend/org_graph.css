@@ -5476,8 +5476,7 @@ textarea {
     min-width: 0;
 }
 
-/* 编辑历史消息：整块输入区搬到被编辑气泡的位置，底部草稿保持不动。
-   浮层（模型/权限/重试/审批）仍是 area 的后代，跟着一起走，不用另建一套。 */
+/* 编辑历史消息：气泡位置多出一只同款小输入框，底部输入区原样保留。 */
 .message.is-inline-editing {
     justify-content: center;
     align-items: stretch;
@@ -5487,18 +5486,146 @@ textarea {
     display: none;
 }
 
-.chat-input-area.is-inline-edit {
-    position: relative;
-    inset: auto;
+.ceo-inline-edit {
     width: min(50vw, 100%);
     margin: 0 auto;
-    padding: 0;
-    z-index: 1;
+    display: grid;
+    gap: var(--ui-space-2);
+    min-width: 0;
 }
 
-/* 行内编辑时面板默认仍向上开；上方余量不足（会被消息流裁掉）时由 JS 翻到下方。 */
-.chat-input-area.is-inline-edit .ceo-model-mode-panel.is-flipped,
-.chat-input-area.is-inline-edit .ceo-risk-panel.is-flipped {
+.ceo-inline-edit-row {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.ceo-inline-edit textarea {
+    width: 100%;
+    display: block;
+    background: var(--ui-bg-input);
+    border: 1px solid var(--ui-border);
+    border-radius: var(--ui-radius-control);
+    padding: 10px var(--ui-space-3) 58px;
+    color: var(--ui-text);
+    resize: none;
+    field-sizing: content;
+    min-height: 120px;
+    max-height: 180px;
+    overflow-y: auto;
+    font-size: 1em;
+    line-height: 1.55;
+    box-shadow: none;
+    transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+}
+
+.ceo-inline-edit textarea:focus {
+    outline: 0;
+    border-color: var(--brand-primary);
+    box-shadow: var(--shadow-md), 0 0 0 4px color-mix(in srgb, var(--brand-primary) 18%, transparent);
+}
+
+.ceo-inline-edit-tools {
+    position: absolute;
+    left: 28px;
+    bottom: 8px;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--ui-space-2);
+}
+
+.ceo-inline-edit-tool {
+    width: 40px;
+    height: 40px;
+    min-height: 40px;
+    padding: 0;
+    border: 1px solid var(--ui-border);
+    border-radius: var(--ui-radius-control);
+    background: var(--ui-bg-surface);
+    color: var(--text-primary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.ceo-inline-edit-tool:hover {
+    background: var(--ui-neutral-soft);
+    border-color: var(--ui-border-strong);
+}
+
+.ceo-inline-edit-tool svg {
+    width: 18px;
+    height: 18px;
+}
+
+.ceo-inline-edit-sendcluster {
+    position: absolute;
+    right: 28px;
+    bottom: 8px;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: calc(100% - 40px);
+}
+
+.ceo-inline-edit-model {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: min(220px, 34vw);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-muted);
+    font-size: calc(11px * var(--reading-font-scale));
+    line-height: 1.4;
+}
+
+.ceo-inline-edit-model[hidden] {
+    display: none !important;
+}
+
+.ceo-inline-edit-send {
+    flex: none;
+    min-height: 40px;
+    padding: 0 var(--ui-space-3);
+    gap: var(--ui-space-2);
+    border: 1px solid transparent;
+    border-radius: var(--ui-radius-control);
+    background: var(--brand-primary);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.ceo-inline-edit-send:disabled {
+    opacity: 0.55;
+    cursor: default;
+}
+
+.ceo-inline-edit-uploads {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.ceo-inline-edit-uploads[hidden] {
+    display: none !important;
+}
+
+.ceo-inline-edit .ceo-edit-resend-banner {
+    display: block;
+}
+
+/* 行内编辑时面板默认向上开；上方余量不足（会被消息流裁掉）时由 JS 翻到输入行下方。 */
+.ceo-inline-edit .ceo-model-mode-panel.is-flipped,
+.ceo-inline-edit .ceo-risk-panel.is-flipped {
     top: calc(100% + 12px);
     bottom: auto;
 }

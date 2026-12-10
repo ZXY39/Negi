@@ -838,11 +838,14 @@ function clearCeoModelChainDraft(sessionId) {
     writeStoredUiPreference(CEO_MODEL_CHAIN_DRAFT_KEY, JSON.stringify(store));
 }
 
-function openCeoModelModePanel() {
+function openCeoModelModePanel(options = {}) {
+    const fromInline = options?.fromInline === true;
     const sessionId = String(activeSessionId() || "").trim();
     if (!sessionId) return;
     // 两栏都锚在同一处输入行左侧：打开上下文面板时收起权限面板，避免叠在一起。
     if (typeof closeCeoRiskPanel === "function") closeCeoRiskPanel();
+    // 行内编辑时面板要临时挪进编辑框，否则会开在底部输入区。
+    if (typeof placeCeoComposerPanel === "function") placeCeoComposerPanel("ceo-model-mode-panel", fromInline);
     // 面板与重试浮标、审批浮层抢同一块输入框上方空间：打开时收起它们。
     if (typeof setCeoModelRetryFloatSuppressed === "function") setCeoModelRetryFloatSuppressed(true);
     if (typeof setCeoApprovalViewportSuppressed === "function") setCeoApprovalViewportSuppressed(true);
@@ -880,6 +883,8 @@ function openCeoModelModePanel() {
 }
 
 function closeCeoModelModePanel() {
+    // 行内打开的面板关闭后搬回底部输入行，避免下次在编辑框里留着隐藏节点。
+    if (typeof restoreCeoComposerPanelsFromInline === "function") restoreCeoComposerPanelsFromInline();
     if (!S.ceoModelSelection.panelOpen && !S.ceoModelSelection.pickerOpen) return false;
     const sessionId = String(S.ceoModelSelection.sessionId || activeSessionId() || "").trim();
     // 关闭面板不等于放弃草稿：还有未保存改动就写回存储，打开时接着改。

@@ -110,7 +110,7 @@ const S = {
     ceoVoiceAutoSend: null,
     // 顶边拖拽得到的输入框高度；0 = 未拖过，仍按内容自动增高。
     ceoInputManualHeight: 0,
-    // 编辑重发模式:{sessionId, turnId, prevDraft} | null;Fork/编辑相关辅助状态。
+    // 编辑重发模式:{sessionId, turnId, text, uploads} | null;Fork/编辑相关辅助状态。
     ceoEditResend: null,
     ceoWsOpenWaiters: [],
     ceoSessions: [],
@@ -4072,6 +4072,7 @@ function syncCeoPrimaryButton() {
     }
     const composerText = String(U.ceoInput?.value || "").trim();
     const hasComposerPayload = !!composerText || normalizeUploadList(S.ceoUploads).length > 0;
+    const editLocked = !!S.ceoEditResend;
     const isPause = pauseAvailable && !hasComposerPayload;
     const label = S.ceoPauseBusy ? "暂停中" : isPause ? "暂停" : "发送";
     const icon = isPause ? "pause" : "send";
@@ -4083,7 +4084,10 @@ function syncCeoPrimaryButton() {
         || !!S.ceoSessionCatalogBusy
         || !activeSessionId()
         || (!pauseAvailable && !hasComposerPayload)
+        || editLocked
     );
+    if (editLocked) U.ceoSend.setAttribute("title", "正在编辑上方历史消息，先发送或取消");
+    else if (U.ceoSend.getAttribute?.("title") === "正在编辑上方历史消息，先发送或取消") U.ceoSend.removeAttribute("title");
     U.ceoSend.setAttribute("aria-label", isPause ? "暂停当前 Leader 会话" : "发送消息");
     icons();
 }
@@ -4497,6 +4501,8 @@ function sendImmediateCeoMessageBatch(entries = [], { scrollMode = "bottom" } = 
 }
 
 function handleCeoPrimaryAction() {
+    // 编辑期间底部输入区只保留草稿，不承接发送/暂停：上方那条编辑一发就会截断历史。
+    if (S.ceoEditResend) return;
     const text = String(U.ceoInput?.value || "");
     const uploads = normalizeUploadList(S.ceoUploads);
     // 主按钮的两种语义由「会话是否还在跑」决定，而那个判据要现算：只看缓存的
@@ -4830,15 +4836,104 @@ function editForkErrorText(error) {
     return String(error?.message || "unknown error");
 }
 
-function renderCeoEditResendBanner() {
-    const banner = U.ceoEditResendBanner;
-    if (!banner) return;
-    const active = !!S.ceoEditResend;
-    banner.hidden = !active;
-    if (!active) {
-        banner.replaceChildren();
+// 编辑历史消息：在气泡位置多放一个同款输入框，底部输入区原样保留（草稿、附件都不动）。
+// 行内框是独立组件：自己的文本、附件、脑图标与权限按钮；模型/权限面板按需临时挪进来。
+function buildCeoInlineEditorMarkup() {
+    return `
+        <div class="ceo-edit-resend-banner" data-ceo-inline-banner hidden></div>
+        <div class="ceo-inline-edit-uploads" data-ceo-inline-uploads hidden></div>
+        <div class="ceo-inline-edit-row" data-ceo-inline-row>
+            <textarea data-ceo-inline-input rows="1" placeholder="编辑这条消息，也可以添加附件"></textarea>
+            <div class="ceo-inline-edit-tools">
+                <button type="button" class="ceo-inline-edit-tool" data-ceo-inline-brain aria-label="模型与上下文" title="模型与上下文"><i data-lucide="brain"></i></button>
+                <button type="button" class="ceo-inline-edit-tool" data-ceo-inline-attach aria-label="上传附件" title="上传附件"><i data-lucide="paperclip"></i></button>
+                <button type="button" class="ceo-inline-edit-tool" data-ceo-inline-risk aria-label="中高风险工具审批" title="中高风险工具审批"><i data-lucide="shield-alert"></i></button>
+                <input type="file" data-ceo-inline-file multiple hidden>
+            </div>
+            <div class="ceo-inline-edit-sendcluster">
+                <span class="ceo-inline-edit-model" data-ceo-inline-model hidden></span>
+                <button type="button" class="ceo-inline-edit-send" data-ceo-inline-send aria-label="发送编辑后的消息"><i data-lucide="send"></i> 发送</button>
+            </div>
+        </div>
+    `;
+}
+
+function ceoInlineEditorRefs(editorEl = null) {
+    const editor = editorEl || S.ceoEditResend?.editorEl || null;
+    if (!editor) return null;
+    const find = (selector) => (typeof editor.querySelector === "function" ? editor.querySelector(selector) : null);
+    return {
+        editor,
+        textarea: find("[data-ceo-inline-input]"),
+        uploadList: find("[data-ceo-inline-uploads]"),
+        banner: find("[data-ceo-inline-banner]"),
+        fileInput: find("[data-ceo-inline-file]"),
+        modelBadge: find("[data-ceo-inline-model]"),
+        sendBtn: find("[data-ceo-inline-send]"),
+        row: find("[data-ceo-inline-row]"),
+    };
+}
+
+function ceoInlineEditPayload() {
+    const state = S.ceoEditResend;
+    const refs = ceoInlineEditorRefs();
+    const text = refs?.textarea ? String(refs.textarea.value || "") : String(state?.text || "");
+    return { text, uploads: normalizeUploadList(state?.uploads) };
+}
+
+function syncCeoInlineEditorInputHeight(textarea = null) {
+    const input = textarea || ceoInlineEditorRefs()?.textarea;
+    if (!input || typeof input.style !== "object") return;
+    if (typeof CSS !== "undefined" && CSS.supports?.("field-sizing", "content")) return;
+    input.style.height = "auto";
+    input.style.height = `${Math.min(Number(input.scrollHeight) || 0, 200)}px`;
+}
+
+function syncCeoInlineEditSendState() {
+    const state = S.ceoEditResend;
+    const button = ceoInlineEditorRefs()?.sendBtn;
+    if (!state || !button) return;
+    const payload = ceoInlineEditPayload();
+    button.disabled = !!state.uploadBusy || (!payload.text.trim() && !payload.uploads.length);
+}
+
+function syncCeoInlineEditModelBadge() {
+    const badge = ceoInlineEditorRefs()?.modelBadge;
+    if (!badge) return;
+    const sessionId = String(activeSessionId() || "").trim();
+    const running = !!ceoRunningInflightTurnForSession(sessionId) || !!S.ceoTurnActive;
+    const label = typeof ceoLiveModelBadgeText === "function"
+        ? ceoLiveModelBadgeText(ceoCurrentUsageEstimate(), { running })
+        : "";
+    badge.textContent = label;
+    badge.hidden = !label;
+}
+
+function renderCeoInlineEditUploads() {
+    const state = S.ceoEditResend;
+    const list = ceoInlineEditorRefs()?.uploadList;
+    if (!state || !list) return;
+    const uploads = normalizeUploadList(state.uploads);
+    list.hidden = !uploads.length && !state.uploadBusy;
+    if (!uploads.length && !state.uploadBusy) {
+        list.replaceChildren?.();
         return;
     }
+    const status = state.uploadBusy ? '<div class="ceo-upload-status">附件上传中...</div>' : "";
+    list.innerHTML = `${status}${uploads.map((item, index) => renderCeoUploadChip(item, index)).join("")}`;
+    icons();
+}
+
+function renderCeoEditResendBanner() {
+    const bottom = U.ceoEditResendBanner;
+    if (bottom) {
+        bottom.hidden = true;
+        bottom.replaceChildren?.();
+    }
+    const state = S.ceoEditResend;
+    const banner = state ? ceoInlineEditorRefs()?.banner : null;
+    if (!banner) return;
+    banner.hidden = false;
     banner.innerHTML = `
         <div class="ceo-edit-resend-chip">
             <i data-lucide="pencil"></i>
@@ -4851,51 +4946,52 @@ function renderCeoEditResendBanner() {
     icons();
 }
 
-// 编辑历史消息：输入区整块搬到被编辑气泡的位置。输入的 DOM 不复制、只移动，
-// 这样脑图标/权限面板/附件/语音这些既有绑定一个都不用重写；底部草稿由编辑状态暂存。
-function ceoComposerAreaEl() {
-    const input = U.ceoInput;
-    return input && typeof input.closest === "function" ? input.closest(".chat-input-area") : null;
+function renderCeoInlineEditContent() {
+    const state = S.ceoEditResend;
+    const refs = ceoInlineEditorRefs();
+    if (!state || !refs) return;
+    if (refs.textarea && String(refs.textarea.value || "") !== String(state.text || "")) {
+        refs.textarea.value = String(state.text || "");
+    }
+    syncCeoInlineEditorInputHeight(refs.textarea);
+    renderCeoEditResendBanner();
+    renderCeoInlineEditUploads();
+    syncCeoInlineEditModelBadge();
+    syncCeoInlineEditSendState();
 }
 
-function mountCeoInlineEditComposer(messageEl) {
+function ensureCeoInlineEditorElement() {
     const state = S.ceoEditResend;
-    const area = ceoComposerAreaEl();
-    if (!state || !area || !messageEl || typeof messageEl.appendChild !== "function") return false;
-    if (!state.composerHome) {
-        state.composerHome = { parent: area.parentNode || null, nextSibling: area.nextSibling || null };
-    }
-    messageEl.appendChild(area);
+    if (!state) return null;
+    if (state.editorEl) return state.editorEl;
+    const editor = document.createElement("div");
+    editor.className = "ceo-inline-edit";
+    editor.setAttribute("data-ceo-inline-edit", "1");
+    editor.innerHTML = buildCeoInlineEditorMarkup();
+    editor.addEventListener("click", handleCeoInlineEditorClick);
+    editor.addEventListener("input", handleCeoInlineEditorInput);
+    editor.addEventListener("keydown", handleCeoInlineEditorKeydown);
+    editor.addEventListener("change", handleCeoInlineEditorChange);
+    state.editorEl = editor;
+    return editor;
+}
+
+function mountCeoInlineEditor(messageEl) {
+    const state = S.ceoEditResend;
+    if (!state || !messageEl || typeof messageEl.appendChild !== "function") return false;
+    const editor = ensureCeoInlineEditorElement();
+    if (!editor) return false;
+    messageEl.appendChild(editor);
     messageEl.classList?.add("is-inline-editing");
-    area.classList?.add("is-inline-edit");
     state.messageEl = messageEl;
+    state.rowEl = ceoInlineEditorRefs(editor)?.row || null;
+    renderCeoInlineEditContent();
+    icons();
     return true;
 }
 
-function restoreCeoInlineEditComposer() {
-    const state = S.ceoEditResend;
-    const area = ceoComposerAreaEl();
-    if (state?.messageEl) {
-        state.messageEl.classList?.remove("is-inline-editing");
-        state.messageEl = null;
-    }
-    if (!area) return;
-    area.classList?.remove("is-inline-edit");
-    clearCeoInlineComposerPanelFlip();
-    const home = state?.composerHome;
-    const parent = home?.parent;
-    if (!parent) return;
-    const next = home.nextSibling;
-    if (next && next.parentNode === parent && typeof parent.insertBefore === "function") {
-        parent.insertBefore(area, next);
-    } else if (typeof parent.appendChild === "function") {
-        parent.appendChild(area);
-    }
-    state.composerHome = null;
-}
-
-// 快照整页重建会换掉承载输入区的那条消息：按 turn_id 找回新节点再挂回去。
-function remountCeoInlineEditComposer() {
+// 快照整页重建会换掉承载输入区的那条消息：按 turn_id 找回新节点再把同一个编辑器挂回去。
+function remountCeoInlineEditor() {
     const state = S.ceoEditResend;
     const feed = U.ceoFeed;
     const turnId = String(state?.turnId || "").trim();
@@ -4906,22 +5002,177 @@ function remountCeoInlineEditComposer() {
     const button = candidates.find((el) => String(el?.dataset?.ceoEditResend || "").trim() === turnId);
     const messageEl = button && typeof button.closest === "function" ? button.closest(".message") : null;
     if (!messageEl) return false;
-    return mountCeoInlineEditComposer(messageEl);
+    return mountCeoInlineEditor(messageEl);
 }
 
-// 行内编辑时模型/权限面板仍锚在输入行上方；消息流是滚动容器，离顶部太近就会被裁掉。
+function handleCeoInlineEditorInput(event) {
+    const textarea = event.target?.closest?.("[data-ceo-inline-input]") || null;
+    if (!textarea) return;
+    const state = S.ceoEditResend;
+    if (state) state.text = String(textarea.value || "");
+    syncCeoInlineEditorInputHeight(textarea);
+    syncCeoInlineEditSendState();
+}
+
+function handleCeoInlineEditorKeydown(event) {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+    if (!event.target?.closest?.("[data-ceo-inline-input]")) return;
+    event.preventDefault();
+    submitCeoInlineEditMessage();
+}
+
+function handleCeoInlineEditorChange(event) {
+    const input = event.target?.closest?.("[data-ceo-inline-file]");
+    if (!input) return;
+    const files = [...(input.files || [])];
+    if (files.length) void uploadCeoInlineEditFiles(files);
+}
+
+function handleCeoInlineEditorClick(event) {
+    const target = event.target && typeof event.target.closest === "function" ? event.target : null;
+    if (!target) return;
+    const send = target.closest("[data-ceo-inline-send]");
+    if (send) {
+        event.preventDefault();
+        submitCeoInlineEditMessage();
+        return;
+    }
+    const brain = target.closest("[data-ceo-inline-brain]");
+    if (brain) {
+        event.preventDefault();
+        if (S.ceoModelSelection.panelOpen) closeCeoModelModePanel({ fromInline: true });
+        else openCeoModelModePanel({ fromInline: true });
+        return;
+    }
+    const risk = target.closest("[data-ceo-inline-risk]");
+    if (risk) {
+        event.preventDefault();
+        if (typeof toggleCeoRiskPanel === "function") toggleCeoRiskPanel({ fromInline: true });
+        else openCeoRiskPanel({ fromInline: true });
+        return;
+    }
+    const attach = target.closest("[data-ceo-inline-attach]");
+    if (attach) {
+        event.preventDefault();
+        ceoInlineEditorRefs()?.fileInput?.click?.();
+        return;
+    }
+    const remove = target.closest("[data-upload-remove]");
+    if (remove) {
+        event.preventDefault();
+        removeCeoInlineEditUpload(Number(remove.dataset.uploadRemove));
+        return;
+    }
+    const cancel = target.closest("[data-ceo-edit-resend-cancel]");
+    if (cancel) {
+        event.preventDefault();
+        exitCeoEditResendMode({ restoreDraft: false });
+    }
+}
+
+function submitCeoInlineEditMessage() {
+    const state = S.ceoEditResend;
+    if (!state) return;
+    const payload = ceoInlineEditPayload();
+    if (!payload.text.trim() && !payload.uploads.length) return;
+    if (state.uploadBusy) {
+        showToast({ title: "附件仍在上传", text: "请稍候再发送。", kind: "warn" });
+        return;
+    }
+    void submitCeoEditResend({ text: payload.text, uploads: payload.uploads });
+}
+
+async function uploadCeoInlineEditFiles(files = []) {
+    const state = S.ceoEditResend;
+    const list = [...(files || [])];
+    if (!state || !list.length || state.uploadBusy) return false;
+    state.uploadBusy = true;
+    renderCeoInlineEditUploads();
+    syncCeoInlineEditSendState();
+    try {
+        const uploaded = await ApiClient.uploadCeoFiles(list, String(state.sessionId || activeSessionId()));
+        if (S.ceoEditResend !== state) return false;
+        state.uploads = [...normalizeUploadList(state.uploads), ...normalizeUploadList(uploaded)];
+        showToast({ title: "上传完成", text: `已添加 ${uploaded.length} 个附件`, kind: "success" });
+        return true;
+    } catch (error) {
+        addMsg(`附件上传失败：${error?.message || "unknown error"}`, "system");
+        return false;
+    } finally {
+        if (S.ceoEditResend === state) {
+            state.uploadBusy = false;
+            renderCeoInlineEditUploads();
+            syncCeoInlineEditSendState();
+        }
+        const input = ceoInlineEditorRefs()?.fileInput;
+        if (input) input.value = "";
+    }
+}
+
+function removeCeoInlineEditUpload(index) {
+    const state = S.ceoEditResend;
+    if (!state) return;
+    const next = normalizeUploadList(state.uploads);
+    if (!Number.isInteger(index) || index < 0 || index >= next.length) return;
+    next.splice(index, 1);
+    state.uploads = next;
+    renderCeoInlineEditUploads();
+    syncCeoInlineEditSendState();
+}
+
+// 模型/权限面板是单例：行内打开时临时挪进编辑框（位置仍锚在输入行），关闭/退出时搬回底部。
+const CEO_INLINE_PANEL_IDS = ["ceo-model-mode-panel", "ceo-risk-panel"];
+
+function placeCeoComposerPanel(panelId = "", fromInline = false) {
+    const state = S.ceoEditResend;
+    if (!state) return;
+    if (!fromInline) {
+        restoreCeoComposerPanelsFromInline();
+        return;
+    }
+    const row = state.rowEl;
+    if (!row) return;
+    const homes = state.panelHomes || (state.panelHomes = {});
+    CEO_INLINE_PANEL_IDS.forEach((id) => {
+        const panel = document.getElementById(id);
+        if (!panel || panel.parentElement === row) return;
+        if (!homes[id]) homes[id] = { parent: panel.parentElement, nextSibling: panel.nextSibling || null };
+        row.appendChild(panel);
+    });
+}
+
+function restoreCeoComposerPanelsFromInline() {
+    const state = S.ceoEditResend;
+    const homes = state?.panelHomes;
+    if (!homes) return;
+    clearCeoInlineComposerPanelFlip();
+    CEO_INLINE_PANEL_IDS.forEach((id) => {
+        const panel = document.getElementById(id);
+        const home = homes[id];
+        if (!panel || !home?.parent) return;
+        const next = home.nextSibling;
+        if (next && next.parentNode === home.parent && typeof home.parent.insertBefore === "function") {
+            home.parent.insertBefore(panel, next);
+        } else if (typeof home.parent.appendChild === "function") {
+            home.parent.appendChild(panel);
+        }
+    });
+    state.panelHomes = null;
+}
+
+// 行内编辑时面板仍锚在输入行上方；消息流是滚动容器，离顶部太近就会被裁掉。
 // 打开面板时量一次上下余量，上方放不下就翻到输入行下方展开。
 function syncCeoInlineComposerPanelPlacement(panelEl = null) {
-    const area = ceoComposerAreaEl();
+    const state = S.ceoEditResend;
+    const row = state?.rowEl;
     const panel = panelEl;
-    if (!area || !panel) return;
-    if (!area.classList?.contains?.("is-inline-edit")) {
+    if (!row || !panel) return;
+    if (panel.parentElement !== row) {
         panel.classList?.remove("is-flipped");
         return;
     }
     const feed = U.ceoFeed;
-    const row = panel.parentElement;
-    if (!feed || !row || typeof panel.getBoundingClientRect !== "function") return;
+    if (!feed || typeof panel.getBoundingClientRect !== "function") return;
     const feedRect = feed.getBoundingClientRect();
     const rowRect = row.getBoundingClientRect();
     const panelHeight = Number(panel.getBoundingClientRect().height) || 0;
@@ -4933,16 +5184,16 @@ function syncCeoInlineComposerPanelPlacement(panelEl = null) {
 }
 
 function syncCeoInlineComposerPanels() {
-    const area = ceoComposerAreaEl();
-    if (!area || typeof area.querySelectorAll !== "function") return;
-    Array.from(area.querySelectorAll(".ceo-model-mode-panel, .ceo-risk-panel") || [])
+    const row = S.ceoEditResend?.rowEl;
+    if (!row || typeof row.querySelectorAll !== "function") return;
+    Array.from(row.querySelectorAll(".ceo-model-mode-panel, .ceo-risk-panel") || [])
         .forEach((panel) => syncCeoInlineComposerPanelPlacement(panel));
 }
 
 function clearCeoInlineComposerPanelFlip() {
-    const area = ceoComposerAreaEl();
-    if (!area || typeof area.querySelectorAll !== "function") return;
-    Array.from(area.querySelectorAll(".is-flipped") || [])
+    const row = S.ceoEditResend?.rowEl;
+    if (!row || typeof row.querySelectorAll !== "function") return;
+    Array.from(row.querySelectorAll(".is-flipped") || [])
         .forEach((panel) => panel.classList?.remove("is-flipped"));
 }
 
@@ -4950,22 +5201,24 @@ function enterCeoEditResendMode(message = {}, turnId = "", messageEl = null) {
     const sessionId = activeSessionId();
     const key = String(turnId || "").trim();
     if (!sessionId || !key) return;
-    const prevDraft = captureCeoComposerDraftFromUi();
-    S.ceoEditResend = { sessionId, turnId: key, prevDraft, composerHome: null, messageEl: null };
-    // 输入区搬进消息流会给 feed 增高；若还挂着「跟随最新」或上一次重建的钉底目标，
-    // 高度一变就被拽回底部，正在编辑的这条消息反而滚出视野。编辑是显式定位动作，
-    // 先脱离跟随并撤掉挂起的还原，再按气泡位置落位。
+    if (S.ceoEditResend) exitCeoEditResendMode({ restoreDraft: false });
+    S.ceoEditResend = {
+        sessionId,
+        turnId: key,
+        text: String(message?.content || ""),
+        uploads: normalizeUploadList(message?.attachments),
+        uploadBusy: false,
+        editorEl: null,
+        rowEl: null,
+        messageEl: null,
+        panelHomes: null,
+    };
+    if (typeof closeCeoModelModePanel === "function") closeCeoModelModePanel({ fromInline: true });
+    if (typeof closeCeoRiskPanel === "function") closeCeoRiskPanel({ fromInline: true });
+    // 行内框会给消息流增高：先脱离「跟随最新」，否则编辑中的这条会被钉底逻辑拽出视野。
     if (typeof stopCeoFeedViewportHold === "function") stopCeoFeedViewportHold();
     if (typeof setCeoFeedFollowLatest === "function") setCeoFeedFollowLatest(false);
-    if (U.ceoInput) U.ceoInput.value = String(message?.content || "");
-    S.ceoUploads = normalizeUploadList(message?.attachments);
-    renderPendingCeoUploads();
-    // 输入区整块搬到被编辑的气泡里：脑图标、权限按钮、附件、语音、发送键一起过去，
-    // 底部那份草稿留在状态里不被覆盖，取消时原样放回。
-    const mounted = mountCeoInlineEditComposer(messageEl) || remountCeoInlineEditComposer();
-    renderCeoEditResendBanner();
-    syncCeoInputHeight();
-    syncCeoPrimaryButton();
+    const mounted = mountCeoInlineEditor(messageEl) || remountCeoInlineEditor();
     if (mounted && messageEl && typeof messageEl.scrollIntoView === "function") {
         try {
             messageEl.scrollIntoView({ block: "nearest" });
@@ -4973,27 +5226,31 @@ function enterCeoEditResendMode(message = {}, turnId = "", messageEl = null) {
             void error;
         }
     }
+    syncCeoPrimaryButton();
+    const textarea = ceoInlineEditorRefs()?.textarea;
     try {
-        U.ceoInput?.focus?.({ preventScroll: true });
+        textarea?.focus?.({ preventScroll: true });
     } catch (error) {
         void error;
-        U.ceoInput?.focus?.();
+        textarea?.focus?.();
     }
 }
 
 function exitCeoEditResendMode({ restoreDraft = false } = {}) {
+    void restoreDraft;
     const state = S.ceoEditResend;
-    // 先搬回底部再清状态：卸载要读 composerHome。
-    restoreCeoInlineEditComposer();
-    S.ceoEditResend = null;
-    if (restoreDraft && state) {
-        if (U.ceoInput) U.ceoInput.value = String(state.prevDraft?.text || "");
-        S.ceoUploads = normalizeUploadList(state.prevDraft?.uploads);
-        renderPendingCeoUploads();
-        syncCeoInputHeight();
-        syncCeoPrimaryButton();
+    if (!state) {
+        renderCeoEditResendBanner();
+        return;
     }
+    if (typeof closeCeoModelModePanel === "function") closeCeoModelModePanel({ fromInline: true });
+    if (typeof closeCeoRiskPanel === "function") closeCeoRiskPanel({ fromInline: true });
+    restoreCeoComposerPanelsFromInline();
+    if (state.editorEl && typeof state.editorEl.remove === "function") state.editorEl.remove();
+    if (state.messageEl) state.messageEl.classList?.remove("is-inline-editing");
+    S.ceoEditResend = null;
     renderCeoEditResendBanner();
+    syncCeoPrimaryButton();
 }
 
 function handleCeoEditResendClick(turnId, triggerEl = null) {
@@ -5138,6 +5395,13 @@ async function submitCeoEditResend({ text = "", uploads = [] } = {}) {
     syncCeoPrimaryButton();
     let truncated = false;
     const restoreComposerPayload = () => {
+        // 编辑框还在（截断前就失败）：回填行内框；截断后已经退出编辑，才回填底部输入区。
+        if (S.ceoEditResend) {
+            S.ceoEditResend.text = normalizedText;
+            S.ceoEditResend.uploads = normalizedUploads;
+            renderCeoInlineEditContent();
+            return;
+        }
         if (U.ceoInput) U.ceoInput.value = normalizedText;
         S.ceoUploads = normalizedUploads;
         renderPendingCeoUploads();
@@ -5152,12 +5416,8 @@ async function submitCeoEditResend({ text = "", uploads = [] } = {}) {
         S.ceoQueuedFollowUps = { ...(S.ceoQueuedFollowUps || {}), [sessionId]: [] };
         renderQueuedCeoFollowUps(sessionId);
         clearCeoSessionSnapshotCache(sessionId);
+        // 只收掉行内编辑框；底部输入区的草稿与附件不属于这次编辑，一律不动。
         exitCeoEditResendMode({ restoreDraft: false });
-        if (U.ceoInput) U.ceoInput.value = "";
-        S.ceoUploads = [];
-        clearCeoComposerDraft(sessionId);
-        syncCeoInputHeight();
-        renderPendingCeoUploads();
         resetCeoSessionState({ scrollToLatest: true });
         S.ceoSessionBusy = true;
         initCeoWs();
@@ -7232,7 +7492,7 @@ function renderCeoSnapshot(messages = [], inflightTurn = null, { sessionId = "",
             { sessionId: targetSessionId, cacheField: "inflight_turn" }
         );
         // 编辑中的输入区挂在消息节点里：整页重建后按 turn_id 挂回新气泡，找不到就退出编辑。
-        if (S.ceoEditResend && !remountCeoInlineEditComposer()) {
+        if (S.ceoEditResend && !remountCeoInlineEditor()) {
             exitCeoEditResendMode({ restoreDraft: true });
         }
         // 转录里进行中回合的压缩标记行改切进回合回合轨道（见函数注）。
@@ -12108,13 +12368,13 @@ function sendCeoMessage() {
         return;
     }
     if (S.ceoEditResend) {
-        // 编辑重发模式:走截断→重连→发送的专用时序,绝不进 follow-up 队列。
-        const editState = S.ceoEditResend;
-        if (String(editState.sessionId || "") === activeSessionId()) {
-            void submitCeoEditResend({ text, uploads });
-            return;
-        }
-        exitCeoEditResendMode({ restoreDraft: false });
+        // 底部输入区在编辑期间保持原样，但不接新消息：上方那条编辑一发就会截断历史。
+        showToast({
+            title: "请先完成编辑",
+            text: "上方正在编辑历史消息，发送或取消后再发送新消息。",
+            kind: "warn",
+        });
+        return;
     }
     try {
         // 用「这条会话是否还有没走完的一轮」判定，而不是逐帧布尔量：
@@ -14752,7 +15012,7 @@ function bindGlobalOverlays() {
     document.addEventListener("click", (e) => {
         if (!(e.target instanceof Element)) return;
         if (!e.target.closest(".resource-select-shell")) closeResourceSelects();
-        if (!e.target.closest("#ceo-model-mode-panel") && !e.target.closest("#ceo-context-usage-brain")) {
+        if (!e.target.closest("#ceo-model-mode-panel") && !e.target.closest("#ceo-context-usage-brain") && !e.target.closest(".ceo-inline-edit")) {
             closeCeoModelModePanel();
         }
         if (!e.target.closest(".ceo-session-actions.toolbar-dropdown")) closeCeoSessionMenus();

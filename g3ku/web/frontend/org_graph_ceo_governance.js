@@ -522,12 +522,15 @@ async function saveToolGovernanceMode({ enabled = null, whitelistTools = null } 
     }
 }
 
-function openCeoRiskPanel() {
+function openCeoRiskPanel(options = {}) {
+    const fromInline = options?.fromInline === true;
     ensureCeoGovernanceState();
     const state = governanceModeState();
     if (state.panelOpen) return;
     // 两栏都锚在同一处输入行左侧，同时开着会叠在一起。
     if (typeof closeCeoModelModePanel === "function") closeCeoModelModePanel();
+    // 行内编辑时面板要临时挪进编辑框，否则会开在底部输入区。
+    if (typeof placeCeoComposerPanel === "function") placeCeoComposerPanel("ceo-risk-panel", fromInline);
     state.panelOpen = true;
     renderCeoRiskPanel();
     // 行内编辑时面板可能得翻到输入行下方，避免被消息流的滚动容器裁掉。
@@ -541,6 +544,7 @@ function openCeoRiskPanel() {
 
 function closeCeoRiskPanel() {
     ensureCeoGovernanceState();
+    if (typeof restoreCeoComposerPanelsFromInline === "function") restoreCeoComposerPanelsFromInline();
     const state = governanceModeState();
     if (!state.panelOpen) return;
     state.panelOpen = false;
@@ -549,10 +553,10 @@ function closeCeoRiskPanel() {
     if (typeof syncCeoComposerFloatingPill === "function") syncCeoComposerFloatingPill();
 }
 
-function toggleCeoRiskPanel() {
+function toggleCeoRiskPanel(options = {}) {
     ensureCeoGovernanceState();
     if (governanceModeState().panelOpen) closeCeoRiskPanel();
-    else openCeoRiskPanel();
+    else openCeoRiskPanel(options);
 }
 
 function hoistToolDetailLayer() {
@@ -1586,7 +1590,11 @@ function bindCeoRiskUi() {
     }
     if (!U.ceoRiskOutsideBound) {
         U.ceoRiskOutsideBound = true;
-        document.addEventListener("click", () => closeCeoRiskPanel());
+        document.addEventListener("click", (event) => {
+            // 行内编辑框里的点击（含临时挪进来的面板）不该被“点外面就关”收掉。
+            if (event?.target instanceof Element && event.target.closest(".ceo-inline-edit")) return;
+            closeCeoRiskPanel();
+        });
     }
 }
 
