@@ -139,12 +139,15 @@ function writeCeoFeedScrollTop(feed, value) {
 
 // 方向不可判的手势（拖滚动条 / 触摸滑动）之后，读数跑到程序上次落定值上方，就是用户
 // 在往回看。只认 1.5s 手势窗口：窗口外的读数变化属于环境改写（重建塌陷、浏览器夹取）。
-// 只判「比基线更小」：向下滚是用户想看最新内容，不该被当成离开跟随。
+// 只判「比基线更小」且「已经离开底部附近」：向下追最新、或只在底部阈值内微调，都不算离开。
 function ceoFeedUserMovedFromProgrammaticTop(feed = U?.ceoFeed) {
     if (!feed || ceoFeedLastProgrammaticTop < 0) return false;
     if (String(S.ceoFeedRenderSessionId || "") !== ceoFeedLastProgrammaticSessionId) return false;
     if (Date.now() - ceoFeedUserScrollIntentAt >= 1500) return false;
     const top = Math.max(0, Number(feed.scrollTop || 0));
+    const maxTop = Math.max(0, Number(feed.scrollHeight || 0) - Number(feed.clientHeight || 0));
+    // 仍在底部阈值内：用户只是微调滚动条，跟随应继续（与 ceoFeedNearBottom 同口径）。
+    if (maxTop - top <= 64) return false;
     // 1px 内是子像素与夹取的正常误差。
     return top < ceoFeedLastProgrammaticTop - 2;
 }
