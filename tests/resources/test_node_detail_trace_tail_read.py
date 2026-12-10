@@ -160,6 +160,8 @@ def _service(*, turn_count: int = TURN_COUNT, missing: set[str] | None = None) -
     service = TaskQueryService(store=store, file_store=None, log_service=_LogService())
     service._node_message_list = lambda **kwargs: []  # type: ignore[assignment]
     service._node_sent_message_list = lambda **kwargs: []  # type: ignore[assignment]
+    # 「提交输出 / 验收结果」两区的倒序历史同样读台账，这一档不测它。
+    service._node_acceptance_history = lambda **kwargs: ([], [])  # type: ignore[assignment]
     return service, store
 
 
