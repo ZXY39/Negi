@@ -212,6 +212,9 @@ const S = {
     liveDurationIntervalId: null,
     activeSessionId: "",
     ceoSessionBusy: false,
+    // 会话三点菜单的开态是数据态：运行中 ceo.sessions.patch 会整卡替换/整表重建，
+    // 只活在 DOM class 里就会被补丁帧顺手关掉。渲染一律按它投影。
+    ceoSessionMenuOpenId: "",
     ceoSessionCatalogBusy: false,
     ceoSessionSwitchToken: 0,
     taskDefaults: {

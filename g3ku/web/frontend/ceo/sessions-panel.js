@@ -361,6 +361,10 @@ function canActivateCeoSessions() {
 }
 
 function closeCeoSessionMenus({ restoreFocus = false } = {}) {
+    // 先清数据态：整表重建会把 shell 节点一起换掉，那时 DOM 里已经找不到可关的
+    // shell，只清 DOM 会把开态留在 S 里，下一次渲染自己弹回来。
+    const hadOpenState = !!S.ceoSessionMenuOpenId;
+    S.ceoSessionMenuOpenId = "";
     const openMenus = [...(U.ceoSessionList?.querySelectorAll(".ceo-session-actions.is-open") || [])];
     let closed = false;
     openMenus.forEach((shell) => {
@@ -374,12 +378,15 @@ function closeCeoSessionMenus({ restoreFocus = false } = {}) {
         }
         closed = true;
     });
-    return closed;
+    return closed || hadOpenState;
 }
 
 function setCeoSessionMenuOpen(sessionId, open, { restoreFocus = false } = {}) {
     const targetId = String(sessionId || "").trim();
     if (!targetId) return false;
+    // 数据态先落：后面即使有 shell 不在 DOM 里（刚被重建、渠道折叠），
+    // 下一次渲染也知道该开哪一扇。open=false 一律全关，与下面的 shell 循环同义。
+    S.ceoSessionMenuOpenId = open ? targetId : "";
     let matched = false;
     [...(U.ceoSessionList?.querySelectorAll(".ceo-session-actions[data-session-menu]") || [])].forEach((shell) => {
         const currentId = String(shell.dataset.sessionMenu || "").trim();
@@ -463,6 +470,8 @@ function resetCeoSessionState({ scrollToLatest = false } = {}) {
 function renderCeoSessionCard(item, { allowActions = false, index = -1, channelGroup = "" } = {}) {
     const sessionId = String(item?.session_id || "");
     const groupId = String(channelGroup || "").trim();
+    // 开态只认数据态：这张卡会被 ceo.sessions.patch 整卡替换，DOM class 带不过去。
+    const menuOpen = !!sessionId && sessionId === S.ceoSessionMenuOpenId;
     const isActive = sessionId === activeSessionId();
     const isRunning = !!item?.is_running;
     const isErrored = String(item?.status || "").trim().toLowerCase() === "error";
@@ -506,7 +515,7 @@ function renderCeoSessionCard(item, { allowActions = false, index = -1, channelG
         item?.is_readonly && !item?.can_message ? '<span class="ceo-session-pill readonly">只读</span>' : "",
     ].filter(Boolean).join("");
     return `
-        <div class="ceo-session-card${isActive ? " is-active" : ""}${unreadCount > 0 ? " has-unread" : ""}${isRunning ? " is-running" : ""}${isAttention ? " is-attention" : ""}${isBulkMode ? " is-bulk-mode" : ""}${isSelected ? " is-bulk-selected" : ""}${isPinned ? " is-pinned" : ""}" role="listitem" data-ceo-session-card="${esc(sessionId)}"${dragAttrs}>
+        <div class="ceo-session-card${isActive ? " is-active" : ""}${unreadCount > 0 ? " has-unread" : ""}${isRunning ? " is-running" : ""}${isAttention ? " is-attention" : ""}${isBulkMode ? " is-bulk-mode" : ""}${isSelected ? " is-bulk-selected" : ""}${isPinned ? " is-pinned" : ""}${menuOpen ? " is-menu-open" : ""}" role="listitem" data-ceo-session-card="${esc(sessionId)}"${dragAttrs}>
             ${isBulkMode ? `
                 <label class="ceo-session-checkbox" aria-label="${esc(`选择会话 ${title}`)}">
                     <input type="checkbox" data-session-bulk-checkbox="${esc(sessionId)}" ${isSelected ? "checked" : ""}>
@@ -533,11 +542,11 @@ function renderCeoSessionCard(item, { allowActions = false, index = -1, channelG
                 ${unreadCount > 0 ? `<span class="ceo-session-unread" aria-label="${esc(`${unreadCount} unread message${unreadCount > 1 ? "s" : ""}`)}">${esc(unreadText)}</span>` : ""}
             </button>
             ${allowActions && !isBulkMode ? `
-                <div class="ceo-session-actions toolbar-dropdown" data-session-menu="${esc(sessionId)}" aria-label="Session actions">
-                    <button type="button" class="ceo-session-action ceo-session-menu-trigger" data-session-menu-toggle="${esc(sessionId)}" aria-label="More session actions" aria-haspopup="menu" aria-expanded="false">
+                <div class="ceo-session-actions toolbar-dropdown${menuOpen ? " is-open" : ""}" data-session-menu="${esc(sessionId)}" aria-label="Session actions">
+                    <button type="button" class="ceo-session-action ceo-session-menu-trigger" data-session-menu-toggle="${esc(sessionId)}" aria-label="More session actions" aria-haspopup="menu" aria-expanded="${menuOpen ? "true" : "false"}">
                         <i data-lucide="more-horizontal"></i>
                     </button>
-                    <div class="toolbar-menu ceo-session-menu" role="menu" hidden>
+                    <div class="toolbar-menu ceo-session-menu" role="menu"${menuOpen ? "" : " hidden"}>
                         <div class="ceo-session-menu-info">
                             <span class="ceo-session-menu-info-row">
                                 <span>会话 ID</span>
@@ -602,8 +611,27 @@ function patchCeoSessionCard(sessionId) {
     return true;
 }
 
+// 开态只跟"这一帧真正会画出来的卡片"走：会话被删除、被筛选移出、渠道组折叠、
+// 进入多选、收起面板时把开态剪掉，否则下一次渲染会把它重新画出来。
+function pruneCeoSessionMenuState() {
+    const openId = String(S.ceoSessionMenuOpenId || "").trim();
+    if (!openId) return false;
+    const rows = S.ceoSessionTab === "channel"
+        // 渠道页签按未折叠的组算：visibleCeoSessions() 对渠道返回的扁平列表
+        // 包含折叠组，用它判会让"折叠再展开"时菜单自己复活。
+        ? flattenChannelGroups(visibleCeoChannelGroups())
+        : (Array.isArray(S.ceoLocalSessions) ? S.ceoLocalSessions : []);
+    const stillVisible = !!S.ceoSessionPanelExpanded
+        && !S.ceoBulkMode
+        && rows.some((item) => String(item?.session_id || "").trim() === openId);
+    if (stillVisible) return false;
+    S.ceoSessionMenuOpenId = "";
+    return true;
+}
+
 function renderCeoSessions(options = {}) {
     if (!U.ceoSessionList) return;
+    pruneCeoSessionMenuState();
     const patchSessionId = String(options?.patchSessionId || "").trim();
     if (patchSessionId && ceoSessionIncrementalPatchAllowed() && patchCeoSessionCard(patchSessionId)) {
         syncCeoComposerReadonlyState();
