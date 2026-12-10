@@ -136,6 +136,7 @@ def register(
     actor_role: str = "",
     owner_pid: int | None = None,
     label: str = "",
+    origin: str = "",
 ) -> dict[str, Any]:
     """登记一个后台进程。`create_time` 取不到时按 0 存，kill 侧会拒绝无身份条目。"""
     create_time = process_create_time(pid) or 0.0
@@ -153,11 +154,61 @@ def register(
         "owner_pid": normalized_owner_pid,
         "owner_create_time": process_create_time(normalized_owner_pid) or 0.0,
         "label": str(label or ""),
+        "origin": str(origin or ""),
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }
     path = _entry_path(scope, int(pid), create_time)
     path.write_text(json.dumps(entry, ensure_ascii=False, indent=2), encoding="utf-8")
     return entry
+
+
+def register_detached_tree(
+    *,
+    scope: str,
+    session_key: str,
+    pids: list[int] | tuple[int, ...],
+    cmd: str,
+    task_id: str = "",
+    node_id: str = "",
+    actor_role: str = "",
+    log_path: str = "",
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """登记前台 exec 里经 `Start-Process` 一类写法脱离出去的派生进程。
+
+    这些进程不接 exec 的输出管道，也不是 broker 起的，本来谁都不认领；命令结束前
+    扫出来登记进归属表，`process_kill` 才有账可查。`limit` 只是病态命令的保险丝
+    （一条命令 fork 出几千个进程时不至于写爆登记目录），正常批量派生全部登记。
+    """
+    limit_value = max(0, int(limit))
+    ordered: list[int] = []
+    for raw in pids or []:
+        try:
+            pid = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if pid > 0 and pid not in ordered:
+            ordered.append(pid)
+    entries: list[dict[str, Any]] = []
+    for pid in ordered[:limit_value]:
+        if process_create_time(pid) is None:
+            # 扫描到登记之间退出的进程：没有身份就不登，避免留一条永远对不上的条目。
+            continue
+        entries.append(
+            register(
+                scope=scope,
+                pid=pid,
+                cmd=str(cmd or "")[:200],
+                log_path=str(log_path or ""),
+                session_key=session_key,
+                task_id=task_id,
+                node_id=node_id,
+                actor_role=actor_role,
+                label=f"detached: {str(cmd or '').strip()[:80]}",
+                origin="detached-scan",
+            )
+        )
+    return entries
 
 
 def _load_entry(path: Path) -> dict[str, Any] | None:

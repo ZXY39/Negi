@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -123,6 +124,65 @@ _DETACHED_SPAWN_NOTE = (
     "`background: true`（purpose 必填）：运行时会把它 detach、登记归属、输出落日志文件，"
     "并在它退出时主动叫醒你。"
 )
+
+# 派生登记：一条命令最多记多少个（病态命令的保险丝，正常批量派生全部登记）。
+_DETACHED_REGISTRATION_LIMIT = 200
+# 提示文案里最多列几个 pid，其余只报数量，避免每条命令多出几十行。
+_DETACHED_REGISTRATION_SHOWN = 8
+# 判定"这次派生"的时间余量：扫描与调用开始之间的时钟抖动。
+_DETACHED_REGISTRATION_SKEW_SECONDS = 2.0
+
+
+def select_detached_pids(
+    rows: list[dict[str, Any]],
+    *,
+    shell_pid: int,
+    started_at: float,
+    limit: int = _DETACHED_REGISTRATION_LIMIT,
+    is_protected: Any = None,
+) -> tuple[list[int], int]:
+    """从进程快照里挑出本次前台调用派生、仍存活的进程。
+
+    只按 `ppid` 链向下走：Windows 上父进程退出后子进程的 ParentProcessId 仍然保留，
+    所以命令收尾时还能认出"这次派出去的"。早于 `started_at` 的进程（同名的前朝进程）
+    不认；`is_protected(pid)` 命中的进程不入账。返回 (pids, 超上限被丢弃的数量)。
+    """
+    by_parent: dict[int, list[dict[str, Any]]] = {}
+    for row in rows or []:
+        try:
+            pid = int(row.get("pid") or 0)
+            ppid = int(row.get("ppid") or 0)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if pid <= 0:
+            continue
+        by_parent.setdefault(ppid, []).append(row)
+    threshold = float(started_at) - _DETACHED_REGISTRATION_SKEW_SECONDS
+    seen: set[int] = set()
+    queue: list[int] = [int(shell_pid)]
+    found: list[int] = []
+    while queue:
+        parent = queue.pop()
+        for row in by_parent.get(parent, []):
+            pid = int(row["pid"])
+            if pid in seen:
+                continue
+            seen.add(pid)
+            queue.append(pid)
+            try:
+                created = float(row.get("create_time") or 0.0)
+            except (TypeError, ValueError):
+                created = 0.0
+            if created and created < threshold:
+                continue
+            if callable(is_protected) and is_protected(pid):
+                continue
+            found.append(pid)
+    found.sort()
+    limit_value = max(0, int(limit))
+    if len(found) > limit_value:
+        return found[:limit_value], len(found) - limit_value
+    return found, 0
 
 _SWEPT_TREE_DESCENDANT_LIMIT = 8
 
@@ -414,6 +474,8 @@ class ExecTool(Tool):
         env = self._build_subprocess_env(runtime=runtime, cwd=cwd)
         # 只对前台调用提示：background=true 就是官方脱离通道，不需要再导流。
         detach_note = "" if background else self._detached_spawn_note(command)
+        # 派生登记用"调用开始时刻"切时间窗，必须在起进程之前取。
+        call_started_at = time.time()
 
         if background:
             return self._start_background(
@@ -480,7 +542,16 @@ class ExecTool(Tool):
                 )
                 timeout_notes = [
                     note
-                    for note in (detach_note, self._swept_process_tree_note(kill_result))
+                    for note in (
+                        detach_note,
+                        self._register_detached_children(
+                            shell_pid=int(process.pid),
+                            started_at=call_started_at,
+                            command=command,
+                            runtime=runtime,
+                        ),
+                        self._swept_process_tree_note(kill_result),
+                    )
                     if note
                 ]
                 return self._build_payload(
@@ -500,6 +571,15 @@ class ExecTool(Tool):
                 )
 
             extra_notes: list[str] = [detach_note] if detach_note else []
+            if detach_note:
+                registration_note = self._register_detached_children(
+                    shell_pid=int(process.pid),
+                    started_at=call_started_at,
+                    command=command,
+                    runtime=runtime,
+                )
+                if registration_note:
+                    extra_notes.append(registration_note)
             if drain_timed_out:
                 extra_notes.append(_DRAIN_TIMEOUT_NOTE)
             if process.returncode != 0 and self._is_python_inline_syntax_failure(command, stderr_capture):
@@ -520,13 +600,27 @@ class ExecTool(Tool):
             )
 
         except Exception as e:
+            failure_notes: list[str] = [detach_note] if detach_note else []
+            try:
+                active_process = locals().get("process")
+                if detach_note and active_process is not None:
+                    note = self._register_detached_children(
+                        shell_pid=int(active_process.pid),
+                        started_at=call_started_at,
+                        command=command,
+                        runtime=runtime,
+                    )
+                    if note:
+                        failure_notes.append(note)
+            except Exception:
+                pass
             return self._build_payload(
                 status="error",
                 exit_code=None,
                 stdout_text="",
                 stderr_text=str(e),
                 error=f"Error executing command: {str(e)}",
-                extra_notes=[detach_note] if detach_note else None,
+                extra_notes=failure_notes or None,
             )
         finally:
             # 正常路径已在 _finalize_full_output 里关闭并删除；这里兜住取消/异常路径，
@@ -648,6 +742,74 @@ class ExecTool(Tool):
             if match:
                 return _DETACHED_SPAWN_NOTE.format(hit=match.group(0).strip())
         return ""
+
+    @staticmethod
+    def _register_detached_children(
+        *,
+        shell_pid: int,
+        started_at: float,
+        command: str,
+        runtime: dict[str, Any],
+    ) -> str:
+        """把本次前台调用经 Start-Process 一类写法脱离出去的派生进程登记进归属表。
+
+        命令已经收尾：shell 可能已退出，但子进程的 ppid 仍指向它，按父链扫得到。
+        只登记仍存活、创建于本次调用之后、且不在受保护台账里的进程；登记完
+        `process_kill` 才有账可查，否则它们永远是"谁都收不掉"的孤儿。
+        """
+        try:
+            import psutil  # noqa: PLC0415 - 可选依赖
+        except Exception:
+            return ""
+        try:
+            from g3ku.runtime import protected_processes  # noqa: PLC0415
+        except Exception:
+            protected_processes = None  # type: ignore[assignment]
+        try:
+            rows = [
+                {
+                    "pid": info.info.get("pid"),
+                    "ppid": info.info.get("ppid"),
+                    "create_time": info.info.get("create_time"),
+                }
+                for info in psutil.process_iter(["pid", "ppid", "create_time"])
+            ]
+        except Exception:
+            return ""
+        is_protected = protected_processes.is_protected if protected_processes is not None else None
+        pids, dropped = select_detached_pids(
+            rows,
+            shell_pid=int(shell_pid),
+            started_at=float(started_at),
+            is_protected=is_protected,
+        )
+        if not pids:
+            return ""
+        session_key = str(runtime.get("session_key") or "web:shared").strip() or "web:shared"
+        task_id = str(runtime.get("task_id") or "").strip()
+        node_id = str(runtime.get("node_id") or "").strip()
+        scope = owned_processes.scope_key(session_key=session_key, task_id=task_id)
+        try:
+            entries = owned_processes.register_detached_tree(
+                scope=scope,
+                session_key=session_key,
+                task_id=task_id,
+                node_id=node_id,
+                actor_role=str(runtime.get("actor_role") or ""),
+                pids=pids,
+                cmd=command,
+            )
+        except Exception:
+            return ""
+        if not entries:
+            return ""
+        shown = ", ".join(f"pid={item['pid']}" for item in entries[:_DETACHED_REGISTRATION_SHOWN])
+        more = f" 等共 {len(entries)} 个" if len(entries) > _DETACHED_REGISTRATION_SHOWN else ""
+        truncated = f"另有 {dropped} 个超过单次登记上限，未登记。" if dropped else ""
+        return (
+            f"已登记本次调用派生的 {len(entries)} 个进程（{shown}{more}），可用 `process_kill` 回收；"
+            f"它们不属于受保护集，输出未被捕获。{truncated}"
+        )
 
     @staticmethod
     def _record_cancelled_tree(

@@ -22,6 +22,7 @@ from g3ku.runtime.api.external_v1 import router as external_v1_router
 from g3ku.runtime.api.openai_compat import router as openai_compat_router
 from g3ku.runtime.api.sandbox import router as sandbox_router
 from g3ku.runtime.session_load_warmup import warm_session_load_paths
+from g3ku.runtime import protected_processes
 from g3ku.security import get_bootstrap_security_service
 from g3ku.shells.web import ensure_web_runtime_services, shutdown_web_runtime
 from g3ku.web.frontend_assets import ensure_frontend_vendor_assets, frontend_assets_available
@@ -140,6 +141,12 @@ async def lifespan(_app: FastAPI):
     restore_asyncio_filter = install_windows_connection_reset_filter()
     _install_process_shutdown_hooks()
     _set_runtime_shutdown_loop(asyncio.get_running_loop())
+    # 保护台账：自己与父链先登记，宿主进程终止护栏据此认身份（不靠命令行猜）。
+    try:
+        protected_processes.register("web", os.getpid(), source="startup")
+        protected_processes.refresh_ancestors()
+    except Exception as exc:
+        logger.warning("protected process registration skipped: {}", exc)
     asset_refresh_task: asyncio.Task | None = None
     global _RUNTIME_WARMUP_TASK
     try:

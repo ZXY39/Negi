@@ -137,6 +137,12 @@ def run_tray(port: int, host: str | None = None) -> int:
         print("[negi] tray unavailable (pystray/Pillow not installed); service runs without a tray icon", flush=True)
         return 0
     try:
+        from g3ku.runtime import protected_processes
+
+        protected_processes.register("tray", os.getpid(), source="startup")
+    except Exception as exc:
+        logger.warning("tray protected registration skipped: {}", exc)
+    try:
         image = Image.open(ICON_PATH).convert("RGBA")
     except Exception as exc:
         logger.warning("tray icon image load failed: {}", exc)

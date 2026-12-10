@@ -13,6 +13,7 @@ from typing import Any
 from loguru import logger
 
 from g3ku.deployment.data_root import data_root
+from g3ku.runtime import protected_processes
 from g3ku.security import BOOTSTRAP_MASTER_KEY_ENV, get_bootstrap_security_service
 from g3ku.web.windows_job import assign_process_to_kill_on_close_job
 
@@ -161,6 +162,13 @@ def start_managed_task_worker() -> bool:
         process = subprocess.Popen([sys.executable, "-m", "g3ku", "worker"], **popen_kwargs)
         if os.name == "nt" and not assign_process_to_kill_on_close_job(process):
             logger.debug("Managed task worker job-object binding skipped pid={}", getattr(process, "pid", None))
+        # 托管 worker 进保护台账：护栏按身份认它，换启动方式也不会丢保护。
+        protected_processes.register(
+            "worker",
+            process.pid,
+            source="spawn",
+            cmd=" ".join([sys.executable, "-m", "g3ku", "worker"]),
+        )
         _MANAGED_WORKER_PROCESS = process
         _MANAGED_WORKER_STARTED_AT_MONOTONIC = time.monotonic()
         _MANAGED_WORKER_STARTED_AT = datetime.now(timezone.utc).isoformat()
@@ -211,6 +219,7 @@ async def ensure_managed_task_worker(
 
 def _stop_process(process: subprocess.Popen) -> None:
     if process.poll() is not None:
+        protected_processes.unregister("worker", int(getattr(process, "pid", 0) or 0))
         return
     try:
         process.terminate()
@@ -222,6 +231,7 @@ def _stop_process(process: subprocess.Popen) -> None:
                 process.wait(timeout=5)
         except Exception:
             logger.warning("Managed task worker kill fallback failed pid={}", getattr(process, "pid", None))
+    protected_processes.unregister("worker", int(getattr(process, "pid", 0) or 0))
 
 
 async def shutdown_managed_task_worker() -> None:

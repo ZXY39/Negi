@@ -144,6 +144,19 @@ def _norm_word(text: str) -> str:
     return t
 
 
+def _protected_registry_pids() -> set[int]:
+    """运行时自己登记的受保护进程（web / worker / tray / 启动器链）。
+
+    台账读失败时返回空集，让调用方退回命令行启发式——不因为新机制没数据而放宽。
+    """
+    try:
+        from g3ku.runtime import protected_processes  # noqa: PLC0415 - 避免导入环
+
+        return protected_processes.live_pids()
+    except Exception:
+        return set()
+
+
 def _negi_pids(psutil: Any) -> set[int]:
     pids = {os.getpid()}
     try:
@@ -151,6 +164,8 @@ def _negi_pids(psutil: Any) -> set[int]:
             pids.add(parent.pid)
     except Exception:
         pass
+    # 保护集的正身：启动/派生时写进台账的身份，换启动写法也不会丢。
+    pids |= _protected_registry_pids()
     try:
         for proc in psutil.process_iter(["pid", "cmdline"]):
             cmdline = proc.info.get("cmdline") or []
