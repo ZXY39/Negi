@@ -7,10 +7,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from g3ku.core.events import AgentEvent
 from g3ku.core.messages import UserInputMessage
 
 # 先加载 websocket_ceo：heartbeat.session_service 经 `main` 包间接回到
@@ -18,6 +24,8 @@ from g3ku.core.messages import UserInputMessage
 from g3ku.runtime.api import websocket_ceo  # noqa: F401,E402
 
 from g3ku.heartbeat.session_service import WebSessionHeartbeatService
+from g3ku.runtime import ceo_catalog_publish, web_ceo_sessions
+from g3ku.runtime.api import websocket_ceo
 from g3ku.runtime.session_agent import RuntimeAgentSession
 from g3ku.runtime.web_ceo_sessions import (
     build_session_summary,
@@ -202,5 +210,217 @@ def test_heartbeat_write_bumps_reply_seq_only_when_text_changes(tmp_path) -> Non
     # 同 turn 正文真变了（修复轮）：覆盖写也算一条新回复。
     _persist_heartbeat_reply(service, key, text="修正后的心跳结论", turn_id="hb-s5-1")
     assert ceo_session_reply_seq(_reload(tmp_path, key)) == 2
+
+
+# -- S6：写盘即发布（没有 websocket 订阅者也要发目录补丁） --------------------
+
+
+class _RecordingRegistry:
+    def __init__(self) -> None:
+        self.frames: list[dict] = []
+
+    def next_ceo_seq(self, _session_id: str) -> int:
+        return 1
+
+    def publish_global_ceo(self, envelope: dict) -> None:
+        self.frames.append(dict(envelope))
+
+
+@pytest.mark.asyncio
+async def test_turn_persist_publishes_catalog_patch_without_any_socket(tmp_path, monkeypatch) -> None:
+    key = "web:reply-seq-s6"
+    manager = SessionManager(tmp_path)
+    manager.save(manager.get_or_create(key))
+    session = _runtime_session(tmp_path, key)
+
+    registry = _RecordingRegistry()
+    agent = SimpleNamespace(
+        sessions=session._loop.sessions,
+        main_task_service=SimpleNamespace(registry=registry),
+    )
+    monkeypatch.setattr(web_ceo_sessions, "workspace_path", lambda: tmp_path)
+    monkeypatch.setattr(
+        ceo_catalog_publish,
+        "_runtime_manager_for",
+        lambda _agent: SimpleNamespace(get=lambda _key: None),
+    )
+    ceo_catalog_publish.register_ceo_catalog_publisher(agent)
+    try:
+        await _persist_turn(
+            session,
+            UserInputMessage(content="后台问一句", metadata={"_transcript_turn_id": "turn-s6"}),
+            "后台答一句",
+        )
+    finally:
+        ceo_catalog_publish.reset_ceo_catalog_publisher()
+
+    patches = [frame for frame in registry.frames if frame.get("type") == "ceo.sessions.patch"]
+    assert patches, "没有 websocket 订阅者时也必须发布目录补丁"
+    assert patches[-1]["data"]["item"]["session_id"] == key
+    assert patches[-1]["data"]["item"]["reply_seq"] == 1
+
+
+def test_publish_without_registration_is_a_silent_noop() -> None:
+    ceo_catalog_publish.reset_ceo_catalog_publisher()
+    # 未注册（纯脚本 / 单测 / 非 web 进程）时不能抛，也不能尝试建 state store。
+    ceo_catalog_publish.publish_ceo_session_patch("web:never-registered")
+
+
+# -- S7：空正文收尾（纯工具轮 / 纯思考轮）也要更新目录 -----------------------
+
+
+class _WsRegistry:
+    def __init__(self) -> None:
+        self._seq: dict[str, int] = {}
+        self.global_published: list[dict] = []
+
+    async def subscribe_ceo(self, session_id: str):
+        _ = session_id
+        return asyncio.Queue()
+
+    async def subscribe_global_ceo(self):
+        return asyncio.Queue()
+
+    async def unsubscribe_ceo(self, session_id: str, queue) -> None:
+        _ = session_id, queue
+
+    async def unsubscribe_global_ceo(self, queue) -> None:
+        _ = queue
+
+    def next_ceo_seq(self, session_id: str) -> int:
+        key = str(session_id or "")
+        self._seq[key] = self._seq.get(key, 0) + 1
+        return self._seq[key]
+
+    def publish_ceo(self, session_id: str, envelope: dict) -> None:
+        _ = session_id, envelope
+
+    def publish_global_ceo(self, envelope: dict) -> None:
+        self.global_published.append(dict(envelope))
+
+
+class _WsTaskService:
+    def __init__(self) -> None:
+        self.registry = _WsRegistry()
+        self.store = SimpleNamespace(mark_task_terminal_outbox_delivered=lambda *_a, **_k: None)
+        self.tasks: dict[str, object] = {}
+        self.node_details: dict[tuple[str, str], dict] = {}
+
+    async def startup(self) -> None:
+        return None
+
+    def get_task(self, task_id: str):
+        return self.tasks.get(str(task_id or "").strip())
+
+    def get_node_detail_payload(self, task_id: str, node_id: str):
+        return self.node_details.get((str(task_id or "").strip(), str(node_id or "").strip()))
+
+
+class _EmptyMessageEndSession:
+    """只发一帧空正文 message_end 的运行会话：不发 state_snapshot、不发 final。"""
+
+    def __init__(self) -> None:
+        self.state = SimpleNamespace(status="idle", is_running=False)
+        self._listeners: set = set()
+        self.finished = threading.Event()
+        self._trace = {"stages": []}
+
+    def subscribe(self, listener):
+        self._listeners.add(listener)
+
+        def _unsubscribe() -> None:
+            self._listeners.discard(listener)
+
+        return _unsubscribe
+
+    def state_dict(self) -> dict:
+        return {"status": self.state.status, "is_running": self.state.is_running}
+
+    def inflight_turn_snapshot(self):
+        return None
+
+    def _frontdoor_execution_trace_summary_snapshot(self):
+        return dict(self._trace)
+
+    async def _emit(self, event_type: str, **payload) -> None:
+        event = AgentEvent(type=event_type, timestamp="2026-12-10T00:00:00", payload=payload)
+        for listener in list(self._listeners):
+            result = listener(event)
+            if hasattr(result, "__await__"):
+                await result
+
+    async def prompt(self, user_message) -> SimpleNamespace:
+        _ = user_message
+        self.state.status = "running"
+        self.state.is_running = True
+        # 纯工具轮：正文为空、非 silent；旧代码在这里 return，目录补丁整帧丢失。
+        await self._emit("message_end", role="assistant", text="", source="user", turn_id="turn-empty")
+        self.state.status = "completed"
+        self.state.is_running = False
+        self.finished.set()
+        return SimpleNamespace(output="")
+
+
+def _build_ws_app():
+    app = FastAPI()
+    app.include_router(websocket_ceo.router, prefix="/api")
+    return app
+
+
+def _mock_ws_workspace(monkeypatch, workspace: Path) -> None:
+    monkeypatch.setattr(websocket_ceo, "workspace_path", lambda: workspace)
+    monkeypatch.setattr(web_ceo_sessions, "workspace_path", lambda: workspace)
+    monkeypatch.setattr(
+        web_ceo_sessions,
+        "load_config",
+        lambda: SimpleNamespace(workspace_path=str(workspace)),
+    )
+
+
+def test_empty_text_message_end_publishes_catalog_patch(tmp_path, monkeypatch) -> None:
+    _mock_ws_workspace(monkeypatch, tmp_path)
+
+    async def _ensure_services(_agent) -> None:
+        return None
+
+    monkeypatch.setattr(websocket_ceo, "ensure_web_runtime_services", _ensure_services)
+    monkeypatch.setattr(
+        websocket_ceo,
+        "get_bootstrap_security_service",
+        lambda: SimpleNamespace(is_unlocked=lambda: True),
+    )
+    # 隔离 relay 这一条车道：watcher 是另一条（state_snapshot 去重那组用例覆盖它），
+    # 这里验证「没有 watcher 的年代」relay 自己也不能把空正文收尾的补丁吞掉。
+    monkeypatch.setattr(websocket_ceo, "_ensure_ceo_catalog_watcher", lambda **_kwargs: None)
+
+    session_id = "web:reply-seq-s7"
+    live_session = _EmptyMessageEndSession()
+    agent = SimpleNamespace(sessions=SessionManager(tmp_path), main_task_service=_WsTaskService())
+    monkeypatch.setattr(websocket_ceo, "get_agent", lambda: agent)
+    monkeypatch.setattr(
+        websocket_ceo,
+        "get_runtime_manager",
+        lambda _agent=None: SimpleNamespace(
+            get=lambda _key: live_session,
+            get_or_create=lambda **_kwargs: live_session,
+        ),
+    )
+
+    client = TestClient(_build_ws_app())
+    with client.websocket_connect(f"/api/ws/ceo?session_id={session_id}") as ws:
+        for _ in range(4):  # hello / ceo.sessions.snapshot / ceo.state / snapshot.ceo
+            ws.receive_json()
+        ws.send_json({"type": "client.user_message", "text": "只跑工具，不写正文"})
+        assert live_session.finished.wait(10), "空正文 message_end 的回合必须跑完"
+
+    patches = [
+        frame
+        for frame in agent.main_task_service.registry.global_published
+        if frame.get("type") == "ceo.sessions.patch"
+        and frame.get("data", {}).get("item", {}).get("session_id") == session_id
+        # 发送输入那一刻会先发一帧 is_running=True 的补丁；这里只认退场时那一帧。
+        and frame.get("data", {}).get("item", {}).get("is_running") is False
+    ]
+    assert patches, "空正文 message_end 之后也必须刷新会话目录（is_running=false）"
 
 

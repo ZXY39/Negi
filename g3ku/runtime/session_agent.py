@@ -4030,6 +4030,12 @@ class RuntimeAgentSession:
                     route_kind=str(route_kind or ""),
                 )
             self._loop.sessions.save(persisted_session)
+            if self._state.session_key.startswith("web:"):
+                # 写盘即发布：目录补丁不再依赖「谁开过页面谁盯着」，后台回合
+                # （渠道 / 心跳 / cron / 审批续跑）跑完也要让未读角标亮起来。
+                from g3ku.runtime.ceo_catalog_publish import publish_ceo_session_patch
+
+                publish_ceo_session_patch(self._state.session_key)
         except Exception:
             # 这条车道过去只往 UI 发一个 analysis 事件，日志里什么都不留：实盘出现过
             # "回合正常收尾、正文进了模型上下文、转录里却没有那一行" 且无法归因。

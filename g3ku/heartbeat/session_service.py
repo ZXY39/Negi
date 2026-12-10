@@ -1966,6 +1966,10 @@ class WebSessionHeartbeatService:
         if handled_terminal_dedupe_keys:
             self._merge_handled_terminal_keys(session, handled_terminal_dedupe_keys)
         self._session_manager.save(session)
+        # 心跳直接写盘车道同样要发布目录补丁：没人开着页面时也得出角标。
+        from g3ku.runtime.ceo_catalog_publish import publish_ceo_session_patch
+
+        publish_ceo_session_patch(session_id)
         return reply_already_persisted
 
     def _heartbeat_event_text_externalizer(self):

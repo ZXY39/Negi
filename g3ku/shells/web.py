@@ -1330,6 +1330,10 @@ async def ensure_web_runtime_services(agent: AgentLoop | None = None) -> None:
             workspace_dir(),
         )
         return
+    # 目录补丁的落盘发布器：注册一次就够，后续每次 ensure 都幂等覆盖。
+    from g3ku.runtime.ceo_catalog_publish import register_ceo_catalog_publisher
+
+    register_ceo_catalog_publisher(agent or get_agent())
     if _runtime_services_boot_done(agent) and _cron_runtime_ready(agent):
         return
 

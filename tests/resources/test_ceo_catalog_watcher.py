@@ -31,6 +31,9 @@ class _FakeSession:
 def _reset_watchers() -> None:
     websocket_ceo._catalog_watchers.clear()
     websocket_ceo._catalog_last_running.clear()
+    dirty = getattr(websocket_ceo, "_catalog_dirty", None)
+    if isinstance(dirty, dict):
+        dirty.clear()
 
 
 def _install(monkeypatch, session: _FakeSession):
@@ -101,6 +104,27 @@ def test_state_snapshot_publishes_only_when_running_bit_flips(monkeypatch):
     _emit(session, "state_snapshot", {"state": {"is_running": False}})
 
     assert [call["is_running"] for call in calls] == [True, False]
+
+
+def test_message_end_dirties_the_next_snapshot_even_when_running_bit_is_unchanged(monkeypatch):
+    """message_end 与转录落盘的先后不保证：紧随的同 running 位快照必须再发一帧。
+
+    旧去重只看 running 位，收尾快照与上次发布同为 True 时整帧 skip，目录就停在
+    「差一条」上；message_end 置 dirty 后，那帧快照才能把落盘后的 reply_seq /
+    message_count 补出去。
+    """
+    _reset_watchers()
+    session = _FakeSession()
+    calls = _install(monkeypatch, session)
+
+    _emit(session, "state_snapshot", {"state": {"is_running": True}})
+    _emit(session, "message_end")
+    _emit(session, "state_snapshot", {"state": {"is_running": True}})
+    assert len(calls) == 3, "message_end 之后同 running 位的快照仍要补一帧"
+
+    # dirty 只补一帧：再来的同 running 位快照回到去重语义。
+    _emit(session, "state_snapshot", {"state": {"is_running": True}})
+    assert len(calls) == 3
 
 
 class _RecordingRegistry:

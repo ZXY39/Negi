@@ -37,6 +37,7 @@ from g3ku.runtime.ceo_catalog_offload import (
     build_ceo_session_catalog_cached,
     run_off_event_loop,
 )
+from g3ku.runtime.ceo_catalog_publish import publish_ceo_session_patch_frame
 from g3ku.runtime.external_sessions import ExternalSessionEntry, get_external_session_registry
 from g3ku.runtime.frontdoor.turns import (
     TOOL_INTERRUPTED_FINISH_REASON,
@@ -61,11 +62,7 @@ from g3ku.runtime.web_ceo_sessions import (
     WEB_CEO_IMAGE_UPLOAD_MAX_BYTES,
     WEB_CEO_VOICE_UPLOAD_MAX_BYTES,
     WebCeoStateStore,
-    build_channel_ceo_session_item,
-    build_local_ceo_session_item,
-    build_session_summary,
     ceo_session_family,
-    channel_group_label,
     create_web_ceo_session,
     ensure_ceo_session_metadata,
     find_ceo_session_catalog_item,
@@ -306,71 +303,26 @@ def _publish_ceo_session_patch(
     message_count: int | None = None,
     is_running: bool | None = None,
 ) -> None:
-    registry = _registry(agent)
-    if registry is None or transcript_store is None:
-        return
-    key = str(session_id or '').strip()
-    if not key:
-        return
-    active_session_id = resolve_active_ceo_session_id(transcript_store, state_store)
-    resolved_is_running = _session_is_running(runtime_manager, key) if is_running is None else bool(is_running)
-    resolved_status = _session_status(runtime_manager, key)
-    if _is_channel_session_id(key):
-        # 渠道会话必须走渠道形状构建器：本地构建器返回 None 后会回退到
-        # `build_session_summary`，把渠道会话标成普通 web 会话推进全局补丁，
-        # 前端会把它短暂插进本地会话列表。
-        item = build_channel_ceo_session_item(
-            transcript_store,
-            key,
-            active_session_id=active_session_id,
-            is_running=resolved_is_running,
-        )
-        if item is None:
-            return
-    else:
-        item = build_local_ceo_session_item(
-            transcript_store,
-            key,
-            active_session_id=active_session_id,
-            is_running=resolved_is_running,
-            status=resolved_status,
-        )
-        if item is None:
-            session = transcript_store.get_or_create(key)
-            item = build_session_summary(
-                session,
-                is_active=key == active_session_id,
-                is_running=resolved_is_running,
-                status=resolved_status,
-            )
-    if preview_text is not None:
-        item['preview_text'] = str(preview_text or '').strip()
-    if message_count is not None:
-        item['message_count'] = max(0, int(message_count))
-    data: dict[str, Any] = {
-        'item': item,
-        'active_session_id': active_session_id,
-        'active_session_family': ceo_session_family(active_session_id),
-    }
-    if _is_channel_session_id(key):
-        channel_id = str(item.get('channel_id') or '').strip()
-        if channel_id:
-            # 分组标题由后端按备注解析（账号备注 / 桥接 token 备注优先）。补丁带上它，
-            # 前端在未知分组首次出现时才能直接用备注建组，而不是让退化名留到下一次快照。
-            data['channel_label'] = channel_group_label(channel_id)
-    registry.publish_global_ceo(
-        build_envelope(
-            channel='ceo',
-            session_id=key,
-            seq=registry.next_ceo_seq(key),
-            type='ceo.sessions.patch',
-            data=data,
-        )
+    # 构建与广播在 `ceo_catalog_publish`：落盘车道（回合 / 心跳）也要复用同一份，
+    # 否则目录补丁就又回到「只有 websocket relay 会发」的老样子。
+    publish_ceo_session_patch_frame(
+        agent=agent,
+        transcript_store=transcript_store,
+        runtime_manager=runtime_manager,
+        state_store=state_store,
+        session_id=session_id,
+        preview_text=preview_text,
+        message_count=message_count,
+        is_running=is_running,
     )
 
 
 _catalog_watchers: set[str] = set()
 _catalog_last_running: dict[str, bool] = {}
+# message_end 之后必须再补一帧：事件投递与转录落盘的先后不保证，那一帧的
+# message_count / reply_seq 可能还差最后一条；收尾快照与上次同为 running=true
+# 时旧去重会整帧 skip，目录就停在「差一条」上。
+_catalog_dirty: dict[str, bool] = {}
 
 
 def _ensure_ceo_catalog_watcher(
@@ -413,18 +365,20 @@ def _ensure_ceo_catalog_watcher(
                         bool(state.get('is_running'))
                         or str(state.get('status') or '').strip().lower() == 'running'
                     )
-                # message_end is the authoritative "this turn landed" frame and
-                # must always refresh preview/message_count; state snapshots are
-                # frequent, so only publish when the running bit actually flips.
-                if _catalog_last_running.get(key) == running:
+                # state snapshot 很频繁：running 位没变、且自上次发布后也没有新的
+                # message_end（dirty）时整帧 skip；dirty 那一次必须放行，否则落盘
+                # 后的计数/序号补不出去。
+                running_flipped = _catalog_last_running.get(key) != running
+                dirty = bool(_catalog_dirty.pop(key, False))
+                if not running_flipped and not dirty:
                     return
                 _catalog_last_running[key] = running
             else:
                 # message_end：转录落盘与事件投递的先后不保证，这一帧的
-                # message_count 可能还差最后一条。故意不更新 _catalog_last_running，
-                # 让紧随其后的 state_snapshot（running True→False）再补一帧，
-                # 把落盘后的计数推给前端；否则去重会把这一帧吞掉，角标永远少一条。
-                pass
+                # message_count / reply_seq 可能还差最后一条。dirty 留给紧随其后
+                # 的 state_snapshot，让它无条件再补一帧；这里故意不更新
+                # _catalog_last_running，running 位翻转仍能按旧语义发布。
+                _catalog_dirty[key] = True
             _publish_ceo_session_patch(
                 agent=agent,
                 transcript_store=transcript_store,
@@ -2369,14 +2323,23 @@ async def ceo_websocket(websocket: WebSocket):
             # relay 依据 silent_reply 跳过，不会投递到 QQ。
             silent_reply = bool(payload.get('silent_reply'))
             follow_up_interrupt = bool(payload.get('follow_up_interrupt'))
+            # 预览与用量按"不含标记的纯文本"算；图片由 _render_assistant_media 在渲染处补。
+            raw_text = str(payload.get('text') or '').strip()
+            text, _sticker_paths = _resolve_sticker_markers(raw_text)
+            # 目录刷新放在 final 早退之前：纯工具轮 / 纯思考轮没有正文，
+            # `_should_forward_message_end` 会直接 return，但这一轮确实已经结束，
+            # 目录的 is_running / reply_seq / preview 仍要推给所有连接。
+            _publish_ceo_session_patch(
+                agent=agent,
+                transcript_store=transcript_store,
+                runtime_manager=runtime_manager,
+                state_store=state_store,
+                session_id=session_id,
+                preview_text=None if silent_reply else text,
+                is_running=False,
+            )
             if not silent_reply and not _should_forward_message_end(payload):
                 return
-            # 静默回合不再抹正文：那正文就是给模型的痕迹，也是前端折叠行「展开」要显示的
-            # 内容。不外发由 silent_reply flag 决定（外部渠道与 cron 各自据它闸门），
-            # 不再靠把文本清空。
-            raw_text = str(payload.get('text') or '').strip()
-            # 预览与用量按"不含标记的纯文本"算；图片由 _render_assistant_media 在渲染处补。
-            text, _sticker_paths = _resolve_sticker_markers(raw_text)
             silent_reason = str(payload.get('silent_reason') or '').strip()
             source = str(payload.get('source') or 'user').strip().lower() or 'user'
             turn_id = str(payload.get('turn_id') or '').strip()
@@ -2412,15 +2375,7 @@ async def ceo_websocket(websocket: WebSocket):
                     **({'usage': turn_usage} if turn_usage else {}),
                 },
             )
-            _publish_ceo_session_patch(
-                agent=agent,
-                transcript_store=transcript_store,
-                runtime_manager=runtime_manager,
-                state_store=state_store,
-                session_id=session_id,
-                preview_text=None if silent_reply else text,
-                is_running=False,
-            )
+            # 目录补丁已在早退之前发布（见上方），这里不再重复发第二帧。
             return
         if event.type == 'context_compression_marker':
             # 终态区分线的本体是刚落盘的那条转录行，只有整页重建才画得出来；实时车道上
