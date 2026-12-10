@@ -1786,6 +1786,13 @@ function setTextContentPreservingScroll(element, text) {
     const previousTop = Number(element.scrollTop || 0);
     element.textContent = next;
     if (previousTop > 0) setElementScrollTop(element, previousTop);
+    // 参数框里的「查看文件」钮挂在路径那行文字后面，重写正文会把它一起冲掉：
+    // 正文落地后按框上记着的路径重新插回去（按钮不带文字，textContent 仍是全文）。
+    if (String(element.dataset?.tracePath || "").trim()
+        && typeof decorateTraceCodePathButton === "function") {
+        decorateTraceCodePathButton(element);
+        if (previousTop > 0) setElementScrollTop(element, previousTop);
+    }
 }
 
 // 整段重建（innerHTML / replaceChildren）会把重建容器里**每一个**滚动容器归零：外层列表
@@ -8556,10 +8563,15 @@ function applyCeoToolStepState(item, { status = "running", toolName = "tool", pu
     const kindDisplay = typeof toolKindDisplay === "function"
         ? toolKindDisplay({
             tool_name: toolName,
+            tool_call_id: String(toolCallId || "").trim(),
             arguments_text: item.dataset.argumentsText || "",
             arguments_path: item.dataset.argumentsPath || "",
         })
         : null;
+    // 实时帧只在开跑那一帧带路径；按 call id 记住，收尾帧/账本接手时标题不掉扩展名。
+    if (typeof rememberTraceToolArgumentsPath === "function") {
+        rememberTraceToolArgumentsPath(toolCallId, item.dataset.argumentsPath || "");
+    }
     if (titleEl) titleEl.textContent = kindDisplay?.title || toolDisplayTitle(toolName, purposeText);
     if (kindEl) {
         if (kindDisplay) {
@@ -9027,8 +9039,9 @@ function applyCeoToolEventToTurn(turn, event = {}) {
     // 开跑帧另带 arguments_path（path/paths 第一个）：只用于标题/图标；完整参数
     // 点开时按 tool_call_id 回取，不把 old_text/new_text 整段塞进 WS 帧。
     const argumentsPath = String(event.arguments_path || "").trim();
+    // 只有开跑帧带路径：收尾帧不带时保留开跑那一帧记下的值（与 purpose 同一条规矩），
+    // 否则工具一完成标题就退回「写入文件」。
     if (argumentsPath) item.dataset.argumentsPath = argumentsPath;
-    else delete item.dataset.argumentsPath;
     const argumentsHint = normalizeInteractionDetailText(
         String(event.arguments_text || "").trim() || (eventKind === "tool_start" ? rawText : "")
     );
@@ -9036,6 +9049,8 @@ function applyCeoToolEventToTurn(turn, event = {}) {
     const argsCode = item.querySelector?.(".live-tool-field-arguments .task-trace-code");
     if (argsCode) {
         if (toolCallId) argsCode.dataset.argumentsLookup = toolCallId;
+        // 参数框里那颗「查看文件」钮按这个路径插：文本被续写/水合重写后会重新插回。
+        if (argumentsPath) argsCode.dataset.tracePath = argumentsPath;
         if (argumentsHint) {
             argsCode.dataset.previewText = argumentsHint;
             delete argsCode.dataset.outputHydrated;

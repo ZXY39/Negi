@@ -68,6 +68,11 @@ function normalizeSummaryTraceToolCall(step, index = 0) {
         evidence: Array.isArray(step?.evidence) ? step.evidence.filter((item) => item && typeof item === "object") : [],
         lost_result_summary: String(step?.lost_result_summary || ""),
         contract_delivery: String(step?.contract_delivery || ""),
+        // 路径/全量入参是标题与参数面板的取数来源，归一化时原样带过：
+        // 丢了就只能等刷新重新拉全量轨迹才恢复扩展名。
+        arguments_path: String(step?.arguments_path || ""),
+        arguments_full: String(step?.arguments_full || ""),
+        arguments_truncated: step?.arguments_truncated === true,
     };
 }
 
@@ -182,6 +187,10 @@ function buildNodeExecutionTrace(node, detail, liveFrame = null) {
             evidence: Array.isArray(step?.evidence) ? step.evidence.filter((item) => item && typeof item === "object") : [],
             lost_result_summary: String(step?.lost_result_summary || ""),
             contract_delivery: String(step?.contract_delivery || ""),
+            // 全量轨迹里这两个字段就是标题/参数框的取数来源，别在映射里抹掉。
+            arguments_path: String(step?.arguments_path || ""),
+            arguments_full: String(step?.arguments_full || ""),
+            arguments_truncated: step?.arguments_truncated === true,
         })),
         live_tool_calls: normalizeLiveToolCalls(liveFrame),
         live_child_pipelines: normalizeLiveChildPipelines(liveFrame),

@@ -36,6 +36,10 @@ function normalizeCeoSnapshotTurnTool(step = null, index = 0) {
     };
     const elapsed = Number(step?.elapsed_seconds);
     if (Number.isFinite(elapsed)) next.elapsed_seconds = elapsed;
+    // 文件路径只用于标题/图标（收尾帧不带、快照里也可能没有）：有就带上，
+    // 别在归一化这一步丢掉。
+    const argumentsPath = String(step?.arguments_path || "").trim();
+    if (argumentsPath) next.arguments_path = argumentsPath;
     const contractDelivery = String(step?.contract_delivery || "").trim();
     if (contractDelivery) next.contract_delivery = contractDelivery;
     const recoveryDecision = String(step?.recovery_decision || "").trim();

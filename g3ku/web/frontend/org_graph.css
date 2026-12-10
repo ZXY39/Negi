@@ -8023,40 +8023,39 @@ textarea {
     z-index: 30;
 }
 
-/* 工具参数里的本地文件路径：整块可点，点开走本地只读文件通道；打不开时回退复制。 */
-.task-trace-path-field .trace-path-open {
+/* 参数框里那行 `"path": "..."` 末尾的查看钮：图标钮跟着文字基线走，不占整行。
+   钮里没有文字，复制参数时拿到的仍是整段 JSON 原文。 */
+.trace-code-path-open {
     display: inline-flex;
     align-items: center;
-    max-width: 100%;
-    /* 证据路径常常长过一屏：按钮必须能被压回容器宽度，里面的 code 才有机会
-       走 ellipsis；不然它的 min-content 会把整块面板撑宽。 */
-    min-width: 0;
-    padding: 6px 10px;
-    border: 1px solid color-mix(in srgb, var(--brand-primary) 26%, var(--border-color));
-    border-radius: 10px;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    margin-left: 6px;
+    padding: 0;
+    vertical-align: middle;
+    border: 1px solid color-mix(in srgb, var(--brand-primary) 28%, var(--border-color));
+    border-radius: 6px;
     background: color-mix(in srgb, var(--brand-primary) 8%, var(--bg-panel));
-    color: var(--text-primary);
-    text-align: left;
+    color: var(--text-secondary);
     cursor: pointer;
-    transition: border-color 160ms ease, background-color 160ms ease;
+    transition: color 140ms ease, border-color 140ms ease, background-color 140ms ease;
 }
 
-.task-trace-path-field .trace-path-open:hover {
-    border-color: color-mix(in srgb, var(--brand-primary) 48%, var(--border-color));
-    background: color-mix(in srgb, var(--brand-primary) 12%, var(--bg-panel));
+.trace-code-path-open svg {
+    width: 12px;
+    height: 12px;
 }
 
-.task-trace-path-field .trace-path-open:focus-visible {
+.trace-code-path-open:hover {
+    color: var(--brand-primary);
+    border-color: color-mix(in srgb, var(--brand-primary) 52%, var(--border-color));
+    background: color-mix(in srgb, var(--brand-primary) 14%, var(--bg-panel));
+}
+
+.trace-code-path-open:focus-visible {
     outline: 2px solid color-mix(in srgb, var(--brand-primary) 48%, transparent);
     outline-offset: 1px;
-}
-
-.task-trace-path-field .trace-path-open code {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: calc(0.76rem * var(--reading-font-scale));
 }
 
 @keyframes model-retry-toast-pulse {

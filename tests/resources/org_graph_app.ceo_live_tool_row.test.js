@@ -613,7 +613,7 @@ test("arguments_path 让实时行显示真实扩展名，完整参数仍按 tool
         timestamp: new Date().toISOString(),
     });
 
-    assert.equal(item.querySelector(".interaction-step-title").textContent, "编辑 .py 文件");
+    assert.equal(item.querySelector(".interaction-step-title").textContent, "编辑 PY 文件");
     assert.equal(item.dataset.argumentsPath, "C:/x/app.py");
     // 文件类工具不再显示 √/！/loader，只留类型图标；状态由颜色表达。
     assert.equal(item.querySelector(".tool-status-icon").hidden, true);
@@ -622,4 +622,17 @@ test("arguments_path 让实时行显示真实扩展名，完整参数仍按 tool
     assert.ok(kindEl.innerHTML.includes("pencil"));
     // 参数框不再塞完整参数，只保留截断 hint；展开时才按 tool_call_id 回取。
     assert.equal(item.dataset.argumentsText, "filesystem_edit (new_text=..., old_text=..., path=C:\\Users\\...");
+
+    // 收尾帧不带 arguments_path：标题不许退回「编辑文件」，路径要沿用到落地。
+    const finished = applyCeoToolEventToTurn(turn, {
+        tool_name: "filesystem_edit",
+        tool_call_id: "call_edit_path",
+        status: "success",
+        kind: "tool_end",
+        output_text: "ok",
+        timestamp: new Date().toISOString(),
+    });
+    assert.ok(finished, "终态帧要更新同一条实时行");
+    assert.equal(finished.querySelector(".interaction-step-title").textContent, "编辑 PY 文件");
+    assert.equal(finished.dataset.argumentsPath, "C:/x/app.py");
 });

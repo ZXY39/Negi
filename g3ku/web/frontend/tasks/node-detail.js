@@ -667,7 +667,8 @@ function fileExtensionLabel(path = "") {
     const base = String(path || "").split(/[\\/]/).pop() || "";
     const dot = base.lastIndexOf(".");
     if (dot <= 0 || dot === base.length - 1) return "";
-    return `.${base.slice(dot + 1)}`;
+    // 只留后缀、全大写：标题里写「写入 PY 文件」，不再带那个像分隔符的点。
+    return base.slice(dot + 1).toUpperCase();
 }
 
 function fileActionTitle(verb, path = "") {
@@ -705,6 +706,31 @@ function contentOpenDisplayTitle(step) {
     return fileActionTitle("打开", target.path);
 }
 
+// 实时帧的 arguments_path 是开跑那一帧才带的；工具收尾帧、摘要档与账本接手那一段
+// 可能只剩截断提示（`filesystem_write (path=C:\..., content=...)`）。按 tool_call_id
+// 记住见过的真实路径，标题就不用等刷新才恢复扩展名。
+const TRACE_TOOL_PATH_BY_CALL_ID = new Map();
+const TRACE_TOOL_PATH_CACHE_LIMIT = 400;
+
+function rememberTraceToolArgumentsPath(toolCallId, path) {
+    const key = String(toolCallId || "").trim();
+    const value = String(path || "").trim();
+    if (!key || !value) return;
+    TRACE_TOOL_PATH_BY_CALL_ID.set(key, value);
+    // 只服务当前页面的补位：超量丢最早的一条，别让 Map 随长会话无限长。
+    while (TRACE_TOOL_PATH_BY_CALL_ID.size > TRACE_TOOL_PATH_CACHE_LIMIT) {
+        const oldest = TRACE_TOOL_PATH_BY_CALL_ID.keys().next().value;
+        TRACE_TOOL_PATH_BY_CALL_ID.delete(oldest);
+    }
+}
+
+function traceToolPath(step, keys = ["path"]) {
+    const direct = toolArgumentPath(step, keys);
+    if (direct) return direct;
+    const callId = String(step?.tool_call_id || "").trim();
+    return callId ? (TRACE_TOOL_PATH_BY_CALL_ID.get(callId) || "") : "";
+}
+
 // 工具类型图标 + 人话标题：文件类工具一律一个独有图标 + 动词，标题带真实扩展名，
 // 不再各自退回 bare 工具名（content_open 看、edit 编辑、write 写、delete 删、
 // copy 复制、move 移动、stat 量、propose_patch 提议修改）。
@@ -714,13 +740,13 @@ function toolKindDisplay(step) {
         return { icon: "eye", title: contentOpenDisplayTitle(step) };
     }
     if (name === "filesystem_edit") {
-        return { icon: "pencil", title: fileActionTitle("编辑", toolArgumentPath(step, ["path"])) };
+        return { icon: "pencil", title: fileActionTitle("编辑", traceToolPath(step, ["path"])) };
     }
     if (name === "filesystem_write") {
-        return { icon: "file-pen", title: fileActionTitle("写入", toolArgumentPath(step, ["path"])) };
+        return { icon: "file-pen", title: fileActionTitle("写入", traceToolPath(step, ["path"])) };
     }
     if (name === "filesystem_delete") {
-        return { icon: "trash-2", title: fileActionTitle("删除", toolArgumentPath(step, ["paths", "path"])) };
+        return { icon: "trash-2", title: fileActionTitle("删除", traceToolPath(step, ["paths", "path"])) };
     }
     if (name === "filesystem_copy") {
         return { icon: "copy", title: fileOperationActionTitle("复制", step) };
@@ -729,44 +755,101 @@ function toolKindDisplay(step) {
         return { icon: "move", title: fileOperationActionTitle("移动", step) };
     }
     if (name === "filesystem_stat") {
-        const extension = fileExtensionLabel(toolArgumentPath(step, ["paths", "path"]));
+        const extension = fileExtensionLabel(traceToolPath(step, ["paths", "path"]));
         return { icon: "file-search", title: extension ? `查看 ${extension} 信息` : "查看文件信息" };
     }
     if (name === "filesystem_propose_patch") {
-        return { icon: "file-diff", title: fileActionTitle("提议修改", toolArgumentPath(step, ["path"])) };
+        return { icon: "file-diff", title: fileActionTitle("提议修改", traceToolPath(step, ["path"])) };
     }
     return null;
 }
 
 function fileOperationActionTitle(verb, step) {
-    const path = toolArgumentPath(step, ["path"]) || fileOperationPath(step);
+    const path = toolArgumentPath(step, ["path"]) || fileOperationPath(step) || traceToolPath(step, ["path"]);
     return fileActionTitle(verb, path);
 }
 
-function renderContentOpenPathField(step) {
-    const target = contentOpenTarget(step);
-    if (!target?.path) return "";
-    const href = typeof ceoLocalFilePathHref === "function" ? ceoLocalFilePathHref(target.path) : "";
+// 参数框里那行 `"path": "..."` 的右边挂一颗查看钮：不再另起一块「文件」字段，
+// 路径只出现一次，打开入口就贴在路径后面。
+function tracePathButtonHtml(path, target = {}) {
+    const value = String(path || "").trim();
+    if (!value) return "";
+    const href = String(target.href || "").trim()
+        || (typeof ceoLocalFilePathHref === "function" ? ceoLocalFilePathHref(value) : "");
     if (!href) return "";
-    const name = target.path.split(/[\\/]/).pop() || target.path;
+    const name = value.split(/[\\/]/).pop() || value;
     const rangeAttrs = [
         target.startLine ? ` data-read-start-line="${target.startLine}"` : "",
         target.endLine ? ` data-read-end-line="${target.endLine}"` : "",
         target.startChar ? ` data-read-start-char="${target.startChar}"` : "",
         target.endChar ? ` data-read-end-char="${target.endChar}"` : "",
     ].join("");
-    return `
-        <div class="task-trace-field task-trace-path-field">
-            <div class="task-trace-label-row"><span class="task-trace-label">文件</span></div>
-            <button type="button" class="trace-path-open" data-path-open="1"
-                data-path-href="${href}" data-path-copy="${esc(target.path)}"
-                data-media-open="auto" data-media-name="${esc(name)}"
-                data-media-title="${esc(target.path)}"${rangeAttrs}
-                title="点击查看文件">
-                <code>${esc(target.path)}</code>
-            </button>
-        </div>
-    `;
+    return `<button type="button" class="trace-code-path-open" data-path-open="1" data-path-href="${esc(href)}" data-path-copy="${esc(value)}" data-media-open="auto" data-media-name="${esc(name)}" data-media-title="${esc(value)}"${rangeAttrs} title="查看文件" aria-label="查看文件"><i data-lucide="eye"></i></button>`;
+}
+
+function injectTracePathButton(escapedText, path, buttonHtml) {
+    const value = String(path || "").trim();
+    if (!value || !buttonHtml) return escapedText;
+    // JSON 里的路径是转义过的（Windows 反斜杠成对出现）：先按 JSON 形态找，
+    // 找不到再退回原文形态（有些参数把路径当普通文字写）。
+    const needles = [JSON.stringify(value), `"${value}"`];
+    for (const needle of needles) {
+        const marker = esc(needle);
+        const at = escapedText.indexOf(marker);
+        if (at < 0) continue;
+        const cut = at + marker.length;
+        return escapedText.slice(0, cut) + buttonHtml + escapedText.slice(cut);
+    }
+    return escapedText;
+}
+
+// 参数框正文被整段重写（水合、实时帧续写）后按钮会一起没掉：按 code 框自己记下的
+// 路径把按钮重新插回那行路径后面。正文本身的 textContent 不变，复制走的还是全文。
+function decorateTraceCodePathButton(codeEl) {
+    if (!(codeEl instanceof HTMLElement)) return;
+    const existing = codeEl.querySelector?.(".trace-code-path-open");
+    if (existing instanceof HTMLElement) existing.remove();
+    const path = String(codeEl.dataset?.tracePath || "").trim();
+    if (!path) return;
+    if (typeof codeEl.normalize === "function") codeEl.normalize();
+    const text = String(codeEl.textContent || "");
+    const needles = [JSON.stringify(path), `"${path}"`];
+    let at = -1;
+    let needleLength = 0;
+    for (const needle of needles) {
+        at = text.indexOf(needle);
+        if (at >= 0) {
+            needleLength = needle.length;
+            break;
+        }
+    }
+    if (at < 0) return;
+    const splitAt = at + needleLength;
+    const holder = document.createElement("span");
+    holder.innerHTML = tracePathButtonHtml(path, {
+        href: String(codeEl.dataset?.tracePathHref || ""),
+        startLine: Number(codeEl.dataset?.traceReadStartLine || 0),
+        endLine: Number(codeEl.dataset?.traceReadEndLine || 0),
+        startChar: Number(codeEl.dataset?.traceReadStartChar || 0),
+        endChar: Number(codeEl.dataset?.traceReadEndChar || 0),
+    });
+    const button = holder.firstElementChild;
+    if (!button) return;
+    let consumed = 0;
+    let node = codeEl.firstChild;
+    while (node) {
+        if (node.nodeType === 3) {
+            const length = String(node.nodeValue || "").length;
+            if (splitAt <= consumed + length) {
+                const tail = node.splitText(splitAt - consumed);
+                codeEl.insertBefore(button, tail);
+                if (typeof icons === "function") icons(true);
+                return;
+            }
+            consumed += length;
+        }
+        node = node.nextSibling;
+    }
 }
 
 // 实时工具行与账本工具卡共用这一份拼法，运行中与落地后标题不换字。
@@ -853,6 +936,20 @@ function renderExecutionRoundToolPanel(round, step, toolIndex) {
     const argumentsLookupId = !String(step?.arguments_full || "").trim() && step?.arguments_truncated
         ? String(step?.tool_call_id || "").trim()
         : "";
+    // 参数里带着文件路径时，查看钮直接挂在参数框那行 `"path": "..."` 右边；
+    // 不再另起一块「文件」字段（同一路径出现两次，还要多一层标题）。
+    const argumentPath = toolArgumentPath(step, ["path", "paths"]) || fileOperationPath(step);
+    const argumentTarget = contentOpenTarget(step) || {};
+    const pathTarget = argumentPath
+        ? {
+            path: argumentPath,
+            href: "",
+            startLine: Number(argumentTarget.startLine || 0),
+            endLine: Number(argumentTarget.endLine || 0),
+            startChar: Number(argumentTarget.startChar || 0),
+            endChar: Number(argumentTarget.endChar || 0),
+        }
+        : null;
     const recoveryFields = String(step?.tool_name || "") === "recovery_check"
         ? [
             renderTraceField("恢复检查结论", step?.recovery_decision, "暂无恢复检查结论"),
@@ -863,8 +960,7 @@ function renderExecutionRoundToolPanel(round, step, toolIndex) {
     return `
         <section class="task-trace-round-panel" data-tool-key="${esc(toolKey)}" hidden>
             ${[
-                renderContentOpenPathField(step),
-                renderTraceField(argumentsLabel, step?.arguments_full || step?.arguments_text, "无参数", { copyable: true, argumentsLookupId }),
+                renderTraceField(argumentsLabel, step?.arguments_full || step?.arguments_text, "无参数", { copyable: true, argumentsLookupId, pathTarget }),
                 renderTraceOutputField(
                     outputLabel,
                     step?.output_text,
@@ -1048,6 +1144,15 @@ function bindTaskTraceListInteractions(traceList) {
             event.preventDefault();
             event.stopPropagation();
             void jumpToTaskNodeDetail(nodeRef.dataset.nodeJump || "");
+            return;
+        }
+        // 参数框里的查看钮：与 CEO 会话车道同一个打开器（能开就弹查看器，打不开回退复制路径）。
+        const pathOpen = target.closest("[data-path-open]");
+        if (pathOpen instanceof HTMLElement) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (typeof openCeoPathLink === "function") void openCeoPathLink(pathOpen);
+            else if (typeof copyCeoPathText === "function") void copyCeoPathText(pathOpen);
             return;
         }
         const sessionRef = target.closest("[data-session-jump]");
@@ -2140,14 +2245,26 @@ function renderTraceLabelRow(label, { copyable = false, fullViewRef = "", loadMo
     `;
 }
 
-function renderTraceField(label, value, emptyText = "暂无内容", { decodeEscapes = false, copyable = false, argumentsLookupId = "" } = {}) {
+function renderTraceField(label, value, emptyText = "暂无内容", { decodeEscapes = false, copyable = false, argumentsLookupId = "", pathTarget = null } = {}) {
     const text = capTraceFieldBody(readableText(value, { decodeEscapes, emptyText }));
     const lookupId = String(argumentsLookupId || "").trim();
     const lookupAttr = lookupId ? ` data-arguments-lookup="${esc(lookupId)}"` : "";
+    const targetPath = String(pathTarget?.path || "").trim();
+    const buttonHtml = targetPath ? tracePathButtonHtml(targetPath, pathTarget) : "";
+    // 代码框自己记下路径与读取范围：正文被水合/续写整段重写后，装饰道按这几个值
+    // 把查看钮插回同一行路径后面（见 decorateTraceCodePathButton）。
+    const pathAttrs = targetPath
+        ? ` data-trace-path="${esc(targetPath)}" data-trace-path-href="${esc(String(pathTarget?.href || ""))}"`
+            + (pathTarget?.startLine ? ` data-trace-read-start-line="${pathTarget.startLine}"` : "")
+            + (pathTarget?.endLine ? ` data-trace-read-end-line="${pathTarget.endLine}"` : "")
+            + (pathTarget?.startChar ? ` data-trace-read-start-char="${pathTarget.startChar}"` : "")
+            + (pathTarget?.endChar ? ` data-trace-read-end-char="${pathTarget.endChar}"` : "")
+        : "";
+    const bodyHtml = buttonHtml ? injectTracePathButton(esc(text), targetPath, buttonHtml) : esc(text);
     return `
         <div class="task-trace-field">
             ${renderTraceLabelRow(label, { copyable })}
-            <div class="code-block task-trace-code"${lookupAttr} data-empty-text="${esc(String(emptyText || ""))}">${esc(text)}</div>
+            <div class="code-block task-trace-code"${lookupAttr}${pathAttrs} data-empty-text="${esc(String(emptyText || ""))}">${bodyHtml}</div>
         </div>
     `;
 }
@@ -2200,6 +2317,11 @@ function hydrateTraceOutputBlocks(root) {
     Array.from(root.querySelectorAll(".task-trace-code[data-arguments-lookup]")).forEach((block) => {
         if (!(block instanceof HTMLElement) || block.dataset.outputHydrated === "true") return;
         void trackTraceHydration(ensureTraceArgumentsCodeBlockContent(block));
+    });
+    // 面板刚落地时路径钮已随 HTML 渲染；正文被水合换成全文后要再插一次
+    // （按钮不在正文里，textContent 不变，复制仍拿整段参数）。
+    Array.from(root.querySelectorAll(".task-trace-code[data-trace-path]")).forEach((block) => {
+        if (block instanceof HTMLElement) decorateTraceCodePathButton(block);
     });
 }
 

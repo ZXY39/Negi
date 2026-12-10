@@ -68,34 +68,36 @@ function loadContentOpen() {
     vm.createContext(context);
     vm.runInContext([
         sliceBetween(DETAIL_CODE, "function toolArgumentsObject(", "// 实时工具行与账本工具卡共用"),
-        "this.__contentOpen = { contentOpenTarget, contentOpenDisplayTitle, renderContentOpenPathField, toolKindDisplay };",
+        "this.__contentOpen = { contentOpenTarget, contentOpenDisplayTitle, toolKindDisplay, tracePathButtonHtml, injectTracePathButton, rememberTraceToolArgumentsPath, fileExtensionLabel };",
     ].join("\n"), context);
     return context.__contentOpen;
 }
 
-test("content_open 标题按真实扩展名本地化", () => {
+test("content_open 标题按真实扩展名本地化，后缀全大写不带点", () => {
     const api = loadContentOpen();
-    assert.equal(api.contentOpenDisplayTitle({ tool_name: "content_open", arguments_text: '{"path":"README.md"}' }), "打开 .md 文件");
-    assert.equal(api.contentOpenDisplayTitle({ tool_name: "content_open", arguments_text: '{"path":"C:/tmp/app.py"}' }), "打开 .py 文件");
+    assert.equal(api.contentOpenDisplayTitle({ tool_name: "content_open", arguments_text: '{"path":"README.md"}' }), "打开 MD 文件");
+    assert.equal(api.contentOpenDisplayTitle({ tool_name: "content_open", arguments_text: '{"path":"C:/tmp/app.py"}' }), "打开 PY 文件");
     assert.equal(api.contentOpenDisplayTitle({ tool_name: "content_open", arguments_text: '{"ref":"artifact:abc"}' }), "打开引用内容");
     assert.equal(api.contentOpenDisplayTitle({ tool_name: "exec", arguments_text: '{"path":"README.md"}' }), "");
+    assert.equal(api.fileExtensionLabel("C:/tmp/archive.tar.gz"), "GZ");
+    assert.equal(api.fileExtensionLabel("C:/tmp/Makefile"), "");
 });
 
 test("文件编辑/删除工具显示图标与真实扩展名", () => {
     const api = loadContentOpen();
     const edit = api.toolKindDisplay({ tool_name: "filesystem_edit", arguments_text: '{"path":"C:/tmp/app.py"}' });
     assert.equal(edit.icon, "pencil");
-    assert.equal(edit.title, "编辑 .py 文件");
+    assert.equal(edit.title, "编辑 PY 文件");
     const remove = api.toolKindDisplay({ tool_name: "filesystem_delete", arguments_text: '{"paths":["C:/tmp/a.md","C:/tmp/b.txt"]}' });
     assert.equal(remove.icon, "trash-2");
-    assert.equal(remove.title, "删除 .md 文件");
+    assert.equal(remove.title, "删除 MD 文件");
     const write = api.toolKindDisplay({ tool_name: "filesystem_write", arguments_text: '{"path":"C:/tmp/notes.md"}' });
     assert.equal(write.icon, "file-pen");
-    assert.equal(write.title, "写入 .md 文件");
+    assert.equal(write.title, "写入 MD 文件");
     assert.equal(api.toolKindDisplay({ tool_name: "exec", arguments_text: "{}" }), null);
     assert.equal(
         api.toolKindDisplay({ tool_name: "filesystem_edit", arguments_path: "C:/x/app.py" }).title,
-        "编辑 .py 文件",
+        "编辑 PY 文件",
     );
 });
 
@@ -106,7 +108,7 @@ test("复制/移动/统计/补丁工具也显示类型图标与真实扩展名",
         arguments_text: '{"operations":[{"source":"C:/tmp/a.md","destination":"C:/tmp/b"}]}',
     });
     assert.equal(copy.icon, "copy");
-    assert.equal(copy.title, "复制 .md 文件");
+    assert.equal(copy.title, "复制 MD 文件");
 
     const move = api.toolKindDisplay({
         tool_name: "filesystem_move",
@@ -114,18 +116,18 @@ test("复制/移动/统计/补丁工具也显示类型图标与真实扩展名",
         arguments_text: "",
     });
     assert.equal(move.icon, "move");
-    assert.equal(move.title, "移动 .xlsx 文件");
+    assert.equal(move.title, "移动 XLSX 文件");
 
     const stat = api.toolKindDisplay({ tool_name: "filesystem_stat", arguments_text: '{"paths":["C:/tmp/a.json"]}' });
     assert.equal(stat.icon, "file-search");
-    assert.equal(stat.title, "查看 .json 信息");
+    assert.equal(stat.title, "查看 JSON 信息");
 
     const patch = api.toolKindDisplay({
         tool_name: "filesystem_propose_patch",
         arguments_text: '{"path":"C:/tmp/app.ts"}',
     });
     assert.equal(patch.icon, "file-diff");
-    assert.equal(patch.title, "提议修改 .ts 文件");
+    assert.equal(patch.title, "提议修改 TS 文件");
 
     // 参数被截断、也没有 arguments_path 时：只留动作词，不退回裸工具名。
     const truncated = api.toolKindDisplay({
@@ -136,18 +138,75 @@ test("复制/移动/统计/补丁工具也显示类型图标与真实扩展名",
     assert.equal(truncated.title, "复制文件");
 });
 
-test("content_open 参数区给出可点的文件按钮并带上读取范围", () => {
+test("收尾帧只剩截断提示时，按 tool_call_id 补回路径与扩展名", () => {
     const api = loadContentOpen();
-    const html = api.renderContentOpenPathField({
-        tool_name: "content_open",
-        arguments_text: '{"path":"C:/tmp/README.md","start_line":10,"end_line":20}',
+    api.rememberTraceToolArgumentsPath("call-write-1", "C:/tmp/probe-sessions.js");
+    const step = {
+        tool_name: "filesystem_write",
+        tool_call_id: "call-write-1",
+        arguments_text: "filesystem_write (path=C:\\NegiData\\temp\\..., content=# -*- coding: utf-8 -*-...)",
+    };
+    assert.equal(api.toolKindDisplay(step).title, "写入 JS 文件");
+    // 没有记过路径的调用不瞎猜：仍退回动作词。
+    assert.equal(
+        api.toolKindDisplay({ tool_name: "filesystem_write", tool_call_id: "call-unknown", arguments_text: "" }).title,
+        "写入文件",
+    );
+});
+
+test("查看按钮贴在那行路径后面，参数里不再单列一块文件字段", () => {
+    const api = loadContentOpen();
+    const button = api.tracePathButtonHtml("C:/tmp/README.md", { startLine: 10, endLine: 20 });
+    assert.match(button, /class="trace-code-path-open"/);
+    assert.match(button, /data-path-open="1"/);
+    assert.match(button, /data-read-start-line="10"/);
+    assert.match(button, /data-read-end-line="20"/);
+    assert.match(button, /\/api\/ceo\/local-file\?path=/);
+    assert.match(button, /aria-label="查看文件"/);
+
+    const text = '{\n  "path": "C:/tmp/README.md",\n  "start_line": 10\n}';
+    const escaped = escapeHtml(text);
+    const injected = api.injectTracePathButton(escaped, "C:/tmp/README.md", button);
+    const marker = escapeHtml('"C:/tmp/README.md"');
+    const markerEnd = injected.indexOf(marker) + marker.length;
+    assert.ok(markerEnd > marker.length - 1, "注入后找不到路径本身");
+    assert.equal(injected.slice(markerEnd, markerEnd + button.length), button);
+    // 路径不在正文里（被截断）时原样返回，不硬塞到末尾。
+    assert.equal(api.injectTracePathButton(escaped, "C:/tmp/other.py", button), escaped);
+    // 旧的「文件」字段整块退役：面板不再渲染它。
+    assert.doesNotMatch(DETAIL_CODE, /renderContentOpenPathField/);
+});
+
+
+function loadTraceField() {
+    const context = {
+        console,
+        esc: escapeHtml,
+        ceoLocalFilePathHref: (filePath) => `/api/ceo/local-file?path=${encodeURIComponent(filePath)}`,
+        readableText: (value) => String(value ?? ""),
+    };
+    vm.createContext(context);
+    vm.runInContext([
+        sliceBetween(DETAIL_CODE, "function toolArgumentsObject(", "function renderTraceOutputField("),
+        "this.__field = { renderTraceField };",
+    ].join("\n"), context);
+    return context.__field;
+}
+
+test("参数框渲染出贴在路径后面的查看钮，正文仍是纯 JSON", () => {
+    const api = loadTraceField();
+    const html = api.renderTraceField("参数", '{\n  "path": "C:/tmp/a.py"\n}', "无参数", {
+        copyable: true,
+        pathTarget: { path: "C:/tmp/a.py" },
     });
-    assert.match(html, /data-path-open="1"/);
-    assert.match(html, /data-read-start-line="10"/);
-    assert.match(html, /data-read-end-line="20"/);
-    assert.match(html, /\/api\/ceo\/local-file\?path=/);
-    assert.match(html, /title="点击查看文件"/);
-    assert.doesNotMatch(html, /复制/);
+    const buttonAt = html.indexOf('class="trace-code-path-open"');
+    const pathAt = html.indexOf("&quot;C:/tmp/a.py&quot;");
+    assert.ok(buttonAt > 0, "参数框里没有查看钮");
+    assert.ok(buttonAt > pathAt, "查看钮没挂在路径后面");
+    assert.match(html, /data-trace-path="C:\/tmp\/a\.py"/);
+    // 钮里只有图标、没有文字：复制参数拿到的仍是整段 JSON。
+    assert.doesNotMatch(html, /查看文件<\/button>/);
+    assert.match(html, /aria-label="查看文件"/);
 });
 
 function loadHighlight() {
@@ -220,7 +279,10 @@ test("CSS 合同：滚动条、工具栏高度、文件窗口宽度与模型字�
     // 工具面板正文折行：路径按钮与参数/输出框按容器宽度收缩，长路径/长 JSON
     // 不会把面板撑宽（撑宽后文字会被抽屉边缘裁掉、底部多出一条横向滚动条）。
     assert.match(cssRule(".task-trace-field"), /min-width:\s*0/);
-    assert.match(cssRule(".task-trace-path-field .trace-path-open"), /min-width:\s*0/);
+    // 参数行末尾的查看钮：跟文字基线走，且有图标尺寸约束。
+    assert.match(cssRule(".trace-code-path-open"), /display:\s*inline-flex/);
+    assert.match(cssRule(".trace-code-path-open"), /margin-left:\s*6px/);
+    assert.match(cssRule(".trace-code-path-open"), /width:\s*20px/);
     assert.match(cssRule(".task-trace-round-panel .task-trace-code"), /overflow-x:\s*hidden/);
     assert.match(cssRule(".task-trace-round-panel .task-trace-code"), /overflow-wrap:\s*anywhere/);
 });
