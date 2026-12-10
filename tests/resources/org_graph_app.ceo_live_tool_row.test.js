@@ -405,7 +405,9 @@ test("点开的输出面板挂在条带下方，与账本同一个 .task-trace-r
 
     const panelsHost = ceoLiveToolPanelsHost(turn);
     assert.ok(panelsHost, "面板容器应建出来");
-    assert.equal(panelsHost.className, "task-trace-round-panels");
+    // 两个类名：账本那套排法 + 在飞自己的入口。
+    assert.match(panelsHost.className, /task-trace-round-panels/);
+    assert.match(panelsHost.className, /task-trace-live-panels/);
     // 面板容器挂在这一轮的条带下方（轮内两层：条带 + 面板）。
     assert.equal(panelsHost.parentElement.className, "task-trace-live-round");
     const panel = panelsHost.querySelector(".task-trace-round-panel");

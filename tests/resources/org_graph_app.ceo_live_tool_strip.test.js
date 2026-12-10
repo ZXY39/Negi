@@ -565,7 +565,58 @@ test("右缘渐隐只按真实溢出量挂类，左侧内边距不动", () => {
     assert.equal(strip.classList.contains("is-scrollable-right"), false);
 });
 
-// -- 按模型轮次分条带 ---------------------------------------------------------
+// 帧的形状照 `websocket_ceo._serialize_tool_event` 的实际出参拼：键名与类型都按那份来，
+// 别只按"前端觉得该长什么样"造帧——序列化层漏一个键，这种用例才会红。
+function serializedToolFrame({ index, turnSeq, status = "running", kind = "tool_start" }) {
+    return {
+        status,
+        tool_name: "exec",
+        text: kind === "tool_start" ? "exec (path=C:/temp/ceo/a)" : "ok",
+        output_text: kind === "tool_start" ? "" : "ok",
+        output_preview_text: "",
+        arguments_text: "exec (path=C:/temp/ceo/a)",
+        arguments_path: "C:/temp/ceo/a",
+        timestamp: new Date(2026, 11, 11, 11, 0, index).toISOString(),
+        tool_call_id: `call_serialized_${index}`,
+        is_error: false,
+        is_update: false,
+        kind,
+        source: "user",
+        ...(turnSeq ? { turn_seq: turnSeq } : {}),
+    };
+}
+
+test("按 ceo.agent.tool 帧的真实形状分组：1,1,2 → 2/1", () => {
+    const { applyCeoToolEventToTurn } = loadApp();
+    const turn = makeTurn();
+
+    applyCeoToolEventToTurn(turn, serializedToolFrame({ index: 1, turnSeq: 1 }));
+    applyCeoToolEventToTurn(turn, serializedToolFrame({ index: 2, turnSeq: 1 }));
+    applyCeoToolEventToTurn(turn, serializedToolFrame({ index: 3, turnSeq: 2 }));
+
+    const rounds = liveRounds(turn);
+    assert.deepEqual(rounds.map((round) => round.dataset.turnSeq), ["1", "2"]);
+    assert.deepEqual(roundChips(rounds[0]).map((chip) => chip.dataset.toolCallId), [
+        "call_serialized_1",
+        "call_serialized_2",
+    ]);
+    assert.deepEqual(roundChips(rounds[1]).map((chip) => chip.dataset.toolCallId), ["call_serialized_3"]);
+});
+
+test("旧序列化层（帧上没 turn_seq）落到同一条单条带", () => {
+    const { applyCeoToolEventToTurn } = loadApp();
+    const turn = makeTurn();
+
+    for (let index = 1; index <= 3; index += 1) {
+        applyCeoToolEventToTurn(turn, serializedToolFrame({ index, turnSeq: 0 }));
+    }
+
+    const rounds = liveRounds(turn);
+    assert.equal(rounds.length, 1);
+    assert.equal(rounds[0].dataset.turnSeq, "0");
+    assert.equal(roundChips(rounds[0]).length, 3);
+});
+
 // 帧上的 `turn_seq`（= 账本 seq）决定落在哪一条：同一轮横排，换轮另起一条纵排。
 // 老帧没有这个键时整条退成一条（第 0 轮），前端不必等后端进程重启。
 
@@ -586,6 +637,13 @@ test("两轮工具（turn_seq 1,1,2）→ 两条条带，chip 分布 2/1", () =>
     rounds.forEach((round) => {
         assert.ok(roundStrip(round), "每一轮都有自己的条带");
         assert.ok(roundPanels(round), "每一轮都有自己的面板容器");
+    });
+    // 面板容器在两个类名下都在：账本那份（视觉沿用）+ 在飞自己的入口
+    // （`task-trace-live-panels`，验收与采集靠它按轮定位）。
+    rounds.forEach((round) => {
+        const panels = roundPanels(round);
+        assert.match(panels.className, /task-trace-round-panels/, "沿用账本那份排法");
+        assert.match(panels.className, /task-trace-live-panels/, "在飞容器要有自己的类名");
     });
     // 容器是纵向排（CSS 一条规则），chip 不再直接挂在容器上。
     assert.equal(turn.liveToolStepsEl.children.length, 2);

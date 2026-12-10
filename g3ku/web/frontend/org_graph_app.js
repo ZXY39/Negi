@@ -9136,8 +9136,10 @@ function ceoLiveToolStripOf(roundEl) {
 
 function ceoLiveToolPanelsOf(roundEl) {
     if (!roundEl) return null;
-    return Array.from(roundEl.children || [])
-        .find((el) => el?.classList?.contains?.("task-trace-round-panels")) || null;
+    return Array.from(roundEl.children || []).find((el) => (
+        el?.classList?.contains?.("task-trace-live-panels")
+        || el?.classList?.contains?.("task-trace-round-panels")
+    )) || null;
 }
 
 // 所有条带里的 chip，按「轮次升序 + 轮内到达顺序」展开：凡是「看全部在飞 chip」的判据都走这里，
@@ -9177,7 +9179,10 @@ function ceoLiveToolRoundHost(turn, turnSeq = 0) {
     return roundEl;
 }
 
-// 面板容器：与账本 .task-trace-round-panels 同一个类，挂在**本轮条带下方**；空时 CSS 把它整层收掉。
+// 面板容器：每轮一份，挂在**本轮条带下方**；空时 CSS 把它整层收掉。
+// 两个类名都在：`task-trace-round-panels` 沿用账本那套排法（交接时不跳），
+// `task-trace-live-panels` 是在飞这一侧的入口——按轮定位容器时用它，
+// 不与账本 DOM 抢同一个选择器。
 function ceoLiveToolPanelsHost(turn, roundEl = null) {
     if (!turn) return null;
     const round = roundEl || ceoLiveToolRounds(turn).slice(-1)[0] || ceoLiveToolRoundHost(turn, 0);
@@ -9185,7 +9190,7 @@ function ceoLiveToolPanelsHost(turn, roundEl = null) {
     const existing = ceoLiveToolPanelsOf(round);
     if (existing) return existing;
     const container = document.createElement("div");
-    container.className = "task-trace-round-panels";
+    container.className = "task-trace-round-panels task-trace-live-panels";
     round.appendChild(container);
     return container;
 }
