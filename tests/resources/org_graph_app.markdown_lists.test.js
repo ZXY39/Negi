@@ -4,13 +4,11 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const { readFrontendSources } = require("./support/frontend_sources.js");
 
-const APP_PATH = "g3ku/web/frontend/org_graph_app.js";
 const APP_CODE = readFrontendSources(["app"]).join("\n");
 
-// 聊天里的 markdown 列表：模型常把每一项用空行断开、正文再另起一段。逐行匹配会把
-// 这样一个列表切成 N 个 <ol>，浏览器于是把每一项都编号成 1（实盘 2026-09-25 的
-// 每日资讯推送即如此，12 项全是「1.」）。这里锁住「一个连续列表区 = 一个 <ol>，
-// 间隙里的段落折进所属条目」。
+// 聊天里的 markdown 列表按「连续条目行」成段：条目之间夹空行或正文段落时列表就地结束，
+// 段落自己成段（2026-12-10 决定不再替模型兜底合并，也不替它把编号顺延）。
+// 编号一律照抄模型写的起始号（<ol start>），模型写 1./1. 就如实显示成两段 1.。
 
 function loadApp() {
     const context = {
@@ -63,25 +61,22 @@ function loadApp() {
 const app = loadApp();
 const html = (value) => app.renderMarkdown(value);
 
-test("资讯推送形状：每项被空行断开也只出一个 <ol>，正文留在所属条目里", () => {
+test("整行加粗的小节标题不折进上一条列表项", () => {
     const out = html([
-        "【ACG与游戏】",
+        "**① 托盘程序要不要也发工牌**",
         "",
-        "1. 《崩坏：星穹铁道》即兴巡演PV",
+        "- 纳入：以后换启动方式也杀不到它。",
+        "- 代价：多改一处登记代码。",
         "",
-        "米哈游发布新版本PV，暗示新剧情走向。",
+        "**② 一条命令最多记录几个派生进程**",
         "",
-        "1. 『飙马野郎』 OP Kroi 「SPIN」",
-        "",
-        "荒木飞吕彦漫画动画化，OP 由乐队 Kroi 演唱。",
+        "- 这个数字决定什么：有多少个能被工具收掉。",
     ].join("\n"));
 
-    assert.equal((out.match(/<ol>/g) || []).length, 1);
-    assert.equal((out.match(/<\/ol>/g) || []).length, 1);
-    assert.equal((out.match(/<li>/g) || []).length, 2);
-    assert.match(out, /<li>《崩坏：星穹铁道》即兴巡演PV<p>米哈游发布新版本PV，暗示新剧情走向。<\/p><\/li>/);
-    // 正文不能再作为列表外的独立段落出现，否则它脱离了所属条目。
-    assert.equal((out.match(/<p>/g) || []).length, 3);
+    // 标题必须是列表之外的独立段落，不能被缩进进 <li>
+    assert.match(out, /<\/ul><p><strong>② 一条命令最多记录几个派生进程<\/strong><\/p><ul>/);
+    assert.equal((out.match(/<ul>/g) || []).length, 2);
+    assert.equal((out.match(/<li>(?:(?!<\/li>)[^])*?<strong>/g) || []).length, 0);
 });
 
 test("连续列表项照旧一项一行，段落与标题不会被吸进列表", () => {
@@ -90,19 +85,28 @@ test("连续列表项照旧一项一行，段落与标题不会被吸进列表",
     assert.match(out, /<\/ol><p>以上是步骤。<\/p><h2>下一节<\/h2>/);
 });
 
-test("间隙撞到标题或其他块时列表就地结束，不把标题折进条目", () => {
+test("列表撞到标题就地结束，下一段的编号按模型写的续上", () => {
     const out = html("1. 甲\n\n## 分隔\n\n2. 乙");
+    assert.equal((out.match(/<ol/g) || []).length, 2);
+    assert.match(out, /<ol><li>甲<\/li><\/ol><h2>分隔<\/h2><ol start="2"><li>乙<\/li><\/ol>/);
+});
+
+test("空行断开的列表不再合并：正文自己成段，不折进条目", () => {
+    const out = html("1. 甲\n\n甲正文。\n\n1. 乙\n\n乙正文。");
     assert.equal((out.match(/<ol>/g) || []).length, 2);
-    assert.match(out, /<ol><li>甲<\/li><\/ol><h2>分隔<\/h2><ol><li>乙<\/li><\/ol>/);
+    assert.equal((out.match(/<li>(?:(?!<\/li>)[^])*?<p>/g) || []).length, 0);
+    assert.match(out, /<ol><li>甲<\/li><\/ol><p>甲正文。<\/p><ol><li>乙<\/li><\/ol><p>乙正文。<\/p>/);
+    // 每项都写 1. 时也不替模型重编号：各段各自从 1 开始，不补 start
+    assert.doesNotMatch(out, /start=/);
 });
 
-test("项目符号列表同样按连续区间合并，正文折进所属条目", () => {
+test("有序列表照抄模型写的起始编号", () => {
+    assert.match(html("2. 乙\n3. 丙"), /<ol start="2"><li>乙<\/li><li>丙<\/li><\/ol>/);
+    assert.match(html("1. 甲\n2. 乙"), /<ol><li>甲<\/li><li>乙<\/li><\/ol>/);
+});
+
+test("项目符号列表同样按连续区间成段，正文不再折进条目", () => {
     const out = html("- 标题一\n\n说明一\n\n- 标题二\n\n说明二");
-    assert.equal((out.match(/<ul>/g) || []).length, 1);
-    assert.match(out, /<li>标题一<p>说明一<\/p><\/li><li>标题二<p>说明二<\/p><\/li>/);
-});
-
-test("已经建立「条目+正文」形状时，最后一条的正文也留在条目里", () => {
-    const out = html("1. 甲\n\n说明甲\n\n2. 乙\n\n说明乙");
-    assert.match(out, /<li>乙<p>说明乙<\/p><\/li><\/ol>$/);
+    assert.equal((out.match(/<ul>/g) || []).length, 2);
+    assert.match(out, /<ul><li>标题一<\/li><\/ul><p>说明一<\/p><ul><li>标题二<\/li><\/ul><p>说明二<\/p>/);
 });
