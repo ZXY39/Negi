@@ -9290,6 +9290,24 @@ function getResourceSelectMenu(shell) {
     return selectId ? document.getElementById(`${selectId}-menu`) : null;
 }
 
+// 浮层落点：默认按下方空间够不够翻面；带 data-resource-select-placement="top"
+// 的下拉（如表情包底栏那张）优先朝上开，只有上方真的放不下才落回下方。
+function resolveResourceSelectMenuPlacement({
+    top = 0,
+    bottom = 0,
+    menuHeight = 0,
+    viewportHeight = 0,
+    placement = "",
+} = {}) {
+    const gap = RESOURCE_SELECT_PORTAL_GAP;
+    const below = Math.max(0, Number(viewportHeight) - Number(bottom));
+    const above = Math.max(0, Number(top));
+    if (String(placement || "").trim().toLowerCase() === "top") {
+        return above >= Number(menuHeight) + gap ? "top" : "bottom";
+    }
+    return below < Number(menuHeight) + gap && above > below ? "top" : "bottom";
+}
+
 function positionResourceSelectMenuPortal(trigger, menu) {
     const zoom = bodyUiZoomFactor();
     const rect = trigger.getBoundingClientRect();
@@ -9297,8 +9315,15 @@ function positionResourceSelectMenuPortal(trigger, menu) {
     menu.style.width = `${Math.round(rect.width / zoom)}px`;
     menu.style.right = "auto";
     const menuHeight = menu.getBoundingClientRect().height;
-    const below = window.innerHeight - rect.bottom;
-    if (below < menuHeight + RESOURCE_SELECT_PORTAL_GAP && rect.top > below) {
+    const select = menu.__resourceSelectOwner?.querySelector?.("select.resource-select");
+    const placement = resolveResourceSelectMenuPlacement({
+        top: rect.top,
+        bottom: rect.bottom,
+        menuHeight,
+        viewportHeight: window.innerHeight,
+        placement: select?.dataset?.resourceSelectPlacement || "",
+    });
+    if (placement === "top") {
         menu.style.top = "auto";
         menu.style.bottom = `${Math.round((window.innerHeight - rect.top + RESOURCE_SELECT_PORTAL_GAP) / zoom)}px`;
     } else {

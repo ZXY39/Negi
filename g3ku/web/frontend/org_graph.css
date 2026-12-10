@@ -22473,3 +22473,66 @@ a.artifact-item-link:focus-visible {
 .memory-domain-pick-row:hover {
     background: var(--ui-bg-subtle);
 }
+
+/* ---- 滚动条按需显形（会话列表 / 节点详情） ----------------------------------
+   这两块内容区把滚动条常驻会把卡片边缘和详情正文切出两条灰边。轨道宽度保留、
+   只把滑块画成透明，鼠标进入该滚动区才上色：出现/隐藏都不挤动布局。 */
+.ceo-session-list,
+#task-detail-drawer,
+#task-detail-drawer * {
+    scrollbar-color: transparent transparent;
+}
+
+.ceo-session-list:hover,
+#task-detail-drawer:hover,
+#task-detail-drawer *:hover {
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+.ceo-session-list::-webkit-scrollbar-thumb,
+#task-detail-drawer::-webkit-scrollbar-thumb,
+#task-detail-drawer *::-webkit-scrollbar-thumb {
+    background-color: transparent;
+}
+
+.ceo-session-list:hover::-webkit-scrollbar-thumb,
+#task-detail-drawer:hover::-webkit-scrollbar-thumb,
+#task-detail-drawer *:hover::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+}
+
+.ceo-session-list::-webkit-scrollbar-thumb:hover,
+#task-detail-drawer::-webkit-scrollbar-thumb:hover,
+#task-detail-drawer *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+}
+
+/* 表情包底栏：下拉与「创建新包」同高（32px）。下拉改成 body 级浮层并朝上开，
+   不再把左栏内容顶高、也不压住下面的包计数。 */
+.sticker-settings-row .resource-select-shell {
+    width: auto;
+    min-width: 108px;
+}
+
+.sticker-settings-row .resource-select-trigger {
+    min-height: 32px;
+    height: 32px;
+    padding: 0 10px 0 12px;
+    border-radius: 10px;
+    font-size: 13px;
+}
+
+.sticker-settings .toolbar-btn {
+    min-height: 32px;
+    height: 32px;
+}
+
+/* 「新建组」与同排搜索框同高（38px 输入档）：按钮不在 .content-header 里，
+   吃不到那条 40px 头部规则，按 id 钉回与 :root .resource-search 相同的 38px。 */
+#model-group-create-btn {
+    min-height: 38px;
+    height: 38px;
+    padding: 0 var(--ui-space-3);
+    border-radius: var(--ui-radius-control);
+    font-size: 13px;
+}
