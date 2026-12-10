@@ -35,7 +35,27 @@ function sliceReadableTextLane() {
 class StubField {
     constructor(id) {
         this.id = id;
+        this._innerHTML = "";
         this.textContent = "";
+    }
+
+    get innerHTML() {
+        return this._innerHTML;
+    }
+
+    // 真实 DOM 写 innerHTML 之后，textContent 就是它去掉标签、还原实体后的文本。
+    // 两区改成倒序历史列表后渲染走 innerHTML，复制与判空读的仍是 textContent，
+    // 桩按同一口径回算，判空/复制那几条断言才有意义。
+    set innerHTML(value) {
+        this._innerHTML = String(value);
+        this.textContent = this._innerHTML
+            .replace(/<[^>]*>/g, "")
+            .replace(/&lt;/g, "<")
+            .replace(/&gt;/g, ">")
+            .replace(/&quot;/g, '"')
+            .replace(/&#39;/g, "'")
+            .replace(/&amp;/g, "&")
+            .trim();
     }
 }
 

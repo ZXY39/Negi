@@ -53,8 +53,17 @@ from main.runtime.append_notice_context import (
     normalize_pending_append_notice_records,
 )
 from main.runtime.execution_trace_compaction import build_execution_trace_summary
-from main.runtime.node_message_kind import KIND_FRONTDOOR_NOTICE, NON_MESSAGE_KINDS
-from main.runtime.node_message_text import notification_is_acceptance_handoff, notification_mirrored_from
+from main.runtime.node_message_kind import (
+    KIND_ACCEPTANCE_VERDICT,
+    KIND_FRONTDOOR_NOTICE,
+    NON_MESSAGE_KINDS,
+)
+from main.runtime.node_message_text import (
+    notification_is_acceptance_handoff,
+    notification_is_acceptance_verdict,
+    notification_mirrored_from,
+    parse_acceptance_handoff_body,
+)
 from main.token_usage import aggregate_node_token_usage
 
 _CONTROL_TOOL_NAMES = {'wait_tool_execution', 'stop_tool_execution'}
@@ -99,6 +108,9 @@ _SNAPSHOT_ROOT_TRACE_TAIL_TURNS = 5
 NODE_DETAIL_MESSAGE_WINDOW = 200
 # `/message-page` 单页条数上限。
 _NODE_DETAIL_MESSAGE_PAGE_MAX = 500
+# 「提交输出 / 验收结果」两区各自最多陈列的历史条目数：两区都是倒序（新→旧），
+# 只取最近这一段就够看当前状态与最近几轮来回，整表下发在多轮验收的节点上没有上限。
+NODE_DETAIL_ACCEPTANCE_HISTORY_LIMIT = 20
 
 
 def _optional_int(value: Any) -> int | None:
@@ -261,6 +273,9 @@ class TaskQueryService:
                 continue
             if notification_mirrored_from(item) or notification_is_acceptance_handoff(item):
                 continue
+            if notification_is_acceptance_verdict(item):
+                # 打回裁决改由「验收结果」区按裁决历史陈列，消息列表与角标都不再算它。
+                continue
             if str(getattr(item, 'kind', '') or '').strip() in NON_MESSAGE_KINDS:
                 continue
             node_id = str(getattr(item, 'node_id', '') or '').strip()
@@ -383,13 +398,16 @@ class TaskQueryService:
         ]
         # 验收镜像行（`payload.mirrored_from`）是发给被验执行节点的原信在验收节点
         # 信箱里的副本；待验交付交接单（`payload.acceptance_handoff`）是执行节点
-        # 提交结果的指针。两者都只服务验收判定：节点详情不列行、不计
-        # `message_list_total` 与「加载更多」，树上两种未读角标也同口径不抬。
-        # 台账行与模型上下文照常保留。
+        # 提交结果的指针；打回裁决（`acceptance_verdict`）是验收节点投给被验节点的
+        # 裁定。三者都只服务验收流程：节点详情不列行、不计 `message_list_total`
+        # 与「加载更多」，树上两种未读角标也同口径不抬。台账行与模型上下文照常保留。
+        # 打回裁决另由「验收结果」区按裁决历史陈列（见 `_node_acceptance_history`）。
         hidden_notification_ids = {
             str(item.notification_id or '').strip()
             for item in node_notifications
-            if notification_mirrored_from(item) or notification_is_acceptance_handoff(item)
+            if notification_mirrored_from(item)
+            or notification_is_acceptance_handoff(item)
+            or notification_is_acceptance_verdict(item)
         }
         node_titles = {
             str(item.node_id or '').strip(): str(item.title or item.node_id or '').strip()
@@ -516,14 +534,16 @@ class TaskQueryService:
 
         # 只列真正的消息（节点 / 会话·前门 / 操作员输入）：运行时自投的三档机械通知
         # ——定时唤醒、后台进程退出、后台工具作业终态——内容里没有发送方要说的话，
-        # 一并不列行。过滤放在这里而不是渲染层：`message_list_total`、「加载更多」的
+        # 一并不列行；验收流程的两种行（交接单、打回裁决）同理，只在验收上下文里用。
+        # 过滤放在这里而不是渲染层：`message_list_total`、「加载更多」的
         # 剩余数与 `/message-page` 的分页都从这一份列表算，只过滤展示会让徽标永远比
         # 行数大、剩余数永远翻不干净。账本行、模型上下文与 append_notice_messages
-        # 仍照常带这三档，唤醒与落账语义不受影响。
+        # 仍照常带这几档，唤醒与落账语义不受影响。
         entries = [
             entry
             for entry in entries_by_id.values()
             if str(entry.get('kind') or '').strip() not in NON_MESSAGE_KINDS
+            and str(entry.get('kind') or '').strip() != KIND_ACCEPTANCE_VERDICT
             and str(entry.get('notification_id') or '').strip() not in hidden_notification_ids
         ]
         # 前门来信的会话地址：任务归属会话就是发信的那条会话（投递侧按
@@ -574,6 +594,9 @@ class TaskQueryService:
                 continue
             # 待验交付交接单只服务验收判定：节点详情「发出」列表不列行、不计条数。
             if notification_is_acceptance_handoff(item):
+                continue
+            # 打回裁决同理：它进「验收结果」区按裁决历史陈列，不在消息列表里当来信。
+            if notification_is_acceptance_verdict(item):
                 continue
             ledger_status = str(item.status or '').strip()
             consumed_at = str(item.consumed_at or '').strip()
@@ -651,6 +674,285 @@ class TaskQueryService:
             reverse=True,
         )
         return entries
+
+    # 「提交 / 打回 / 最终提交」三档的中文标记：文案由后端给，前端不另抄一份词表。
+    _ACCEPTANCE_EVENT_LABELS = {
+        'submit': '提交',
+        'reject': '打回',
+        'final_submit': '最终提交',
+        'pass': '最终通过',
+    }
+
+    @staticmethod
+    def _acceptance_event_at(item: Any) -> str:
+        return str(
+            getattr(item, 'delivered_at', '') or getattr(item, 'created_at', '') or ''
+        ).strip()
+
+    @classmethod
+    def _acceptance_event_sort_key(cls, item: Any) -> tuple[str, str]:
+        return (cls._acceptance_event_at(item), str(getattr(item, 'notification_id', '') or ''))
+
+    def _node_acceptance_history(
+        self,
+        *,
+        task: Any,
+        node_id: str,
+        node_record: Any = None,
+        runtime_node: NodeRecord | None = None,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """「提交输出」「验收结果」两区要陈列的倒序历史（新→旧）。
+
+        数据源只有两样：台账行与节点既有字段，不为它新建表，也不改写入路径。
+
+        * 提交（`acceptance_handoff`）：执行节点每次提交待验交付时投给验收节点的
+          交接单；正文骨架见 `node_message_text.ACCEPTANCE_HANDOFF_*`，摘要与载荷
+          ref 由 `parse_acceptance_handoff_body` 还原。
+        * 打回（`acceptance_verdict`）：验收节点投给被验节点的裁决行。
+        * 最终提交：验收节点自己的 `final_output`（提交失败时退回 `failure_reason`
+          侧的同形字段），去向标记指向**被校验节点的父节点**（被校验节点是根时指
+          向任务会话）——它校验的是那一层要的东西，不是被校验节点本身。
+        * 最终通过：执行节点握手 `accepted` 时补一条，正文取验收节点的最终裁定。
+
+        两侧都只取最近 `NODE_DETAIL_ACCEPTANCE_HISTORY_LIMIT` 条，且各条只出现一次。
+        """
+        node_key = str(node_id or '').strip()
+        if not node_key:
+            return [], []
+        node_titles = {
+            str(item.node_id or '').strip(): str(item.title or item.node_id or '').strip()
+            for item in list(self._store.list_task_nodes(task.task_id) or [])
+        }
+        handoffs: list[Any] = []
+        verdicts_sent: list[Any] = []
+        verdicts_received: list[Any] = []
+        for item in list(self._store.list_task_notifications(task.task_id) or []):
+            source_node_id = str(item.source_node_id or '').strip()
+            if notification_is_acceptance_handoff(item):
+                if source_node_id == node_key:
+                    handoffs.append(item)
+                continue
+            if notification_is_acceptance_verdict(item):
+                if source_node_id == node_key:
+                    verdicts_sent.append(item)
+                elif str(item.node_id or '').strip() == node_key:
+                    verdicts_received.append(item)
+        handoffs.sort(key=self._acceptance_event_sort_key)
+        verdicts_sent.sort(key=self._acceptance_event_sort_key)
+        verdicts_received.sort(key=self._acceptance_event_sort_key)
+
+        node_kind = self._acceptance_history_node_kind(node_record, runtime_node)
+        submission_history: list[dict[str, Any]] = []
+        verdict_history: list[dict[str, Any]] = []
+        if node_kind == 'acceptance':
+            final_entry = self._acceptance_final_submit_entry(
+                task=task,
+                node_record=node_record,
+                runtime_node=runtime_node,
+                node_titles=node_titles,
+            )
+            if final_entry:
+                submission_history.append(final_entry)
+            for item in verdicts_sent:
+                verdict_history.append(
+                    self._acceptance_verdict_entry(
+                        item,
+                        target_node_id=str(item.node_id or '').strip(),
+                        node_titles=node_titles,
+                    )
+                )
+        else:
+            for index, item in enumerate(handoffs):
+                summary, result_ref = parse_acceptance_handoff_body(item.message)
+                next_at = (
+                    self._acceptance_event_at(handoffs[index + 1])
+                    if index + 1 < len(handoffs)
+                    else ''
+                )
+                verdict_item = self._acceptance_verdict_for_submission(
+                    verdicts_received,
+                    submitted_at=self._acceptance_event_at(item),
+                    next_submitted_at=next_at,
+                )
+                target_node_id = str(item.node_id or '').strip()
+                submission_history.append(
+                    {
+                        'at': self._acceptance_event_at(item),
+                        'label': 'submit',
+                        'label_text': self._ACCEPTANCE_EVENT_LABELS['submit'],
+                        'verdict': str(getattr(verdict_item, 'verdict', '') or '').strip(),
+                        'text': summary,
+                        'text_ref': result_ref,
+                        'submission_id': str(getattr(verdict_item, 'submission_id', '') or '').strip(),
+                        'target_kind': 'node' if target_node_id else '',
+                        'target_node_id': target_node_id,
+                        'target_session_id': '',
+                        'target_title': str(node_titles.get(target_node_id) or target_node_id).strip(),
+                    }
+                )
+            for item in verdicts_received:
+                verdict_history.append(
+                    self._acceptance_verdict_entry(item, target_node_id='', node_titles=node_titles)
+                )
+            pass_entry = self._acceptance_pass_entry(
+                runtime_node=runtime_node,
+                node_titles=node_titles,
+            )
+            if pass_entry:
+                verdict_history.append(pass_entry)
+        submission_history.sort(key=lambda entry: (str(entry.get('at') or ''),), reverse=True)
+        verdict_history.sort(key=lambda entry: (str(entry.get('at') or ''),), reverse=True)
+        return (
+            submission_history[:NODE_DETAIL_ACCEPTANCE_HISTORY_LIMIT],
+            verdict_history[:NODE_DETAIL_ACCEPTANCE_HISTORY_LIMIT],
+        )
+
+    @staticmethod
+    def _acceptance_history_node_kind(node_record: Any, runtime_node: NodeRecord | None) -> str:
+        for value in (
+            str(getattr(runtime_node, 'node_kind', '') or '').strip() if runtime_node is not None else '',
+            str(dict(getattr(node_record, 'payload', None) or {}).get('node_kind') or '').strip()
+            if node_record is not None
+            else '',
+        ):
+            if value:
+                return value.lower()
+        return 'execution'
+
+    def _acceptance_verdict_for_submission(
+        self,
+        verdicts: list[Any],
+        *,
+        submitted_at: str,
+        next_submitted_at: str,
+    ) -> Any | None:
+        """时间上落在「本次提交之后、下一次提交之前」的那条裁决。
+
+        交接单行没有 `submission_id`（投递口当时只写标记），所以按提交区间对齐；
+        每个区间只认第一条，多次打回时以最靠近下一次提交的那条为准不合理——先到
+        的那条才是对本次提交的判定。
+        """
+        if not submitted_at:
+            return None
+        for item in verdicts:
+            at = self._acceptance_event_at(item)
+            if not at or at < submitted_at:
+                continue
+            if next_submitted_at and at >= next_submitted_at:
+                continue
+            return item
+        return None
+
+    def _acceptance_verdict_entry(
+        self,
+        item: Any,
+        *,
+        target_node_id: str,
+        node_titles: dict[str, str],
+    ) -> dict[str, Any]:
+        target = str(target_node_id or '').strip()
+        return {
+            'at': self._acceptance_event_at(item),
+            'label': 'reject',
+            'label_text': self._ACCEPTANCE_EVENT_LABELS['reject'],
+            'verdict': str(getattr(item, 'verdict', '') or '').strip(),
+            'text': str(item.message or '').strip(),
+            'text_ref': str(getattr(item, 'ref', '') or '').strip(),
+            'submission_id': str(getattr(item, 'submission_id', '') or '').strip(),
+            'target_kind': 'node' if target else '',
+            'target_node_id': target,
+            'target_session_id': '',
+            'target_title': str(node_titles.get(target) or target).strip() if target else '',
+        }
+
+    def _acceptance_final_submit_entry(
+        self,
+        *,
+        task: Any,
+        node_record: Any,
+        runtime_node: NodeRecord | None,
+        node_titles: dict[str, str],
+    ) -> dict[str, Any] | None:
+        text = str(getattr(runtime_node, 'final_output', '') or '').strip()
+        text_ref = str(getattr(runtime_node, 'final_output_ref', '') or '').strip()
+        if not text and runtime_node is not None:
+            text = str(getattr(runtime_node, 'check_result', '') or '').strip()
+            text_ref = text_ref or str(getattr(runtime_node, 'check_result_ref', '') or '').strip()
+        if not text and node_record is not None:
+            payload = dict(getattr(node_record, 'payload', None) or {})
+            text = str(payload.get('final_output') or getattr(node_record, 'final_output', '') or '').strip()
+            text_ref = text_ref or str(payload.get('final_output_ref') or '').strip()
+        if not text:
+            return None
+        at = str(
+            getattr(runtime_node, 'finished_at', '')
+            or getattr(runtime_node, 'updated_at', '')
+            or (getattr(node_record, 'updated_at', '') if node_record is not None else '')
+            or ''
+        ).strip()
+        inspected_node_id = str(
+            (getattr(node_record, 'parent_node_id', '') if node_record is not None else '')
+            or (getattr(runtime_node, 'parent_node_id', '') if runtime_node is not None else '')
+            or ''
+        ).strip()
+        target_node_id = ''
+        target_session_id = ''
+        inspected = None
+        if inspected_node_id:
+            inspected = self._store.get_task_node(inspected_node_id) or self._store.get_node(inspected_node_id)
+        if inspected is not None:
+            parent_of_inspected = str(getattr(inspected, 'parent_node_id', '') or '').strip()
+            if parent_of_inspected:
+                target_node_id = parent_of_inspected
+            else:
+                # 被校验节点是根节点：这一层的上级就是任务会话本身。
+                target_session_id = str(getattr(task, 'session_id', '') or '').strip()
+        return {
+            'at': at,
+            'label': 'final_submit',
+            'label_text': self._ACCEPTANCE_EVENT_LABELS['final_submit'],
+            'verdict': '',
+            'text': text,
+            'text_ref': text_ref,
+            'submission_id': '',
+            'target_kind': 'node' if target_node_id else ('session' if target_session_id else ''),
+            'target_node_id': target_node_id,
+            'target_session_id': target_session_id,
+            'target_title': str(node_titles.get(target_node_id) or target_node_id).strip()
+            if target_node_id
+            else '',
+        }
+
+    def _acceptance_pass_entry(
+        self,
+        *,
+        runtime_node: NodeRecord | None,
+        node_titles: dict[str, str],
+    ) -> dict[str, Any] | None:
+        if runtime_node is None:
+            return None
+        metadata = dict(runtime_node.metadata or {}) if isinstance(runtime_node.metadata, dict) else {}
+        handshake = normalize_acceptance_handshake(metadata.get(ACCEPTANCE_HANDSHAKE_KEY))
+        if str(handshake.get('state') or '').strip() != ACCEPTANCE_STATE_ACCEPTED:
+            return None
+        acceptance_node_id = str(handshake.get('acceptance_node_id') or '').strip()
+        acceptance = self._store.get_node(acceptance_node_id) if acceptance_node_id else None
+        text = str(getattr(acceptance, 'final_output', '') or '').strip()
+        if not text:
+            return None
+        return {
+            'at': str(handshake.get('updated_at') or getattr(acceptance, 'updated_at', '') or '').strip(),
+            'label': 'pass',
+            'label_text': self._ACCEPTANCE_EVENT_LABELS['pass'],
+            'verdict': 'pass',
+            'text': text,
+            'text_ref': str(getattr(acceptance, 'final_output_ref', '') or '').strip(),
+            'submission_id': str(handshake.get('latest_execution_submission_id') or '').strip(),
+            'target_kind': '',
+            'target_node_id': '',
+            'target_session_id': '',
+            'target_title': str(node_titles.get(acceptance_node_id) or '').strip(),
+        }
 
     def get_tasks(
         self,
@@ -1317,6 +1619,13 @@ class TaskQueryService:
         sent_message_list_total = len(sent_message_list)
         message_list = list(message_list[:NODE_DETAIL_MESSAGE_WINDOW])
         sent_message_list = list(sent_message_list[:NODE_DETAIL_MESSAGE_WINDOW])
+        # 「提交输出 / 验收结果」两区的倒序历史：只读聚合台账行 + 节点既有字段。
+        submission_history, verdict_history = self._node_acceptance_history(
+            task=task,
+            node_id=node_id,
+            node_record=node_record,
+            runtime_node=runtime_node,
+        )
         # 节点正文只存 `nodes.input`，明细行不再抄一份；旧行里仍有，所以按
         # payload → 平铺 → 运行节点依次取，避免同一任务内两种来源打架。
         #
@@ -1384,6 +1693,8 @@ class TaskQueryService:
             message_list_total=message_list_total,
             sent_message_list=sent_message_list,
             sent_message_list_total=sent_message_list_total,
+            submission_history=submission_history,
+            verdict_history=verdict_history,
             direct_child_results=[
                 dict(item)
                 for item in list(payload.get('direct_child_results') or [])

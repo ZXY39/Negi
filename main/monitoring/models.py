@@ -279,6 +279,11 @@ class TaskNodeDetail(Model):
     # 节点发出的消息（通知台账里 source_node_id=本节点的行），供「发出」分栏。
     sent_message_list: list[dict[str, Any]] = Field(default_factory=list)
     sent_message_list_total: int = 0
+    # 「提交输出 / 验收结果」两区的倒序陈列数据：只读聚合台账行（待验交付交接单、
+    # 打回裁决）与节点既有字段，不新建表。条目形状见
+    # `query_service.TaskQueryService._node_acceptance_history`。
+    submission_history: list[dict[str, Any]] = Field(default_factory=list)
+    verdict_history: list[dict[str, Any]] = Field(default_factory=list)
     direct_child_results: list[dict[str, Any]] = Field(default_factory=list)
     spawn_review_rounds: list[dict[str, Any]] = Field(default_factory=list)
     artifacts_preview: list[dict[str, Any]] = Field(default_factory=list)

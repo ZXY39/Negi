@@ -96,6 +96,10 @@ from main.runtime.node_message_kind import (
     RELATION_PARENT,
 )
 from main.runtime.node_message_text import (
+    ACCEPTANCE_HANDOFF_LEAD,
+    ACCEPTANCE_HANDOFF_REF_PREFIX,
+    ACCEPTANCE_HANDOFF_SUMMARY_PREFIX,
+    ACCEPTANCE_HANDOFF_TAIL,
     MESSAGE_HISTORY_REPLY_GUIDE,
     message_label,
     notification_expects_reply,
@@ -2691,11 +2695,11 @@ class NodeRunner:
         """
         summary = str(result.summary or '').strip() or str(result.answer or '').strip()
         lines = [
-            '执行节点提交了新的待验交付。',
+            ACCEPTANCE_HANDOFF_LEAD,
             f'被检验节点：{node.node_id}',
-            f'待验提交结果载荷 ref：{result_ref or "(none)"}',
-            f'提交摘要：{node_message_body(summary, ref=result_ref) or "(empty)"}',
-            '只判该 ref 指向的当前提交；上下文里更早的交付正文一律不再是核验对象。',
+            f'{ACCEPTANCE_HANDOFF_REF_PREFIX}{result_ref or "(none)"}',
+            f'{ACCEPTANCE_HANDOFF_SUMMARY_PREFIX}{node_message_body(summary, ref=result_ref) or "(empty)"}',
+            f'{ACCEPTANCE_HANDOFF_TAIL}；上下文里更早的交付正文一律不再是核验对象。',
         ]
         return '\n'.join(lines)
 

@@ -21502,6 +21502,80 @@ a.artifact-item-link:focus-visible {
     padding-right: 46px;
 }
 
+/* 两区改成倒序历史列表后，宿主不再是代码框（每条自己带一块 .code-block），
+   单条正文的尺寸口径与原来那块框一致：72px 起、15 行封顶、内部滚动。
+   复制按钮浮在右上角，正文右侧同样让出那一列。 */
+.task-output-entry-body {
+    min-height: 72px;
+    max-height: calc(15 * 1.65em);
+    overflow-y: auto;
+    padding-right: 46px;
+}
+
+.task-output-history {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+}
+
+.task-output-entry {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.task-output-entry-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: calc(0.72rem * var(--reading-font-scale));
+    line-height: 1.4;
+    color: var(--text-muted);
+    letter-spacing: 0.01em;
+}
+
+/* 类型标记：提交 / 打回 / 最终提交 / 最终通过。色调与消息状态药丸同一套 token。 */
+.task-output-entry-tag {
+    padding: 1px 8px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, currentColor 34%, transparent);
+    background: var(--status-pending-bg);
+    color: var(--status-pending-text);
+    font-weight: 600;
+    line-height: 1.5;
+    white-space: nowrap;
+}
+
+.task-output-entry-tag[data-tone="submit"] {
+    background: var(--status-running-bg);
+    color: var(--status-running-text);
+}
+
+.task-output-entry-tag[data-tone="reject"] {
+    background: var(--status-failed-bg);
+    color: var(--status-failed-text);
+}
+
+.task-output-entry-tag[data-tone="final_submit"],
+.task-output-entry-tag[data-tone="pass"] {
+    background: var(--status-success-bg);
+    color: var(--status-success-text);
+}
+
+.task-output-entry-verdict {
+    white-space: nowrap;
+}
+
+.task-output-entry-verdict[data-verdict="reject"],
+.task-output-entry-verdict[data-verdict="reject_no_progress"] {
+    color: var(--status-failed-text);
+}
+
+.task-output-entry-verdict[data-verdict="pass"] {
+    color: var(--status-success-text);
+}
+
 .task-output-copy {
     position: absolute;
     top: 8px;

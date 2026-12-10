@@ -75,7 +75,11 @@ from main.runtime.chat_backend import build_actual_request_diagnostics
 from main.runtime.continuous_node import CONTINUOUS_METADATA_KEY
 from main.runtime.designed_idle import task_has_active_node_tool_jobs, task_is_designed_idle
 from main.runtime.node_message_kind import NON_MESSAGE_KINDS
-from main.runtime.node_message_text import notification_is_acceptance_handoff, notification_mirrored_from
+from main.runtime.node_message_text import (
+    notification_is_acceptance_handoff,
+    notification_is_acceptance_verdict,
+    notification_mirrored_from,
+)
 from main.runtime.send_token_preflight import (
     build_runtime_estimated_input_truth,
     build_runtime_observed_input_truth,
@@ -5056,6 +5060,9 @@ class TaskLogService:
             if is_system_relay_notice(item):
                 continue
             if notification_mirrored_from(item) or notification_is_acceptance_handoff(item):
+                continue
+            # 打回裁决（acceptance_verdict）改由「验收结果」区陈列，消息列表与角标同口径不算。
+            if notification_is_acceptance_verdict(item):
                 continue
             if str(getattr(item, 'kind', '') or '').strip() in NON_MESSAGE_KINDS:
                 continue

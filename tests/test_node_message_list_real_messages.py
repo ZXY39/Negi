@@ -172,15 +172,16 @@ def test_message_list_lists_only_real_messages_and_does_not_count_the_rest(tmp_p
     assert payload is not None
     kinds = {str(entry.get('kind') or '') for entry in payload['message_list']}
     assert not (kinds & NON_MESSAGE_KINDS), '运行时机械通知不得出现在消息列表'
+    # 打回裁决（acceptance_verdict）也不列行：它进「验收结果」区按裁决历史陈列。
+    assert KIND_ACCEPTANCE_VERDICT not in kinds, '验收打回裁决不该出现在消息列表'
     assert kinds == {
         KIND_CHATBOX_DIRECT,
         KIND_PARENT_NOTICE,
         KIND_CHILD_FINAL,
         KIND_FRONTDOOR_NOTICE,
-        KIND_ACCEPTANCE_VERDICT,
     }
     # 全量条数是同一份列表的长度：徽标与「还剩 N 条」不会比行数多。
-    assert payload['message_list_total'] == len(payload['message_list']) == 5
+    assert payload['message_list_total'] == len(payload['message_list']) == 4
     # 台账行本身一条不少：过滤只发生在展示读数上。
     assert len(service.store.list_task_node_notifications(TASK, CHILD)) == 8
 
@@ -332,6 +333,68 @@ def test_acceptance_handoff_hidden_from_execution_outbox_and_acceptance_inbox(tm
         task_id=TASK,
         node=runtime_node,
     ) == 0
+
+
+def test_acceptance_verdict_hidden_from_both_sides_and_badges(tmp_path):
+    """打回裁决（`acceptance_verdict`）两侧都不在消息列表里出现。
+
+    它现在改由「提交输出 / 验收结果」两区陈列（带类型标记与去向药丸），消息列表
+    不再当普通来信列行：被验节点「接收」、验收节点「发出」两侧都不列、不计条数，
+    `/message-page` 翻不到，树上两种未读角标也不抬。台账行与模型上下文照常保留。
+    """
+    service = _service(tmp_path)
+    _seed(service)
+
+    _notice(
+        service,
+        notification_id='notif:verdict',
+        kind=KIND_ACCEPTANCE_VERDICT,
+        source_node_id=ACCEPTANCE,
+        target_node_id=CHILD,
+        message='还差一段读数，继续。',
+        minute=1,
+    )
+    # 普通来信照常列行计数（防过滤写宽）。
+    _notice(
+        service,
+        notification_id='notif:parent',
+        kind=KIND_PARENT_NOTICE,
+        source_node_id=ROOT,
+        message='父亲交代的话',
+        minute=2,
+    )
+
+    execution_payload = service.query_service.get_node_messages(TASK, CHILD)
+    assert execution_payload is not None
+    assert [entry['notification_id'] for entry in execution_payload['message_list']] == ['notif:parent']
+    assert execution_payload['message_list_total'] == 1
+
+    inbox_page = service.query_service.get_node_message_page(TASK, CHILD, direction='inbox')
+    assert inbox_page is not None
+    assert [entry['notification_id'] for entry in inbox_page['entries']] == ['notif:parent']
+    assert inbox_page['total'] == 1
+
+    acceptance_payload = service.query_service.get_node_messages(TASK, ACCEPTANCE)
+    assert acceptance_payload is not None
+    assert acceptance_payload['sent_message_list'] == []
+    assert acceptance_payload['sent_message_list_total'] == 0
+
+    outbox_page = service.query_service.get_node_message_page(TASK, ACCEPTANCE, direction='outbox')
+    assert outbox_page is not None
+    assert outbox_page['entries'] == []
+    assert outbox_page['total'] == 0
+
+    # 树快照角标：裁决行不抬高被验节点，普通父通知照常抬。
+    assert service.query_service._delivered_notice_counts_by_node(TASK) == {CHILD: 1}
+    runtime_child = service.store.get_node(CHILD)
+    assert runtime_child is not None
+    assert service.log_service._node_pending_notice_badge_count(
+        task_id=TASK,
+        node=runtime_child,
+    ) == 1
+
+    # 台账一行不少：只过滤展示读数。
+    assert len(service.store.list_task_node_notifications(TASK, CHILD)) == 2
 
 
 def test_acceptance_node_keeps_real_messages_and_plain_parent_notice(tmp_path):

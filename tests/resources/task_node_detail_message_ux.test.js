@@ -91,6 +91,115 @@ test("正文可点内容走行内流，图标按 em 定尺并与文字同基线"
     assert.doesNotMatch(cssBody(".msg-path-link"), /display:\s*inline-flex/);
 });
 
+function sliceBetween(source, startToken, endToken) {
+    const start = source.indexOf(startToken);
+    assert.ok(start >= 0, `缺少片段起点 ${startToken}`);
+    const end = source.indexOf(endToken, start);
+    assert.ok(end > start, `缺少片段终点 ${endToken}`);
+    return source.slice(start, end);
+}
+
+function loadOutputHistory() {
+    const context = {
+        console,
+        esc: escapeHtml,
+        formatAuditTimestamp: (value) => `T(${value})`,
+    };
+    vm.createContext(context);
+    vm.runInContext([
+        sliceBetween(DETAIL_CODE, "function taskNodeDisplayId(", "function renderChatboxRef("),
+        sliceBetween(DETAIL_CODE, "const TASK_OUTPUT_EVENT_LABELS = {", "function renderFinalOutput("),
+        "this.__out = { buildTaskOutputHistoryHtml };",
+    ].join("\n"), context);
+    return context.__out;
+}
+
+test("提交输出 / 验收结果按倒序陈列，每条带类型标记与去向药丸", () => {
+    const { buildTaskOutputHistoryHtml } = loadOutputHistory();
+    const html = buildTaskOutputHistoryHtml([
+        {
+            at: "2026-12-08T00:10:00+08:00",
+            label: "submit",
+            label_text: "提交",
+            verdict: "reject",
+            text: "第一版交付摘要",
+            target_kind: "node",
+            target_node_id: "node:acceptance-child",
+            target_title: "验收 child",
+        },
+        {
+            at: "2026-12-08T00:30:00+08:00",
+            label: "submit",
+            label_text: "提交",
+            verdict: "",
+            text: "第二版交付摘要",
+            target_kind: "node",
+            target_node_id: "node:acceptance-child",
+            target_title: "验收 child",
+        },
+    ], { fallbackText: "无", emptyText: "暂无提交输出" });
+
+    // 倒序：给定的是旧→新，铺出来必须是最新在前。
+    const newestAt = html.indexOf("第二版交付摘要");
+    const oldestAt = html.indexOf("第一版交付摘要");
+    assert.ok(newestAt >= 0 && oldestAt > newestAt, "两区没有按倒序陈列");
+    // 类型标记 + 去向药丸。
+    assert.match(html, /data-tone="submit"/);
+    assert.match(html, />提交</);
+    assert.match(html, /data-node-jump="node:acceptance-child"/);
+    assert.match(html, /class="task-node-ref-id">acceptance-child</);
+    // 被裁决过的那条带状态。
+    assert.match(html, /已打回/);
+    // 每条正文仍复用提交输出的代码块样式。
+    assert.match(html, /class="code-block task-output-entry-body"/);
+});
+
+test("最终提交的去向指向上级节点或任务会话", () => {
+    const { buildTaskOutputHistoryHtml } = loadOutputHistory();
+    const nodeTarget = buildTaskOutputHistoryHtml([{
+        at: "2026-12-08T00:30:00+08:00",
+        label: "final_submit",
+        label_text: "最终提交",
+        text: "通过：整份交付可用。",
+        target_kind: "node",
+        target_node_id: "node:root",
+        target_title: "root",
+    }], { fallbackText: "", emptyText: "暂无提交输出" });
+    assert.match(nodeTarget, /data-tone="final_submit"/);
+    assert.match(nodeTarget, />最终提交</);
+    assert.match(nodeTarget, /data-node-jump="node:root"/);
+
+    const sessionTarget = buildTaskOutputHistoryHtml([{
+        at: "2026-12-08T00:30:00+08:00",
+        label: "final_submit",
+        label_text: "最终提交",
+        text: "通过：整份交付可用。",
+        target_kind: "session",
+        target_session_id: "web:ceo-abc123",
+    }], { fallbackText: "", emptyText: "暂无提交输出" });
+    assert.match(sessionTarget, /data-session-jump="web:ceo-abc123"/);
+});
+
+test("没有历史记录时退回原来那块提交输出文本", () => {
+    const { buildTaskOutputHistoryHtml } = loadOutputHistory();
+    const html = buildTaskOutputHistoryHtml([], { fallbackText: "整份交付正文", emptyText: "暂无提交输出" });
+    assert.match(html, /class="code-block task-output-entry-body"/);
+    assert.match(html, /整份交付正文/);
+    assert.doesNotMatch(html, /data-tone=/);
+
+    const empty = buildTaskOutputHistoryHtml([], { fallbackText: "", emptyText: "暂无提交输出" });
+    assert.match(empty, /暂无提交输出/);
+});
+
+test("两区单条正文的尺寸口径与原提交输出框一致", () => {
+    // 宿主不再是代码框，单条正文自己带 .code-block：72px 起、15 行封顶，
+    // 空态框与它同高那条对齐才算成立。
+    const body = cssBody(".task-output-entry-body");
+    assert.match(body, /min-height:\s*72px/);
+    assert.match(body, /max-height:\s*calc\(15 \* 1\.65em\)/);
+    assert.match(cssBody(".task-output-history"), /flex-direction:\s*column/);
+});
+
 test("代码块没有把这两个空态调回内缩的并行规则", () => {
     // 24px 落指沟那条规则本身要留着（有内容时滚动条要间距），只是不许再命中空态。
     const listBody = cssBody("#ad-messages .task-trace-list");

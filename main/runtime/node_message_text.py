@@ -134,6 +134,20 @@ def notification_is_acceptance_handoff(record: Any) -> bool:
     return bool(payload.get('acceptance_handoff')) if isinstance(payload, dict) else False
 
 
+def notification_is_acceptance_verdict(record: Any) -> bool:
+    """打回裁决行：验收节点判定本次提交不合格时由运行时投给被验节点。
+
+    双方（验收节点「发出」、被验节点「接收」）的节点详情消息列表都不列行、不计
+    条数——这类行现在改由「提交输出 / 验收结果」两区按裁决历史陈列。台账行、
+    模型上下文与唤醒语义照常保留，过滤只发生在展示读数上。
+    """
+    if isinstance(record, dict):
+        kind = str(record.get('kind') or '').strip()
+    else:
+        kind = str(getattr(record, 'kind', '') or '').strip()
+    return kind == KIND_ACCEPTANCE_VERDICT
+
+
 def notification_expects_reply(record: Any) -> bool:
     """通知行是否带「要求回投」标记：只读 payload，正文一个字都不参与判定。"""
     payload = record.get('payload') if isinstance(record, dict) else getattr(record, 'payload', None)
@@ -163,6 +177,41 @@ def notification_reply_session_id(record: Any) -> str:
     if not isinstance(payload, dict):
         return ''
     return str(payload.get('reply_session_short_id') or '').strip()
+
+
+# 待验交付交接单（执行节点 → 验收节点）的正文骨架：读写两侧共用这几个字面量，
+# 免得「写的人改一句、解析的人按旧格式读」。`_acceptance_handoff_message` 造它，
+# `parse_acceptance_handoff_body` 读它（节点详情「提交输出」区按它还原每次提交的
+# 摘要与载荷 ref）。
+ACCEPTANCE_HANDOFF_LEAD = '执行节点提交了新的待验交付。'
+ACCEPTANCE_HANDOFF_REF_PREFIX = '待验提交结果载荷 ref：'
+ACCEPTANCE_HANDOFF_SUMMARY_PREFIX = '提交摘要：'
+ACCEPTANCE_HANDOFF_TAIL = '只判该 ref 指向的当前提交'
+
+
+def parse_acceptance_handoff_body(message: Any) -> tuple[str, str]:
+    """从交接单正文里取出 `(摘要, 载荷 ref)`；格式不认识时返回 ('', '')。"""
+    text = str(message or '')
+    if not text:
+        return '', ''
+    ref = ''
+    for line in text.splitlines():
+        if line.startswith(ACCEPTANCE_HANDOFF_REF_PREFIX):
+            ref = line[len(ACCEPTANCE_HANDOFF_REF_PREFIX):].strip()
+            break
+    summary = ''
+    summary_at = text.find(ACCEPTANCE_HANDOFF_SUMMARY_PREFIX)
+    if summary_at >= 0:
+        rest = text[summary_at + len(ACCEPTANCE_HANDOFF_SUMMARY_PREFIX):]
+        tail_at = rest.find(ACCEPTANCE_HANDOFF_TAIL)
+        if tail_at >= 0:
+            rest = rest[:tail_at]
+        summary = rest.strip()
+    if ref in {'', '(none)'}:
+        ref = ''
+    if summary == '(empty)':
+        summary = ''
+    return summary, ref
 
 
 MESSAGE_HISTORY_REPLY_GUIDE = (
@@ -270,12 +319,20 @@ def strip_node_message_prefix(text: Any) -> str:
 
 
 __all__ = [
+    'ACCEPTANCE_HANDOFF_LEAD',
+    'ACCEPTANCE_HANDOFF_REF_PREFIX',
+    'ACCEPTANCE_HANDOFF_SUMMARY_PREFIX',
+    'ACCEPTANCE_HANDOFF_TAIL',
     'MESSAGE_HISTORY_REPLY_GUIDE',
     'message_label',
+    'notification_is_acceptance_handoff',
+    'notification_is_acceptance_verdict',
+    'notification_mirrored_from',
     'notification_reply_id',
     'notification_reply_session_id',
     'notification_source_awaits_inspection',
     'notification_source_session_id',
+    'parse_acceptance_handoff_body',
     'render_node_message_text',
     'strip_node_message_prefix',
 ]

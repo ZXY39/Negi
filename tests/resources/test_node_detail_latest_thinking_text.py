@@ -125,6 +125,8 @@ def _service(node: NodeRecord, monkeypatch) -> TaskQueryService:
     service = TaskQueryService(store=_Store(node), file_store=None, log_service=_LogService())
     monkeypatch.setattr(service, "_node_message_list", lambda **kwargs: [])
     monkeypatch.setattr(service, "_node_sent_message_list", lambda **kwargs: [])
+    # 两区历史读台账，这一档不测它。
+    monkeypatch.setattr(service, "_node_acceptance_history", lambda **kwargs: ([], []))
     return service
 
 

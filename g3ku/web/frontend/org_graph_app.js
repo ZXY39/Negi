@@ -9794,7 +9794,12 @@ function configureTaskDetailSections() {
     renderSpawnReviewHeading(0);
     renderArtifactHeading(0);
     if (U.adOutputHeading) U.adOutputHeading.innerHTML = '<i data-lucide="arrow-up-from-line"></i> 提交输出';
-    if (U.adOutput) U.adOutput.classList.add("task-trace-output");
+    if (U.adOutput) {
+        // 两区现在是倒序历史列表的宿主：每一条自己带一块 .code-block 正文，
+        // 宿主不再是一块代码框（否则会框套框）。
+        U.adOutput.classList.remove("code-block");
+        U.adOutput.classList.add("task-trace-output", "task-output-history-host");
+    }
     if (U.adAcceptanceHeading) U.adAcceptanceHeading.innerHTML = '<i data-lucide="shield-check"></i> 验收结果';
     if (U.adFlow) {
         U.adFlow.classList.remove("code-block");
@@ -9808,7 +9813,10 @@ function configureTaskDetailSections() {
         U.adSpawnReviews.classList.remove("code-block");
         U.adSpawnReviews.classList.add("task-trace-host");
     }
-    if (U.adAcceptance) U.adAcceptance.classList.add("task-trace-acceptance");
+    if (U.adAcceptance) {
+        U.adAcceptance.classList.remove("code-block");
+        U.adAcceptance.classList.add("task-trace-acceptance", "task-output-history-host");
+    }
     if (U.nodeEmpty) U.nodeEmpty.textContent = "选择任务树中的节点后，这里会显示执行流程、提交输出、验收结果和工件。";
     if (typeof bindTaskMessageTabs === "function") bindTaskMessageTabs();
     if (typeof bindTaskOutputCopyActions === "function") bindTaskOutputCopyActions();

@@ -145,6 +145,8 @@ def _service(
     monkeypatch.setattr(service, '_resolve_execution_trace', _spy_resolve)
     monkeypatch.setattr(service, '_node_message_list', lambda **kwargs: [{'message': 'in'}])
     monkeypatch.setattr(service, '_node_sent_message_list', lambda **kwargs: [{'message': 'out'}])
+    # 「提交输出 / 验收结果」两区的倒序历史同样读台账，这一档不测它。
+    monkeypatch.setattr(service, '_node_acceptance_history', lambda **kwargs: ([], []))
     if window is not None:
         monkeypatch.setattr(query_service_module, 'NODE_DETAIL_TRACE_TURN_WINDOW', window)
     if tail is not None:

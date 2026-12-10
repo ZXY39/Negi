@@ -1790,10 +1790,16 @@ function taskMessageServerTotal(node, mode) {
 
 // 消息列表只列真正的消息（节点、会话/前门、操作员输入）。运行时自投的三档机械
 // 通知——定时唤醒、后台进程退出、后台工具作业终态——内容里没有发送方要说的话，
-// 既不出行也不计入标题角标。权威过滤在服务端 `_node_message_list`（它同时决定
+// 既不出行也不计入标题角标；验收打回裁决（acceptance_verdict）同理，它改由
+// 「验收结果」区按裁决历史陈列。权威过滤在服务端 `_node_message_list`（它同时决定
 // `message_list_total` 与分页，所以徽标与「还剩 N 条」不会与行数打架）；这里保留
 // 同一份词表作展示层兜底，账本与模型上下文不受影响。
-const TASK_MESSAGE_HIDDEN_KINDS = new Set(["wake_timer", "process_exit", "tool_job_finished"]);
+const TASK_MESSAGE_HIDDEN_KINDS = new Set([
+    "wake_timer",
+    "process_exit",
+    "tool_job_finished",
+    "acceptance_verdict",
+]);
 
 function isHiddenTaskMessageEntry(entry) {
     return TASK_MESSAGE_HIDDEN_KINDS.has(String(entry?.kind || "").trim().toLowerCase());
@@ -2777,20 +2783,119 @@ function renderExecutionTrace(node, { viewState = null } = {}) {
     return shouldReplace;
 }
 
-function renderFinalOutput(text) {
-    if (!U.adOutput) return;
-    const nextText = readableText(text, { decodeEscapes: true, emptyText: "暂无提交输出" });
-    const changed = U.adOutput.textContent !== nextText;
-    if (changed) U.adOutput.textContent = nextText;
+// 「提交 / 打回 / 最终提交 / 最终通过」四档的展示标记。后端在条目里带 label_text，
+// 这里保留一份同口径兜底词表：旧载荷（没带 label_text）或字段缺省时不至于渲染空白。
+const TASK_OUTPUT_EVENT_LABELS = {
+    submit: "提交",
+    reject: "打回",
+    final_submit: "最终提交",
+    pass: "最终通过",
+};
+
+// 提交条目上的裁决状态：这条提交后来被打了回还是通过了。
+const TASK_OUTPUT_VERDICT_LABELS = {
+    reject: "已打回",
+    reject_no_progress: "打回·无进展",
+    pass: "已通过",
+};
+
+function taskOutputEventLabelText(entry) {
+    const label = String(entry?.label || "").trim().toLowerCase();
+    return String(entry?.label_text || "").trim() || TASK_OUTPUT_EVENT_LABELS[label] || "记录";
+}
+
+function taskOutputVerdictLabel(verdict) {
+    return TASK_OUTPUT_VERDICT_LABELS[String(verdict || "").trim().toLowerCase()] || "";
+}
+
+// 去向药丸：提交交给验收节点 / 上级节点 / 任务会话，打回交给被校验节点。
+// 指回本节点的不画（执行节点的「验收结果」里每条打回都是投给自己的）。
+function taskOutputTargetRef(entry) {
+    const kind = String(entry?.target_kind || "").trim().toLowerCase();
+    if (kind === "session") {
+        const sessionId = String(entry?.target_session_id || "").trim();
+        return sessionId
+            ? `<span class="task-output-entry-target">去向</span>${renderTaskSessionRef(sessionId)}`
+            : "";
+    }
+    if (kind === "node") {
+        const nodeId = String(entry?.target_node_id || "").trim();
+        return nodeId
+            ? `<span class="task-output-entry-target">去向</span>${renderTaskNodeRef(nodeId, {
+                icon: "arrow-up-right",
+                relation: "节点",
+            })}`
+            : "";
+    }
+    return "";
+}
+
+// 一条历史记录：类型标记 + 时间 (+ 裁决状态) + 去向药丸，正文复用提交输出那块
+// 代码块的样式（`.code-block`），所以「每一条都长得像原来的提交输出」。
+function renderTaskOutputEntryHtml(entry) {
+    const label = String(entry?.label || "").trim().toLowerCase() || "submit";
+    const at = String(entry?.at || "").trim();
+    const timeText = at && typeof formatAuditTimestamp === "function"
+        ? String(formatAuditTimestamp(at) || "").trim()
+        : at;
+    const verdictText = taskOutputVerdictLabel(entry?.verdict);
+    const headHtml = [
+        `<span class="task-output-entry-tag" data-tone="${esc(label)}">${esc(taskOutputEventLabelText(entry))}</span>`,
+        timeText ? `<span class="task-output-entry-time">${esc(timeText)}</span>` : "",
+        verdictText ? `<span class="task-output-entry-verdict" data-verdict="${esc(entry?.verdict || "")}">${esc(verdictText)}</span>` : "",
+        taskOutputTargetRef(entry),
+    ].filter(Boolean).join("");
+    const text = String(entry?.text || "");
+    return `
+        <article class="task-output-entry" data-label="${esc(label)}">
+            <header class="task-output-entry-head">${headHtml}</header>
+            <div class="code-block task-output-entry-body">${esc(text)}</div>
+        </article>
+    `;
+}
+
+// 两区共用的陈列器：新→旧（后端已排好，这里再排一次防止载荷乱序），每条只出现一次。
+// 没有历史记录时退回改造前那块单份正文，空态仍是「暂无提交输出 / 暂无验收结果」。
+function buildTaskOutputHistoryHtml(entries, { fallbackText = "", emptyText = "" } = {}) {
+    const rows = (Array.isArray(entries) ? entries : [])
+        .filter((entry) => entry && typeof entry === "object")
+        .slice()
+        .sort((left, right) => String(right.at || "").localeCompare(String(left.at || "")));
+    if (!rows.length) {
+        const text = String(fallbackText || "").trim() || String(emptyText || "").trim();
+        return `<div class="code-block task-output-entry-body">${esc(text)}</div>`;
+    }
+    return `<div class="task-output-history">${rows.map(renderTaskOutputEntryHtml).join("")}</div>`;
+}
+
+function renderTaskOutputSection(host, entries, fallbackText, emptyText) {
+    if (!host) return false;
+    const nextHtml = buildTaskOutputHistoryHtml(entries, { fallbackText, emptyText });
+    const changed = host.innerHTML !== nextHtml;
+    if (changed) host.innerHTML = nextHtml;
+    return changed;
+}
+
+function renderFinalOutput(text, entries = []) {
+    if (!U.adOutput) return false;
+    const changed = renderTaskOutputSection(
+        U.adOutput,
+        entries,
+        readableText(text, { decodeEscapes: true, emptyText: "" }),
+        "暂无提交输出",
+    );
     syncTaskOutputCopyButtons();
     return changed;
 }
 
-function renderAcceptanceResult(text) {
-    if (!U.adAcceptance) return;
-    const nextText = readableText(text, { decodeEscapes: true, emptyText: "暂无验收结果" });
-    const changed = U.adAcceptance.textContent !== nextText;
-    if (changed) U.adAcceptance.textContent = nextText;
+function renderAcceptanceResult(text, entries = []) {
+    if (!U.adAcceptance) return false;
+    const changed = renderTaskOutputSection(
+        U.adAcceptance,
+        entries,
+        readableText(text, { decodeEscapes: true, emptyText: "" }),
+        "暂无验收结果",
+    );
     syncTaskOutputCopyButtons();
     return changed;
 }

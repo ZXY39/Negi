@@ -2132,8 +2132,14 @@ async function showAgent(node, { preserveViewState = true, forceRefresh = false 
     const traceChanged = !!renderExecutionTrace(mergedNode, { viewState });
     const messagesChanged = !!renderMessageList(mergedNode, { viewState });
     const spawnReviewChanged = !!renderSpawnReviewTrace(mergedNode, { viewState });
-    const outputChanged = !!renderFinalOutput(mergedNode.executionTrace?.final_output || "");
-    const acceptanceChanged = !!renderAcceptanceResult(mergedNode.executionTrace?.acceptance_result || "");
+    const outputChanged = !!renderFinalOutput(
+        mergedNode.executionTrace?.final_output || "",
+        mergedNode.submission_history || [],
+    );
+    const acceptanceChanged = !!renderAcceptanceResult(
+        mergedNode.executionTrace?.acceptance_result || "",
+        mergedNode.verdict_history || [],
+    );
     void renderNodeErrorHistory(mergedNode);
     U.feedTitle.textContent = formatNodeDetailHeading(mergedNode);
     U.feedTitle.title = formatNodeDetailHeading(mergedNode, { compact: false });
