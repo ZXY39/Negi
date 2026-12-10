@@ -42,6 +42,7 @@ from g3ku.runtime.external_sessions import ExternalSessionEntry, get_external_se
 from g3ku.runtime.frontdoor.turns import (
     TOOL_INTERRUPTED_FINISH_REASON,
     TOOL_OPEN_STATUSES,
+    coerce_turn_seq,
     frontdoor_turns_for_turn,
 )
 from g3ku.runtime.sender_stamp import (
@@ -1651,6 +1652,9 @@ def _serialize_tool_event(event: AgentEvent) -> dict[str, Any] | None:
         is_update = False
     else:
         return None
+    # 模型轮号：前端按它把同一次模型轮的 chip 收进同一条条带。判据与发帧侧同一个
+    # `coerce_turn_seq`（只有正整数才算号），漏掉这一格前端读到的就是 undefined。
+    turn_seq = coerce_turn_seq(data.get('turn_seq', payload.get('turn_seq')))
     return {
         'status': status,
         'tool_name': tool_name or str(data.get('tool_name') or 'tool').strip() or 'tool',
@@ -1665,6 +1669,7 @@ def _serialize_tool_event(event: AgentEvent) -> dict[str, Any] | None:
         'is_update': is_update,
         'kind': str(payload.get('kind') or '').strip(),
         'source': source,
+        **({'turn_seq': turn_seq} if turn_seq else {}),
         # exec 的一句话动机：实时工具行带 purpose 时标题只画这一句。只有开跑帧带它，
         # 收尾帧不带，前端把它记在行上，别在收尾时把标题擦回光工具名。
         **(

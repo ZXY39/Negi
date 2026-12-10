@@ -79,6 +79,18 @@ def normalize_frontdoor_turns(raw: Any) -> list[dict[str, Any]]:
     return turns[-FRONTDOOR_TURNS_MAX:]
 
 
+def coerce_turn_seq(value: Any) -> int:
+    """把帧上的轮号收成「合法就是正整数，否则 0」。
+
+    三处必须同一判据：发帧侧（`_ceo_support.tool_start`）、两条序列化（web 的
+    `ceo.agent.tool` 与心跳那条）。0 表示「这一帧没有轮号」——前端据此退回单条带，
+    所以 0 / 负数 / 字符串 / 布尔都不能当号带出去。
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return value if value > 0 else 0
+
+
 def next_frontdoor_turn_seq(turns: Any) -> int:
     """下一轮的账本序号：`max(已有 seq, default=0) + 1`（空账本从 1 起）。
 
@@ -318,6 +330,7 @@ __all__ = [
     "append_frontdoor_turn",
     "apply_frontdoor_turn_tool_terminal",
     "build_frontdoor_turn_tools",
+    "coerce_turn_seq",
     "find_frontdoor_turn_tool",
     "frontdoor_turns_for_turn",
     "interrupt_open_tools",

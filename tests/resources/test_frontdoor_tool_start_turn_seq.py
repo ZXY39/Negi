@@ -103,3 +103,123 @@ async def test_tool_start_omits_non_positive_turn_seq() -> None:
     # 0 / None / 负数都不是合法轮号：塞进帧里会让前端把这些调用并到「第 0 轮」。
     for bogus in (0, -3, None, "5", True):
         assert "turn_seq" not in await _start_event_data(_context(frontdoor_turn_seq=bogus)), bogus
+
+
+# -- 真实链路：event_data → AgentEvent → `ceo.agent.tool` 帧 -------------------
+# 只测发帧侧不够：帧要穿过序列化层才到浏览器。那一层漏一个键，前端读到的就是
+# undefined，所有 chip 都落回第 0 轮单条带——功能看起来"做了但没生效"。
+
+from g3ku.core.events import AgentEvent  # noqa: E402
+from g3ku.heartbeat.session_service import WebSessionHeartbeatService  # noqa: E402
+from g3ku.runtime.api import websocket_ceo  # noqa: E402
+from g3ku.runtime.frontdoor.turns import coerce_turn_seq  # noqa: E402
+
+
+def _start_event(event_data: dict) -> AgentEvent:
+    return AgentEvent(
+        type="tool_execution_start",
+        timestamp="2026-12-11T09:00:00",
+        payload={
+            "tool_name": str(event_data.get("tool_name") or "quick_tool"),
+            "tool_call_id": str(event_data.get("tool_call_id") or "call-seq-1"),
+            "text": "quick_tool ()",
+            "kind": "tool_start",
+            "source": "user",
+            "data": dict(event_data),
+        },
+    )
+
+
+def test_websocket_serializer_passes_the_round_number_through() -> None:
+    serialized = websocket_ceo._serialize_tool_event(
+        _start_event({"tool_name": "quick_tool", "tool_call_id": "call-seq-1", "turn_seq": 8})
+    )
+
+    assert serialized is not None
+    assert serialized["turn_seq"] == 8
+    # 前端按这几个键认身份、定条带：序列化层改了名字，前端读到的就是 undefined。
+    assert serialized["kind"] == "tool_start"
+    assert serialized["status"] == "running"
+    assert serialized["tool_call_id"] == "call-seq-1"
+
+
+@pytest.mark.parametrize("bogus", [0, -3, None, "5", True])
+def test_websocket_serializer_omits_illegal_round_numbers(bogus) -> None:
+    serialized = websocket_ceo._serialize_tool_event(
+        _start_event({"tool_call_id": "call-seq-1", "turn_seq": bogus})
+    )
+
+    assert serialized is not None
+    assert "turn_seq" not in serialized
+
+
+def test_websocket_serializer_omits_turn_seq_when_the_frame_has_none() -> None:
+    serialized = websocket_ceo._serialize_tool_event(_start_event({"tool_call_id": "call-seq-1"}))
+
+    assert serialized is not None
+    assert "turn_seq" not in serialized
+
+
+def test_heartbeat_serializer_passes_the_round_number_through() -> None:
+    # 心跳内部轮也跑 frontdoor 工具，这条车道的序列化同样要带轮号。
+    service = object.__new__(WebSessionHeartbeatService)
+
+    serialized = service._serialize_tool_event(
+        _start_event({"tool_call_id": "call-seq-1", "turn_seq": 8})
+    )
+
+    assert serialized is not None
+    assert serialized["turn_seq"] == 8
+
+
+def test_heartbeat_serializer_omits_absent_or_illegal_round_numbers() -> None:
+    service = object.__new__(WebSessionHeartbeatService)
+
+    for data in (
+        {"tool_call_id": "call-seq-1"},
+        {"tool_call_id": "call-seq-1", "turn_seq": 0},
+        {"tool_call_id": "call-seq-1", "turn_seq": "-2"},
+        {"tool_call_id": "call-seq-1", "turn_seq": False},
+    ):
+        serialized = service._serialize_tool_event(_start_event(data))
+        assert serialized is not None
+        assert "turn_seq" not in serialized, data
+
+
+@pytest.mark.asyncio
+async def test_real_tool_start_frame_still_carries_the_round_number_after_serialization() -> None:
+    """发帧侧 → 序列化层：一条真实 tool_start 的轮号必须活到 `ceo.agent.tool` 帧。"""
+    events: list[tuple[str, dict]] = []
+    harness = _Harness(_FakeLoop())
+
+    def _on_progress(content, **kwargs):
+        events.append((str(content), dict(kwargs)))
+
+    await harness._execute_tool_call_with_raw_result(
+        tool=_QuickTool(),
+        tool_name="quick_tool",
+        arguments={},
+        runtime_context=_context(frontdoor_turn_seq=8),
+        on_progress=_on_progress,
+        tool_call_id="call-seq-1",
+    )
+    start_data = next(
+        dict(payload.get("event_data") or {})
+        for _content, payload in events
+        if payload.get("event_kind") == "tool_start"
+    )
+
+    serialized = websocket_ceo._serialize_tool_event(_start_event(start_data))
+
+    assert serialized is not None
+    assert serialized["turn_seq"] == 8
+    assert serialized["tool_call_id"] == "call-seq-1"
+    assert serialized["kind"] == "tool_start"
+
+
+def test_coerce_turn_seq_accepts_only_positive_integers() -> None:
+    assert coerce_turn_seq(8) == 8
+    assert coerce_turn_seq(1) == 1
+    for bogus in (0, -3, None, "5", True, False, 3.5):
+        assert coerce_turn_seq(bogus) == 0, bogus
+

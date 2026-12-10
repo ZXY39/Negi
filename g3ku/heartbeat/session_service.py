@@ -18,6 +18,7 @@ from g3ku.heartbeat.prompt_lane import (
 )
 from g3ku.heartbeat.session_events import SessionHeartbeatEvent, SessionHeartbeatEventQueue
 from g3ku.heartbeat.session_wake import SessionHeartbeatWakeQueue
+from g3ku.runtime.frontdoor.turns import coerce_turn_seq
 from g3ku.runtime.session_keys import normalize_account_id, parse_china_session_key
 from g3ku.runtime.tool_jobs import TOOL_JOB_TERMINAL_STATUSES
 from g3ku.runtime.web_ceo_sessions import (
@@ -1782,6 +1783,8 @@ class WebSessionHeartbeatService:
             status = "error" if is_error else "success"
         else:
             return None
+        # 心跳内部轮也跑 frontdoor 工具：轮号同样要透传，否则这条车道永远只能画单条带。
+        turn_seq = coerce_turn_seq(data.get("turn_seq", payload.get("turn_seq")))
         return {
             "status": status,
             "tool_name": tool_name,
@@ -1793,6 +1796,7 @@ class WebSessionHeartbeatService:
             "tool_call_id": str(payload.get("tool_call_id") or data.get("tool_call_id") or ""),
             "is_error": is_error,
             "source": "heartbeat",
+            **({"turn_seq": turn_seq} if turn_seq else {}),
             **(
                 {"contract_delivery": str(data.get("contract_delivery") or "").strip()}
                 if str(data.get("contract_delivery") or "").strip()

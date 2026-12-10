@@ -15,6 +15,7 @@ from g3ku.runtime.config_refresh import refresh_loop_runtime_config
 from g3ku.runtime.frontdoor.exposure_resolver import CeoExposureResolver
 from g3ku.runtime.frontdoor.message_builder import CeoMessageBuilder
 from g3ku.runtime.frontdoor.prompt_builder import CeoPromptBuilder
+from g3ku.runtime.frontdoor.turns import coerce_turn_seq
 from g3ku.runtime.tool_error_guidance import (
     append_parameter_error_guidance,
     append_parameter_error_guidance_to_result,
@@ -882,12 +883,8 @@ class CeoFrontDoorSupport:
         argument_path = self._tool_arguments_path(normalized_arguments)
         # 模型轮号：前端据此把同一次模型轮的 chip 收进同一条条带（同轮横排、轮间纵排）。
         # 只有正整数才带——老帧/旁路没有这个键时前端退回单条带，不能塞 0 或 None。
-        turn_seq = (runtime_context or {}).get("frontdoor_turn_seq")
-        turn_seq_value = (
-            int(turn_seq)
-            if isinstance(turn_seq, int) and not isinstance(turn_seq, bool) and int(turn_seq) > 0
-            else 0
-        )
+        # 判据与两条序列化层（web / 心跳）共用 `coerce_turn_seq`。
+        turn_seq_value = coerce_turn_seq((runtime_context or {}).get("frontdoor_turn_seq"))
         await self._emit_progress(
             on_progress,
             self._tool_invocation_hint(tool_name, normalized_arguments),
