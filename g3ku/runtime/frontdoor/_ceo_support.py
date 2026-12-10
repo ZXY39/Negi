@@ -880,6 +880,14 @@ class CeoFrontDoorSupport:
                 return error_text, error_text, "error", "", "", None
         tool_purpose = self._tool_display_purpose(tool_name, normalized_arguments)
         argument_path = self._tool_arguments_path(normalized_arguments)
+        # 模型轮号：前端据此把同一次模型轮的 chip 收进同一条条带（同轮横排、轮间纵排）。
+        # 只有正整数才带——老帧/旁路没有这个键时前端退回单条带，不能塞 0 或 None。
+        turn_seq = (runtime_context or {}).get("frontdoor_turn_seq")
+        turn_seq_value = (
+            int(turn_seq)
+            if isinstance(turn_seq, int) and not isinstance(turn_seq, bool) and int(turn_seq) > 0
+            else 0
+        )
         await self._emit_progress(
             on_progress,
             self._tool_invocation_hint(tool_name, normalized_arguments),
@@ -890,6 +898,7 @@ class CeoFrontDoorSupport:
                 **({"arguments_path": argument_path} if argument_path else {}),
                 **({"tool_purpose": tool_purpose} if tool_purpose else {}),
                 **({"tool_call_id": normalized_tool_call_id} if normalized_tool_call_id else {}),
+                **({"turn_seq": turn_seq_value} if turn_seq_value else {}),
             },
         )
 

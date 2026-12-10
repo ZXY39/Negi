@@ -1800,7 +1800,8 @@ function setTextContentPreservingScroll(element, text) {
 const NESTED_SCROLL_KINDS = [
     ["task-trace-code", "code"],
     ["task-trace-round-strip", "strip"],
-    ["task-trace-live-steps", "live"],
+    // 在飞条带也按轮次有多条：整段重建后每一条的横向滚动位置都要带回去。
+    ["task-trace-live-strip", "live"],
     // 在飞 chip 的参数 / 输出面板挂在条带下方（.task-trace-round-panel，与账本同一个类）：
     // 整段重建后要按同一套键把它内部的滚动位置带回去。
     ["task-trace-round-panel", "panel"],
@@ -6512,8 +6513,9 @@ function ceoTurnEarliestToolStartMs(turn) {
     if (earliest === null) merge(ceoTurnsEarliestToolStartMs(turn?.lastExecutionTraceSummary?.turns));
     const host = turn?.liveToolStepsEl;
     if (host && typeof host.children !== "undefined") {
-        // 在飞调用现在直接是条带上的 chip（button.task-trace-round-chip），不再按 .interaction-step 找。
-        Array.from(host.children || []).forEach((item) => {
+        // 在飞调用现在直接是条带上的 chip（button.task-trace-round-chip），不再按 .interaction-step 找；
+        // 条带按轮次有多条，chip 要逐条带取。
+        ceoLiveToolChips(turn).forEach((item) => {
             merge(Date.parse(String(item?.dataset?.startedAt || "")));
         });
     }
@@ -6789,9 +6791,9 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false } 
     })).join("");
     // 当前批次由实时行承担显示：账本里同一次调用的 chip 先藏着，避免两处同时出现。
     // 批次结束（liveToolBatchOpen=false）后不再隐藏，账本在同一帧接手。
-    if (turn.liveToolBatchOpen && turn.liveToolStepsEl?.children?.length) {
+    if (turn.liveToolBatchOpen && ceoLiveToolChips(turn).length) {
         const liveKeys = new Set();
-        Array.from(turn.liveToolStepsEl.children).forEach((item) => {
+        ceoLiveToolChips(turn).forEach((item) => {
             // 已被折叠/隐藏的行不算"实时行还在"，否则账本会跟着把它藏起来。
             if (item?.hidden) return;
             const key = ceoToolCallKey(item?.dataset?.toolCallId);
@@ -6843,7 +6845,7 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false } 
     // 整帧重建换掉了 listEl，实时行先躲在容器里；这一帧账本已经画上的调用让它退场，
     // 还在跑的挂回新的组体内——同一件事不再因为换帧而改变位置。
     pruneCeoLiveToolSteps(turn, turn.lastExecutionTraceSummary);
-    if (turn?.liveToolStepsEl?.children?.length) ceoLiveToolStepHost(turn);
+    if (turn?.liveToolStepsEl?.children?.length) ceoLiveToolHostAttach(turn);
     // 实时行已退场的调用：账本里同一次调用的面板按用户先前点开的状态激活，不再折叠。
     activatePendingLedgerToolPanels(turn);
     updateCeoTurnMeta(turn, turn.railMetaLabel);
@@ -7566,10 +7568,9 @@ function createPendingCeoTurn(source = "user", { scrollMode = "preserve", reques
             lastExecutionTraceSummary: null,
             // 表情轮里"先流式显示、后调用看图工具"的那几段正文（脱离内嵌轨道后留在气泡里）。
             stickerSheetStreamTexts: [],
-            // 在飞工具条带与它的面板容器（见 ceoLiveToolStepHost / ceoLiveToolPanelsHost），
+            // 在飞工具容器（按模型轮次分条带，见 ceoLiveToolHostAttach / ceoLiveToolStepHost），
             // 卡片开合不由它们决定
             liveToolStepsEl: null,
-            liveToolPanelsEl: null,
             liveStreamText: "",
             // 元数据(sticky):token 用量与完成时间,由 setCeoTurnUsage 维护。
             usage: null,
@@ -7822,7 +7823,7 @@ function ceoRailMetaLabel(turn, turns = null) {
     if (!items.length) return "";
     const toolCount = items.reduce((sum, item) => sum + (Array.isArray(item?.tools) ? item.tools.length : 0), 0);
     const running = turn.liveToolStepsEl
-        ? Array.from(turn.liveToolStepsEl.children).filter((item) => String(item?.dataset?.stepState || "") === "running").length
+        ? ceoLiveToolChips(turn).filter((item) => String(item?.dataset?.stepState || "") === "running").length
         : 0;
     return `${items.length} 组 · ${toolCount} 次调用${running ? ` · 正在跑 ${running} 个工具` : ""}`;
 }
@@ -7919,7 +7920,8 @@ function toggleCeoMessageMetaReveal(target = null) {
 }
 
 function findCeoToolStep(turn, { toolCallId = "", toolName = "" } = {}) {
-    const items = Array.from(turn?.liveToolStepsEl?.children || []);
+    // chip 分布在各轮条带里：先按「轮次升序 + 轮内顺序」摊平，再从后往前找最近的那颗。
+    const items = ceoLiveToolChips(turn);
     if (toolCallId) {
         for (let index = items.length - 1; index >= 0; index -= 1) {
             const item = items[index];
@@ -8477,12 +8479,17 @@ function fillLiveToolField(fieldEl, labelText, codeText) {
     if (codeEl instanceof HTMLElement) setTextContentPreservingScroll(codeEl, codeText);
 }
 
-// 在飞 chip 与它的面板分居两个容器（条带上方 / 条带下方，与账本 .task-trace-round-tools 同构）。
-// 一次只开一颗：展开这一颗时把条带里其它已展开的面板收回。条带 children 不变，只改下方高度。
+// 在飞 chip 与它的面板分居两个容器（条带里 / 条带下方，与账本 .task-trace-round-tools 同构）。
+// 一次只开一颗：展开这一颗时把**整条轨道**上其它已展开的面板收回（跨轮也收，条带有多条）。
+// 条带 children 不变，只改下方高度。
 function collapseSiblingCeoToolPanels(item) {
-    const strip = item?.parentElement;
-    if (!strip || typeof strip.children === "undefined") return;
-    Array.from(strip.children || []).forEach((sibling) => {
+    const container = typeof item?.closest === "function"
+        ? item.closest(".task-trace-live-steps")
+        : null;
+    const chips = container && typeof container.querySelectorAll === "function"
+        ? Array.from(container.querySelectorAll(".task-trace-round-chip") || [])
+        : Array.from(item?.parentElement?.children || []);
+    chips.forEach((sibling) => {
         if (!sibling || sibling === item || typeof sibling !== "object") return;
         if (sibling.dataset?.outputExpanded !== "true") return;
         sibling.dataset.outputExpanded = "false";
@@ -8943,7 +8950,7 @@ function refreshCeoFlowUsage(turn) {
 function refreshLiveDurationBadges() {
     // 在飞行不再挂本行计时（总时长只看流程头部），但后台转运行的那句读数
     // 里的“已等待 N 秒”仍要每秒跟着走。
-    document.querySelectorAll(".task-trace-live-steps > .task-trace-round-chip").forEach((item) => {
+    document.querySelectorAll(".task-trace-live-strip > .task-trace-round-chip").forEach((item) => {
         if (!(item instanceof HTMLElement)) return;
         updateCeoBackgroundDetail(item);
     });
@@ -9044,6 +9051,7 @@ function scrollCeoLiveToolListToBottom(turn) {
 
 // 条带的横向跟随：追加新 chip 后贴右；用户主动往左滑超过同一道余量就停止跟随，
 // 自己滑回右端再恢复。纵向仍由上面那条列表跟随负责（多条批次）。
+// 跟随态挂在条带元素自己身上：一轮一条带，各滚各的。
 function ceoLiveStripScrollGap(strip) {
     if (!strip) return 0;
     const scrollWidth = Number(strip.scrollWidth) || 0;
@@ -9059,58 +9067,115 @@ function syncCeoLiveStripEdgeFade(strip) {
     strip.classList.toggle("is-scrollable-right", canScrollRight);
 }
 
-function bindCeoLiveStripFollow(turn) {
-    const strip = turn?.liveToolStepsEl;
-    if (!strip || turn.liveToolStripFollowBound) return;
+function bindCeoLiveStripFollow(strip) {
+    if (!strip || strip.liveStripFollowBound) return;
     if (typeof strip.addEventListener !== "function") return;
-    turn.liveToolStripFollowBound = true;
-    if (turn.liveToolStripFollowLatest === undefined) turn.liveToolStripFollowLatest = true;
+    strip.liveStripFollowBound = true;
+    if (strip.liveStripFollowLatest === undefined) strip.liveStripFollowLatest = true;
     strip.addEventListener("scroll", () => {
-        turn.liveToolStripFollowLatest = ceoLiveStripScrollGap(strip) <= CEO_LIVE_TOOL_FOLLOW_GAP_PX;
+        strip.liveStripFollowLatest = ceoLiveStripScrollGap(strip) <= CEO_LIVE_TOOL_FOLLOW_GAP_PX;
         syncCeoLiveStripEdgeFade(strip);
     }, { passive: true });
 }
 
-function scrollCeoLiveStripToEnd(turn) {
-    const strip = turn?.liveToolStepsEl;
+function scrollCeoLiveStripToEnd(strip) {
     if (!strip) return;
-    bindCeoLiveStripFollow(turn);
-    if (turn.liveToolStripFollowLatest === false) {
+    bindCeoLiveStripFollow(strip);
+    if (strip.liveStripFollowLatest === false) {
         syncCeoLiveStripEdgeFade(strip);
         return;
     }
     const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
     raf(() => {
-        const el = turn?.liveToolStepsEl;
-        if (!el || turn.liveToolStripFollowLatest === false) return;
-        el.scrollLeft = Number(el.scrollWidth) || 0;
-        syncCeoLiveStripEdgeFade(el);
+        if (!strip || strip.liveStripFollowLatest === false) return;
+        strip.scrollLeft = Number(strip.scrollWidth) || 0;
+        syncCeoLiveStripEdgeFade(strip);
     });
 }
 
-// 面板容器：与账本 .task-trace-round-panels 同一个类，挂在条带下方；空时 CSS 把它整层收掉。
-function ceoLiveToolPanelsHost(turn) {
-    if (!turn) return null;
-    if (!(turn.liveToolPanelsEl instanceof HTMLElement)) {
-        const container = document.createElement("div");
-        container.className = "task-trace-round-panels";
-        turn.liveToolPanelsEl = container;
-    }
-    return turn.liveToolPanelsEl;
+function ceoLiveToolRoundKey(turnSeq) {
+    const value = Number(turnSeq);
+    return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 }
 
-// 在飞工具条带的家：同一批工具共用一条条带。批次开跑时锁定当时那一组，
-// 账本帧重建出更多组也不搬家——否则「同一条 assistant 消息里的第二个工具」
-// 会被挂到下一组去，界面上就是一上一下。
+// 一次模型轮 = 一条条带。帧上带的 `turn_seq` 决定落在哪一轮；没有这个键（老进程仍在跑、
+// 旁路执行）就是第 0 轮——整条退成原来那条单条带，前端不必等后端一起升级。
+function ceoLiveToolRounds(turn) {
+    return Array.from(turn?.liveToolStepsEl?.children || [])
+        .filter((el) => el?.classList?.contains?.("task-trace-live-round"));
+}
+
+function ceoLiveToolStripOf(roundEl) {
+    if (!roundEl) return null;
+    return Array.from(roundEl.children || [])
+        .find((el) => el?.classList?.contains?.("task-trace-live-strip")) || null;
+}
+
+function ceoLiveToolPanelsOf(roundEl) {
+    if (!roundEl) return null;
+    return Array.from(roundEl.children || [])
+        .find((el) => el?.classList?.contains?.("task-trace-round-panels")) || null;
+}
+
+// 所有条带里的 chip，按「轮次升序 + 轮内到达顺序」展开：凡是「看全部在飞 chip」的判据都走这里，
+// 别再去数容器的 children——那是轮次，不是 chip。
+function ceoLiveToolChips(turn) {
+    return ceoLiveToolRounds(turn)
+        .flatMap((roundEl) => Array.from(ceoLiveToolStripOf(roundEl)?.children || []));
+}
+
+function ceoLiveToolRoundOfChip(chip) {
+    const roundEl = typeof chip?.closest === "function" ? chip.closest(".task-trace-live-round") : null;
+    if (roundEl) return roundEl;
+    return chip?.parentElement?.parentElement || null;
+}
+
+function ceoLiveToolRoundHost(turn, turnSeq = 0) {
+    const container = turn?.liveToolStepsEl;
+    if (!container) return null;
+    const key = ceoLiveToolRoundKey(turnSeq);
+    const rounds = ceoLiveToolRounds(turn);
+    const existing = rounds.find((el) => String(el.dataset?.turnSeq || "0") === String(key));
+    if (existing) return existing;
+    const roundEl = document.createElement("div");
+    roundEl.className = "task-trace-live-round";
+    roundEl.dataset.turnSeq = String(key);
+    const stripEl = document.createElement("div");
+    stripEl.className = "task-trace-live-strip";
+    // chip 是按钮：条带按「一轮工具」标注，读屏不会逐个念成列表。
+    stripEl.setAttribute("role", "group");
+    stripEl.setAttribute("aria-label", key ? `第 ${key} 轮工具` : "本批工具");
+    roundEl.appendChild(stripEl);
+    // 轮次按号升序摆：帧一般按号来，但暂存回放/迟到的帧可能带着更小的号；一律 append 会把
+    // 「上一轮」画到本轮下面去。
+    const nextRound = rounds.find((el) => Number(el.dataset?.turnSeq || 0) > key);
+    if (nextRound && typeof container.insertBefore === "function") container.insertBefore(roundEl, nextRound);
+    else container.appendChild(roundEl);
+    return roundEl;
+}
+
+// 面板容器：与账本 .task-trace-round-panels 同一个类，挂在**本轮条带下方**；空时 CSS 把它整层收掉。
+function ceoLiveToolPanelsHost(turn, roundEl = null) {
+    if (!turn) return null;
+    const round = roundEl || ceoLiveToolRounds(turn).slice(-1)[0] || ceoLiveToolRoundHost(turn, 0);
+    if (!round) return null;
+    const existing = ceoLiveToolPanelsOf(round);
+    if (existing) return existing;
+    const container = document.createElement("div");
+    container.className = "task-trace-round-panels";
+    round.appendChild(container);
+    return container;
+}
+
+// 在飞工具容器的家：同一批工具共用一条容器，容器里按模型轮次分成若干条带。
+// 批次开跑时锁定当时那一组，账本帧重建出更多组也不搬家——否则「同一条 assistant
+// 消息里的第二个工具」会被挂到下一组去，界面上就是一上一下（a8effddd）。
 // 卡片开合是用户的选择：这里只挂 chip，不替他展开（收起时 chip 随卡一起藏起来）。
-function ceoLiveToolStepHost(turn) {
+function ceoLiveToolHostAttach(turn) {
     if (!turn?.listEl) return null;
     if (!(turn.liveToolStepsEl instanceof HTMLElement)) {
         const container = document.createElement("div");
         container.className = "task-trace-live-steps";
-        // chip 是按钮，不再是列表项：条带按「一组工具」标注，读屏不会逐个念成列表。
-        container.setAttribute("role", "group");
-        container.setAttribute("aria-label", "本批工具");
         turn.liveToolStepsEl = container;
     }
     const host = turn.liveToolStepsEl;
@@ -9138,13 +9203,15 @@ function ceoLiveToolStepHost(turn) {
         ? body
         : (stepEl instanceof HTMLElement ? stepEl : turn.listEl);
     if (host.parentElement !== target) target.appendChild(host);
-    const panels = ceoLiveToolPanelsHost(turn);
-    if (panels && panels.parentElement !== target) {
-        // 面板容器紧跟条带：展开只改条带下方的高度，条带本身不重排。
-        if (typeof host.insertAdjacentElement === "function") host.insertAdjacentElement("afterend", panels);
-        else target.appendChild(panels);
-    }
     return host;
+}
+
+// 这一跳的工具该落在哪一条条带上：轮号相同就复用，没有轮号就是第 0 轮（单条带）。
+function ceoLiveToolStepHost(turn, { turnSeq = 0 } = {}) {
+    const host = ceoLiveToolHostAttach(turn);
+    if (!host) return null;
+    const roundEl = ceoLiveToolRoundHost(turn, turnSeq);
+    return ceoLiveToolStripOf(roundEl);
 }
 
 // 实时行的退场时机：当前批次内 chip 原地保留，终态只换图标；批次结束后才交给账本。
@@ -9166,37 +9233,32 @@ function pruneCeoLiveToolSteps(turn, summary = null) {
     if (!host || typeof host.children === "undefined") return;
     if (turn.liveToolBatchOpen) return;
     const committed = ceoCommittedToolCallKeys(summary || turn?.lastExecutionTraceSummary);
-    Array.from(host.children).forEach((item) => {
-        if (typeof item.remove !== "function") return;
-        const key = ceoToolCallKey(item?.dataset?.toolCallId);
-        if (!key || !committed.has(key)) return;
-        // 批次结束只移除账本已经接手的行；账本帧晚到的继续留着，等它到齐再退场。
-        const panel = ceoLiveToolPanelFor(item);
-        if (panel && typeof panel.remove === "function") panel.remove();
-        item.remove();
+    ceoLiveToolRounds(turn).forEach((roundEl) => {
+        const stripEl = ceoLiveToolStripOf(roundEl);
+        Array.from(stripEl?.children || []).forEach((item) => {
+            if (typeof item.remove !== "function") return;
+            const key = ceoToolCallKey(item?.dataset?.toolCallId);
+            if (!key || !committed.has(key)) return;
+            // 批次结束只移除账本已经接手的行；账本帧晚到的继续留着，等它到齐再退场。
+            const panel = ceoLiveToolPanelFor(item);
+            if (panel && typeof panel.remove === "function") panel.remove();
+            item.remove();
+        });
+        // 这一轮的 chip 都退场了：整轮（含它的面板容器）也摘掉，别留一格空行距。
+        if (stripEl && !stripEl.children.length) roundEl.remove?.();
     });
     // 空容器留在 grid 里会占一格行距，行都退场后顺手摘掉（下一条工具帧再挂回来）
-    if (!host.children.length && host.parentElement && typeof host.remove === "function") {
-        const panels = turn?.liveToolPanelsEl;
-        if (panels && panels.parentElement && typeof panels.remove === "function") panels.remove();
-        host.remove();
-    }
+    if (!host.children.length && host.parentElement && typeof host.remove === "function") host.remove();
 }
 
 function clearCeoLiveToolSteps(turn) {
     turn.liveToolBatchOpen = false;
     turn.liveToolBatchGroupIndex = null;
-    const clearChildren = (container) => {
-        if (!container || typeof container.children === "undefined") return;
-        Array.from(container.children).forEach((item) => {
-            if (typeof item.remove === "function") item.remove();
-        });
-    };
     const host = turn?.liveToolStepsEl;
-    clearChildren(host);
-    const panels = turn?.liveToolPanelsEl;
-    clearChildren(panels);
-    if (panels?.parentElement && typeof panels.remove === "function") panels.remove();
+    // 逐轮摘：面板挂在自己那一轮里，跟着轮走，不需要单独的清理路径。
+    Array.from(host?.children || []).forEach((roundEl) => {
+        if (typeof roundEl?.remove === "function") roundEl.remove();
+    });
     if (host?.parentElement && typeof host.remove === "function") host.remove();
 }
 
@@ -9206,7 +9268,7 @@ function clearCeoLiveToolSteps(turn) {
 // 仍在飞的行被用户收回时同步撤销，行被摘掉后保留到有 chip 消费它。
 function syncPendingLedgerPanelKeys(turn) {
     if (!(turn?.pendingLedgerPanelKeys instanceof Set)) turn.pendingLedgerPanelKeys = new Set();
-    Array.from(turn?.liveToolStepsEl?.children || []).forEach((item) => {
+    ceoLiveToolChips(turn).forEach((item) => {
         if (!(item instanceof HTMLElement)) return;
         const key = ceoToolCallKey(item.dataset?.toolCallId || "");
         if (!key) return;
@@ -9261,11 +9323,11 @@ function buildCeoLiveToolField({ fieldClass = "", labelText = "" } = {}) {
     return { field, copy };
 }
 
-// 在飞 chip 的面板：结构与账本 .task-trace-round-panel 同款，挂在条带下方（ceoLiveToolPanelsHost）。
+// 在飞 chip 的面板：结构与账本 .task-trace-round-panel 同款，挂在本轮条带下方（ceoLiveToolPanelsHost）。
 // 面板不塞进 chip —— 塞进去会把条带撑高、把兄弟 chip 推走；这也正是账本的分工。
 function createCeoLiveToolPanel(turn, chip) {
     if (!(chip instanceof HTMLElement)) return null;
-    const panels = ceoLiveToolPanelsHost(turn);
+    const panels = ceoLiveToolPanelsHost(turn, ceoLiveToolRoundOfChip(chip));
     if (!(panels instanceof HTMLElement)) return null;
     const panel = document.createElement("section");
     panel.className = "task-trace-round-panel";
@@ -9375,11 +9437,14 @@ function applyCeoToolEventToTurn(turn, event = {}) {
     // 两边不会同时可见；而 purpose 与参数只有开跑帧带，丢掉它就只能由终态帧新建
     // 一条「裸 exec + 无参数」的行，位置也会跟着当时那一组走。
     let item = findCeoToolStep(turn, { toolCallId, toolName });
-    const host = ceoLiveToolStepHost(turn);
+    // 账本换帧会把容器从旧组上摘下来：每次工具帧都校一次位置（轮次内容不受影响）。
+    ceoLiveToolHostAttach(turn);
+    let stripEl = item instanceof HTMLElement ? ceoLiveToolStripOf(ceoLiveToolRoundOfChip(item)) : null;
     const stage = ceoToolStage(toolName, rawText, status);
     if (!(item instanceof HTMLElement)) {
         // 与账本工具卡同款：button.task-trace-round-chip，append-only。
-        // 同批的所有调用排在同一条横排条带里，新调用只往右加一颗。
+        // 同一轮的所有调用排在同一条横排条带里，新调用只往右加一颗；换轮就换条带。
+        stripEl = ceoLiveToolStepHost(turn, { turnSeq: event.turn_seq });
         item = document.createElement("button");
         item.setAttribute("type", "button");
         item.className = "task-trace-round-chip running";
@@ -9398,7 +9463,7 @@ function applyCeoToolEventToTurn(turn, event = {}) {
             interactionEvent.preventDefault();
             toggleFromChip();
         });
-        host.appendChild(item);
+        if (stripEl && typeof stripEl.appendChild === "function") stripEl.appendChild(item);
         createCeoLiveToolPanel(turn, item);
     }
     const eventTimestamp = String(event.timestamp || "").trim();
@@ -9454,10 +9519,10 @@ function applyCeoToolEventToTurn(turn, event = {}) {
     syncCeoBackgroundDetailState(item, { rawDetail: rawText });
     turn.flowEl.hidden = false;
     turn.hasError = turn.hasError || status === "error";
-    // 实时条带没有 5 条上限：steps 至少反映已落下的 chip 数，收尾前 flow 也能显示。
-    turn.steps = Math.max(Number(turn.steps) || 0, host?.children?.length || 0);
-    // 横向贴右（条带）与纵向贴底（多条批次）各管一条轴。
-    scrollCeoLiveStripToEnd(turn);
+    // 实时条带没有条数上限：steps 至少反映已落下的 chip 数（跨轮一起数），收尾前 flow 也能显示。
+    turn.steps = Math.max(Number(turn.steps) || 0, ceoLiveToolChips(turn).length);
+    // 横向贴右只滚「刚才追加的那一条」；纵向贴底仍管整条列表（多条批次）。
+    scrollCeoLiveStripToEnd(stripEl);
     scrollCeoLiveToolListToBottom(turn);
     // 有轨道时保住那行一直在动的计数，只在没有轨道（纯工具回合）才用状态句子
     updateCeoTurnMeta(turn, ceoRailMetaLabel(turn) || stage.meta);

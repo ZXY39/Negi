@@ -392,7 +392,7 @@ test("the usage row sits beside the placeholder arc while the turn is loading", 
 });
 
 test("点开的输出面板挂在条带下方，与账本同一个 .task-trace-round-panel", () => {
-    const { applyCeoToolEventToTurn } = loadApp();
+    const { applyCeoToolEventToTurn, ceoLiveToolPanelsHost } = loadApp();
     const turn = makeTurn();
     const chip = applyCeoToolEventToTurn(turn, {
         tool_name: "content_open",
@@ -403,9 +403,11 @@ test("点开的输出面板挂在条带下方，与账本同一个 .task-trace-r
         timestamp: "2026-12-07T03:00:25.000Z",
     });
 
-    const panelsHost = turn.liveToolPanelsEl;
+    const panelsHost = ceoLiveToolPanelsHost(turn);
     assert.ok(panelsHost, "面板容器应建出来");
     assert.equal(panelsHost.className, "task-trace-round-panels");
+    // 面板容器挂在这一轮的条带下方（轮内两层：条带 + 面板）。
+    assert.equal(panelsHost.parentElement.className, "task-trace-live-round");
     const panel = panelsHost.querySelector(".task-trace-round-panel");
     assert.ok(panel, "面板应挂在条带下方");
     assert.equal(panel, chip.livePanelEl);
@@ -489,7 +491,17 @@ function ledgerHandoffTurn(callId = "call_patch", expanded = "true") {
     const row = new StubHTMLElement("button");
     row.dataset.toolCallId = callId;
     row.dataset.outputExpanded = expanded;
-    const liveHost = { children: [row] };
+    // 在飞结构：容器 → 一轮 → 条带 → chip。
+    const strip = new StubHTMLElement("div");
+    strip.className = "task-trace-live-strip";
+    strip.appendChild(row);
+    const round = new StubHTMLElement("div");
+    round.className = "task-trace-live-round";
+    round.dataset.turnSeq = "1";
+    round.appendChild(strip);
+    const liveHost = new StubHTMLElement("div");
+    liveHost.className = "task-trace-live-steps";
+    liveHost.appendChild(round);
     const chip = new StubHTMLElement("button");
     chip.dataset.toolCallId = `${callId}|fc_1`;
     chip.dataset.toolKey = `round:tool:${callId}|fc_1`;
@@ -504,7 +516,7 @@ function ledgerHandoffTurn(callId = "call_patch", expanded = "true") {
     );
     const listEl = new StubHTMLElement("div");
     listEl.querySelectorAll = (selector) => (selector === ".task-trace-round-tools" ? [roundHost] : []);
-    return { turn: { liveToolStepsEl: liveHost, listEl }, liveHost, row, chip, panel };
+    return { turn: { liveToolStepsEl: liveHost, listEl }, liveHost, round, row, chip, panel };
 }
 
 test("an expanded live chip hands its panel over to the ledger chip", () => {
@@ -541,7 +553,7 @@ test("collapsing the live chip before the ledger frame keeps the ledger panel cl
 });
 
 test("同批 chip 在账本带来新组后仍留在开启批次时那一组，不搬家", () => {
-    const { ceoLiveToolStepHost } = loadApp();
+    const { ceoLiveToolStepHost, ceoLiveToolPanelsHost } = loadApp();
     const turn = makeTurn();
     const body0 = new StubHTMLElement("div");
     const body1 = new StubHTMLElement("div");
@@ -553,15 +565,16 @@ test("同批 chip 在账本带来新组后仍留在开启批次时那一组，�
     turn.listEl.querySelectorAll = (selector) => (selector === ".task-trace-step" ? steps : []);
 
     turn.liveToolBatchOpen = true;
-    const host = ceoLiveToolStepHost(turn);
-    assert.equal(host.parentElement, body0);
+    const strip = ceoLiveToolStepHost(turn);
+    assert.equal(turn.liveToolStepsEl.parentElement, body0, "整条容器挂在开批时那一组");
+    assert.equal(strip.parentElement.className, "task-trace-live-round", "chip 挂在这一轮的条带上");
 
     // 账本帧带来第二个组：批次没结束，条带不能跟着「最后一组」搬过去
     steps.push(step1);
     ceoLiveToolStepHost(turn);
-    assert.equal(host.parentElement, body0);
-    // 面板容器跟在条带后面，落在同一处。
-    assert.equal(turn.liveToolPanelsEl.parentElement, body0);
+    assert.equal(turn.liveToolStepsEl.parentElement, body0);
+    // 面板容器跟着条带落在同一轮里。
+    assert.equal(ceoLiveToolPanelsHost(turn).parentElement.parentElement, turn.liveToolStepsEl);
 });
 
 test("批次关闭后新一批 chip 挂到当前最后一组", () => {
@@ -577,14 +590,14 @@ test("批次关闭后新一批 chip 挂到当前最后一组", () => {
     turn.listEl.querySelectorAll = (selector) => (selector === ".task-trace-step" ? steps : []);
 
     turn.liveToolBatchOpen = true;
-    const host = ceoLiveToolStepHost(turn);
-    assert.equal(host.parentElement, body0);
+    ceoLiveToolStepHost(turn);
+    assert.equal(turn.liveToolStepsEl.parentElement, body0);
 
     steps.push(step1);
     turn.liveToolBatchOpen = false;
     turn.liveToolBatchGroupIndex = null;
     ceoLiveToolStepHost(turn);
-    assert.equal(host.parentElement, body1);
+    assert.equal(turn.liveToolStepsEl.parentElement, body1);
 });
 
 test("账本在工具跑完前接手时，终态帧仍把在飞 chip 翻成完成", () => {

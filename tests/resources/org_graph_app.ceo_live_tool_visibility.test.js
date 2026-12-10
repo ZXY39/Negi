@@ -260,7 +260,12 @@ function toolFrame(index) {
 }
 
 function liveRows(turn) {
-    return Array.from(turn.liveToolStepsEl?.children || []);
+    // 容器里是「轮」，chip 在每轮的条带里（2026-12-11 起按模型轮次分条带）。
+    return Array.from(turn.liveToolStepsEl?.children || []).flatMap((round) => {
+        const strip = Array.from(round?.children || [])
+            .find((el) => el.classList?.contains?.("task-trace-live-strip"));
+        return Array.from(strip?.children || []);
+    });
 }
 
 test("同一批 12 次调用全部可见，不再折叠较早的行", () => {

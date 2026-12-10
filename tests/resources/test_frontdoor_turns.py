@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from g3ku.runtime.frontdoor.turns import (
+    FRONTDOOR_TURNS_MAX,
     append_frontdoor_turn,
     apply_frontdoor_turn_tool_terminal,
     build_frontdoor_turn_tools,
     find_frontdoor_turn_tool,
     frontdoor_turns_for_turn,
+    next_frontdoor_turn_seq,
     normalize_frontdoor_turns,
 )
 
@@ -175,3 +177,47 @@ def test_apply_terminal_ignores_unknown_call_and_keeps_input_untouched() -> None
 
     assert apply_frontdoor_turn_tool_terminal(turns, tool_call_id="missing", status="success") == turns
     assert find_frontdoor_turn_tool(turns, "call-bg")["status"] == "background"
+
+
+# -- 下一轮序号：tool_start 帧要带的轮号 --------------------------------------
+# 口径与 append_frontdoor_turn 落账时一致（max(已有 seq) + 1）：工具阶段先用它发帧，
+# 同一轮落账时拿到的就是同一个号，前端才能把「同一次模型轮」的 chip 收进同一条条带。
+
+
+def test_next_turn_seq_starts_from_one_on_empty_ledger() -> None:
+    assert next_frontdoor_turn_seq([]) == 1
+    assert next_frontdoor_turn_seq(None) == 1
+
+
+def test_next_turn_seq_is_max_plus_one_not_count_plus_one() -> None:
+    turns = [
+        {"seq": 4, "turn_id": "a", "tools": []},
+        {"seq": 7, "turn_id": "b", "tools": []},
+    ]
+
+    assert next_frontdoor_turn_seq(turns) == 8
+
+
+def test_next_turn_seq_keeps_incrementing_after_ledger_trim() -> None:
+    # 账本按 200 条裁剪：裁掉最老的之后 max 仍是最后一条，序号不能回落到「条数 + 1」。
+    raw = [{"seq": seq, "turn_id": f"turn-{seq}", "tools": []} for seq in range(1, FRONTDOOR_TURNS_MAX + 12)]
+    trimmed = normalize_frontdoor_turns(raw)
+
+    assert len(trimmed) == FRONTDOOR_TURNS_MAX
+    assert next_frontdoor_turn_seq(trimmed) == FRONTDOOR_TURNS_MAX + 12
+
+
+def test_next_turn_seq_matches_the_seq_append_assigns() -> None:
+    turns = append_frontdoor_turn([], turn_id="turn-1", text="first", tools=[{"tool_call_id": "c1"}])
+    predicted = next_frontdoor_turn_seq(turns)
+
+    turns = append_frontdoor_turn(
+        turns,
+        turn_id="turn-2",
+        text="second",
+        tools=[{"tool_call_id": "c2"}],
+    )
+
+    assert [turn["seq"] for turn in turns] == [1, predicted]
+    assert predicted == 2
+

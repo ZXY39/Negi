@@ -85,6 +85,7 @@ from g3ku.runtime.frontdoor.token_preflight_compaction import (
 from g3ku.runtime.frontdoor.turns import (
     append_frontdoor_turn,
     build_frontdoor_turn_tools,
+    next_frontdoor_turn_seq,
     normalize_frontdoor_turns,
 )
 from g3ku.runtime.memory_scope_router import view_reads_local_memory
@@ -11116,6 +11117,10 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
 
         execution_bundle = self._frontdoor_execution_bundle(state=state, runtime=runtime)
         runtime_context = execution_bundle.runtime_context
+        # 这一批工具属于账本里的哪一轮：`tool_start` 帧带着它，前端才能把「同一次模型轮」
+        # 的 chip 收进同一条条带。口径与落账那一跳（append_frontdoor_turn）共用
+        # `next_frontdoor_turn_seq`，两条路算出来的号必须相同。
+        runtime_context['frontdoor_turn_seq'] = next_frontdoor_turn_seq(state.get('frontdoor_turns') or [])
         # 冲动投递的同批记账：每个工具在这一批里被调了几次，回执要说"第 i / n 份"（D4）。
         impulse_batch_totals: dict[str, int] = {}
         for pending_payload in list(executable_tool_call_payloads or []):

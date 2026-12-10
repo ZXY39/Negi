@@ -45,18 +45,39 @@ test("批次开启时终态实时行不消失，批次结束且账本接手后�
     const item = {
         dataset: { toolCallId: "call-1|fc-1", stepState: "success" },
         removed: false,
+        remove() {
+            this.removed = true;
+            // 真 DOM 里 remove() 会把它从父节点摘掉；桩照做，prune 的「本轮空了」才判得出来。
+            const index = strip.children.indexOf(this);
+            if (index >= 0) strip.children.splice(index, 1);
+        },
+    };
+    // 在飞结构：容器 → 一轮 → 条带 → chip（2026-12-11 起按模型轮次分条带）。
+    const strip = { className: "task-trace-live-strip", children: [item], classList: { contains: (name) => name === "task-trace-live-strip" } };
+    const round = {
+        className: "task-trace-live-round",
+        dataset: { turnSeq: "1" },
+        children: [strip],
+        classList: { contains: (name) => name === "task-trace-live-round" },
         remove() { this.removed = true; },
     };
-    const host = { children: [item], parentElement: null, remove() {} };
+    const host = {
+        className: "task-trace-live-steps",
+        children: [round],
+        parentElement: null,
+        remove() { this.removed = true; },
+    };
     const turn = { liveToolStepsEl: host, liveToolBatchOpen: true };
     const summary = { turns: [{ tools: [{ tool_call_id: "call-1" }] }] };
 
     pruneCeoLiveToolSteps(turn, summary);
     assert.equal(item.removed, false, "批次内终态行被提前移除");
+    assert.equal(round.removed, undefined, "批次内整轮也不许提前摘");
 
     turn.liveToolBatchOpen = false;
     pruneCeoLiveToolSteps(turn, summary);
     assert.equal(item.removed, true, "批次结束后账本已接手的行没有退场");
+    assert.equal(round.removed, true, "chip 退空的轮一起摘掉，不留空行距");
 });
 
 function loadContentOpen() {
@@ -259,8 +280,12 @@ test("CSS 合同：滚动条默认隐形，鼠标进入可滚动区域才显形"
 });
 
 test("CSS 合同：滚动条、工具栏高度、文件窗口宽度与模型字号", () => {
-    assert.match(cssRule(".task-trace-round-strip,\n.task-trace-live-steps"), /scrollbar-width: none/);
-    assert.match(cssRule(".task-trace-round-strip:hover,\n.task-trace-live-steps:hover,\n.task-trace-round-strip:focus-within,\n.task-trace-live-steps:focus-within"), /scrollbar-width: thin/);
+    // 在飞条带与账本条带共用这一组滚动条规则（合并选择器）：默认不画，悬停/聚焦才显形。
+    assert.match(CSS, /\.task-trace-round-strip,\n\.task-trace-live-strip \{\n\s*scrollbar-width: none;/);
+    assert.match(
+        CSS,
+        /\.task-trace-round-strip:hover,\n\.task-trace-live-strip:hover,\n\.task-trace-round-strip:focus-within,\n\.task-trace-live-strip:focus-within \{\n\s*scrollbar-width: thin;/,
+    );
     assert.match(cssRule(".ceo-shell.is-session-panel-expanded .ceo-session-tabs"), /--ceo-session-tab-pad: 3px/);
     assert.match(cssRule(".ceo-session-bulk-toggle"), /height: 42px/);
     // 整屏查看器：位置锚在 top/left，尺寸按 --ui-zoom 反除，缩放档位下不漂不偏。

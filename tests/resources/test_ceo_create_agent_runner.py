@@ -754,6 +754,8 @@ async def test_create_agent_frontdoor_execute_tool_emits_tool_result_progress(mo
         "tool_name": "demo_tool",
         "arguments_text": "demo_tool (value=alpha)",
         "tool_call_id": "call-demo-tool-1",
+        # 空账本的第一轮就是 1：tool_start 带着它，前端才能把同一轮的 chip 收进同一条条带。
+        "turn_seq": 1,
     }
     assert progress_calls[-1][2] == {"tool_name": "demo_tool", "tool_call_id": "call-demo-tool-1"}
     assert str(row.get("name") or "") == "demo_tool"

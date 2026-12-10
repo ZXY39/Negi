@@ -79,6 +79,17 @@ def normalize_frontdoor_turns(raw: Any) -> list[dict[str, Any]]:
     return turns[-FRONTDOOR_TURNS_MAX:]
 
 
+def next_frontdoor_turn_seq(turns: Any) -> int:
+    """下一轮的账本序号：`max(已有 seq, default=0) + 1`（空账本从 1 起）。
+
+    工具阶段发帧时要带轮号，落账那一跳才写台账：两边必须是同一条口径，否则前端按
+    帧上的号分好的条带，会在账本接手时对不上行。裁剪到 200 条不影响它——留着的一定是
+    最新的那几条，最大 seq 仍在。
+    """
+    normalized = normalize_frontdoor_turns(turns)
+    return max((int(turn.get("seq") or 0) for turn in normalized), default=0) + 1
+
+
 def append_frontdoor_turn(
     turns: Any,
     *,
@@ -112,7 +123,7 @@ def append_frontdoor_turn(
                 "tools": tool_payload,
             }
             return normalize_frontdoor_turns(normalized)
-    seq = max((int(turn.get("seq") or 0) for turn in normalized), default=0) + 1
+    seq = next_frontdoor_turn_seq(normalized)
     normalized.append(
         {
             "seq": seq,
@@ -311,5 +322,6 @@ __all__ = [
     "frontdoor_turns_for_turn",
     "interrupt_open_tools",
     "interrupt_open_tools_in_turns",
+    "next_frontdoor_turn_seq",
     "normalize_frontdoor_turns",
 ]

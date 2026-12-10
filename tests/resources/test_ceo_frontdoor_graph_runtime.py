@@ -663,6 +663,75 @@ async def test_graph_execute_tools_keeps_reuse_lane_timing(monkeypatch) -> None:
     assert ledger_tool["elapsed_seconds"] == 2.0
 
 
+@pytest.mark.asyncio
+async def test_graph_execute_tools_stamps_the_round_number_on_the_tool_runtime_context(monkeypatch) -> None:
+    """工具阶段把「这一批属于账本哪一轮」写进 runtime context：`tool_start` 帧靠它分条带。
+
+    口径与落账同一条（max(已有 seq) + 1）：账本停在 seq 7 时，这一批的帧号与这一批落账
+    拿到的号都必须是 8——两边对不上，前端按帧分好的条带会在交接的那一刻错行。
+    """
+    session = SimpleNamespace(session_key="web:shared", _frontdoor_tool_arg_stash={})
+    captured: dict[str, object] = {}
+
+    async def _fake_execute(**kwargs):
+        captured["context"] = dict(kwargs.get("runtime_context") or {})
+        return "raw", "ok", "success", "", "", None
+
+    async def _no_reuse(self, **kwargs):
+        _ = self, kwargs
+        return None
+
+    runner = create_agent_impl.CreateAgentCeoFrontDoorRunner(loop=SimpleNamespace(main_task_service=None))
+    monkeypatch.setattr(runner, "_execute_tool_call_with_raw_result", _fake_execute)
+    monkeypatch.setattr(runner, "_registered_tools_for_state", lambda state: {"filesystem_stat": SimpleNamespace()})
+    monkeypatch.setattr(
+        runner,
+        "_frontdoor_reuse_args_execution",
+        _no_reuse.__get__(runner, type(runner)),
+    )
+    monkeypatch.setattr(
+        runner,
+        "_build_tool_runtime_context",
+        lambda **kwargs: {
+            "on_progress": None,
+            "runtime_session": session,
+            "session_key": "web:shared",
+            "actor_role": "ceo",
+        },
+    )
+
+    result = await runner._graph_execute_tools(
+        {
+            "messages": [],
+            "frontdoor_turn_id": "turn-8",
+            "frontdoor_turns": [
+                {"seq": 7, "turn_id": "turn-7", "text": "", "tools": [{"tool_call_id": "call-7"}]},
+            ],
+            "tool_names": ["filesystem_stat"],
+            "candidate_tool_names": ["filesystem_stat"],
+            "visible_skill_ids": [],
+            "candidate_skill_ids": [],
+            "rbac_visible_tool_names": ["filesystem_stat"],
+            "rbac_visible_skill_ids": [],
+            "tool_call_payloads": [
+                {"id": "call-frame-1", "name": "filesystem_stat", "arguments": {"path": "C:/a"}}
+            ],
+            "used_tools": [],
+            "route_kind": "direct_reply",
+            "parallel_enabled": False,
+            "max_parallel_tool_calls": 1,
+            "synthetic_tool_calls_used": False,
+            "response_payload": {"content": "", "tool_calls": []},
+            "session_key": "web:shared",
+        },
+        runtime=SimpleNamespace(context=SimpleNamespace(session=session)),
+    )
+
+    assert captured["context"]["frontdoor_turn_seq"] == 8, "帧上带的轮号 = max(已有 seq) + 1"
+    assert result["frontdoor_turns"][-1]["seq"] == 8, "同一批落账时拿到的必须是同一个号"
+
+
+
 
 
 def _grafting_orphan_round() -> dict[str, object]:

@@ -4706,27 +4706,28 @@ textarea {
     margin-top: var(--space-2);
 }
 
-/* 在飞工具条带：挂在阶段卡体内（纯工具段挂进裸块），与正式轮次同一处出现
-   （org_graph_app.js ceoLiveToolStepHost）。同一批一条横排、append-only：
-   新调用只往右加一颗 chip，已有 chip 的宽度、顺序、行数都不再变化。
-   排法必须与账本 .task-trace-round-strip（节点详情用的是同一条）逐项一致——
+/* 在飞工具轨道：按「模型轮次」分条带——一轮一条横排条带，轮与轮纵排。
+   结构（org_graph_app.js ceoLiveToolStepHost / ceoLiveToolRoundHost）：
+     .task-trace-live-steps      纵向容器（= .task-trace-round-group 的排法）
+       .task-trace-live-round    一轮（= .task-trace-round-tools 的排法）
+         .task-trace-live-strip  横排条带（逐项 = .task-trace-round-strip）
+         .task-trace-live-panels 面板容器（= .task-trace-round-panels）
+   留白只有两处：轮间 0.375rem、轮内条带与面板 var(--space-2)——与账本组/轮的间距同值，
    交接时账本 chip 原样显形，视觉上只是「藏起来那份出现」，不跳位。
-   两份值由 tests/resources/org_graph_app.ceo_live_tool_row_layout.test.js 逐项比对。 */
+   同值由 tests/resources/org_graph_app.ceo_live_tool_row_layout.test.js 逐项比对。 */
 .task-trace-live-steps {
-    display: flex;
-    gap: 6px;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overflow-y: hidden;
-    /* 与 .task-trace-round-strip 同一个左移量：工具卡的内边距由 8px 抵回来。 */
-    margin-left: -8px;
-    padding-bottom: 0;
-    scrollbar-gutter: stable;
-    align-items: stretch;
+    display: grid;
+    gap: 0.375rem;
+}
+
+/* 一轮 = 一条条带 + 它下方的面板：与账本 .task-trace-round-tools 同一个间距。 */
+.task-trace-live-round {
+    display: grid;
+    gap: var(--space-2);
 }
 
 /* 第一轮还没落账本时列表里还没有组卡，在飞行只能直接挂在列表下
-   （org_graph_app.js ceoLiveToolStepHost 的兜底分支）。这里补回组卡自带的那段缩进
+   （org_graph_app.js ceoLiveToolHostAttach 的兜底分支）。这里补回组卡自带的那段缩进
    （条目 4 + 正文列 22），图标才落在与 .interaction-flow-usage、正式轮次工具卡
    同一条竖轴上——工具一进账本不换列。 */
 .interaction-flow-list > .task-trace-live-steps {
@@ -4737,7 +4738,7 @@ textarea {
    条带里不再单独铺尺寸。这里只留「还能往右滚」时的一层右缘渐隐——滑到最右
    自动撤掉（org_graph_app.js syncCeoLiveStripEdgeFade 按真实溢出量挂/摘这个类）。
    渐隐只画在右边缘 28px，不改变条带宽度，也不吃掉 chip 的可点区域。 */
-.task-trace-live-steps.is-scrollable-right {
+.task-trace-live-strip.is-scrollable-right {
     mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 28px), transparent 100%);
     -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 28px), transparent 100%);
 }
@@ -4786,9 +4787,10 @@ textarea {
 }
 
 /* 账本工具条：账本与节点详情（同一个 renderExecutionRoundToolStrip）共用这一条。
-   在飞条带 .task-trace-live-steps 与它逐项同值——两边是同一批 chip 的两个容器，
+   在飞条带 .task-trace-live-strip 与它逐项同值——两边是同一批 chip 的两个容器，
    排法不一致就会在交接那一刻跳位。同值由 layout 测试逐项比对。 */
-.task-trace-round-strip {
+.task-trace-round-strip,
+.task-trace-live-strip {
     display: flex;
     gap: 6px;
     flex-wrap: nowrap;
@@ -4804,26 +4806,26 @@ textarea {
 /* 横向滚动条只在悬停/键盘聚焦这一行时出现：常驻的灰条会把每一行工具都切出一条
    多余的横线。scrollbar-gutter 仍保留，出现时不挤压 chip、不改变行高。 */
 .task-trace-round-strip,
-.task-trace-live-steps {
+.task-trace-live-strip {
     scrollbar-width: none;
 }
 
 .task-trace-round-strip::-webkit-scrollbar,
-.task-trace-live-steps::-webkit-scrollbar {
+.task-trace-live-strip::-webkit-scrollbar {
     height: 0;
 }
 
 .task-trace-round-strip:hover,
-.task-trace-live-steps:hover,
+.task-trace-live-strip:hover,
 .task-trace-round-strip:focus-within,
-.task-trace-live-steps:focus-within {
+.task-trace-live-strip:focus-within {
     scrollbar-width: thin;
 }
 
 .task-trace-round-strip:hover::-webkit-scrollbar,
-.task-trace-live-steps:hover::-webkit-scrollbar,
+.task-trace-live-strip:hover::-webkit-scrollbar,
 .task-trace-round-strip:focus-within::-webkit-scrollbar,
-.task-trace-live-steps:focus-within::-webkit-scrollbar {
+.task-trace-live-strip:focus-within::-webkit-scrollbar {
     height: 8px;
 }
 
@@ -5017,13 +5019,17 @@ textarea {
     to { transform: rotate(360deg); }
 }
 
-.task-trace-round-panels {
+/* 面板容器：账本一轮一个（.task-trace-round-panels），在飞也一轮一个
+   （.task-trace-live-panels），两份排法同值——交接那一刻面板高度不跳。 */
+.task-trace-round-panels,
+.task-trace-live-panels {
     display: grid;
     gap: var(--space-3);
 }
 
 /* 面板全收起时这一层不占位：grid 里留一个空子项等于多一条行距。 */
-.task-trace-round-panels:not(:has(> .task-trace-round-panel:not([hidden]))) {
+.task-trace-round-panels:not(:has(> .task-trace-round-panel:not([hidden]))),
+.task-trace-live-panels:not(:has(> .task-trace-round-panel:not([hidden]))) {
     display: none;
 }
 
@@ -22610,7 +22616,7 @@ a.artifact-item-link:focus-visible {
 
     /* 触屏没有 hover：工具条保留细滚动条，别把「还能横滑」的提示藏掉。 */
     .task-trace-round-strip,
-    .task-trace-live-steps {
+    .task-trace-live-strip {
         scrollbar-width: thin;
     }
 }

@@ -253,7 +253,8 @@ test("同一回合并行 purpose exec 保持一条横向工具条", () => {
     assert.match(html, /data-tool-call-id="call-exec-1"/);
     assert.match(html, /data-tool-call-id="call-exec-2"/);
 
-    const strip = /\.task-trace-round-strip\s*\{([^}]+)\}/.exec(APP_CSS);
+    // 条带规则与在飞条带共用一条选择器列表（两处必须逐项同值），所以按合并写法取。
+    const strip = /\.task-trace-round-strip,\s*\n\.task-trace-live-strip\s*\{([^}]+)\}/.exec(APP_CSS);
     assert.ok(strip, "round strip rule not found");
     assert.match(strip[1], /flex-wrap:\s*nowrap;/);
     assert.match(strip[1], /overflow-x:\s*auto;/);

@@ -244,7 +244,6 @@ function makeTurn() {
         steps: 0,
         hasError: false,
         liveToolStepsEl: null,
-        liveToolPanelsEl: null,
         lastExecutionTraceSummary: null,
         railTurns: [],
         source: "user",
@@ -252,8 +251,8 @@ function makeTurn() {
     };
 }
 
-function startFrame(index, toolName = "exec") {
-    return {
+function startFrame(index, toolName = "exec", turnSeq) {
+    const frame = {
         tool_name: toolName,
         status: "running",
         kind: "tool_start",
@@ -264,6 +263,8 @@ function startFrame(index, toolName = "exec") {
         timestamp: new Date(2026, 11, 11, 9, 0, index).toISOString(),
         source: "user",
     };
+    if (turnSeq !== undefined) frame.turn_seq = turnSeq;
+    return frame;
 }
 
 function endFrame(index, status = "success") {
@@ -278,8 +279,25 @@ function endFrame(index, status = "success") {
     };
 }
 
-function stripChildren(turn) {
+function liveRounds(turn) {
     return Array.from(turn.liveToolStepsEl?.children || []);
+}
+
+function roundStrip(round) {
+    return Array.from(round?.children || []).find((el) => el.classList?.contains?.("task-trace-live-strip")) || null;
+}
+
+function roundPanels(round) {
+    return Array.from(round?.children || []).find((el) => el.classList?.contains?.("task-trace-round-panels")) || null;
+}
+
+function roundChips(round) {
+    return Array.from(roundStrip(round)?.children || []);
+}
+
+// 所有条带里的 chip：轮次升序 + 轮内到达顺序。
+function stripChildren(turn) {
+    return liveRounds(turn).flatMap((round) => roundChips(round));
 }
 
 function callIdSeq(nodes) {
@@ -307,10 +325,13 @@ test("同一批连续 3 个 tool_start：条带里三颗 chip，顺序 = 到达�
         chips.map((chip) => String(chip.querySelector(".task-trace-round-chip-title")?.textContent || "")),
         ["probe 1", "probe 2", "probe 3"],
     );
-    // 一条批次只有一条条带：同一批不会再开第二个容器。
-    assert.equal(turn.liveToolStepsEl.children.length, 3);
+    // 一条批次只有一条条带（这一批不带轮号）：同一批不会再开第二个容器。
+    const rounds = liveRounds(turn);
+    assert.equal(rounds.length, 1, "缺 turn_seq 时整批落在同一条条带里");
+    assert.equal(roundChips(rounds[0]).length, 3);
+    assert.equal(turn.liveToolStepsEl.className, "task-trace-live-steps");
     // 面板按同一顺序挂在条带下方，一次一颗。
-    const panels = Array.from(turn.liveToolPanelsEl?.children || []);
+    const panels = Array.from(roundPanels(rounds[0])?.children || []);
     assert.equal(panels.length, 3);
     assert.deepEqual(panels.map((panel) => panel.dataset.toolKey), ["call_strip_1", "call_strip_2", "call_strip_3"]);
     panels.forEach((panel) => assert.equal(panel.hidden, true));
@@ -409,9 +430,9 @@ test("批次关闭 + 账本接手：条带序列与账本提交顺序一致，�
         turn.lastExecutionTraceSummary.turns[0].tools.map((tool) => String(tool.tool_call_id).split("|")[0]),
         liveOrder,
     );
-    // 条带与面板容器一起从 DOM 上摘掉，别留一格空行距。
+    // 容器连同它下面那一轮一起从 DOM 上摘掉，别留一格空行距。
     assert.equal(turn.liveToolStepsEl.removed, true);
-    assert.equal(turn.liveToolPanelsEl.removed, true);
+    assert.equal(liveRounds(turn).length, 0);
 });
 
 test("展开面板只改条带下方：条带 children 一个不动", () => {
@@ -430,10 +451,10 @@ test("展开面板只改条带下方：条带 children 一个不动", () => {
     assert.equal(after.length, 3, "展开不新增 chip");
     assert.deepEqual(callIdSeq(after), beforeIds, "展开不改条带顺序");
     after.forEach((chip, index) => assert.equal(chip, before[index]));
-    // 面板在条带外面：不是 chip 的子节点。
+    // 面板在条带外面：不是 chip 的子节点，挂在本轮条带下方。
     const panel = before[1].livePanelEl;
     assert.equal(panel.hidden, false);
-    assert.equal(panel.parentElement, turn.liveToolPanelsEl);
+    assert.equal(panel.parentElement, roundPanels(liveRounds(turn)[0]));
     assert.equal(before[1].querySelector(".task-trace-round-panel"), null);
     // 条带上没有任何 chip 因为展开而变宽/换类（只有选中态跟着切）。
     assert.match(before[1].className, /is-active/);
@@ -522,7 +543,7 @@ test("右缘渐隐只按真实溢出量挂类，左侧内边距不动", () => {
     for (let index = 1; index <= 6; index += 1) {
         applyCeoToolEventToTurn(turn, startFrame(index));
     }
-    const strip = turn.liveToolStepsEl;
+    const strip = roundStrip(liveRounds(turn)[0]);
 
     // 未溢出：不画渐隐。
     strip.scrollWidth = 300;
@@ -542,4 +563,130 @@ test("右缘渐隐只按真实溢出量挂类，左侧内边距不动", () => {
     strip.scrollLeft = 600;
     syncCeoLiveStripEdgeFade(strip);
     assert.equal(strip.classList.contains("is-scrollable-right"), false);
+});
+
+// -- 按模型轮次分条带 ---------------------------------------------------------
+// 帧上的 `turn_seq`（= 账本 seq）决定落在哪一条：同一轮横排，换轮另起一条纵排。
+// 老帧没有这个键时整条退成一条（第 0 轮），前端不必等后端进程重启。
+
+test("两轮工具（turn_seq 1,1,2）→ 两条条带，chip 分布 2/1", () => {
+    const { applyCeoToolEventToTurn } = loadApp();
+    const turn = makeTurn();
+
+    applyCeoToolEventToTurn(turn, startFrame(1, "exec", 1));
+    applyCeoToolEventToTurn(turn, startFrame(2, "exec", 1));
+    applyCeoToolEventToTurn(turn, startFrame(3, "exec", 2));
+
+    const rounds = liveRounds(turn);
+    assert.equal(rounds.length, 2, "同一个 turn_seq 复用一条条带，换了号才另起一条");
+    assert.deepEqual(rounds.map((round) => round.dataset.turnSeq), ["1", "2"]);
+    assert.deepEqual(roundChips(rounds[0]).map((chip) => chip.dataset.toolCallId), ["call_strip_1", "call_strip_2"]);
+    assert.deepEqual(roundChips(rounds[1]).map((chip) => chip.dataset.toolCallId), ["call_strip_3"]);
+    // 每轮有自己的一条条带与一套面板容器。
+    rounds.forEach((round) => {
+        assert.ok(roundStrip(round), "每一轮都有自己的条带");
+        assert.ok(roundPanels(round), "每一轮都有自己的面板容器");
+    });
+    // 容器是纵向排（CSS 一条规则），chip 不再直接挂在容器上。
+    assert.equal(turn.liveToolStepsEl.children.length, 2);
+});
+
+test("缺 turn_seq 的帧退回单条带：不因为「没号」另起一轮", () => {
+    const { applyCeoToolEventToTurn } = loadApp();
+    const turn = makeTurn();
+
+    for (let index = 1; index <= 3; index += 1) {
+        applyCeoToolEventToTurn(turn, startFrame(index));
+    }
+    // 老进程还在跑：轮号一会出现、一会没有，缺号的仍然落在第 0 轮这条单条带上。
+    applyCeoToolEventToTurn(turn, startFrame(4, "exec", 1));
+
+    const rounds = liveRounds(turn);
+    assert.deepEqual(rounds.map((round) => round.dataset.turnSeq), ["0", "1"]);
+    assert.deepEqual(
+        roundChips(rounds[0]).map((chip) => chip.dataset.toolCallId),
+        ["call_strip_1", "call_strip_2", "call_strip_3"],
+    );
+});
+
+test("终态帧不换条带：不带 turn_seq 的 tool_end 仍改原来那一颗", () => {
+    const { applyCeoToolEventToTurn } = loadApp();
+    const turn = makeTurn();
+
+    applyCeoToolEventToTurn(turn, startFrame(1, "exec", 1));
+    applyCeoToolEventToTurn(turn, startFrame(2, "exec", 2));
+    const before = liveRounds(turn).map((round) => roundChips(round).slice());
+
+    // 账本帧（终态）不带轮号：按 tool_call_id 认身份，位置保持在第 1 轮那条条带上。
+    applyCeoToolEventToTurn(turn, endFrame(1));
+
+    const rounds = liveRounds(turn);
+    assert.equal(rounds.length, 2, "终态帧不新开条带");
+    assert.deepEqual(rounds.map((round) => round.dataset.turnSeq), ["1", "2"]);
+    assert.equal(roundChips(rounds[0])[0], before[0][0], "还是同一颗 chip");
+    assert.match(roundChips(rounds[0])[0].className, /\bsuccess\b/);
+    assert.match(roundChips(rounds[0])[0].className, /task-trace-round-chip/);
+});
+
+test("轮号乱序到达时按号升序摆，不按到达顺序", () => {
+    const { applyCeoToolEventToTurn } = loadApp();
+    const turn = makeTurn();
+
+    applyCeoToolEventToTurn(turn, startFrame(1, "exec", 2));
+    // 暂存回放/迟到的帧带着更小的号：必须排在前面，不能被 append 到本轮下面。
+    applyCeoToolEventToTurn(turn, startFrame(2, "exec", 1));
+
+    assert.deepEqual(liveRounds(turn).map((round) => round.dataset.turnSeq), ["1", "2"]);
+});
+
+test("点第 1 轮的 chip，面板出现在第 1 轮的面板容器里，第 2 轮不受影响", () => {
+    const { applyCeoToolEventToTurn, toggleCeoToolStepOutput } = loadApp();
+    const turn = makeTurn();
+
+    applyCeoToolEventToTurn(turn, startFrame(1, "exec", 1));
+    applyCeoToolEventToTurn(turn, startFrame(2, "exec", 2));
+    const rounds = liveRounds(turn);
+    const firstChip = roundChips(rounds[0])[0];
+    const secondChip = roundChips(rounds[1])[0];
+
+    toggleCeoToolStepOutput(firstChip);
+
+    assert.equal(firstChip.livePanelEl.hidden, false);
+    assert.equal(firstChip.livePanelEl.parentElement, roundPanels(rounds[0]));
+    assert.equal(secondChip.livePanelEl.hidden, true, "另一轮的面板不动");
+    assert.equal(secondChip.livePanelEl.parentElement, roundPanels(rounds[1]));
+
+    // 一次只开一颗：跨轮也收。
+    toggleCeoToolStepOutput(secondChip);
+    assert.equal(firstChip.livePanelEl.hidden, true, "展开另一轮的那颗时这一颗收回");
+    assert.equal(secondChip.livePanelEl.hidden, false);
+});
+
+test("交接后顺序一致：两轮在飞 chip 全被账本接手，条带按轮退场", () => {
+    const { applyCeoToolEventToTurn, pruneCeoLiveToolSteps } = loadApp();
+    const turn = makeTurn();
+
+    applyCeoToolEventToTurn(turn, startFrame(1, "exec", 1));
+    applyCeoToolEventToTurn(turn, startFrame(2, "exec", 1));
+    applyCeoToolEventToTurn(turn, startFrame(3, "exec", 2));
+    const liveOrder = callIdSeq(stripChildren(turn));
+
+    turn.lastExecutionTraceSummary = {
+        turns: [
+            { tools: [{ tool_name: "exec", tool_call_id: "call_strip_1|fc_1" }, { tool_name: "exec", tool_call_id: "call_strip_2|fc_2" }] },
+            { tools: [{ tool_name: "exec", tool_call_id: "call_strip_3|fc_3" }] },
+        ],
+    };
+    turn.liveToolBatchOpen = false;
+    pruneCeoLiveToolSteps(turn, turn.lastExecutionTraceSummary);
+
+    assert.deepEqual(callIdSeq(stripChildren(turn)), [], "账本接手后条带清空");
+    assert.deepEqual(
+        turn.lastExecutionTraceSummary.turns.flatMap((group) => (
+            group.tools.map((tool) => String(tool.tool_call_id).split("|")[0])
+        )),
+        liveOrder,
+        "账本按轮画出来的顺序与在飞时逐轮一致",
+    );
+    assert.equal(turn.liveToolStepsEl.removed, true, "空容器摘掉");
 });
