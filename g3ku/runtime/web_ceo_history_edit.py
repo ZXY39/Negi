@@ -219,6 +219,9 @@ class BoundaryResolution:
     removed_turn_ids: list[str] = field(default_factory=list)
     boundary_message: dict[str, Any] = field(default_factory=dict)
     prev_turn_id: str = ""
+    # 物理上落在被截断区间、但逻辑上属于更早轮次的行（轮末 append 的收尾行会被排队
+    # 用户行挤到后面）。截断只作废被编辑 run 及其之后的轮次，这些行要搬回各自轮次。
+    preserved_rows: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
 
 def _expand_visible_user_run(messages: list[Any], index: int) -> tuple[int, int]:
@@ -262,12 +265,35 @@ def resolve_truncation_boundary(
         return None
     run_start, run_end = _expand_visible_user_run(msgs, clicked_index)
     run_indices = list(range(run_start, run_end + 1))
+    # 保留前缀里每个轮次的最后位置：物理上被挤到后面的行按它搬回去。
+    earlier_last_index: dict[str, int] = {}
+    for index, raw in enumerate(msgs[:run_start]):
+        if not isinstance(raw, dict):
+            continue
+        candidate = message_turn_id(raw)
+        if candidate:
+            earlier_last_index[candidate] = index
     removed_turn_ids: list[str] = []
+    preserved_rows: list[tuple[str, dict[str, Any]]] = []
     for raw in msgs[run_start:]:
-        for candidate in (
-            message_turn_id(raw),
-            str(message_metadata(raw).get("_transcript_turn_id") or "").strip(),
-        ):
+        if not isinstance(raw, dict):
+            continue
+        candidate_ids = [
+            candidate
+            for candidate in (
+                message_turn_id(raw),
+                str(message_metadata(raw).get("_transcript_turn_id") or "").strip(),
+            )
+            if candidate
+        ]
+        anchor_turn_id = next(
+            (candidate for candidate in candidate_ids if candidate in earlier_last_index),
+            "",
+        )
+        if anchor_turn_id:
+            preserved_rows.append((anchor_turn_id, dict(raw)))
+            continue
+        for candidate in candidate_ids:
             if candidate and candidate not in removed_turn_ids:
                 removed_turn_ids.append(candidate)
     prev_turn_id = boundary_anchor_turn_id(msgs, run_start) if run_start > 0 else ""
@@ -291,6 +317,7 @@ def resolve_truncation_boundary(
         removed_turn_ids=removed_turn_ids,
         boundary_message=dict(msgs[run_start]) if isinstance(msgs[run_start], dict) else {},
         prev_turn_id=prev_turn_id,
+        preserved_rows=preserved_rows,
     )
 
 
@@ -509,6 +536,41 @@ def _visible_preview_text(messages: list[Any]) -> str:
     return ""
 
 
+def _reattach_preserved_rows(
+    session: Any,
+    preserved: list[tuple[str, dict[str, Any]]],
+) -> int:
+    """把被排队行挤到后面的历史行搬回各自轮次之后，返回实际搬回的行数。
+
+    锚点 = 保留前缀里该轮次的最后一行；同一锚点多行按原相对顺序排在其后。锚点消失
+    （理论上不会发生）的行保持被删除语义，避免凭空插到别处。
+    """
+    if not preserved:
+        return 0
+    messages = list(getattr(session, "messages", []) or [])
+    anchor_indices: dict[str, int] = {}
+    for index, raw in enumerate(messages):
+        if not isinstance(raw, dict):
+            continue
+        candidate = message_turn_id(raw)
+        if candidate:
+            anchor_indices[candidate] = index
+    by_anchor: dict[int, list[dict[str, Any]]] = {}
+    for anchor_turn_id, row in preserved:
+        anchor_index = anchor_indices.get(anchor_turn_id)
+        if anchor_index is None:
+            continue
+        by_anchor.setdefault(anchor_index, []).append(row)
+    if not by_anchor:
+        return 0
+    rebuilt: list[Any] = []
+    for index, raw in enumerate(messages):
+        rebuilt.append(raw)
+        rebuilt.extend(by_anchor.get(index, []))
+    session.messages[:] = rebuilt
+    return sum(len(rows) for rows in by_anchor.values())
+
+
 def truncate_web_ceo_session_history(
     *,
     session_manager: Any,
@@ -548,10 +610,13 @@ def truncate_web_ceo_session_history(
 
     boundary_index = resolution.boundary_index
     removed = [dict(item) if isinstance(item, dict) else item for item in messages[boundary_index:]]
+    # 被排队行挤到后面的历史收尾行不算被删：搬回各自轮次之后，连同工件一起保留。
+    preserved = list(resolution.preserved_rows)
     removed_turn_ids = list(resolution.removed_turn_ids)
 
     # 1) 转录截断：结构编辑触发 SessionManager 原子全量重写。
     del session.messages[boundary_index:]
+    restored = _reattach_preserved_rows(session, preserved)
     remaining = list(session.messages)
     _recompute_session_counters(session, remaining)
     metadata = dict(getattr(session, "metadata", {}) or {})
@@ -585,16 +650,17 @@ def truncate_web_ceo_session_history(
             applier(payload, removed_turn_ids=removed_turn_ids)
 
     logger.info(
-        "Truncated web CEO session {} at turn {} ({} message(s) removed, continuity={})",
+        "Truncated web CEO session {} at turn {} ({} message(s) removed, {} restored, continuity={})",
         key,
         turn_id,
-        len(removed),
+        len(removed) - restored,
+        restored,
         source,
     )
     return {
         "session_id": key,
         "boundary_turn_id": str(turn_id or "").strip(),
-        "removed_message_count": len(removed),
+        "removed_message_count": len(removed) - restored,
         "removed_turn_ids": removed_turn_ids,
         "continuity_source": source,
     }

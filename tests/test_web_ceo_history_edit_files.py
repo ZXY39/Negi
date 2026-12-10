@@ -189,6 +189,56 @@ def test_truncate_rewrites_transcript_and_continuity(workspace):
     assert applied[0][1] == ["t2", "t3"]
 
 
+def test_truncate_keeps_previous_turn_reply_written_after_queued_rows(workspace):
+    """中途插话时收尾行会 append 在排队 user 行之后：截断不能把它当成被删轮。
+
+    实盘形态：[提问 t1, 排队 t2, 答复 t1]；编辑 t2 只应作废 t2，t1 的答复要回到 t1
+    行之后，且 t1 的请求工件与边界快照都不能被连坐删除。
+    """
+    manager = SessionManager(workspace)
+    key = "web:ceo-trunc-interleaved"
+    messages = [
+        _user("t1", "原始问题"),
+        _assistant(
+            "t1:followup:0e502103c06c44fb",
+            "处理中...",
+            source="follow_up_archive",
+            archived_from_turn_id="t1",
+        ),
+        _user("t2", "排队补充"),
+        _assistant("t1", "上一轮最终答复"),
+    ]
+    _make_session(manager, key, messages)
+    wcs.write_turn_boundary_snapshot(key, "t1", _payload([{"role": "user", "content": "原始问题"}]))
+    request_dir = wcs.actual_request_dir_for_session(key)
+    for turn in ("t1", "t2"):
+        (request_dir / f"20261210_{turn}.json").write_text(
+            json.dumps({"turn_id": turn, "request_messages": []}), encoding="utf-8"
+        )
+
+    result = history_edit.truncate_web_ceo_session_history(
+        session_manager=manager,
+        runtime_manager=SimpleNamespace(get=lambda _key: None),
+        agent=None,
+        session_id=key,
+        turn_id="t2",
+    )
+
+    assert result["removed_message_count"] == 1
+    assert result["removed_turn_ids"] == ["t2"]
+    reloaded = manager.get_or_create(key)
+    assert [(message["role"], message["content"]) for message in reloaded.messages] == [
+        ("user", "原始问题"),
+        ("assistant", "上一轮最终答复"),
+        ("assistant", "处理中..."),
+    ]
+    remaining_artifacts = {
+        path.name for path in wcs.actual_request_dir_for_session(key, create=False).glob("*.json")
+    }
+    assert remaining_artifacts == {"20261210_t1.json"}
+    assert wcs.list_turn_boundary_snapshot_turn_ids(key) == {"t1"}
+
+
 def test_truncate_first_message_is_fresh_path_and_wipes_artifacts(workspace):
     manager, key, _session = _truncation_env(workspace)
     result = history_edit.truncate_web_ceo_session_history(
