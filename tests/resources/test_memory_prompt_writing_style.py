@@ -79,3 +79,16 @@ def test_memory_agent_prompt_names_the_sticker_breadcrumb_shape() -> None:
 
     marker = _repo_file("g3ku/stickers/marker.py").read_text(encoding="utf-8")
     assert 'delivered.append(f"{pack_key}/{value}/{sent_index}")' in marker
+
+
+def test_auto_review_batches_index_skills_and_notes_instead_of_copying() -> None:
+    """自动入队批次里读过的 skill / note 已经是现成文档：记忆只写索引，不抄正文。
+
+    复核载荷会把整段回合的工具记录一并送达，`load_skill_context` / `memory_note`
+    的输出很容易被整段抄进记忆，既挤占常驻行又与原文漂移；这条规则只提自动入队
+    批次，用户显式要求记住的内容不受影响。
+    """
+    text = _repo_file("main/prompts/memory_agent.md").read_text(encoding="utf-8")
+    assert "自动入队的复核批次" in text
+    assert "不要把它们大段重复抄进记忆" in text
+    assert "只给索引" in text
