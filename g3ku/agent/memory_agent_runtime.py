@@ -316,6 +316,11 @@ MEMORY_DELETED_HEADING = "Deleted memories:"
 # 一批业务请求最多因"库装不下"被放回队列几次：每次都排一次归并在它前面。归并可能拒收
 # 也可能整批失败，不设上限就是让这一批永远在"插归并→归并无效→再插归并"里自旋。
 CAPACITY_REPLAY_LIMIT = 2
+
+# 归并每批最多投递的候选条数。全量 300+ 条一次投递会超过模型输出上限（100 条约 5.5 万
+# tokens），所以按固定片连续排完，不再按 `resident - target` 截前缀——截前缀会让尾部候选
+# 永远轮不到。
+_CONSOLIDATION_SLICE_SIZE = 80
 _STAGED_DOCUMENT_UNSET = object()
 # 记忆三类读面（队列 / 已处理批次 / 失败停车区）共用的载荷窗口，字符寻址，与
 # g3ku/content/navigation 的 char 模式同词汇。存储不动：三份文件里仍是完整载荷，
@@ -6210,29 +6215,34 @@ class MemoryManager:
             if bool(row.get("is_compressed")) and not str(row.get("consolidated_into") or "").strip()
         ]
 
-    def _build_consolidation_payload(self, *, trigger: int, target: int) -> tuple[str, list[str]]:
+    def _build_consolidation_payload(
+        self,
+        *,
+        trigger: int,
+        target: int,
+        exclude_ids: list[str] | None = None,
+    ) -> tuple[str, list[str]]:
         resident = self._resident_memory_chars()
-        need = max(resident - target, 1)
+        excluded = {
+            str(item or "").strip()
+            for item in list(exclude_ids or [])
+            if str(item or "").strip()
+        }
         picked: list[str] = []
         blocks: list[str] = []
-        taken = 0
         for row in self._consolidation_candidate_rows():
+            if len(picked) >= _CONSOLIDATION_SLICE_SIZE:
+                break
             memory_id = str(row.get("memory_id") or "").strip()
             body = str(row.get("memory_body") or "").strip()
-            if not memory_id or not body:
+            if not memory_id or not body or memory_id in excluded:
                 continue
             note_ref = str(row.get("note_ref") or "").strip()
             picked.append(memory_id)
-            # What retiring actually frees is the row's current rendering (a downgraded row
-            # only occupies its summary line), never the stored body - pricing by body length
-            # would report compliance the block never reaches.
-            taken += self._row_rendered_chars(row)
             head = f"{len(blocks) + 1})"
             if note_ref:
                 head += f" (note: {note_ref})"
             blocks.append(f"{head} {body}")
-            if taken >= need:
-                break
         if not picked:
             return "", []
         categories = sorted(
@@ -6245,6 +6255,7 @@ class MemoryManager:
         category_lines = "\n".join(f"- {name} | {scope}" for name, scope in categories) or "-（还没有分类 note）"
         payload = (
             f"长期记忆到达归并线：常驻 {resident} 字，触发线 {trigger} 字，目标 {target} 字。\n"
+            f"本次按固定分片归并：本批 {len(picked)} 条，单批上限 {_CONSOLIDATION_SLICE_SIZE} 条。\n"
             "下面每条都要在分类 note 里找到去处；找不到去处的不要退场。\n\n"
             "## 待归并记忆\n" + "\n\n".join(blocks) + "\n\n"
             "## 现有分类 note\n" + category_lines + "\n"
@@ -6401,22 +6412,116 @@ class MemoryManager:
             result["capacity_action"] = "consolidation_queued"
         return result
 
-    def _queue_consolidation_at_head(self, *, now_iso: str, trigger: int, target: int) -> tuple[bool, str, list[str]]:
-        """Put one consolidation in front of the requests whose memories it would retire.
+    def _consolidation_state_path(self) -> Path:
+        return self.memory_file.parent / "consolidation_state.json"
 
-        Shared by the post-commit trigger and the capacity-replay lane so the two can never
-        disagree about whether a consolidation may be queued right now.
+    def _read_consolidation_state(self) -> dict[str, Any]:
+        """Pass-local exclusion plus the cooldown that follows a completed full pass.
+
+        `excluded_ids` is not a cross-round deny list: it only keeps rows the model just
+        declined from being re-offered inside the same pass, and it is cleared when the
+        pass ends. The cooldown says "every candidate was already judged"; it lifts when
+        the resident block grows past `growth_delta_chars` or `cooldown_seconds` elapses,
+        so a row that was skipped last time is considered again.
         """
+        default: dict[str, Any] = {
+            "pass_id": "",
+            "started_at": "",
+            "excluded_ids": [],
+            "last_full_pass_at": "",
+            "resident_chars_at_pass": 0,
+            "cooldown_seconds": 86400,
+            "growth_delta_chars": 2000,
+        }
+        try:
+            payload = json.loads(
+                self._consolidation_state_path().read_text(encoding="utf-8") or "{}"
+            )
+        except (OSError, ValueError):
+            return default
+        if not isinstance(payload, dict):
+            return default
+        state = dict(default)
+        for key in ("pass_id", "started_at", "last_full_pass_at"):
+            state[key] = str(payload.get(key) or "").strip()
+        state["excluded_ids"] = sorted(
+            {
+                str(item or "").strip()
+                for item in list(payload.get("excluded_ids") or [])
+                if str(item or "").strip()
+            }
+        )
+        for key in ("resident_chars_at_pass", "cooldown_seconds", "growth_delta_chars"):
+            try:
+                state[key] = max(int(payload.get(key, default[key]) or 0), 0)
+            except (TypeError, ValueError):
+                pass
+        return state
+
+    def _write_consolidation_state(self, state: dict[str, Any]) -> None:
+        path = self._consolidation_state_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._atomic_write_text(
+            path,
+            json.dumps(dict(state or {}), ensure_ascii=False, indent=2) + "\n",
+        )
+
+    def _consolidation_cooldown_active(self, *, now_iso: str) -> bool:
+        state = self._read_consolidation_state()
+        last = self._parse_optional_iso(state.get("last_full_pass_at"))
+        now = self._parse_optional_iso(now_iso)
+        if last is None or now is None:
+            return False
+        cooldown = int(state.get("cooldown_seconds") or 0)
+        if cooldown <= 0:
+            return False
+        growth = int(state.get("growth_delta_chars") or 0)
+        baseline = int(state.get("resident_chars_at_pass") or 0)
+        if self._resident_memory_chars() >= baseline + growth:
+            return False
+        return (now - last).total_seconds() < cooldown
+
+    def _finish_consolidation_pass(self, *, now_iso: str) -> None:
+        state = self._read_consolidation_state()
+        state.update(
+            {
+                "pass_id": "",
+                "started_at": "",
+                "excluded_ids": [],
+                "last_full_pass_at": now_iso,
+                "resident_chars_at_pass": self._resident_memory_chars(),
+            }
+        )
+        self._write_consolidation_state(state)
+
+    def _queue_consolidation_at_head(
+        self,
+        *,
+        now_iso: str,
+        trigger: int,
+        target: int,
+    ) -> tuple[bool, str, list[str]]:
+        """Put one consolidation slice in front of the requests whose memories it retires.
+
+        Every caller respects the cooldown: a pass that already judged every candidate will
+        not produce room by asking the same model again, and capacity replay needs the same
+        answer as the post-commit trigger - if nothing can be retired, the write parks for an
+        operator instead of spinning the same consolidation.
+        """
+        if self._consolidation_cooldown_active(now_iso=now_iso):
+            return False, "cooldown", []
         if self._queued_consolidation_request() is not None:
             return False, "already_queued", []
-        payload, memory_ids = self._build_consolidation_payload(trigger=trigger, target=target)
+        state = self._read_consolidation_state()
+        payload, memory_ids = self._build_consolidation_payload(
+            trigger=trigger,
+            target=target,
+            exclude_ids=list(state.get("excluded_ids") or []),
+        )
         if not memory_ids:
-            # Nothing has been downgraded yet, so nothing may be retired. Sitting above the
-            # trigger is not fatal - the hard cap is - and the next commit runs the compress
-            # lane first, which is what produces candidates.
+            # Nothing eligible is left in this pass: either the compress lane has not
+            # produced candidates yet, or every remaining row was already declined.
             return False, "no_compressed_candidates", []
-        if self._noop_consolidation_blocks(memory_ids):
-            return False, "noop_parked", memory_ids
         self._insert_queue_request_at_head(
             MemoryQueueRequest(
                 op="consolidate",
@@ -6428,31 +6533,49 @@ class MemoryManager:
                 consolidation_memory_ids=list(memory_ids),
             )
         )
+        if not state.get("pass_id"):
+            state["pass_id"] = uuid.uuid4().hex
+            state["started_at"] = now_iso
+            self._write_consolidation_state(state)
         return True, "queued", memory_ids
 
-    def _noop_consolidation_blocks(self, memory_ids: list[str]) -> bool:
-        """True when the consolidator just declined this exact candidate set.
+    def _maybe_queue_next_consolidation(self, *, now_iso: str) -> dict[str, Any]:
+        """Queue the next slice of a full pass, or close the pass.
 
-        Without the gate, a library whose rows have no category home queues the same
-        consolidation on every commit forever - the shape the delete batch already showed
-        (no zero-change exit, so it parked and replayed). The parked `capacity_noop` record
-        is the durable fact, and discarding it in the failure surface re-arms consolidation.
+        Closing is what arms the cooldown: every candidate has been judged, so asking the
+        model again without new candidates would only re-spend the same tokens.
         """
-        wanted = {str(item or "").strip() for item in list(memory_ids or []) if str(item or "").strip()}
-        if not wanted:
-            return False
-        for row in self._read_failed_records():
-            if str(row.get("category") or "").strip() != "capacity_noop":
-                continue
-            offered = {
-                str(memory_id or "").strip()
-                for item in list(row.get("items") or [])
-                for memory_id in list((item or {}).get("consolidation_memory_ids") or [])
-                if isinstance(item, dict) and str(memory_id or "").strip()
-            }
-            if offered == wanted:
-                return True
-        return False
+        trigger = int(getattr(self.config.document, "compress_trigger_chars", 39000) or 39000)
+        target = int(getattr(self.config.document, "compress_target_chars", 27000) or 27000)
+        if self._resident_memory_chars() <= target:
+            self._finish_consolidation_pass(now_iso=now_iso)
+            return {"queued": False, "reason": "at_target", "memory_ids": []}
+        if self._consolidation_cooldown_active(now_iso=now_iso):
+            return {"queued": False, "reason": "cooldown", "memory_ids": []}
+        inserted, reason, memory_ids = self._queue_consolidation_at_head(
+            now_iso=now_iso,
+            trigger=trigger,
+            target=target,
+        )
+        if not inserted and reason == "no_compressed_candidates":
+            self._finish_consolidation_pass(now_iso=now_iso)
+        return {"queued": inserted, "reason": reason, "memory_ids": list(memory_ids)}
+
+    def _settle_consolidation_noop(self, *, batch: MemoryBatch, now_iso: str) -> None:
+        """Record the declined slice, then offer the rest of the pass to the model."""
+        state = self._read_consolidation_state()
+        excluded = list(state.get("excluded_ids") or [])
+        for item in list(batch.items):
+            for memory_id in list(getattr(item, "consolidation_memory_ids", []) or []):
+                normalized = str(memory_id or "").strip()
+                if normalized and normalized not in excluded:
+                    excluded.append(normalized)
+        state["excluded_ids"] = excluded
+        if not state.get("pass_id"):
+            state["pass_id"] = uuid.uuid4().hex
+            state["started_at"] = now_iso
+        self._write_consolidation_state(state)
+        self._maybe_queue_next_consolidation(now_iso=now_iso)
 
     def _referenced_note_refs(self) -> list[str]:
         """Note names any column still mentions - the set the orphan sweep must never delete.
@@ -11134,9 +11257,9 @@ class MemoryManager:
             requeued_failed = self._requeue_next_parked_on_success(now_iso=effective_now)
             validated_outcome = result["validated"]
             if validated_outcome.is_consolidation and not validated_outcome.retirements:
-                # The consolidator ran clean and declined these rows (no_consolidation_reason).
-                # Park the request as the durable fact that this exact candidate set has no
-                # home: without it every later commit would queue the same consolidation.
+                # The consolidator declined this slice. Keep the record (the operator reads it
+                # as "these rows have no category home right now"), then hand the rest of the
+                # pass to the model instead of stopping the whole sweep here.
                 self._park_failed_batch(
                     batch,
                     category="capacity_noop",
@@ -11155,6 +11278,12 @@ class MemoryManager:
                     trigger="consolidation_noop",
                     now_iso=effective_now,
                 )
+                self._settle_consolidation_noop(batch=batch, now_iso=effective_now)
+            elif validated_outcome.is_consolidation:
+                # A fixed slice landed: continue the pass until the candidate pool is empty
+                # or the resident block is back at target, then close it (which arms the
+                # cooldown).
+                self._maybe_queue_next_consolidation(now_iso=effective_now)
             processed_at = self._now_iso()
             fallback = str(result.get("fallback") or "").strip()
             processed_payload = self._append_terminal_history(

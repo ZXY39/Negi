@@ -291,13 +291,15 @@ async def test_a_batch_too_big_for_the_library_is_held_behind_a_consolidation_th
         assert noop_rows, "a declined consolidation is a durable fact, not a silent no-op"
         gated_payload, gated_candidates = manager._build_consolidation_payload(trigger=400, target=300)
         assert gated_candidates, "the same rows are still what a consolidation would be offered"
-        assert manager._noop_consolidation_blocks(gated_candidates) is True, "and the gate refuses to re-queue them"
+        state = manager._read_consolidation_state()
+        assert state["last_full_pass_at"], "the pass closes when every candidate was judged"
+        assert state["excluded_ids"] == [], "a closed pass does not carry a cross-round deny list"
 
         third = await manager.run_due_batch_once(now_iso="2026-04-25T00:02:40+08:00")
         assert third["status"] == "capacity_replay"
         assert third["capacity_replay_count"] == 2
-        assert third["consolidation_queued"] is False, "the gate holds; the queue does not grow another consolidation"
-        assert third["consolidation_reason"] == "noop_parked"
+        assert third["consolidation_queued"] is False, "a closed pass stays closed until growth or cooldown expiry"
+        assert third["consolidation_reason"] == "cooldown"
 
         fourth = await manager.run_due_batch_once(now_iso="2026-04-25T00:03:40+08:00")
         assert fourth["status"] == "parked"
@@ -676,5 +678,150 @@ def test_the_capacity_rung_is_recorded_per_memory_in_the_ledger(tmp_path: Path) 
             assert item["content"] == str(row["minimal_memory"])
             assert item["original_content"] == str(row["memory_body"])
             assert item["content"] != item["original_content"]
+    finally:
+        manager.close()
+
+
+def test_consolidation_payload_takes_a_fixed_slice_and_skips_excluded(tmp_path: Path) -> None:
+    """Every candidate must reach the consolidator, in slices of a bounded size.
+
+    Trimming the payload to `resident - target` kept the head of the candidate list and
+    starved everything behind it: the same first rows were re-offered on every trigger
+    while the tail never appeared. The slice is fixed; a pass-local exclude list keeps
+    rows the model already declined from being re-offered inside the same pass.
+    """
+    manager = _manager(tmp_path, trigger=10**9, target=1)
+    try:
+        ids = [
+            _add(manager, body=f"记忆 {index} 的正文", minimal=f"记忆{index}")
+            for index in range(90)
+        ]
+        _set_compressed(manager, ids)
+        _paint(manager)
+
+        _, picked = manager._build_consolidation_payload(trigger=10**9, target=1)
+        assert len(picked) == 80, len(picked)
+
+        _, picked_tail = manager._build_consolidation_payload(
+            trigger=10**9, target=1, exclude_ids=ids[:10]
+        )
+        assert len(picked_tail) == 80, len(picked_tail)
+        assert set(picked_tail).isdisjoint(set(ids[:10]))
+    finally:
+        manager.close()
+
+
+def test_consolidation_pass_queues_the_next_slice(tmp_path: Path) -> None:
+    manager = _manager(tmp_path, trigger=10**9, target=1)
+    try:
+        ids = [
+            _add(manager, body=f"记忆 {index} 的正文", minimal=f"记忆{index}")
+            for index in range(90)
+        ]
+        _set_compressed(manager, ids)
+        _paint(manager)
+
+        inserted, reason, first = manager._queue_consolidation_at_head(
+            now_iso="2026-04-25T00:00:02+08:00", trigger=10**9, target=1
+        )
+        assert inserted is True and reason == "queued", (inserted, reason)
+        assert len(first) == 80, len(first)
+        manager._drop_request_ids({row.request_id for row in manager._read_queue_requests()})
+        manager._memory_repo.mark_consolidated(first, category_ref="note_bulk")
+        (manager.index_dir / "note_bulk.md").write_text("# 批量分类\n- 触发词\n", encoding="utf-8")
+        _paint(manager)
+
+        result = manager._maybe_queue_next_consolidation(now_iso="2026-04-25T00:00:03+08:00")
+
+        assert result["queued"] is True, result
+        queued = manager._read_queue_requests()
+        assert len(queued) == 1, queued
+        assert len(queued[0].consolidation_memory_ids) == 10, queued[0].consolidation_memory_ids
+    finally:
+        manager.close()
+
+
+def test_consolidation_pass_stops_at_target_and_records_cooldown(tmp_path: Path) -> None:
+    manager = _manager(tmp_path, trigger=10**9, target=10**9)
+    try:
+        _add(manager, body="一条记忆", minimal="一条记忆")
+        _paint(manager)
+
+        result = manager._maybe_queue_next_consolidation(now_iso="2026-04-25T00:00:02+08:00")
+
+        assert result["queued"] is False, result
+        assert result["reason"] == "at_target", result
+        state = manager._read_consolidation_state()
+        assert state["last_full_pass_at"] == "2026-04-25T00:00:02+08:00", state
+        assert manager._read_queue_requests() == []
+    finally:
+        manager.close()
+
+
+def test_consolidation_pass_respects_cooldown_until_growth(tmp_path: Path) -> None:
+    manager = _manager(tmp_path, trigger=10**9, target=1)
+    try:
+        _add(manager, body="一条记忆", minimal="一条记忆")
+        _paint(manager)
+        manager._write_consolidation_state(
+            {
+                "last_full_pass_at": "2026-04-25T00:00:00+08:00",
+                "resident_chars_at_pass": manager._resident_memory_chars(),
+                "cooldown_seconds": 86400,
+                "growth_delta_chars": 2000,
+                "excluded_ids": [],
+            }
+        )
+
+        cooled = manager._maybe_queue_next_consolidation(now_iso="2026-04-25T01:00:00+08:00")
+        assert cooled["queued"] is False and cooled["reason"] == "cooldown", cooled
+
+        for index in range(40):
+            grown_id = _add(
+                manager,
+                body=f"新增记忆 {index} " + "内容" * 40,
+                minimal=f"新增{index}" + "内容" * 40,
+            )
+            _set_compressed(manager, [grown_id])
+        _paint(manager)
+
+        grown = manager._maybe_queue_next_consolidation(now_iso="2026-04-25T01:00:01+08:00")
+        assert grown["queued"] is True, grown
+    finally:
+        manager.close()
+
+
+def test_noop_settlement_excludes_the_batch_and_queues_the_rest(tmp_path: Path) -> None:
+    module = _module()
+    manager = _manager(tmp_path, trigger=10**9, target=1)
+    try:
+        ids = [
+            _add(manager, body=f"记忆 {index} 的正文", minimal=f"记忆{index}")
+            for index in range(90)
+        ]
+        _set_compressed(manager, ids)
+        _paint(manager)
+        _, first = manager._build_consolidation_payload(trigger=10**9, target=1)
+        batch = module.MemoryBatch(
+            op="consolidate",
+            items=[
+                module.MemoryQueueRequest(
+                    op="consolidate",
+                    decision_source="self",
+                    payload_text="## 待归并记忆\n",
+                    created_at="2026-04-25T00:00:02+08:00",
+                    request_id="consolidate_noop",
+                    consolidation_memory_ids=list(first),
+                )
+            ],
+        )
+
+        manager._settle_consolidation_noop(batch=batch, now_iso="2026-04-25T00:00:03+08:00")
+
+        state = manager._read_consolidation_state()
+        assert set(first) <= set(state["excluded_ids"]), "declined rows stay out of this pass"
+        queued = manager._read_queue_requests()
+        assert len(queued) == 1, queued
+        assert set(queued[0].consolidation_memory_ids).isdisjoint(set(first))
     finally:
         manager.close()

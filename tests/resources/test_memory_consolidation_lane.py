@@ -451,8 +451,13 @@ def test_a_consolidation_that_retires_nothing_leaves_the_store_alone(tmp_path: P
         manager.close()
 
 
-def test_a_parked_noop_gates_the_same_candidate_set_from_being_queued_again(tmp_path: Path) -> None:
-    """Without this the queue would grow a consolidation on every commit, forever."""
+def test_a_closed_pass_gates_the_same_candidate_set_with_cooldown(tmp_path: Path) -> None:
+    """A pass that already judged every candidate must not re-ask on every commit.
+
+    The gate is the pass cooldown, not a cross-round id list: it lifts when the resident
+    block grows past `growth_delta_chars`, so the same rows are considered again later.
+    """
+    module = _module()
     manager = _manager(tmp_path, trigger=120, target=100, document_max=20000)
     try:
         first = _add(manager, body="F" * 90, minimal="第一条->短")
@@ -460,30 +465,37 @@ def test_a_parked_noop_gates_the_same_candidate_set_from_being_queued_again(tmp_
         manager._rebuild_memory_snapshot_from_sqlite(now_iso="2026-04-25T00:00:22+08:00")
         _payload, candidates = manager._build_consolidation_payload(trigger=120, target=100)
         assert candidates == [first]
-        assert manager._noop_consolidation_blocks(candidates) is False
 
-        manager._write_failed_records(
-            [
-                {
-                    "failed_id": "failed_noop",
-                    "op": "consolidate",
-                    "category": "capacity_noop",
-                    "discard_reason": "consolidation_noop",
-                    "status": "parked",
-                    "request_ids": ["consolidate_1"],
-                    "items": [
-                        {
-                            "request_id": "consolidate_1",
-                            "op": "consolidate",
-                            "payload_text": "## 待归并记忆\n1) 第一条正文\n",
-                            "consolidation_memory_ids": [first],
-                        }
-                    ],
-                }
-            ]
+        inserted, reason, picked = manager._queue_consolidation_at_head(
+            now_iso="2026-04-25T00:00:23+08:00", trigger=120, target=100
         )
-        assert manager._noop_consolidation_blocks(candidates) is True
-        assert manager._noop_consolidation_blocks([first, "Zz9ZzZ"]) is False
+        assert inserted is True and reason == "queued", (inserted, reason)
+        assert picked == [first]
+
+        batch = module.MemoryBatch(
+            op="consolidate",
+            items=[
+                module.MemoryQueueRequest(
+                    op="consolidate",
+                    decision_source="self",
+                    payload_text="## 待归并记忆\n1) 第一条正文\n",
+                    created_at="2026-04-25T00:00:22+08:00",
+                    request_id="consolidate_1",
+                    consolidation_memory_ids=[first],
+                )
+            ],
+        )
+        manager._drop_request_ids({"consolidate_1"})
+        manager._settle_consolidation_noop(batch=batch, now_iso="2026-04-25T00:00:24+08:00")
+
+        state = manager._read_consolidation_state()
+        assert state["last_full_pass_at"] == "2026-04-25T00:00:24+08:00", state
+        assert state["excluded_ids"] == [], "a closed pass does not carry a cross-round deny list"
+
+        inserted, reason, _ = manager._queue_consolidation_at_head(
+            now_iso="2026-04-25T00:00:30+08:00", trigger=120, target=100
+        )
+        assert inserted is False and reason == "cooldown", (inserted, reason)
     finally:
         manager.close()
 
