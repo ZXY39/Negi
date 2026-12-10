@@ -1094,3 +1094,63 @@ def test_category_deletes_are_validated_by_field_name(tmp_path: Path) -> None:
         assert len(built.purged_categories) == 1, "同一节交两次只摘一次"
     finally:
         manager.close()
+
+
+def test_category_note_edits_without_retirements_are_rejected(tmp_path: Path) -> None:
+    """Writing a category note is a retirement batch, not a free note editor.
+
+    The orphan gate only covered `body` writes, so an `edits` write with no
+    `retirements` staged cleanly, landed the note text, retired nothing, and then parked
+    as a capacity no-op that claimed "no category fits these memories".
+    """
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        _write_category(manager, "note_home", "# 已有分类\n- 触发词\n")
+        session = module._ConsolidationToolSession(
+            notes_dir=manager.notes_dir,
+            index_dir=manager.index_dir,
+        )
+
+        result = session.apply_batch(
+            note_writes=[
+                {
+                    "note_ref": "note_home",
+                    "edits": [{"old_text": "- 触发词", "new_text": "- 触发词（改）"}],
+                }
+            ]
+        )
+
+        assert result["ok"] is False, result
+        assert any(
+            "retired memory" in text for text in (result.get("errors") or {}).values()
+        ), result
+    finally:
+        manager.close()
+
+
+def test_category_note_edits_with_a_retirement_are_accepted(tmp_path: Path) -> None:
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        _write_category(manager, "note_home", "# 已有分类\n- 触发词\n")
+        memory_id = _add(manager, body="要退场的记忆", minimal="退场->记忆")
+        line = _candidate_line(manager, memory_id)
+        session = module._ConsolidationToolSession(
+            notes_dir=manager.notes_dir,
+            index_dir=manager.index_dir,
+        )
+
+        result = session.apply_batch(
+            note_writes=[
+                {
+                    "note_ref": "note_home",
+                    "edits": [{"old_text": "- 触发词", "new_text": "- 触发词（改）"}],
+                }
+            ],
+            retirements=[{"line": line, "note_ref": "note_home"}],
+        )
+
+        assert result["ok"] is True, result
+    finally:
+        manager.close()

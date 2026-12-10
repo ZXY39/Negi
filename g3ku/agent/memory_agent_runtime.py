@@ -1627,8 +1627,12 @@ class _ConsolidationToolSession:
                 )
         if not normalized_retire:
             for write in normalized_writes:
-                if write.get("body") is not None:
-                    errors[f"note_writes.{write.get('note_ref')}"] = "a category note write needs a retired memory to land in it"
+                # Both shapes: a body rewrite and a local `edits` patch land the same note
+                # text. Gating only `body` let an edits-only batch stage, write the note,
+                # retire nothing, and then park as a no-op that claimed no category fit.
+                errors[f"note_writes.{write.get('note_ref')}"] = (
+                    "a category note write needs a retired memory to land in it"
+                )
 
         if errors:
             return {"ok": False, "errors": errors}
@@ -11137,7 +11141,10 @@ class MemoryManager:
                     batch,
                     category="capacity_noop",
                     discard_reason="consolidation_noop",
-                    error=str(validated_outcome.noop_reason or "no category fits these memories").strip(),
+                    error=(
+                        str(validated_outcome.noop_reason or "").strip()
+                        or "consolidator submitted no retirements"
+                    ),
                     usage=result.get("usage"),
                     model_chain=effective_model_chain,
                     attempted_model_chain=attempted_model_chain,
