@@ -353,7 +353,7 @@ function scrollCeoFeedToBottom() {
     }
 }
 
-function captureCeoFeedScrollSnapshot() {
+function captureCeoFeedScrollSnapshot({ anchor = true } = {}) {
     if (!U || !U.ceoFeed) return null;
     const feed = U.ceoFeed;
     const domTop = Math.max(0, Number(feed.scrollTop || 0));
@@ -386,7 +386,9 @@ function captureCeoFeedScrollSnapshot() {
     return {
         prevTop,
         atBottom,
-        anchor: atBottom ? null : ceoFeedNearScrollTop(feed, prevTop),
+        // anchor=false：只按像素保持。收尾这类「内容换形态」的帧用这个，避免元素锚
+        // 把视口重排到另一条消息上（用户看到的就是「跳到了上一个回合的回复」）。
+        anchor: (atBottom || !anchor) ? null : ceoFeedNearScrollTop(feed, prevTop),
     };
 }
 
@@ -405,12 +407,12 @@ function restoreCeoFeedScrollSnapshot(snapshot = null) {
     holdCeoFeedViewportTarget(target);
 }
 
-function withCeoFeedBatch(mutator, { scrollMode = "preserve" } = {}) {
+function withCeoFeedBatch(mutator, { scrollMode = "preserve", anchor = true } = {}) {
     if (typeof mutator !== "function") return null;
     if (!U.ceoFeed) return mutator();
     // 只有最外层帧捕获/还原滚动快照;嵌套帧对 mutator 透明(与旧 prevTop 语义一致)。
     const snapshot = ceoFeedBatchDepth === 0 && scrollMode !== "bottom"
-        ? captureCeoFeedScrollSnapshot()
+        ? captureCeoFeedScrollSnapshot({ anchor })
         : null;
     ceoFeedBatchDepth += 1;
     try {
@@ -441,7 +443,7 @@ function withCeoFeedBatch(mutator, { scrollMode = "preserve" } = {}) {
     }
 }
 
-function mutateCeoFeed(mutator, { scrollMode = "preserve" } = {}) {
+function mutateCeoFeed(mutator, { scrollMode = "preserve", anchor = true } = {}) {
     if (typeof mutator !== "function") return null;
     if (!U.ceoFeed) return mutator();
     if (ceoFeedBatchDepth > 0) return mutator();
@@ -450,7 +452,7 @@ function mutateCeoFeed(mutator, { scrollMode = "preserve" } = {}) {
     // 只会在同一任务里反复写回中间态。
     if (ceoFeedMutationDepth > 0) return mutator();
     ceoFeedMutationDepth += 1;
-    const snapshot = scrollMode === "bottom" ? null : captureCeoFeedScrollSnapshot();
+    const snapshot = scrollMode === "bottom" ? null : captureCeoFeedScrollSnapshot({ anchor });
     try {
         return mutator();
     } finally {

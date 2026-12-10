@@ -307,3 +307,16 @@ test("无稳定 key 的节点不当锚点：索引兜底会指到别的元素", 
     assert.equal(snapshot.prevTop, 1500);
 });
 
+test("收尾冻结模式只按像素保持：不产出元素锚", () => {
+    const { api, feed } = loadApp();
+    api.S.ceoFeedFollowLatest = false;
+    seedFeed(feed);
+    feed.scrollTop = 1200;
+
+    const snapshot = api.captureCeoFeedScrollSnapshot({ anchor: false });
+
+    assert.equal(snapshot.anchor, null, "冻结模式不能拿锚点重排视口");
+    assert.equal(snapshot.prevTop, 1200);
+    assert.equal(snapshot.atBottom, false);
+});
+

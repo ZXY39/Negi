@@ -7412,7 +7412,7 @@ function renderCeoSnapshotMessageRange(messages, keys, fromIndex, toIndex, targe
     }
 }
 
-function renderCeoSnapshot(messages = [], inflightTurn = null, { sessionId = "", preservedTurn = null } = {}) {
+function renderCeoSnapshot(messages = [], inflightTurn = null, { sessionId = "", preservedTurn = null, freezeScroll = false } = {}) {
     const shouldScrollToLatest = !!S.ceoScrollToLatestOnSnapshot;
     S.ceoScrollToLatestOnSnapshot = false;
     const targetSessionId = String(sessionId || activeSessionId()).trim();
@@ -7443,6 +7443,8 @@ function renderCeoSnapshot(messages = [], inflightTurn = null, { sessionId = "",
     }
     // 重建前捕获用户视觉状态(展开项/锚点);跨会话时内部自动跳过。
     const viewState = captureCeoFeedViewState(targetSessionId);
+    // 收尾帧不重排视口：只按像素把位置放回，不拿元素锚去对齐另一条消息。
+    if (freezeScroll && viewState) viewState.anchor = null;
     hideCeoContextLoadNotice();
     const messageKeys = buildCeoMessageKeyList(messages);
     const windowStart = Math.max(0, (Array.isArray(messages) ? messages.length : 0) - CEO_FEED_WINDOW_SIZE);
@@ -7489,6 +7491,7 @@ function renderCeoSnapshot(messages = [], inflightTurn = null, { sessionId = "",
         };
     }, {
         scrollMode: shouldScrollToLatest ? "bottom" : "preserve",
+        anchor: !freezeScroll,
     });
     // 阅读位置锚点在首屏窗口之外：先补渲染历史分片（有页数上限），再精校。
     if (viewState?.anchor?.key && !ceoFeedAnchorRendered(viewState.anchor.key)) {
@@ -9343,9 +9346,12 @@ function finalizeCeoTurn(text, meta = {}) {
         return;
     }
     if (renderEntry) {
+        // 收尾帧不搬视口：内容从「流式段落」换成「定稿气泡」时，元素锚会把视口
+        // 重排到另一条消息上（用户看到的就是跳到上一轮回复）。只按像素保持。
         renderCeoSnapshot(renderEntry.messages || [], renderEntry.inflight_turn || null, {
             sessionId,
             preservedTurn: renderEntry.preserved_turn || null,
+            freezeScroll: true,
         });
     } else {
         addMsg(text, "system", { markdown: true, scrollMode: "preserve" });
