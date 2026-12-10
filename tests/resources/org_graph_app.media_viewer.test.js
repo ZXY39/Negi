@@ -86,7 +86,7 @@ function loadApp({ onHydrate = null, fetchImpl = null } = {}) {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${CODE}\nthis.__testExports = { renderInlineMarkdown, renderStructuredChatAttachmentCard, resolveMediaViewerMode, openMediaAnchor, openMediaViewer, closeMediaViewer, isMediaViewerOpen, bindMediaViewer, mediaViewerState, downloadConfigBundleFile, handleMediaViewerWheel };`,
+        `${CODE}\nthis.__testExports = { renderInlineMarkdown, renderStructuredChatAttachmentCard, resolveMediaViewerMode, openMediaAnchor, openMediaViewer, closeMediaViewer, isMediaViewerOpen, bindMediaViewer, mediaViewerState, downloadConfigBundleFile, handleMediaViewerWheel, mediaViewerZoomScrollShift };`,
         context
     );
     return { ...vm.runInContext("this.__testExports", context), context, document };
@@ -518,6 +518,47 @@ test("图片档滚轮缩放：拦下滚轮并改变缩放倍数", () => {
         "Ctrl+滚轮留给浏览器缩放"
     );
     assert.equal(modified, 0);
+});
+
+test("滚轮缩放以光标为中心：图片放大后补滚动量", () => {
+    const { handleMediaViewerWheel, mediaViewerZoomScrollShift, mediaViewerState } = loadApp();
+    mediaViewerState.open = true;
+    const img = {
+        naturalWidth: 400,
+        style: {
+            _width: "",
+            removeProperty(name) { delete this[name]; },
+            set width(value) { this._width = value; },
+            get width() { return this._width; },
+        },
+        getBoundingClientRect() {
+            const width = Number.parseFloat(String(this.style.width || "")) || 400;
+            return { left: 100, top: 100, width, height: width / 2 };
+        },
+    };
+    mediaViewerState.imageEl = img;
+    mediaViewerState.zoom = 1;
+    mediaViewerState.zoomLabel = null;
+    mediaViewerState.body = { scrollLeft: 0, scrollTop: 0 };
+
+    // 光标在图片中心：放大后图片左/上边被推到光标左上方，滚动量要把它拉回来。
+    handleMediaViewerWheel({ deltaY: -100, clientX: 300, clientY: 200, preventDefault() {} });
+    assert.ok(mediaViewerState.zoom > 1, "滚轮向上要放大");
+    const afterWidth = Number.parseFloat(String(img.style.width)) || 0;
+    assert.ok(afterWidth > 400);
+    assert.ok(mediaViewerState.body.scrollLeft > 0, "放大后要向右补滚动量");
+    assert.ok(mediaViewerState.body.scrollTop > 0, "放大后要向下补滚动量");
+
+    // 光标在图片左上角：那一点本来就是原点，不该产生滚动。
+    const shift = mediaViewerZoomScrollShift({
+        clientX: 100,
+        clientY: 100,
+        anchorRatioX: 0,
+        anchorRatioY: 0,
+        afterRect: { left: 100, top: 100, width: 800, height: 400 },
+    });
+    assert.equal(shift.left, 0);
+    assert.equal(shift.top, 0);
 });
 
 test("非图片档不吃滚轮", () => {

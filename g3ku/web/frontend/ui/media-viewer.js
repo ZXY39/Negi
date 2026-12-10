@@ -392,12 +392,32 @@ function toggleMediaViewerOption(name) {
 }
 
 function stepMediaViewerZoom(factor) {
-    const base = mediaViewerState.zoom === "fit" ? 1 : mediaViewerState.zoom;
+    // 以“当前实际显示尺寸”为基准：fit 档下图片可能被缩到自然尺寸的几成，
+    // 直接拿 1 当基准会让滚一格从 30% 跳到 112%。
+    const img = mediaViewerState.imageEl;
+    let base = Number(mediaViewerState.zoom) || 1;
+    if (mediaViewerState.zoom === "fit" && img) {
+        const natural = Number(img.naturalWidth) || 0;
+        const shown = typeof img.getBoundingClientRect === "function" ? Number(img.getBoundingClientRect().width) || 0 : 0;
+        base = natural > 0 && shown > 0 ? shown / natural : 1;
+    }
     mediaViewerState.zoom = Math.min(4, Math.max(0.2, base * factor));
     applyMediaViewerZoom();
 }
 
+// 缩放后把光标下那一点钉回原位：返回需要补的滚动量（正数 = 向右/向下滚）。
+function mediaViewerZoomScrollShift({ clientX = 0, clientY = 0, anchorRatioX = 0, anchorRatioY = 0, afterRect = null } = {}) {
+    if (!afterRect) return { left: 0, top: 0 };
+    const targetLeft = clientX - Number(afterRect.width || 0) * anchorRatioX;
+    const targetTop = clientY - Number(afterRect.height || 0) * anchorRatioY;
+    return {
+        left: Number(afterRect.left || 0) - targetLeft,
+        top: Number(afterRect.top || 0) - targetTop,
+    };
+}
+
 // 图片档的滚轮缩放：普通滚轮一格（deltaY≈100）约 ±12%，触控板的小增量也能连续缩放；
+// 缩放以鼠标位置为中心，图片大于窗口时补滚动量，避免只往右下角长。
 // 非图片档不拦滚轮，正文照常滚动。
 function handleMediaViewerWheel(event) {
     if (!mediaViewerState.open || !mediaViewerState.imageEl) return false;
@@ -406,7 +426,25 @@ function handleMediaViewerWheel(event) {
     const delta = Number(event?.deltaY) || 0;
     if (!delta) return false;
     if (typeof event.preventDefault === "function") event.preventDefault();
+    const img = mediaViewerState.imageEl;
+    const body = mediaViewerState.body;
+    const before = typeof img.getBoundingClientRect === "function" ? img.getBoundingClientRect() : null;
+    const clampRatio = (value) => Math.max(0, Math.min(1, Number(value) || 0));
+    const anchorRatioX = before && before.width > 0 ? clampRatio((event.clientX - before.left) / before.width) : 0.5;
+    const anchorRatioY = before && before.height > 0 ? clampRatio((event.clientY - before.top) / before.height) : 0.5;
     stepMediaViewerZoom(Math.exp(-delta * 0.0012));
+    const after = typeof img.getBoundingClientRect === "function" ? img.getBoundingClientRect() : null;
+    if (body && after) {
+        const shift = mediaViewerZoomScrollShift({
+            clientX: Number(event.clientX) || 0,
+            clientY: Number(event.clientY) || 0,
+            anchorRatioX,
+            anchorRatioY,
+            afterRect: after,
+        });
+        body.scrollLeft = Math.max(0, Number(body.scrollLeft || 0) + shift.left);
+        body.scrollTop = Math.max(0, Number(body.scrollTop || 0) + shift.top);
+    }
     return true;
 }
 
