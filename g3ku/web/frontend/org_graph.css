@@ -1723,7 +1723,7 @@ textarea {
     }
 }
 
-/* 程序内媒体查看器：显示面按视口封顶，长内容在本层滚动，盒子不跟内容一起长。
+/* 程序内媒体查看器：扁平的一具——标题栏动作键 + 边到边正文，不画分界线、不套卡片。
    宽度必须压过 9285 行那条 `.detail-drawer`：它在文件里更靠后，只写类名会被它的
    `width: 980px` 顶掉。
    层位上这一具是叶子：它是从弹窗里点开的（设置 → 人设 → 照片），自身不叫起任何弹窗，
@@ -1731,27 +1731,62 @@ textarea {
    `.memory-browser-edit-dialog` 1200、`#confirm-backdrop` 1300）——按抽屉族的 112 写就会
    整块沉到叫它起来的那张弹窗后面。toast 1400 与审批浮层 1450 仍必须在它之上。 */
 #media-viewer-drawer.media-viewer-drawer {
-    width: min(1770px, calc(calc(100vw / var(--ui-zoom, 1)) - 32px));
-    height: min(86vh, calc(calc(100dvh / var(--ui-zoom, 1)) - 48px));
+    --mv-tone-doc: #2563eb;
+    --mv-tone-text: #52525b;
+    --mv-tone-code: #7c3aed;
+    --mv-tone-data: #b45309;
+    --mv-tone-image: #15803d;
+    --mv-tone-audio: #be185d;
+    --mv-tone-video: #0f766e;
+    --mv-tone-file: #52525b;
+    --mv-tok-comment: #6b7280;
+    --mv-tok-string: #047857;
+    --mv-tok-number: #b45309;
+    --mv-tok-keyword: #7c3aed;
+    --mv-tok-key: #0f766e;
+    --mv-tok-punct: #a1a1aa;
+    top: 0;
+    left: 0;
+    width: calc(100vw / var(--ui-zoom, 1));
+    height: calc(100dvh / var(--ui-zoom, 1));
+    max-height: none;
+    /* 整屏铺满：位置由 top/left 锚死，不靠 50% + translate 居中——CSS zoom 之下
+       百分比与 transform 会跟着缩放倍数一起漂，窗口就落不到屏幕正中。 */
+    transform: none;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
     z-index: 1360;
 }
 
-/* Markdown 档按阅读栏收窗：正文栏 920 + 正文区左右内边距 16×2 + 边框 1×2。
-   不收的话正文只有 920 宽、在 1180 的窗里居中，两侧各留一百多像素空白。 */
-#media-viewer-drawer.media-viewer-drawer.is-markdown {
-    width: min(1431px, calc(calc(100vw / var(--ui-zoom, 1)) - 32px));
+[data-theme="dark"] #media-viewer-drawer.media-viewer-drawer {
+    --mv-tone-doc: #60a5fa;
+    --mv-tone-text: #a1a1aa;
+    --mv-tone-code: #a78bfa;
+    --mv-tone-data: #fbbf24;
+    --mv-tone-image: #4ade80;
+    --mv-tone-audio: #f472b6;
+    --mv-tone-video: #2dd4bf;
+    --mv-tone-file: #a1a1aa;
+    --mv-tok-comment: #7d8590;
+    --mv-tok-string: #7ee787;
+    --mv-tok-number: #f0b72f;
+    --mv-tok-keyword: #c4a7ff;
+    --mv-tok-key: #56d4c4;
+    --mv-tok-punct: #71717a;
 }
 
-/* 音频与信息卡按内容收窗：固定 1180 宽会让一条播放器/一张文件卡悬在空窗里。
-   高度交给内容（.panel 是 flex 列），头部与底部按钮条照常各占一行。 */
-#media-viewer-drawer.media-viewer-drawer.is-compact {
-    width: min(520px, calc(calc(100vw / var(--ui-zoom, 1)) - 32px));
-    height: auto;
+/* 音频与信息卡在整屏窗里居中：卡片本身按内容定宽，四周不画框。 */
+#media-viewer-drawer[data-kind="audio"] .media-viewer-body,
+#media-viewer-drawer[data-kind="file"] .media-viewer-body {
+    display: grid;
+    place-items: center;
+    padding: 24px;
 }
 
 /* 正文档（节点详情「查看完整」）保持固定窗，但正文盒接管整个正文区、由盒子自己滚动：
    同一条 .task-trace-code 在详情页里是"一段字段"，封在 260px 是防刷屏；到查看器里
-   它就是全部内容，再封顶会让 86vh 的窗下半截空着。标签行（复制/继续加载）留在
+   它就是全部内容，再封顶会让大窗下半截空着。标签行（复制/继续加载）留在
    滚动盒上方不跟着滚走。 */
 #media-viewer-drawer.media-viewer-drawer.is-content .media-viewer-body,
 #media-viewer-drawer.media-viewer-drawer.is-content .task-trace-field {
@@ -1770,103 +1805,375 @@ textarea {
 
 #media-viewer-backdrop.detail-backdrop {
     z-index: 1350;
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-    background: var(--modal-backdrop);
+    backdrop-filter: blur(6px) saturate(1.15);
+    -webkit-backdrop-filter: blur(6px) saturate(1.15);
+    background: rgba(15, 23, 42, 0.36);
 }
 
-/* 预览层头部只留标题：动作按钮统一挪到底部，窄窗时不会再被标题挤掉。
-   内边距同步收紧，图片上方不再空出一段。 */
-#media-viewer-drawer.media-viewer-drawer .detail-modal-header {
-    padding: 16px 20px;
+[data-theme="dark"] #media-viewer-backdrop.detail-backdrop {
+    background: rgba(0, 0, 0, 0.58);
 }
 
-#media-viewer-drawer.media-viewer-drawer .detail-modal-body {
-    padding: 12px 16px;
-    /* 图片窗口按像素算准，不会溢出；不要让常驻滚动条槽位再吃掉右侧一条白边。 */
-    scrollbar-gutter: auto;
-}
-
-.media-viewer-footer {
+/* 标题栏：类型图标块 + 文件名 + 类型徽标 + 读数行，动作键全在这一行，不另起工具条。 */
+.media-viewer-header {
     display: flex;
     align-items: center;
-    justify-content: flex-end;
-    gap: 10px;
-    padding: 0 16px 16px;
+    gap: 14px;
+    flex: 0 0 auto;
+    padding: 12px 12px 12px 18px;
 }
 
+.media-viewer-icon {
+    width: 38px;
+    height: 38px;
+    flex: 0 0 auto;
+    border-radius: 12px;
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--mv-tone) 14%, transparent);
+    color: var(--mv-tone);
+}
+
+.media-viewer-icon svg {
+    width: 19px;
+    height: 19px;
+}
+
+.media-viewer-titles {
+    min-width: 0;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.media-viewer-name-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.media-viewer-name {
+    margin: 0;
+    min-width: 0;
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.media-viewer-badge {
+    flex: 0 0 auto;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    background: color-mix(in srgb, var(--mv-tone) 14%, transparent);
+    color: var(--mv-tone);
+}
+
+.media-viewer-meta {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.media-viewer-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: 0 0 auto;
+}
+
+.media-viewer-btn {
+    width: 34px;
+    height: 34px;
+    flex: 0 0 auto;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.media-viewer-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.media-viewer-btn[aria-pressed="true"] {
+    background: color-mix(in srgb, var(--brand-primary) 12%, transparent);
+    color: var(--brand-primary);
+}
+
+.media-viewer-btn svg {
+    width: 17px;
+    height: 17px;
+}
+
+/* 正文边到边：窗口内不再套卡片、不留内边距，长内容由本层自己滚动。 */
 .media-viewer-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+    background: var(--bg-panel);
+}
+
+/* 图片/视频画布：点阵底 + 居中；放大后靠 margin:auto 保持两侧可滚到。 */
+#media-viewer-drawer[data-kind="image"] .media-viewer-body,
+#media-viewer-drawer[data-kind="video"] .media-viewer-body {
+    padding: 16px;
+    background-color: color-mix(in srgb, var(--bg-app) 46%, var(--bg-panel));
+    background-image: radial-gradient(color-mix(in srgb, var(--text-muted) 26%, transparent) 1px, transparent 1px);
+    background-size: 18px 18px;
+}
+
+.media-viewer-image,
+.media-viewer-video {
+    margin: auto;
+    max-width: 100%;
+    max-height: 100%;
+    border-radius: 10px;
+}
+
+.media-viewer-video {
+    background: #000;
+}
+
+.media-viewer-zoombar {
+    position: absolute;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 4px;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--bg-panel) 92%, transparent);
+    box-shadow: var(--shadow-md);
+    backdrop-filter: blur(8px);
+}
+
+.media-viewer-zoom-label {
+    min-width: 56px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+}
+
+/* pdf 仍交浏览器内嵌：撑满正文区，不套边框。 */
+.media-viewer-frame {
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 0;
+    border: 0;
+    background: var(--bg-app);
+}
+
+/* 文本/代码：等宽 + 行号槽 + 悬停行高亮；行号与换行由标题栏那两颗键切换。 */
+.media-viewer-code {
+    padding: 12px 0 20px;
+    font-family: "Fira Code", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+    font-size: calc(13px * var(--reading-font-scale));
+    line-height: 1.65;
+    tab-size: 4;
+}
+
+.media-viewer-line {
+    display: flex;
+}
+
+.media-viewer-line:hover {
+    background: var(--bg-hover);
+}
+
+.media-viewer-ln {
+    flex: 0 0 auto;
+    width: 58px;
+    padding-right: 16px;
+    text-align: right;
+    color: color-mix(in srgb, var(--text-muted) 72%, transparent);
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+}
+
+.media-viewer-lc {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding-right: 24px;
+    white-space: pre;
+}
+
+.media-viewer-code.is-wrap .media-viewer-lc {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.media-viewer-code.no-ln .media-viewer-ln {
+    display: none;
+}
+
+/* 读取范围命中的行/字符给一层品牌色底。 */
+.media-viewer-line.is-highlight {
+    background: color-mix(in srgb, var(--brand-primary) 14%, transparent);
+}
+
+.media-viewer-line mark {
+    background: color-mix(in srgb, var(--brand-primary) 28%, transparent);
+    color: inherit;
+    border-radius: 3px;
+}
+
+.media-viewer-tok-comment { color: var(--mv-tok-comment); font-style: italic; }
+.media-viewer-tok-string { color: var(--mv-tok-string); }
+.media-viewer-tok-number { color: var(--mv-tok-number); }
+.media-viewer-tok-keyword { color: var(--mv-tok-keyword); font-weight: 600; }
+.media-viewer-tok-key { color: var(--mv-tok-key); }
+.media-viewer-tok-punct { color: var(--mv-tok-punct); }
+
+.media-viewer-note {
+    padding: 12px 24px 0;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+/* csv/tsv 直接渲染成表格：表头吸顶，数字列右对齐。 */
+.media-viewer-sheet {
+    min-width: 100%;
+}
+
+.media-viewer-grid {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 13px;
+}
+
+.media-viewer-grid th,
+.media-viewer-grid td {
+    padding: 9px 16px;
+    border-bottom: 1px solid var(--border-color);
+    text-align: left;
+    white-space: nowrap;
+}
+
+.media-viewer-grid thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: color-mix(in srgb, var(--bg-surface-inner) 88%, var(--bg-panel));
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-secondary);
+}
+
+.media-viewer-grid th.is-num,
+.media-viewer-grid td.is-num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.media-viewer-grid tbody tr:hover {
+    background: var(--bg-hover);
+}
+
+.media-viewer-grid tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+/* 音频与不可预览类型：居中信息卡，动作仍在标题栏。 */
+.media-viewer-audio-card,
+.media-viewer-file-card {
+    width: min(100%, 520px);
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: var(--space-4);
-    min-height: 0;
+    gap: 14px;
+    text-align: center;
 }
 
-/* 正文档（节点详情「查看完整」）要撑满正文区并自己滚动，不跟着内容居中收窄。 */
-#media-viewer-drawer.media-viewer-drawer.is-content .media-viewer-body {
-    align-items: stretch;
+.media-viewer-big-icon {
+    width: 72px;
+    height: 72px;
+    border-radius: 22px;
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--mv-tone) 14%, transparent);
+    color: var(--mv-tone);
 }
 
-.media-viewer-image {
-    align-self: center;
-    max-width: 100%;
-    max-height: min(72vh, calc(calc(100dvh / var(--ui-zoom, 1)) - 190px));
-    object-fit: contain;
-    border-radius: var(--radius-lg);
+.media-viewer-big-icon svg {
+    width: 32px;
+    height: 32px;
 }
 
-.media-viewer-frame {
-    width: 100%;
-    height: min(72vh, calc(calc(100dvh / var(--ui-zoom, 1)) - 190px));
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-lg);
-    background: var(--bg-app);
+.media-viewer-wave {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    height: 34px;
+}
+
+.media-viewer-wave i {
+    width: 3px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--mv-tone) 55%, transparent);
 }
 
 .media-viewer-audio {
     width: 100%;
-    margin: auto 0;
+    height: 38px;
 }
 
-.media-viewer-video {
-    align-self: center;
+.media-viewer-file-name {
     max-width: 100%;
-    max-height: min(72vh, calc(calc(100dvh / var(--ui-zoom, 1)) - 190px));
-    border-radius: var(--radius-lg);
-    background: #000;
+    font-size: 15px;
+    font-weight: 650;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
-/* 不可预览类型的信息卡：只留类型字样，文件名与时间在标题行（见 media-viewer.js）。 */
-.media-viewer-file-card {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 10px;
-    padding: 28px 0 32px;
+.media-viewer-file-sub {
+    font-size: 12.5px;
     color: var(--text-muted);
 }
 
-.media-viewer-file-icon {
-    width: 64px;
-    height: 64px;
-}
-
-.media-viewer-file-ext {
-    color: var(--text-secondary);
-    font-size: 0.8rem;
-    letter-spacing: 0.08em;
-}
-
-/* Markdown 附件预览：正文沿用聊天那套 .markdown-content，只把栏宽收在一个阅读宽度里。
-   查看器本来就在滚动，这里不再套第二层滚动框。 */
+/* Markdown 附件预览：正文沿用聊天那套 .markdown-content，窗口整屏后正文铺满可用宽度，
+   不再收成居中阅读栏——收窄的那一栏会把宽表格挤出窗口右沿，读起来就是内容偏在一边。 */
 .media-viewer-markdown {
-    align-self: center;
-    width: min(100%, 920px);
-    padding: 4px 12px 28px;
+    width: 100%;
+    padding: 28px 40px 48px;
     color: var(--text-primary);
     font-size: calc(0.875rem * var(--reading-font-scale));
     overflow-wrap: break-word;
+}
+
+/* 表格按内容定宽再撑满：长 URL 列会把其它列压成单字竖排，按内容定宽后超宽由正文区横向滚动。 */
+.media-viewer-markdown table {
+    width: max-content;
+    min-width: 100%;
+}
+
+.media-viewer-markdown th,
+.media-viewer-markdown td {
+    white-space: nowrap;
 }
 
 .media-viewer-markdown-raw {
@@ -1875,45 +2182,9 @@ textarea {
     font-size: 13px;
 }
 
-/* 有读取范围的源码文本档：按行铺开，命中行/字符给一层品牌色底。 */
-.media-viewer-text {
-    align-self: stretch;
-    flex: 1 1 auto;
-    width: 100%;
-    min-height: 0;
-    overflow: auto;
-    padding: 4px 12px 28px;
-}
-
-.media-viewer-text-pre {
-    margin: 0;
-    font-family: "Fira Code", "SFMono-Regular", ui-monospace, monospace;
-    font-size: calc(13px * var(--reading-font-scale));
-    line-height: 1.55;
-    tab-size: 4;
-    white-space: pre;
-}
-
-.media-viewer-text-line {
-    display: block;
-    padding: 0 6px;
-    border-radius: 4px;
-}
-
-.media-viewer-text-line.is-highlight {
-    background: color-mix(in srgb, var(--brand-primary) 14%, transparent);
-}
-
-.media-viewer-text-line mark {
-    background: color-mix(in srgb, var(--brand-primary) 28%, transparent);
-    color: inherit;
-    border-radius: 3px;
-}
-
 @media (max-width: 960px) {
-    #media-viewer-drawer.media-viewer-drawer {
-        width: calc(calc(100vw / var(--ui-zoom, 1)) - 20px);
-        height: min(88vh, calc(calc(100dvh / var(--ui-zoom, 1)) - 24px));
+    .media-viewer-markdown {
+        padding: 24px 20px 40px;
     }
 }
 
@@ -3820,7 +4091,7 @@ textarea {
 .markdown-content {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 12px;
     min-width: 0;
 }
 
@@ -3828,26 +4099,21 @@ textarea {
     margin: 0;
 }
 
+/* 标题与正文同号，只靠字重 + 左侧品牌竖条分层：消息里的小节本来就只是分段，
+   放大字号只会把整段回复撑成几块互相抢注意力的大字。 */
 .markdown-content h1,
 .markdown-content h2,
 .markdown-content h3,
-.markdown-content h4 {
-    letter-spacing: -0.02em;
-    line-height: 1.24;
+.markdown-content h4,
+.markdown-content h5,
+.markdown-content h6 {
+    font-size: 1em;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    line-height: 1.4;
+    padding-left: 10px;
+    border-left: 3px solid var(--brand-primary);
     text-wrap: balance;
-}
-
-.markdown-content h1 {
-    font-size: calc(1.45rem * var(--reading-font-scale));
-}
-
-.markdown-content h2 {
-    font-size: calc(1.2rem * var(--reading-font-scale));
-}
-
-.markdown-content h3,
-.markdown-content h4 {
-    font-size: calc(1rem * var(--reading-font-scale));
 }
 
 .markdown-content p,
@@ -3855,7 +4121,7 @@ textarea {
 .markdown-content blockquote,
 .markdown-content td,
 .markdown-content th {
-    line-height: 1.72;
+    line-height: 1.78;
     text-wrap: pretty;
 }
 
@@ -3871,11 +4137,22 @@ textarea {
     text-wrap: pretty;
 }
 
+/* 全局 reset 把 ul 的 list-style 清成 none：列表在这里把符号要回来，
+   否则一串条目读起来就是几段缩进的普通文字。 */
 .markdown-content ul,
 .markdown-content ol {
-    padding-left: 1.25rem;
-    display: grid;
-    gap: 0.55rem;
+    padding-left: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+
+.markdown-content ul {
+    list-style: disc;
+}
+
+.markdown-content ol {
+    list-style: decimal;
 }
 
 .markdown-content li::marker {
@@ -3907,21 +4184,20 @@ textarea {
     font-size: 0.88em;
 }
 
+/* 行内代码不描边：胶囊 + 品牌色细边在一段中文里像一串按钮，浅底小圆角才读作"这个词是代码"。 */
 .markdown-content :not(pre) > code {
-    padding: 0.18rem 0.48rem;
-    border-radius: 999px;
-    border: 1px solid color-mix(in srgb, var(--brand-primary) 18%, var(--border-color));
-    background: color-mix(in srgb, var(--bg-app) 72%, transparent);
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 
 .markdown-content pre {
     max-width: 100%;
     overflow: auto;
-    padding: 16px 18px;
-    border-radius: 20px;
-    border: 1px solid color-mix(in srgb, var(--border-color) 78%, transparent);
-    background: color-mix(in srgb, var(--bg-app) 82%, transparent);
-    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--bg-panel) 34%, transparent);
+    padding: 14px 16px;
+    border-radius: 12px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-surface-inner);
 }
 
 .markdown-content pre code {

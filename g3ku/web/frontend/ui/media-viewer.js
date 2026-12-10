@@ -2,9 +2,10 @@
 
 // 程序内媒体查看器。界面里的图片/附件锚点过去写成 target="_blank"，那在 WebView2 里是一次
 // 新窗请求，而 pywebview 把新窗请求交给系统浏览器——桌面窗口里点图片跳出去就是这样发生的。
-// 现在所有 app 供的文件都在本层开窗：图片、音频、视频、pdf/文本、markdown 各有显示档，
-// 其余类型开信息卡；窗口底部固定「打开所在文件夹 / 下载 / 关闭」三键，点文件本身不再
-// 直接触发下载。真外链不带这些标记，仍然交系统浏览器。
+// 现在所有 app 供的文件都在本层开窗：图片、音频、视频、markdown、文本/代码、csv 各有显示档，
+// pdf 仍交浏览器内嵌，其余类型开信息卡；窗口是扁平的一具——动作键全在标题栏（行号 / 换行 /
+// 复制 / 打开所在文件夹 / 下载 / 关闭），正文边到边铺满，不画分界线、没有底部按钮条。
+// 真外链不带这些标记，仍然交系统浏览器。
 
 const MEDIA_VIEWER_IMAGE_SUFFIXES = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"]);
 // 音频/视频进原生 <audio>/<video controls>：Chromium 认得的两族容器/编码。
@@ -23,6 +24,19 @@ const MEDIA_VIEWER_EMBED_SUFFIXES = new Set([
     "py", "sh", "bash", "bat", "ps1", "sql", "java", "c", "h", "cpp", "hpp",
     "rs", "go", "rb", "php", "lua", "r", "kt", "swift",
 ]);
+// 内嵌档里再分两族：能按文本取回、在窗口内排版的（等宽正文 / 表格），与只能交给浏览器内嵌的（pdf）。
+const MEDIA_VIEWER_CSV_SUFFIXES = new Set(["csv", "tsv"]);
+const MEDIA_VIEWER_TEXT_SUFFIXES = new Set([
+    "txt", "log", "rst", "srt", "vtt",
+    "json", "jsonl", "yaml", "yml", "toml", "ini", "cfg", "conf", "xml",
+    "py", "sh", "bash", "bat", "ps1", "sql", "java", "c", "h", "cpp", "hpp",
+    "rs", "go", "rb", "php", "lua", "r", "kt", "swift",
+]);
+// 只有语法形状稳定的这几族上着色；日志与纯文本保持原样，免得给噪音上色。
+const MEDIA_VIEWER_HIGHLIGHT_SUFFIXES = new Set([
+    "json", "jsonl", "yaml", "yml", "toml", "ini", "cfg", "conf",
+    "py", "sh", "bash", "sql", "java", "c", "h", "cpp", "hpp", "rs", "go", "rb", "php", "lua", "kt", "swift",
+]);
 // 文件信息（真实文件名/大小/创建时间）与「打开所在文件夹」只对这些同源供文件路由成立：
 // 查询参数带着 token 或会话路径，服务端能用与取字节完全相同的边界解析回本地路径。
 // 其它 URL（外链、静态资源）没有本地路径可查，窗口只留下载。
@@ -32,18 +46,41 @@ const MEDIA_VIEWER_FILE_ACTION_PATHS = new Set([
     "/api/ceo/external-upload-file",
     "/api/content/file",
 ]);
+// 正文取回的两道闸门：字符数防巨型文件把内存吃满，行数防 DOM 行盒把主线程冻住。
+// 超限只截断显示并注明行数，全量仍走下载。
+const MEDIA_VIEWER_TEXT_CHAR_LIMIT = 200000;
+const MEDIA_VIEWER_TEXT_LINE_LIMIT = 6000;
 
 const mediaViewerState = {
     backdrop: null,
     drawer: null,
     title: null,
     subtitle: null,
+    badge: null,
+    icon: null,
     body: null,
     saveBtn: null,
     revealBtn: null,
+    copyBtn: null,
+    lineBtn: null,
+    wrapBtn: null,
+    zoomBar: null,
+    zoomLabel: null,
+    imageEl: null,
+    codeEl: null,
     url: "",
     name: "",
+    text: "",
+    kind: "",
+    suffix: "",
+    sizeText: "",
+    infoText: "",
+    createdText: "",
+    wrap: false,
+    lineNumbers: true,
+    zoom: "fit",
     open: false,
+    openToken: 0,
     closeTimer: 0,
 };
 
@@ -64,66 +101,42 @@ function resolveMediaViewerMode({ kind = "", name = "" } = {}) {
     return "file";
 }
 
-function resetMediaViewerSize() {
-    const drawer = mediaViewerState.drawer;
-    if (typeof drawer?.style?.removeProperty !== "function") return;
-    drawer.style.removeProperty("width");
-    drawer.style.removeProperty("height");
+// 分派档（mode）之下再定显示族：embed 里 pdf 留在浏览器内嵌，文本族进窗口内排版。
+function resolveMediaViewerKind(mode, name) {
+    if (mode !== "embed") return mode;
+    const suffix = mediaViewerSuffix(name);
+    if (MEDIA_VIEWER_CSV_SUFFIXES.has(suffix)) return "csv";
+    if (MEDIA_VIEWER_TEXT_SUFFIXES.has(suffix)) {
+        return MEDIA_VIEWER_HIGHLIGHT_SUFFIXES.has(suffix) ? "code" : "text";
+    }
+    return "embed";
 }
 
-// 图片/视频窗口跟着内容走：按自然尺寸和视口上限算出实际显示尺寸，再把抽屉收到
-// 「媒体 + 头部 + 底部按钮条 + 内边距」。开窗前就要量好——打开后再改尺寸会先亮出默认大窗。
-function mediaViewerNaturalSize(media) {
-    return {
-        width: Number(media?.naturalWidth || media?.videoWidth) || 0,
-        height: Number(media?.naturalHeight || media?.videoHeight) || 0,
-    };
-}
+const MEDIA_VIEWER_KIND_ICONS = {
+    image: "image",
+    audio: "music",
+    video: "film",
+    markdown: "file-text",
+    text: "align-left",
+    code: "code",
+    csv: "table",
+    embed: "file-text",
+    content: "file-text",
+    file: "archive",
+};
 
-function syncMediaViewerImageSize() {
-    const drawer = mediaViewerState.drawer;
-    const img = mediaViewerState.body?.querySelector?.(".media-viewer-image, .media-viewer-video");
-    if (!drawer?.style || !img) {
-        resetMediaViewerSize();
-        return;
-    }
-    const { width: naturalWidth, height: naturalHeight } = mediaViewerNaturalSize(img);
-    if (!(naturalWidth > 0) || !(naturalHeight > 0)) return;
-    const headerEl = drawer.querySelector(".detail-modal-header");
-    const footerEl = drawer.querySelector(".media-viewer-footer");
-    const bodyEl = drawer.querySelector(".detail-modal-body");
-    const bodyStyle = bodyEl && typeof getComputedStyle === "function" ? getComputedStyle(bodyEl) : null;
-    const padX = bodyStyle ? (parseFloat(bodyStyle.paddingLeft) || 0) + (parseFloat(bodyStyle.paddingRight) || 0) : 0;
-    const padY = bodyStyle ? (parseFloat(bodyStyle.paddingTop) || 0) + (parseFloat(bodyStyle.paddingBottom) || 0) : 0;
-    const maxWidth = Math.min(1770, window.innerWidth - 32);
-    const maxHeight = Math.min(window.innerHeight * 0.86, window.innerHeight - 48);
-    const availWidth = Math.max(160, maxWidth - padX);
-    // 头部标题会随窗宽折行：先在临时窗宽上量一次头部/底部，再按算出的最终窗宽复量。
-    const measure = (width) => {
-        drawer.style.width = `${Math.round(width)}px`;
-        const headerHeight = headerEl ? headerEl.getBoundingClientRect().height : 0;
-        const footerHeight = footerEl ? footerEl.getBoundingClientRect().height : 0;
-        const availHeight = Math.max(120, maxHeight - headerHeight - footerHeight - padY - 2);
-        const scale = Math.min(1, availWidth / naturalWidth, availHeight / naturalHeight);
-        return { headerHeight, footerHeight, scale };
-    };
-    const provisionalWidth = Math.min(maxWidth, Math.max(300, naturalWidth + padX + 2));
-    let pass = measure(provisionalWidth);
-    let displayWidth = Math.round(naturalWidth * pass.scale);
-    let displayHeight = Math.round(naturalHeight * pass.scale);
-    let width = Math.min(maxWidth, Math.max(300, displayWidth + padX + 2));
-    if (Math.abs(width - provisionalWidth) > 1) {
-        pass = measure(width);
-        displayWidth = Math.round(naturalWidth * pass.scale);
-        displayHeight = Math.round(naturalHeight * pass.scale);
-        width = Math.min(maxWidth, Math.max(300, displayWidth + padX + 2));
-    }
-    // 图片自己也按算出的尺寸封顶：只收窗框的话，图片会撑满内容宽再把底部按钮顶出去。
-    img.style.maxWidth = `${displayWidth}px`;
-    img.style.maxHeight = `${displayHeight}px`;
-    drawer.style.width = `${Math.round(width)}px`;
-    drawer.style.height = `${Math.round(Math.min(maxHeight, Math.max(220, displayHeight + pass.headerHeight + pass.footerHeight + padY + 2)))}px`;
-}
+const MEDIA_VIEWER_KIND_TONES = {
+    image: "image",
+    audio: "audio",
+    video: "video",
+    markdown: "doc",
+    text: "text",
+    code: "code",
+    csv: "data",
+    embed: "doc",
+    content: "text",
+    file: "file",
+};
 
 function ensureMediaViewerSurface() {
     if (mediaViewerState.backdrop && mediaViewerState.drawer) return;
@@ -141,21 +154,31 @@ function ensureMediaViewerSurface() {
     drawer.setAttribute("aria-labelledby", "media-viewer-title");
     drawer.tabIndex = -1;
     drawer.innerHTML = `
-        <div class="detail-modal-header">
-            <div>
-                <h2 id="media-viewer-title">内容预览</h2>
-                <p id="media-viewer-subtitle" class="subtitle" hidden></p>
+        <header class="media-viewer-header">
+            <span class="media-viewer-icon" id="media-viewer-icon"><i data-lucide="file-text"></i></span>
+            <div class="media-viewer-titles">
+                <div class="media-viewer-name-row">
+                    <h2 id="media-viewer-title" class="media-viewer-name">内容预览</h2>
+                    <span id="media-viewer-badge" class="media-viewer-badge" hidden></span>
+                </div>
+                <p id="media-viewer-subtitle" class="media-viewer-meta" hidden></p>
             </div>
-        </div>
-        <div class="detail-modal-body">
-            <div id="media-viewer-body" class="media-viewer-body"></div>
-        </div>
-        <div class="media-viewer-footer">
-            <button id="media-viewer-reveal-btn" class="toolbar-btn ghost" type="button" hidden>打开所在文件夹</button>
-            <button id="media-viewer-save-btn" class="toolbar-btn ghost" type="button" hidden>下载</button>
-            <button id="media-viewer-close-btn" class="toolbar-btn ghost" type="button" data-modal-close>关闭</button>
-        </div>
-    `;
+            <div class="media-viewer-actions">
+                <button id="media-viewer-line-btn" class="media-viewer-btn" type="button" title="行号" aria-label="行号" aria-pressed="true" hidden><i data-lucide="hash"></i></button>
+                <button id="media-viewer-wrap-btn" class="media-viewer-btn" type="button" title="自动换行" aria-label="自动换行" aria-pressed="false" hidden><i data-lucide="wrap-text"></i></button>
+                <button id="media-viewer-copy-btn" class="media-viewer-btn" type="button" title="复制全文" aria-label="复制全文" hidden><i data-lucide="copy"></i></button>
+                <button id="media-viewer-reveal-btn" class="media-viewer-btn" type="button" title="打开所在文件夹" aria-label="打开所在文件夹" hidden><i data-lucide="folder-open"></i></button>
+                <button id="media-viewer-save-btn" class="media-viewer-btn" type="button" title="下载" aria-label="下载" hidden><i data-lucide="download"></i></button>
+                <button id="media-viewer-close-btn" class="media-viewer-btn" type="button" title="关闭 (Esc)" aria-label="关闭" data-modal-close><i data-lucide="x"></i></button>
+            </div>
+        </header>
+        <div id="media-viewer-body" class="media-viewer-body"></div>
+        <div id="media-viewer-zoombar" class="media-viewer-zoombar" hidden>
+            <button id="media-viewer-zoom-out" class="media-viewer-btn" type="button" title="缩小" aria-label="缩小"><i data-lucide="minus"></i></button>
+            <span id="media-viewer-zoom-label" class="media-viewer-zoom-label">适应</span>
+            <button id="media-viewer-zoom-in" class="media-viewer-btn" type="button" title="放大" aria-label="放大"><i data-lucide="plus"></i></button>
+            <button id="media-viewer-zoom-fit" class="media-viewer-btn" type="button" title="适应窗口" aria-label="适应窗口"><i data-lucide="maximize"></i></button>
+        </div>`;
 
     document.body.appendChild(backdrop);
     document.body.appendChild(drawer);
@@ -163,21 +186,35 @@ function ensureMediaViewerSurface() {
     mediaViewerState.drawer = drawer;
     mediaViewerState.title = drawer.querySelector("#media-viewer-title");
     mediaViewerState.subtitle = drawer.querySelector("#media-viewer-subtitle");
+    mediaViewerState.badge = drawer.querySelector("#media-viewer-badge");
+    mediaViewerState.icon = drawer.querySelector("#media-viewer-icon");
     mediaViewerState.body = drawer.querySelector("#media-viewer-body");
     mediaViewerState.saveBtn = drawer.querySelector("#media-viewer-save-btn");
     mediaViewerState.revealBtn = drawer.querySelector("#media-viewer-reveal-btn");
+    mediaViewerState.copyBtn = drawer.querySelector("#media-viewer-copy-btn");
+    mediaViewerState.lineBtn = drawer.querySelector("#media-viewer-line-btn");
+    mediaViewerState.wrapBtn = drawer.querySelector("#media-viewer-wrap-btn");
+    mediaViewerState.zoomBar = drawer.querySelector("#media-viewer-zoombar");
+    mediaViewerState.zoomLabel = drawer.querySelector("#media-viewer-zoom-label");
 
     drawer.querySelector("#media-viewer-close-btn")?.addEventListener("click", () => closeMediaViewer());
     mediaViewerState.saveBtn?.addEventListener("click", () => {
         triggerMediaDownload(mediaViewerState.url, mediaViewerState.name);
     });
     mediaViewerState.revealBtn?.addEventListener("click", () => revealMediaViewerInFolder());
+    mediaViewerState.copyBtn?.addEventListener("click", () => {
+        void copyMediaViewerText();
+    });
+    mediaViewerState.lineBtn?.addEventListener("click", () => toggleMediaViewerOption("lineNumbers"));
+    mediaViewerState.wrapBtn?.addEventListener("click", () => toggleMediaViewerOption("wrap"));
+    drawer.querySelector("#media-viewer-zoom-out")?.addEventListener("click", () => stepMediaViewerZoom(1 / 1.25));
+    drawer.querySelector("#media-viewer-zoom-in")?.addEventListener("click", () => stepMediaViewerZoom(1.25));
+    drawer.querySelector("#media-viewer-zoom-fit")?.addEventListener("click", () => {
+        mediaViewerState.zoom = "fit";
+        applyMediaViewerZoom();
+    });
     backdrop.addEventListener("click", (event) => {
         if (event.target === backdrop) closeMediaViewer();
-    });
-    // 视口变化后重新量：图片窗口跟着剩余空间收缩，不留下超出屏幕的旧尺寸。
-    window.addEventListener("resize", () => {
-        if (mediaViewerState.open) syncMediaViewerImageSize();
     });
     // 续读沿用轨迹字段那条车道：正文按服务端一屏取，不整份搬进页面。
     drawer.addEventListener("click", (event) => {
@@ -188,20 +225,29 @@ function ensureMediaViewerSurface() {
     });
 }
 
-function renderMediaViewerImage(url, title, { onReady = null } = {}) {
+function renderMediaViewerImage(url, title) {
     const img = document.createElement("img");
     img.className = "media-viewer-image";
     img.src = url;
     img.alt = title;
-    img.addEventListener("load", () => {
-        if (typeof onReady === "function") onReady();
-    });
     img.addEventListener("error", () => {
         mediaViewerState.body.innerHTML = '<div class="empty-state">这个文件已经读不到了。</div>';
-        if (typeof onReady === "function") onReady();
+        if (mediaViewerState.zoomBar) mediaViewerState.zoomBar.hidden = true;
     });
     mediaViewerState.body.appendChild(img);
+    mediaViewerState.imageEl = img;
     return img;
+}
+
+function renderMediaViewerVideo(url, title) {
+    const video = document.createElement("video");
+    video.className = "media-viewer-video";
+    video.controls = true;
+    video.preload = "metadata";
+    video.src = url;
+    if (title) video.title = title;
+    mediaViewerState.body.appendChild(video);
+    return video;
 }
 
 function renderMediaViewerEmbed(url, title) {
@@ -213,43 +259,30 @@ function renderMediaViewerEmbed(url, title) {
 }
 
 function renderMediaViewerAudio(url, title) {
+    const card = document.createElement("div");
+    card.className = "media-viewer-audio-card";
+    const bars = [10, 18, 26, 14, 30, 22, 34, 16, 28, 20, 32, 12, 24, 30, 18, 26, 14, 22, 28, 16]
+        .map((height) => `<i style="height:${height}px"></i>`).join("");
+    card.innerHTML = `<span class="media-viewer-big-icon"><i data-lucide="music"></i></span><div class="media-viewer-wave">${bars}</div>`;
     const audio = document.createElement("audio");
     audio.className = "media-viewer-audio";
     audio.controls = true;
     audio.preload = "metadata";
     audio.src = url;
     if (title) audio.title = title;
-    mediaViewerState.body.appendChild(audio);
+    card.appendChild(audio);
+    mediaViewerState.body.appendChild(card);
+    return audio;
 }
 
-function renderMediaViewerVideo(url, title, { onReady = null } = {}) {
-    const video = document.createElement("video");
-    video.className = "media-viewer-video";
-    video.controls = true;
-    video.preload = "metadata";
-    video.src = url;
-    if (title) video.title = title;
-    if (typeof onReady === "function") {
-        // 等元数据到了再开窗：宽高已知才能和图片一样按内容收窗；
-        // 编码不受支持时 error 同样放行，至少播放器带着错误提示露出来。
-        video.addEventListener("loadedmetadata", () => onReady());
-        video.addEventListener("error", () => onReady());
-    }
-    mediaViewerState.body.appendChild(video);
-    return video;
-}
-
-// 不可预览的类型不再点开即下载：开一张文件信息卡，动作全部收到窗口底部
-// （打开所在文件夹 / 下载）。卡面只留类型字样，文件名与时间在标题行。
+// 不可预览的类型不再点开即下载：开一张文件信息卡，动作仍在标题栏（打开所在文件夹 / 下载）。
 function renderMediaViewerFileCard(name) {
     const card = document.createElement("div");
     card.className = "media-viewer-file-card";
-    const ext = mediaViewerSuffix(name).toUpperCase();
     card.innerHTML =
-        `<svg class="media-viewer-file-icon" viewBox="0 0 24 24" aria-hidden="true">` +
-        `<path d="M6 2.5h8l4 4v15H6z" fill="none" stroke="currentColor" stroke-width="1.3"/>` +
-        `<path d="M14 2.5V7h4" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>` +
-        (ext ? `<span class="media-viewer-file-ext">${esc(ext)}</span>` : "");
+        `<span class="media-viewer-big-icon"><i data-lucide="archive"></i></span>` +
+        `<div class="media-viewer-file-name">${esc(name)}</div>` +
+        `<div class="media-viewer-file-sub">这个格式不能直接预览</div>`;
     mediaViewerState.body.appendChild(card);
 }
 
@@ -278,27 +311,31 @@ function formatMediaViewerStamp(value) {
     return `${stamp.getFullYear()}-${pad(stamp.getMonth() + 1)}-${pad(stamp.getDate())} ${pad(stamp.getHours())}:${pad(stamp.getMinutes())}`;
 }
 
+// 标题行下的读数：大小 · 行数/字数 · 创建时间。信息未到时只有锚点给的副标题。
+function syncMediaViewerMeta() {
+    const meta = mediaViewerState.subtitle;
+    if (!meta) return;
+    const bits = [mediaViewerState.sizeText, mediaViewerState.infoText, mediaViewerState.createdText]
+        .map((bit) => String(bit || "").trim())
+        .filter(Boolean);
+    if (!bits.length) return;
+    meta.textContent = bits.join(" · ");
+    meta.hidden = false;
+}
+
 function applyMediaViewerFileInfo(info, openToken) {
     if (!info || mediaViewerState.openToken !== openToken) return;
     const name = String(info.name || "").trim();
-    const bits = [];
-    const created = formatMediaViewerStamp(info.created_at);
-    if (created) bits.push(`创建于 ${created}`);
-    const size = typeof formatFileSize === "function" ? formatFileSize(info.size) : "";
-    if (size) bits.push(size);
     if (name) {
-        mediaViewerState.title.textContent = name;
         // 下载键跟着真实文件名走（图片的 href 是缩略图，名字不能拿锚点标签）。
+        mediaViewerState.title.textContent = name;
         mediaViewerState.name = name;
     }
-    if (bits.length) {
-        mediaViewerState.subtitle.textContent = bits.join(" · ");
-        mediaViewerState.subtitle.hidden = false;
-    }
+    mediaViewerState.sizeText = typeof formatFileSize === "function" ? formatFileSize(info.size) : "";
+    const created = formatMediaViewerStamp(info.created_at);
+    mediaViewerState.createdText = created ? `创建于 ${created}` : "";
     if (mediaViewerState.revealBtn) mediaViewerState.revealBtn.hidden = !(info.reveal && name);
-    // 图片窗按头部/底部实测高度算过尺寸，标题行多出副标题后要复量一次，
-    // 否则图片或底部按钮会被挤出窗框。
-    if (mediaViewerState.open) syncMediaViewerImageSize();
+    syncMediaViewerMeta();
 }
 
 function syncMediaViewerFileInfo(url, openToken) {
@@ -324,48 +361,113 @@ function revealMediaViewerInFolder() {
         .catch(warn);
 }
 
-// .md 附件按 Markdown 排版：iframe 只会把 text/plain 原文贴出来。取数用同源 fetch，
-// 失败（外链、文件被回收）退回 iframe 原文，至少还能读到内容。
-function renderMediaViewerMarkdown(url, title, openToken = 0) {
-    const article = document.createElement("article");
-    article.className = "markdown-content media-viewer-markdown";
-    article.textContent = "正在加载…";
-    mediaViewerState.body.appendChild(article);
-    const isCurrent = () => mediaViewerState.open === true && mediaViewerState.openToken === openToken;
-    const fallbackToRaw = () => {
-        if (!isCurrent()) return;
-        mediaViewerState.body.replaceChildren();
-        renderMediaViewerEmbed(url, title);
-        resetMediaViewerSize();
-        if (typeof icons === "function") icons(true);
-    };
-    if (typeof fetch !== "function") {
-        // 没有 fetch 的环境没有渲染档可言，直接回到原文内嵌；这一步发生在 reveal 之前，
-        // 不能走 isCurrent 闸门（那时窗还没标记为打开）。
-        mediaViewerState.body.replaceChildren();
-        renderMediaViewerEmbed(url, title);
-        return article;
+async function copyMediaViewerText() {
+    const text = String(mediaViewerState.text || "");
+    if (!text) return false;
+    let copied = false;
+    try {
+        copied = typeof copyTextToClipboard === "function"
+            ? await copyTextToClipboard(text)
+            : await navigator.clipboard.writeText(text).then(() => true);
+    } catch (error) {
+        copied = false;
     }
-    fetch(url, { credentials: "same-origin" })
-        .then((response) => {
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            return response.text();
-        })
-        .then((text) => {
-            if (!isCurrent()) return;
-            if (typeof renderMarkdown === "function") {
-                article.innerHTML = renderMarkdown(text);
-            } else {
-                article.textContent = text;
-                article.classList.add("media-viewer-markdown-raw");
-            }
-            if (typeof icons === "function") icons(true);
-        })
-        .catch(() => fallbackToRaw());
-    return article;
+    if (typeof showToast === "function") {
+        showToast({ title: copied ? "已复制" : "复制失败", kind: copied ? "success" : "warn" });
+    }
+    return copied;
 }
 
-function renderHighlightedTextHtml(text, highlight = null) {
+function toggleMediaViewerOption(name) {
+    mediaViewerState[name] = !mediaViewerState[name];
+    const code = mediaViewerState.codeEl;
+    if (code) {
+        code.classList.toggle("is-wrap", mediaViewerState.wrap);
+        code.classList.toggle("no-ln", !mediaViewerState.lineNumbers);
+    }
+    if (mediaViewerState.lineBtn) mediaViewerState.lineBtn.setAttribute("aria-pressed", String(mediaViewerState.lineNumbers));
+    if (mediaViewerState.wrapBtn) mediaViewerState.wrapBtn.setAttribute("aria-pressed", String(mediaViewerState.wrap));
+}
+
+function stepMediaViewerZoom(factor) {
+    const base = mediaViewerState.zoom === "fit" ? 1 : mediaViewerState.zoom;
+    mediaViewerState.zoom = Math.min(4, Math.max(0.2, base * factor));
+    applyMediaViewerZoom();
+}
+
+function applyMediaViewerZoom() {
+    const img = mediaViewerState.imageEl;
+    if (!img) return;
+    const label = mediaViewerState.zoomLabel;
+    if (mediaViewerState.zoom === "fit") {
+        img.style.removeProperty?.("width");
+        img.style.maxWidth = "100%";
+        img.style.maxHeight = "100%";
+        if (label) label.textContent = "适应";
+        return;
+    }
+    const natural = Number(img.naturalWidth) || 0;
+    img.style.maxWidth = "none";
+    img.style.maxHeight = "none";
+    img.style.width = natural ? `${Math.round(natural * mediaViewerState.zoom)}px` : "";
+    if (label) label.textContent = `${Math.round(mediaViewerState.zoom * 100)}%`;
+}
+
+// 取数封顶：能流式读就边读边截，整份 text() 只在没有 body 通道时兜底。
+async function readMediaViewerText(response, limit = MEDIA_VIEWER_TEXT_CHAR_LIMIT) {
+    const body = response?.body;
+    if (!body || typeof body.getReader !== "function") {
+        const text = await response.text();
+        return { text: text.slice(0, limit), truncated: text.length > limit };
+    }
+    const reader = body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let text = "";
+    let truncated = false;
+    try {
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            text += decoder.decode(value, { stream: true });
+            if (text.length >= limit) {
+                truncated = true;
+                break;
+            }
+        }
+        text += decoder.decode();
+    } finally {
+        try {
+            await reader.cancel();
+        } catch (error) {
+            void error;
+        }
+    }
+    if (text.length > limit) {
+        text = text.slice(0, limit);
+        truncated = true;
+    }
+    return { text, truncated };
+}
+
+const MEDIA_VIEWER_TOKEN_RE = /(?<comment>#[^\n]*|\/\/[^\n]*)|(?<key>"(?:\\.|[^"\\])*"(?=\s*:))|(?<string>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(?<number>\b\d+(?:\.\d+)?\b)|(?<keyword>\b(?:def|class|return|import|from|if|elif|else|for|while|try|except|finally|with|as|pass|break|continue|lambda|yield|async|await|None|True|False|and|or|not|in|is|raise|assert|del|global)\b)|(?<punct>[{}[\](),.:;])/g;
+
+function highlightMediaViewerLine(line) {
+    let out = "";
+    let last = 0;
+    MEDIA_VIEWER_TOKEN_RE.lastIndex = 0;
+    let match = MEDIA_VIEWER_TOKEN_RE.exec(line);
+    while (match) {
+        out += esc(line.slice(last, match.index));
+        const kind = Object.keys(match.groups).find((name) => match.groups[name] !== undefined);
+        out += `<span class="media-viewer-tok-${kind}">${esc(match[0])}</span>`;
+        last = match.index + match[0].length;
+        match = MEDIA_VIEWER_TOKEN_RE.exec(line);
+    }
+    return out + esc(line.slice(last));
+}
+
+// 按行铺开：行号槽 + 正文槽，命中读取范围的行/字符给一层品牌色底。
+function renderMediaViewerCodeHtml(text, { highlight = null, tokens = false } = {}) {
     const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
     const rawStartLine = Number(highlight?.startLine) || 0;
     const rawEndLine = Number(highlight?.endLine) || 0;
@@ -376,25 +478,28 @@ function renderHighlightedTextHtml(text, highlight = null) {
     const startLine = Math.max(1, rawStartLine || 1);
     const endLine = Math.max(startLine, Math.min(lines.length, rawEndLine || lines.length));
     const charLine = rawStartLine || 1;
-    return `<pre class="media-viewer-text-pre">${lines.map((line, index) => {
+    return lines.map((line, index) => {
         const lineNo = index + 1;
         const inLineRange = hasLineRange && lineNo >= startLine && lineNo <= endLine;
         const inCharRange = hasCharRange && !hasLineRange && lineNo === charLine;
-        let body = esc(line);
+        let body;
         if (inCharRange) {
             const chars = Array.from(line);
             const from = Math.max(0, rawStartChar ? rawStartChar - 1 : 0);
             const to = Math.min(chars.length, rawEndChar || chars.length);
             body = `${esc(chars.slice(0, from).join(""))}<mark>${esc(chars.slice(from, to).join(""))}</mark>${esc(chars.slice(to).join(""))}`;
+        } else {
+            body = tokens ? highlightMediaViewerLine(line) : esc(line);
         }
         const highlighted = inLineRange || inCharRange;
-        return `<span class="media-viewer-text-line${highlighted ? " is-highlight" : ""}" data-line="${lineNo}">${body || " "}</span>`;
-    }).join("\n")}</pre>`;
+        return `<div class="media-viewer-line${highlighted ? " is-highlight" : ""}" data-line="${lineNo}">`
+            + `<span class="media-viewer-ln">${lineNo}</span><span class="media-viewer-lc">${body || " "}</span></div>`;
+    }).join("");
 }
 
 function scrollMediaViewerHighlightIntoView(container) {
     if (!container) return;
-    const first = container.querySelector?.(".media-viewer-text-line.is-highlight");
+    const first = container.querySelector?.(".media-viewer-line.is-highlight");
     if (!first) return;
     const run = () => {
         if (typeof container.getBoundingClientRect !== "function" || typeof first.getBoundingClientRect !== "function") return;
@@ -410,10 +515,107 @@ function scrollMediaViewerHighlightIntoView(container) {
     else run();
 }
 
-// 有读取范围时走源码文本档：iframe 无法只高亮某几行，先把文本取回来按行渲染。
-function renderMediaViewerHighlightedText(url, title, openToken = 0, highlight = null) {
+function splitMediaViewerCsvRow(line, delimiter) {
+    const cells = [];
+    let cell = "";
+    let quoted = false;
+    for (let index = 0; index < line.length; index += 1) {
+        const char = line[index];
+        if (quoted) {
+            if (char === '"') {
+                if (line[index + 1] === '"') {
+                    cell += '"';
+                    index += 1;
+                } else {
+                    quoted = false;
+                }
+            } else {
+                cell += char;
+            }
+            continue;
+        }
+        if (char === '"') {
+            quoted = true;
+        } else if (char === delimiter) {
+            cells.push(cell);
+            cell = "";
+        } else {
+            cell += char;
+        }
+    }
+    cells.push(cell);
+    return cells;
+}
+
+function renderMediaViewerCsvHtml(text, delimiter = ",") {
+    const rows = String(text ?? "").replace(/\r\n?/g, "\n").split("\n").filter((line) => line.trim() !== "")
+        .map((line) => splitMediaViewerCsvRow(line, delimiter));
+    if (!rows.length) return '<div class="empty-state">这个文件没有内容。</div>';
+    const head = rows[0];
+    const body = rows.slice(1);
+    const isNum = (value) => /^-?[\d.,%]+$/.test(String(value ?? "").trim());
+    const numericColumn = head.map((_, index) => body.length > 0 && body.every((row) => isNum(row[index])));
+    const cell = (value, index, tag) => `<${tag} class="${numericColumn[index] ? "is-num" : ""}">${esc(value)}</${tag}>`;
+    return `<table class="media-viewer-grid"><thead><tr>${head.map((value, index) => cell(value, index, "th")).join("")}</tr></thead>`
+        + `<tbody>${body.map((row) => `<tr>${row.map((value, index) => cell(value, index, "td")).join("")}</tr>`).join("")}</tbody></table>`;
+}
+
+// 文本族：同源取回正文后在窗口内排版（等宽 + 行号 + 着色 / csv 表格）。
+// 取数失败（外链、文件被回收）退回 iframe 原文，至少还能读到内容。
+function renderMediaViewerText(url, title, openToken, { highlight = null, kind = "text" } = {}) {
+    const container = document.createElement("div");
+    container.className = kind === "csv"
+        ? "media-viewer-sheet"
+        : `media-viewer-code${mediaViewerState.wrap ? " is-wrap" : ""}${mediaViewerState.lineNumbers ? "" : " no-ln"}`;
+    container.textContent = "正在加载…";
+    mediaViewerState.body.appendChild(container);
+    mediaViewerState.codeEl = container;
+    const isCurrent = () => mediaViewerState.open === true && mediaViewerState.openToken === openToken;
+    const fallbackToRaw = () => {
+        if (!isCurrent()) return;
+        mediaViewerState.body.replaceChildren();
+        renderMediaViewerEmbed(url, title);
+        if (typeof icons === "function") icons(true);
+    };
+    if (typeof fetch !== "function") {
+        mediaViewerState.body.replaceChildren();
+        renderMediaViewerEmbed(url, title);
+        return container;
+    }
+    fetch(url, { credentials: "same-origin" })
+        .then((response) => {
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            return readMediaViewerText(response);
+        })
+        .then(({ text, truncated }) => {
+            if (!isCurrent()) return;
+            const lines = text.replace(/\r\n?/g, "\n").split("\n");
+            const shown = lines.slice(0, MEDIA_VIEWER_TEXT_LINE_LIMIT);
+            const cut = truncated || lines.length > shown.length;
+            mediaViewerState.text = text;
+            mediaViewerState.infoText = `${shown.length} 行 · ${text.length} 字`;
+            container.innerHTML = kind === "csv"
+                ? renderMediaViewerCsvHtml(shown.join("\n"), mediaViewerSuffix(title) === "tsv" ? "\t" : ",")
+                : renderMediaViewerCodeHtml(shown.join("\n"), { highlight, tokens: kind === "code" });
+            if (cut) {
+                const note = document.createElement("div");
+                note.className = "media-viewer-note";
+                note.textContent = `只显示前 ${shown.length} 行`;
+                container.appendChild(note);
+            }
+            syncMediaViewerMeta();
+            scrollMediaViewerHighlightIntoView(container);
+            if (typeof icons === "function") icons(true);
+        })
+        .catch(() => fallbackToRaw());
+    return container;
+}
+
+// .md 附件按 Markdown 排版：iframe 只会把 text/plain 原文贴出来。取数用同源 fetch，
+// 失败（外链、文件被回收）退回 iframe 原文，至少还能读到内容。
+function renderMediaViewerMarkdown(url, title, openToken = 0) {
     const article = document.createElement("article");
-    article.className = "media-viewer-text";
+    article.className = "markdown-content media-viewer-markdown";
     article.textContent = "正在加载…";
     mediaViewerState.body.appendChild(article);
     const isCurrent = () => mediaViewerState.open === true && mediaViewerState.openToken === openToken;
@@ -421,22 +623,37 @@ function renderMediaViewerHighlightedText(url, title, openToken = 0, highlight =
         if (!isCurrent()) return;
         mediaViewerState.body.replaceChildren();
         renderMediaViewerEmbed(url, title);
-        resetMediaViewerSize();
         if (typeof icons === "function") icons(true);
     };
     if (typeof fetch !== "function") {
-        fallbackToRaw();
+        // 没有 fetch 的环境没有渲染档可言，直接回到原文内嵌；这一步发生在 reveal 之前，
+        // 不能走 isCurrent 闸门（那时窗还没标记为打开）。
+        mediaViewerState.body.replaceChildren();
+        renderMediaViewerEmbed(url, title);
         return article;
     }
     fetch(url, { credentials: "same-origin" })
         .then((response) => {
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            return response.text();
+            return readMediaViewerText(response);
         })
-        .then((text) => {
+        .then(({ text, truncated }) => {
             if (!isCurrent()) return;
-            article.innerHTML = renderHighlightedTextHtml(text, highlight);
-            scrollMediaViewerHighlightIntoView(article);
+            mediaViewerState.text = text;
+            mediaViewerState.infoText = `${text.split("\n").length} 行 · ${text.length} 字`;
+            if (typeof renderMarkdown === "function") {
+                article.innerHTML = renderMarkdown(text);
+            } else {
+                article.textContent = text;
+                article.classList.add("media-viewer-markdown-raw");
+            }
+            if (truncated) {
+                const note = document.createElement("div");
+                note.className = "media-viewer-note";
+                note.textContent = "正文过长，只显示前段";
+                article.appendChild(note);
+            }
+            syncMediaViewerMeta();
             if (typeof icons === "function") icons(true);
         })
         .catch(() => fallbackToRaw());
@@ -470,14 +687,10 @@ function renderMediaViewerContent(outputRef, title) {
 
 function openMediaViewer({ mode = "image", url = "", title = "内容预览", subtitle = "", outputRef = "", downloadName = "", highlight = null } = {}) {
     ensureMediaViewerSurface();
+    const name = String(downloadName || title || "").trim();
+    const suffix = mediaViewerSuffix(name);
     const hasHighlight = !!highlight && (mode === "markdown" || mode === "embed");
-    // Markdown 档按阅读栏宽收窗（CSS .is-markdown），音频/信息卡按内容收窗（.is-compact），
-    // 不让固定大窗在内容两侧留白；正文档（.is-content）保持固定窗，正文盒撑满窗口正文区、
-    // 自己滚动，不套详情页那条 260px 封顶；图片档仍由 syncMediaViewerImageSize 逐像素定宽。
-    // 这里只负责摘掉旧档位的标记。
-    mediaViewerState.drawer.classList.toggle("is-markdown", mode === "markdown" && !hasHighlight);
-    mediaViewerState.drawer.classList.toggle("is-compact", mode === "audio" || mode === "file");
-    mediaViewerState.drawer.classList.toggle("is-content", mode === "content" || hasHighlight);
+    const kind = hasHighlight ? "text" : resolveMediaViewerKind(mode, name);
     // 上一条关闭动画还没走完就重新打开：先撤掉延迟拆除，别把新内容一起清掉。
     if (mediaViewerState.closeTimer) {
         window.clearTimeout(mediaViewerState.closeTimer);
@@ -485,49 +698,62 @@ function openMediaViewer({ mode = "image", url = "", title = "内容预览", sub
     }
     const openToken = (mediaViewerState.openToken || 0) + 1;
     mediaViewerState.openToken = openToken;
-    mediaViewerState.title.textContent = title;
-    mediaViewerState.subtitle.textContent = subtitle;
-    if (mediaViewerState.subtitle) mediaViewerState.subtitle.hidden = !subtitle;
-    mediaViewerState.body.replaceChildren();
+    mediaViewerState.kind = kind;
+    mediaViewerState.suffix = suffix;
     // content 模式（轨迹续读）没有文件 URL，此时不该出现「下载」。
     mediaViewerState.url = mode === "content" ? "" : String(url || "");
-    mediaViewerState.name = String(downloadName || title || "").trim();
+    mediaViewerState.name = name;
+    mediaViewerState.text = "";
+    mediaViewerState.imageEl = null;
+    mediaViewerState.codeEl = null;
+    mediaViewerState.sizeText = "";
+    mediaViewerState.infoText = "";
+    mediaViewerState.createdText = "";
+    mediaViewerState.zoom = "fit";
+    mediaViewerState.title.textContent = title;
+    mediaViewerState.subtitle.textContent = subtitle;
+    mediaViewerState.subtitle.hidden = !subtitle;
+    if (mediaViewerState.badge) {
+        const label = (suffix || kind || "").toUpperCase();
+        mediaViewerState.badge.textContent = label;
+        mediaViewerState.badge.hidden = !label;
+    }
+    if (mediaViewerState.icon) {
+        mediaViewerState.icon.innerHTML = `<i data-lucide="${MEDIA_VIEWER_KIND_ICONS[kind] || "file-text"}"></i>`;
+    }
+    mediaViewerState.drawer.dataset.kind = kind;
+    mediaViewerState.drawer.style?.setProperty?.("--mv-tone", `var(--mv-tone-${MEDIA_VIEWER_KIND_TONES[kind] || "text"})`);
+    mediaViewerState.drawer.classList.toggle("is-content", mode === "content");
+    mediaViewerState.body.replaceChildren();
+    const isCode = kind === "text" || kind === "code";
     if (mediaViewerState.saveBtn) mediaViewerState.saveBtn.hidden = !mediaViewerState.url;
     if (mediaViewerState.revealBtn) mediaViewerState.revealBtn.hidden = true;
+    if (mediaViewerState.copyBtn) mediaViewerState.copyBtn.hidden = !(isCode || kind === "csv" || kind === "markdown");
+    if (mediaViewerState.lineBtn) {
+        mediaViewerState.lineBtn.hidden = !isCode;
+        mediaViewerState.lineBtn.setAttribute("aria-pressed", String(mediaViewerState.lineNumbers));
+    }
+    if (mediaViewerState.wrapBtn) {
+        mediaViewerState.wrapBtn.hidden = !isCode;
+        mediaViewerState.wrapBtn.setAttribute("aria-pressed", String(mediaViewerState.wrap));
+    }
+    if (mediaViewerState.zoomBar) mediaViewerState.zoomBar.hidden = kind !== "image";
     // 真实文件名/大小/创建时间由供文件路由顺带给出（info=1），到了再改写标题行。
     if (mediaViewerState.url) syncMediaViewerFileInfo(mediaViewerState.url, openToken);
-    let revealed = false;
-    const reveal = () => {
-        if (revealed) return;
-        revealed = true;
-        // 期间又开了别的图/正文：这一枪作废，别把旧内容顶上来。
-        if (mediaViewerState.openToken !== openToken) return;
-        syncMediaViewerImageSize();
-        setDrawerOpen(mediaViewerState.backdrop, mediaViewerState.drawer, true);
-        mediaViewerState.open = true;
-        if (typeof icons === "function") icons(true);
-    };
-    if (mode === "image") {
-        // 先等图片解码、把窗框量到最终尺寸再开：否则首帧会先亮出一个默认大小的空白窗
-        // （图片走缓存时该帧几乎看不到，所以只有刷新后的第一张图会闪）。
-        const img = renderMediaViewerImage(url, title, { onReady: reveal });
-        if (img.complete && img.naturalWidth) reveal();
-        return true;
-    }
-    if (mode === "video") {
-        // 视频同理等元数据（宽高）到位再开，窗框直接按视频尺寸收。
-        const video = renderMediaViewerVideo(url, title, { onReady: reveal });
-        if (Number(video.videoWidth) > 0) reveal();
-        return true;
-    }
-    if (hasHighlight) renderMediaViewerHighlightedText(url, title, openToken, highlight);
-    else if (mode === "embed") renderMediaViewerEmbed(url, title);
-    else if (mode === "audio") renderMediaViewerAudio(url, title);
-    else if (mode === "file") renderMediaViewerFileCard(mediaViewerState.name || title);
-    else if (mode === "markdown") renderMediaViewerMarkdown(url, title, openToken);
-    else if (mode === "content") renderMediaViewerContent(outputRef, title);
-    resetMediaViewerSize();
-    reveal();
+
+    if (kind === "image") renderMediaViewerImage(url, title);
+    else if (kind === "video") renderMediaViewerVideo(url, title);
+    else if (kind === "audio") renderMediaViewerAudio(url, title);
+    else if (kind === "file") renderMediaViewerFileCard(mediaViewerState.name || title);
+    else if (kind === "embed") renderMediaViewerEmbed(url, title);
+    else if (kind === "markdown") renderMediaViewerMarkdown(url, title, openToken);
+    else if (kind === "csv") renderMediaViewerText(url, name || title, openToken, { kind: "csv" });
+    else if (kind === "content") renderMediaViewerContent(outputRef, title);
+    else renderMediaViewerText(url, name || title, openToken, { highlight, kind });
+
+    setDrawerOpen(mediaViewerState.backdrop, mediaViewerState.drawer, true);
+    mediaViewerState.open = true;
+    if (typeof icons === "function") icons(true);
     return true;
 }
 
@@ -537,13 +763,16 @@ function closeMediaViewer() {
     mediaViewerState.open = false;
     mediaViewerState.url = "";
     mediaViewerState.name = "";
+    mediaViewerState.text = "";
+    mediaViewerState.imageEl = null;
+    mediaViewerState.codeEl = null;
     // 收起动画（160ms）走完再拆内容和尺寸：立刻清空会在淡出途中露出一张空白窗。
     if (mediaViewerState.closeTimer) window.clearTimeout(mediaViewerState.closeTimer);
     mediaViewerState.closeTimer = window.setTimeout(() => {
         mediaViewerState.closeTimer = 0;
         if (mediaViewerState.open) return;
-        resetMediaViewerSize();
         if (mediaViewerState.body) mediaViewerState.body.replaceChildren();
+        if (mediaViewerState.zoomBar) mediaViewerState.zoomBar.hidden = true;
     }, 200);
     return true;
 }

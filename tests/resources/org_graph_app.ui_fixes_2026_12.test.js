@@ -117,23 +117,23 @@ function loadHighlight() {
     const context = { console, esc: escapeHtml };
     vm.createContext(context);
     vm.runInContext([
-        sliceBetween(MEDIA_CODE, "function renderHighlightedTextHtml(", "// 有读取范围时走源码文本档"),
-        "this.__highlight = { renderHighlightedTextHtml };",
+        sliceBetween(MEDIA_CODE, "const MEDIA_VIEWER_TOKEN_RE", "function scrollMediaViewerHighlightIntoView("),
+        "this.__highlight = { renderMediaViewerCodeHtml };",
     ].join("\n"), context);
     return context.__highlight;
 }
 
 test("读取范围按行高亮，单行字符范围用 mark 包住", () => {
-    const { renderHighlightedTextHtml } = loadHighlight();
-    const lineHtml = renderHighlightedTextHtml("one\ntwo\nthree", { startLine: 2, endLine: 3 });
-    assert.match(lineHtml, /class="media-viewer-text-line is-highlight" data-line="2">two<\/span>/);
-    assert.match(lineHtml, /class="media-viewer-text-line is-highlight" data-line="3">three<\/span>/);
-    assert.doesNotMatch(lineHtml, /class="media-viewer-text-line is-highlight" data-line="1"/);
+    const { renderMediaViewerCodeHtml } = loadHighlight();
+    const lineHtml = renderMediaViewerCodeHtml("one\ntwo\nthree", { highlight: { startLine: 2, endLine: 3 } });
+    assert.match(lineHtml, /class="media-viewer-line is-highlight" data-line="2">[\s\S]*?two/);
+    assert.match(lineHtml, /class="media-viewer-line is-highlight" data-line="3">[\s\S]*?three/);
+    assert.doesNotMatch(lineHtml, /class="media-viewer-line is-highlight" data-line="1"/);
 
-    const charHtml = renderHighlightedTextHtml("abcdef", { startChar: 2, endChar: 4 });
+    const charHtml = renderMediaViewerCodeHtml("abcdef", { highlight: { startChar: 2, endChar: 4 } });
     assert.match(charHtml, /a<mark>bcd<\/mark>ef/);
 
-    const plainHtml = renderHighlightedTextHtml("one\ntwo", null);
+    const plainHtml = renderMediaViewerCodeHtml("one\ntwo");
     assert.doesNotMatch(plainHtml, /is-highlight/);
 });
 
@@ -149,11 +149,16 @@ test("CSS 合同：滚动条、工具栏高度、文件窗口宽度与模型字�
     assert.match(cssRule(".task-trace-round-strip:hover,\n.task-trace-live-steps:hover,\n.task-trace-round-strip:focus-within,\n.task-trace-live-steps:focus-within"), /scrollbar-width: thin/);
     assert.match(cssRule(".ceo-shell.is-session-panel-expanded .ceo-session-tabs"), /--ceo-session-tab-pad: 3px/);
     assert.match(cssRule(".ceo-session-bulk-toggle"), /height: 42px/);
-    assert.match(cssRule("#media-viewer-drawer.media-viewer-drawer"), /min\(1770px/);
-    assert.match(cssRule("#media-viewer-drawer.media-viewer-drawer.is-markdown"), /min\(1431px/);
+    // 整屏查看器：位置锚在 top/left，尺寸按 --ui-zoom 反除，缩放档位下不漂不偏。
+    assert.match(cssRule("#media-viewer-drawer.media-viewer-drawer"), /top:\s*0/);
+    assert.match(cssRule("#media-viewer-drawer.media-viewer-drawer"), /width:\s*calc\(100vw \/ var\(--ui-zoom, 1\)\)/);
+    assert.match(cssRule("#media-viewer-drawer.media-viewer-drawer"), /transform:\s*none/);
+    // 扁平窗口：不画外框，标题栏与正文之间也不画分界线。
+    assert.match(cssRule("#media-viewer-drawer.media-viewer-drawer"), /border:\s*0/);
+    assert.match(cssRule(".media-viewer-header"), /padding: 12px 12px 12px 18px/);
     assert.match(cssRule(".ceo-model-live-badge"), /calc\(11px \* var\(--reading-font-scale\)\)/);
     assert.match(cssRule(".ceo-model-picker-item-title"), /calc\(0\.8rem \* var\(--reading-font-scale\)\)/);
-    assert.match(cssRule(".media-viewer-text-line.is-highlight"), /brand-primary/);
+    assert.match(cssRule(".media-viewer-line.is-highlight"), /brand-primary/);
     assert.match(cssRule(".task-trace-round-chip-kind,\n.interaction-step-kind"), /width: 14px/);
     assert.match(cssRule(".task-trace-round-chip.success .task-trace-round-chip-kind,\n.interaction-step.success .interaction-step-kind"), /status-success-text/);
     assert.match(cssRule(".task-trace-round-chip.error .task-trace-round-chip-kind,\n.interaction-step.error .interaction-step-kind"), /status-failed-text/);

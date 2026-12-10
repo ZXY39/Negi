@@ -205,16 +205,17 @@ test("Markdown 附件取回正文后按渲染结果打开，而不是 iframe 原
     assert.equal(mediaViewerState.open, true);
 });
 
-test("Markdown 档把窗宽收到正文栏宽，正文档挂撑满标记，档位互不残留", () => {
+test("分派族写进 data-kind，正文档挂撑满标记，档位互不残留", () => {
     const { openMediaViewer, mediaViewerState } = loadApp();
 
     openMediaViewer({ mode: "markdown", url: "/notes.md", title: "笔记" });
-    assert.equal(mediaViewerState.drawer.classList.contains("is-markdown"), true);
+    assert.equal(mediaViewerState.drawer.dataset.kind, "markdown");
     assert.equal(mediaViewerState.drawer.classList.contains("is-content"), false);
+    assert.equal(mediaViewerState.drawer.classList.contains("is-compact"), false);
 
     openMediaViewer({ mode: "content", title: "完整内容", outputRef: "artifact:x" });
-    assert.equal(mediaViewerState.drawer.classList.contains("is-markdown"), false);
     assert.equal(mediaViewerState.drawer.classList.contains("is-content"), true);
+    assert.equal(mediaViewerState.drawer.classList.contains("is-compact"), false);
 });
 
 test("正文档的正文盒撑满查看器正文区，不再套详情页那条 260px 封顶", () => {
@@ -280,7 +281,7 @@ test("文档类锚点开信息窗口，不再点开即下载", () => {
     assert.equal(mediaViewerState.open, true);
     const card = mediaViewerState.body.children.find((child) => String(child.className).includes("media-viewer-file-card"));
     assert.ok(card, "信息卡未挂上");
-    assert.equal(mediaViewerState.drawer.classList.contains("is-compact"), true);
+    assert.equal(mediaViewerState.drawer.dataset.kind, "file");
     assert.equal(mediaViewerState.saveBtn.hidden, false, "下载键该留在窗口里");
     // 点文件本身不该再触发一次下载锚点。
     assert.equal(findCreated(document, (el) => el.tagName === "A"), null);
@@ -289,12 +290,14 @@ test("文档类锚点开信息窗口，不再点开即下载", () => {
 test("音频与视频进原生播放器档", () => {
     const audioApp = loadApp();
     audioApp.openMediaAnchor({ url: "http://localhost/voice.mp3", name: "voice.mp3", kind: "auto" });
-    const audio = audioApp.mediaViewerState.body.children.find((child) => child.tagName === "AUDIO");
+    const audioCard = audioApp.mediaViewerState.body.children.find((child) => String(child.className).includes("media-viewer-audio-card"));
+    assert.ok(audioCard, "音频信息卡未挂上");
+    const audio = audioCard.children.find((child) => child.tagName === "AUDIO");
     assert.ok(audio, "音频未进播放器");
     assert.equal(audio.src, "http://localhost/voice.mp3");
     assert.equal(audio.controls, true);
     assert.equal(audioApp.mediaViewerState.open, true);
-    assert.equal(audioApp.mediaViewerState.drawer.classList.contains("is-compact"), true);
+    assert.equal(audioApp.mediaViewerState.drawer.dataset.kind, "audio");
 
     const videoApp = loadApp();
     videoApp.openMediaAnchor({ url: "http://localhost/clip.mp4", name: "clip.mp4", kind: "auto" });
@@ -302,12 +305,62 @@ test("音频与视频进原生播放器档", () => {
     assert.ok(video, "视频未进播放器");
     assert.equal(video.src, "http://localhost/clip.mp4");
     assert.equal(video.controls, true);
-    // 与图片档一致：等元数据（宽高）到位再开窗，窗框按视频尺寸收。
-    assert.equal(videoApp.mediaViewerState.open, false);
-    video.videoWidth = 640;
-    video.videoHeight = 360;
-    video.dispatchEvent({ type: "loadedmetadata" });
+    // 窗口固定尺寸后不再等元数据：开窗即显示，缩放条只在图片档出现。
     assert.equal(videoApp.mediaViewerState.open, true);
+    assert.equal(videoApp.mediaViewerState.zoomBar.hidden, true);
+});
+
+test("文本类附件取回正文后在窗口内排版，不再退回 iframe 原文", async () => {
+    const requests = [];
+    const { openMediaAnchor, mediaViewerState, document } = loadApp({
+        fetchImpl: async (url) => {
+            requests.push(url);
+            return { ok: true, text: async () => "第一行\n第二行" };
+        },
+    });
+
+    openMediaAnchor({ url: "/api/ceo/media/original?token=abc", name: "notes.txt", kind: "auto" });
+    assert.equal(findCreated(document, (el) => el.tagName === "IFRAME"), null, "文本档不该建 iframe");
+    const code = mediaViewerState.body.children.find((child) => String(child.className).includes("media-viewer-code"));
+    assert.ok(code, "等宽正文容器未挂上");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    assert.deepEqual(requests, ["/api/ceo/media/original?token=abc"]);
+    assert.match(code.innerHTML, /media-viewer-ln">1</);
+    assert.match(code.innerHTML, /第一行/);
+    assert.equal(mediaViewerState.text, "第一行\n第二行");
+    assert.equal(mediaViewerState.copyBtn.hidden, false, "复制键该留给有正文的档");
+    assert.equal(mediaViewerState.lineBtn.hidden, false, "行号键只在文本族出现");
+});
+
+test("行号与换行开关改的是同一只正文容器", () => {
+    const { openMediaAnchor, mediaViewerState } = loadApp({
+        fetchImpl: async () => ({ ok: true, text: async () => "一\n二" }),
+    });
+
+    openMediaAnchor({ url: "/notes.txt", name: "notes.txt", kind: "auto" });
+    const code = mediaViewerState.body.children.find((child) => String(child.className).includes("media-viewer-code"));
+    mediaViewerState.lineBtn.dispatchEvent({ type: "click" });
+    assert.equal(code.classList.contains("no-ln"), true);
+    mediaViewerState.wrapBtn.dispatchEvent({ type: "click" });
+    assert.equal(code.classList.contains("is-wrap"), true);
+    assert.equal(mediaViewerState.lineBtn.getAttribute("aria-pressed"), "false");
+    assert.equal(mediaViewerState.wrapBtn.getAttribute("aria-pressed"), "true");
+});
+
+test("csv 附件渲染成表格，数字列右对齐", async () => {
+    const { openMediaAnchor, mediaViewerState } = loadApp({
+        fetchImpl: async () => ({ ok: true, text: async () => "月份,新增\n2026-07,1820" }),
+    });
+
+    openMediaAnchor({ url: "/data.csv", name: "data.csv", kind: "auto" });
+    const sheet = mediaViewerState.body.children.find((child) => String(child.className).includes("media-viewer-sheet"));
+    assert.ok(sheet, "表格容器未挂上");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    assert.match(sheet.innerHTML, /<table class="media-viewer-grid">/);
+    assert.match(sheet.innerHTML, /<th class="is-num">新增<\/th>/);
+    assert.match(sheet.innerHTML, /<td class="is-num">1820<\/td>/);
 });
 
 test("查看窗口从供文件路由读取真实文件名、创建时间与打开文件夹能力", async () => {
