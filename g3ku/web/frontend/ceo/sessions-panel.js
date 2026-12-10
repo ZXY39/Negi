@@ -120,18 +120,32 @@ function patchCeoSessionRuntimeState(sessionId, isRunning) {
     return true;
 }
 
-const CEO_SESSION_UNREAD_STORE_KEY = "g3ku.ceo.session-unread.v1";
+const CEO_SESSION_UNREAD_STORE_KEY = "g3ku.ceo.session-unread.v2";
+const CEO_SESSION_UNREAD_STORE_KEY_V1 = "g3ku.ceo.session-unread.v1";
 
-// 未读角标不能只活一次页面会话：刷新后要先读回基线/未读/手动标记，
-// 首帧同步才有得比，否则会把当前 message_count 全当成已读。
+// 未读角标不能只活一次页面会话：刷新后要先读回序号基线/未读/手动标记，
+// 首帧同步才有得比，否则会把当前 reply_seq 全当成已读。
+// v2 记的是 { seq, unread, manual }；只有 v1 时迁移 unread/manual，
+// seq 留空——升级不回溯历史未读，首帧按「无基线只立基线」处理。
 function readStoredCeoSessionUnreadState() {
     try {
-        const parsed = JSON.parse(readStoredUiPreference(CEO_SESSION_UNREAD_STORE_KEY) || "{}");
-        if (!parsed || typeof parsed !== "object") return null;
+        const parsed = JSON.parse(readStoredUiPreference(CEO_SESSION_UNREAD_STORE_KEY) || "null");
+        if (parsed && typeof parsed === "object") {
+            return {
+                seq: parsed.seq && typeof parsed.seq === "object" ? parsed.seq : {},
+                unread: parsed.unread && typeof parsed.unread === "object" ? parsed.unread : {},
+                manual: parsed.manual && typeof parsed.manual === "object" ? parsed.manual : {},
+                // v2 不认识计数基线；兼容旧后端的计数分支从零开始，只影响刷新后的首帧。
+                counts: {},
+            };
+        }
+        const legacy = JSON.parse(readStoredUiPreference(CEO_SESSION_UNREAD_STORE_KEY_V1) || "null");
+        if (!legacy || typeof legacy !== "object") return null;
         return {
-            counts: parsed.counts && typeof parsed.counts === "object" ? parsed.counts : {},
-            unread: parsed.unread && typeof parsed.unread === "object" ? parsed.unread : {},
-            manual: parsed.manual && typeof parsed.manual === "object" ? parsed.manual : {},
+            seq: {},
+            unread: legacy.unread && typeof legacy.unread === "object" ? legacy.unread : {},
+            manual: legacy.manual && typeof legacy.manual === "object" ? legacy.manual : {},
+            counts: legacy.counts && typeof legacy.counts === "object" ? legacy.counts : {},
         };
     } catch (error) {
         void error;
@@ -142,7 +156,7 @@ function readStoredCeoSessionUnreadState() {
 function writeStoredCeoSessionUnreadState() {
     try {
         writeStoredUiPreference(CEO_SESSION_UNREAD_STORE_KEY, JSON.stringify({
-            counts: S.ceoSessionMessageCounts || {},
+            seq: S.ceoSessionReplySeq || {},
             unread: S.ceoSessionUnread || {},
             manual: S.ceoSessionManualUnread || {},
         }));
@@ -154,6 +168,13 @@ function writeStoredCeoSessionUnreadState() {
 function restoreCeoSessionUnreadState() {
     const stored = readStoredCeoSessionUnreadState();
     if (!stored) return false;
+    const seq = {};
+    Object.entries(stored.seq).forEach(([key, value]) => {
+        const id = String(key || "").trim();
+        if (!id) return;
+        const next = normalizeInt(value, -1);
+        if (next >= 0) seq[id] = next;
+    });
     const counts = {};
     Object.entries(stored.counts).forEach(([key, value]) => {
         const id = String(key || "").trim();
@@ -169,6 +190,7 @@ function restoreCeoSessionUnreadState() {
         const id = String(key || "").trim();
         if (id && value) manual[id] = true;
     });
+    S.ceoSessionReplySeq = seq;
     S.ceoSessionMessageCounts = counts;
     S.ceoSessionUnread = unread;
     S.ceoSessionManualUnread = manual;
@@ -184,16 +206,19 @@ function markCeoSessionUnread(sessionId) {
     writeStoredCeoSessionUnreadState();
 }
 
-function markCeoSessionRead(sessionId, { messageCount = null } = {}) {
+function markCeoSessionRead(sessionId, { replySeq = null, messageCount = null } = {}) {
     const key = String(sessionId || "").trim();
     if (!key) return;
-    // 点开就说明这一轮已经看过了：自驱窗口不必再兜着，后面的增长恢复提醒。
-    clearCeoSessionSelfDrivenRun(key);
     S.ceoSessionUnread = { ...S.ceoSessionUnread, [key]: 0 };
     if (S.ceoSessionManualUnread?.[key]) {
         const nextManual = { ...S.ceoSessionManualUnread };
         delete nextManual[key];
         S.ceoSessionManualUnread = nextManual;
+    }
+    // 点开即把序号基线写到现在：之后只按 seq 增量记账，不再补算「看之前的」。
+    if (replySeq !== null && replySeq !== undefined) {
+        const normalized = Math.max(0, normalizeInt(replySeq, 0));
+        S.ceoSessionReplySeq = { ...(S.ceoSessionReplySeq || {}), [key]: normalized };
     }
     if (messageCount !== null && messageCount !== undefined) {
         S.ceoSessionMessageCounts = {
@@ -204,31 +229,7 @@ function markCeoSessionRead(sessionId, { messageCount = null } = {}) {
     writeStoredCeoSessionUnreadState();
 }
 
-// 自己发出的消息（普通发送、插话、编辑重发）在服务端会话目录里会晚一拍才反映到
-// message_count。发送成功那一刻把基线一起推进，并给这条会话留一条只吞自己条数的
-// 短窗口豁免：目录补算到账时既不记未读、也不弹「有新消息」。
-function noteCeoSelfSentMessages(sessionId, count = 1) {
-    const key = String(sessionId || "").trim();
-    const delta = Math.max(0, normalizeInt(count, 0));
-    if (!key || !delta) return 0;
-    // 基线只在「已经知道这条会话数到哪」时推进。没有基线时绝不能按 delta 造一个
-    // （比如把 120 条的会话写成 1 条），否则下一次列表同步会算出巨大的假未读。
-    if (Object.prototype.hasOwnProperty.call(S.ceoSessionMessageCounts || {}, key)) {
-        const baseline = Math.max(0, normalizeInt(S.ceoSessionMessageCounts[key], 0));
-        S.ceoSessionMessageCounts = { ...(S.ceoSessionMessageCounts || {}), [key]: baseline + delta };
-    }
-    S.ceoSessionUnread = { ...(S.ceoSessionUnread || {}), [key]: 0 };
-    const previous = S.ceoSessionSelfSendExempt?.[key];
-    const remaining = Math.max(0, normalizeInt(previous?.remaining, 0)) + delta;
-    S.ceoSessionSelfSendExempt = {
-        ...(S.ceoSessionSelfSendExempt || {}),
-        [key]: { remaining, expiresAt: Date.now() + CEO_SESSION_UNREAD_EXEMPT_WINDOW_MS },
-    };
-    writeStoredCeoSessionUnreadState();
-    return delta;
-}
-
-// 新消息提醒只跟 unread 正增量走：active 会话与切换豁免都不弹。
+// 新消息提醒只跟 unread 正增量走：active 会话不弹。
 // 同一批里多个会话同时涨数时只提示 updated_at 最新的那个，角标仍逐个记账。
 function ceoSessionUnreadTitle(item, sessionId) {
     const title = String(item?.title || "").trim() || String(sessionId || "").trim();
@@ -260,166 +261,86 @@ function notifyCeoSessionUnread(arrivals = []) {
     });
 }
 
-function armCeoSessionUnreadExemption(previousActiveId) {
-    // 仅当页面已水合(存在真实的前序会话基线)才武装:冷启动时 activeSessionId() 会回退到
-    // ApiClient 的兜底 id "web:shared",不加此守卫的话每次加载都会为「用户从未看过的会话」误武装。
-    if (!S.ceoSessionHydrated) return;
-    const key = String(previousActiveId || "").trim();
-    if (!key) return;
-    S.ceoSessionUnreadExempt = {
-        ...(S.ceoSessionUnreadExempt || {}),
-        [key]: Date.now() + CEO_SESSION_UNREAD_EXEMPT_WINDOW_MS,
-    };
-}
-
-function clearCeoSessionUnreadExemption(sessionId) {
-    const exempt = S.ceoSessionUnreadExempt || {};
-    if (!sessionId) {
-        S.ceoSessionUnreadExempt = {};
-        return;
-    }
-    if (!Object.prototype.hasOwnProperty.call(exempt, sessionId)) return;
-    const next = { ...exempt };
-    delete next[sessionId];
-    S.ceoSessionUnreadExempt = next;
-}
-
-// 操作者自己按了暂停 / 插话，或连接中途断掉让正文停在半截：服务端仍会把这一轮
-// 跑完，归档行与续写正文都会让 message_count 继续长。这些增量属于「我已经在看的
-// 同一条回合」，不能记成未读、也不能弹「有新消息」。标记点开会话即清，另有窗口兜底。
-const CEO_SESSION_SELF_DRIVEN_WINDOW_MS = 5 * 60 * 1000;
-
-function noteCeoSessionSelfDrivenRun(sessionId) {
-    const key = String(sessionId || "").trim();
-    if (!key) return false;
-    S.ceoSessionSelfDriven = {
-        ...(S.ceoSessionSelfDriven || {}),
-        [key]: Date.now() + CEO_SESSION_SELF_DRIVEN_WINDOW_MS,
-    };
-    return true;
-}
-
-function clearCeoSessionSelfDrivenRun(sessionId) {
-    const key = String(sessionId || "").trim();
-    const marks = S.ceoSessionSelfDriven || {};
-    if (!key || !Object.prototype.hasOwnProperty.call(marks, key)) return;
-    const next = { ...marks };
-    delete next[key];
-    S.ceoSessionSelfDriven = next;
-}
-
-function ceoSessionSelfDrivenActive(sessionId) {
-    const key = String(sessionId || "").trim();
-    if (!key) return false;
-    const until = Number(S.ceoSessionSelfDriven?.[key] || 0);
-    if (!until) return false;
-    if (until <= Date.now()) {
-        clearCeoSessionSelfDrivenRun(key);
-        return false;
-    }
-    return true;
-}
-
+// 未读只按服务端 reply_seq 的差值记账：
+// - 每条可见回复落盘 seq +1；用户消息 / 编辑 / 删除 / 压缩都不动 → 不需要任何豁免窗口。
+// - 有基线才比较；首次见到只立基线（升级不回溯历史）。
+// - active 会话归零并把基线推到现在；点开时同样由 markCeoSessionRead 推基线。
+// - seq 回落（会话重建 / fork 复用键）保留未读、不产生负增量。
+// - 旧后端没有 reply_seq（-1）时退回 message_count 差值兼容分支，一个版本后删。
 function syncCeoSessionUnreadState(sessions = [], activeId = activeSessionId()) {
+    const previousSeq = S.ceoSessionReplySeq && typeof S.ceoSessionReplySeq === "object"
+        ? S.ceoSessionReplySeq
+        : {};
     const previousCounts = S.ceoSessionMessageCounts && typeof S.ceoSessionMessageCounts === "object"
         ? S.ceoSessionMessageCounts
         : {};
     const previousUnread = S.ceoSessionUnread && typeof S.ceoSessionUnread === "object"
         ? S.ceoSessionUnread
         : {};
+    const nextSeq = {};
     const nextCounts = {};
     const nextUnread = {};
     const arrivals = [];
     const hydrated = !!S.ceoSessionHydrated;
-
-    if (S.ceoSessionUnreadExempt && Object.keys(S.ceoSessionUnreadExempt).some((key) => S.ceoSessionUnreadExempt[key] <= Date.now())) {
-        const next = { ...S.ceoSessionUnreadExempt };
-        Object.keys(next).forEach((key) => { if (next[key] <= Date.now()) delete next[key]; });
-        S.ceoSessionUnreadExempt = next;
-    }
-    // 自发送豁免同样按 expiresAt 清理：过期后不再吞任何增量。
-    if (S.ceoSessionSelfSendExempt && Object.values(S.ceoSessionSelfSendExempt).some((entry) => Number(entry?.expiresAt || 0) <= Date.now())) {
-        const next = { ...S.ceoSessionSelfSendExempt };
-        Object.keys(next).forEach((key) => {
-            if (Number(next[key]?.expiresAt || 0) <= Date.now()) delete next[key];
-        });
-        S.ceoSessionSelfSendExempt = next;
-    }
-    // 自驱回合标记同样按窗口清理：过期后恢复正常的未读记账。
-    if (S.ceoSessionSelfDriven && Object.values(S.ceoSessionSelfDriven).some((until) => Number(until || 0) <= Date.now())) {
-        const next = { ...S.ceoSessionSelfDriven };
-        Object.keys(next).forEach((key) => {
-            if (Number(next[key] || 0) <= Date.now()) delete next[key];
-        });
-        S.ceoSessionSelfDriven = next;
-    }
 
     (Array.isArray(sessions) ? sessions : []).forEach((item) => {
         const sessionId = String(item?.session_id || "").trim();
         if (!sessionId) return;
         const messageCount = sessionMessageCount(item);
         nextCounts[sessionId] = messageCount;
+        const seq = sessionReplySeq(item);
+        const existingUnread = Math.max(0, normalizeInt(previousUnread[sessionId], 0));
 
+        if (seq >= 0) {
+            if (sessionId === activeId) {
+                nextSeq[sessionId] = seq;
+                nextUnread[sessionId] = 0;
+                return;
+            }
+            const hasBaseline = Object.prototype.hasOwnProperty.call(previousSeq, sessionId);
+            if (!hydrated || !hasBaseline) {
+                nextSeq[sessionId] = seq;
+                nextUnread[sessionId] = existingUnread;
+                return;
+            }
+            const baseline = Math.max(0, normalizeInt(previousSeq[sessionId], seq));
+            if (seq > baseline) {
+                nextSeq[sessionId] = seq;
+                nextUnread[sessionId] = existingUnread + (seq - baseline);
+                arrivals.push({ sessionId, item, unread: nextUnread[sessionId] });
+                return;
+            }
+            // seq < baseline：会话被重建 / fork 复用键。保留未读，基线跟到新值。
+            nextSeq[sessionId] = seq;
+            nextUnread[sessionId] = existingUnread;
+            return;
+        }
+
+        // 兼容分支：旧后端 / 未升级（没有 reply_seq），按可见消息计数做差。
         if (sessionId === activeId) {
             nextUnread[sessionId] = 0;
             return;
         }
-
-        const previousCount = Math.max(0, normalizeInt(previousCounts[sessionId], messageCount));
-        const existingUnread = Math.max(0, normalizeInt(previousUnread[sessionId], 0));
-
         if (!hydrated || !Object.prototype.hasOwnProperty.call(previousCounts, sessionId)) {
             nextUnread[sessionId] = existingUnread;
             return;
         }
-
+        const previousCount = Math.max(0, normalizeInt(previousCounts[sessionId], messageCount));
         if (messageCount > previousCount) {
-            if (Object.prototype.hasOwnProperty.call(S.ceoSessionUnreadExempt || {}, sessionId)) {
-                // 离开该会话后的第一个正增量 = 列表计数迟到补算(消息已在聊天区看过),视为已读
-                clearCeoSessionUnreadExemption(sessionId);
-                nextUnread[sessionId] = 0;
-                return;
-            }
-            const delta = messageCount - previousCount;
-            // 自己打断后续跑的回合：归档行与续写正文都是同一条回合，不是新消息。
-            if (ceoSessionSelfDrivenActive(sessionId)) {
-                nextUnread[sessionId] = existingUnread;
-                return;
-            }
-            // 自己刚发出的补充/消息：服务端把它们算进 message_count 时不能再记一次未读。
-            // 只吞本地记账过的条数，剩下的增量照常提醒。
-            const selfExempt = S.ceoSessionSelfSendExempt?.[sessionId];
-            let absorbed = 0;
-            if (selfExempt && Number(selfExempt.expiresAt || 0) > Date.now() && Number(selfExempt.remaining || 0) > 0) {
-                absorbed = Math.min(delta, Number(selfExempt.remaining || 0));
-                const remaining = Number(selfExempt.remaining || 0) - absorbed;
-                const nextExempt = { ...(S.ceoSessionSelfSendExempt || {}) };
-                if (remaining > 0) nextExempt[sessionId] = { ...selfExempt, remaining };
-                else delete nextExempt[sessionId];
-                S.ceoSessionSelfSendExempt = nextExempt;
-            }
-            const unreadDelta = delta - absorbed;
-            if (unreadDelta <= 0) {
-                nextUnread[sessionId] = existingUnread;
-                return;
-            }
-            nextUnread[sessionId] = existingUnread + unreadDelta;
+            nextUnread[sessionId] = existingUnread + (messageCount - previousCount);
             arrivals.push({ sessionId, item, unread: nextUnread[sessionId] });
             return;
         }
-
         if (messageCount < previousCount) {
-            // 目录通道（补丁 / 快照 / REST 缓存）的 message_count 会落后于聊天通道，
-            // 上下文压缩/截断也会让它合法回落；这两种情况都不等于「用户读过了」。
-            // 保留未读，基线也不跟着降，避免下一次正增长把同一批消息重复记成未读。
+            // 删除 / 压缩会让计数合法回落，不等于「用户读过了」：基线不跟着降。
             nextCounts[sessionId] = previousCount;
             nextUnread[sessionId] = existingUnread;
             return;
         }
-
         nextUnread[sessionId] = existingUnread;
     });
 
+    S.ceoSessionReplySeq = nextSeq;
     S.ceoSessionMessageCounts = nextCounts;
     S.ceoSessionUnread = nextUnread;
     S.ceoSessionHydrated = true;

@@ -124,14 +124,11 @@ const S = {
     ceoSessionUnread: {},
     // 用户手动「标记为未读」的会话：显示至少 1，不冒充真实条数；点击会话时清除。
     ceoSessionManualUnread: {},
-    // 自己刚发出的条数（只吞这些，不吞外部真消息）：见 noteCeoSelfSentMessages。
-    ceoSessionSelfSendExempt: {},
-    // 自己暂停/插话/断线打断后仍在续跑的会话：窗口内的计数增长属于同一条回合，
-    // 不记未读也不弹提醒（见 noteCeoSessionSelfDrivenRun）。
-    ceoSessionSelfDriven: {},
+    // 各会话已记账到的服务端回复序号 reply_seq；差值即未读增量（缺基线只立基线）。
+    ceoSessionReplySeq: {},
+    // 兼容期：旧后端没有 reply_seq 时仍按可见消息计数做差。
     ceoSessionMessageCounts: {},
     ceoSessionHydrated: false,
-    ceoSessionUnreadExempt: {},
     ceoBulkMode: false,
     ceoSelectedSessionIds: new Set(),
     // 拖动得到的手动位次：会话没有服务端顺序字段，顺序只在前端与 localStorage 生效。
@@ -2887,6 +2884,14 @@ function sessionMessageCount(session) {
     return Math.max(0, normalizeInt(session?.message_count, 0));
 }
 
+// 服务端回复序号：缺失（旧后端 / 未升级）返回 -1，前端据此走 message_count 兼容分支。
+function sessionReplySeq(session) {
+    const raw = session?.reply_seq;
+    if (raw === undefined || raw === null || raw === "") return -1;
+    const value = normalizeInt(raw, -1);
+    return value >= 0 ? value : -1;
+}
+
 function sessionUnreadCount(sessionId) {
     const key = String(sessionId || "").trim();
     if (!key) return 0;
@@ -4333,9 +4338,6 @@ function requestCeoPause() {
             type: "client.pause_turn",
             session_id: activeSessionId(),
         }));
-        // 暂停会把这一轮已流的正文归档成一条转录行，随后会话还会继续跑；这条行是
-        // 操作者自己按出来的，目录补算时不能变成「有新消息」。
-        noteCeoSessionSelfDrivenRun(activeSessionId());
     } catch (e) {
         S.ceoPauseBusy = false;
         syncCeoPrimaryButton();
@@ -4372,8 +4374,6 @@ function sendImmediateCeoMessage({ text = "", uploads = [], scrollMode = "bottom
         sessionId: activeSessionId(),
         timestamp: sentAt,
     });
-    // 这一条是自己发的：会话目录补算 message_count 时不能再记成未读。
-    noteCeoSelfSentMessages(activeSessionId(), 1);
     const turn = createPendingCeoTurn("user", { scrollMode, requestedAt: sentAt });
     if (turn) S.ceoPendingTurns.push(turn);
     S.ceoTurnActive = true;
@@ -4434,7 +4434,6 @@ function sendImmediateCeoMessageBatch(entries = [], { scrollMode = "bottom" } = 
             timestamp: batchSentAt,
         });
     });
-    noteCeoSelfSentMessages(activeSessionId(), normalizedEntries.length);
     const turn = createPendingCeoTurn("user", { scrollMode, requestedAt: batchSentAt });
     if (turn) S.ceoPendingTurns.push(turn);
     const lastEntry = normalizedEntries[normalizedEntries.length - 1];
@@ -5436,7 +5435,6 @@ async function handleCeoForkClick(turnId) {
     renderCeoSessions();
     syncCeoPrimaryButton();
     try {
-        armCeoSessionUnreadExemption(sessionId);
         const payload = await ApiClient.forkCeoSession(sessionId, { turn_id: key });
         const nextActiveId = applyCeoSessionsPayload(payload);
         // Fork 出来的是新会话（与源会话同家族）：页签跟过去，用户才能看见它。
@@ -11643,7 +11641,7 @@ function closeCeoWs() {
 // ---- 会话卡片拖动排序（照 CEO 模型链那一套：容器代理 + 垂直中点位次）------
 // 落点计算与拖动状态机在 ceo/sessions-panel.js（本地重排、置顶归属、渠道组内重排共用一套）。
 
-function applyCeoSessionsPayload(payload = {}, { preferLocalActive = false } = {}) {
+function applyCeoSessionsPayload(payload = {}, { preferLocalActive = true } = {}) {
     const localSessions = sortCeoSessionsByTime(Array.isArray(payload?.items) ? payload.items : []);
     const channelGroups = normalizeCeoChannelGroups(Array.isArray(payload?.channel_groups) ? payload.channel_groups : []);
     const sessions = [...localSessions, ...flattenChannelGroups(channelGroups)];
@@ -11727,7 +11725,14 @@ function applyCeoSessionPatch(payload = {}) {
         S.ceoLocalSessions = sortCeoSessionsByTime(next);
     }
     rebuildCeoSessionIndex();
-    const activeId = String(payload?.active_session_id || activeSessionId()).trim() || activeSessionId();
+    // 多客户端不串台：patch 的 `active_session_id` 是服务端全局值，别的设备切会话
+    // 也会带过来。本端 active 仍在列表里时一律以本地为准，只有本地没了才跟随服务端。
+    const localActiveId = String(activeSessionId() || "").trim();
+    const localActiveExists = !!localActiveId
+        && (S.ceoSessions || []).some((entry) => String(entry?.session_id || "").trim() === localActiveId);
+    const activeId = (localActiveExists ? localActiveId : "")
+        || String(payload?.active_session_id || "").trim()
+        || localActiveId;
     syncCeoSessionUnreadState(S.ceoSessions, activeId);
     S.activeSessionId = activeId;
     const activeItem = activeSessionItem();
@@ -11758,8 +11763,6 @@ function applyOptimisticCeoSessionSwitch(sessionId, session = null) {
     }
     hideCeoSessionLoadingToast(previousActiveId);
     closeCeoWs();
-    // closeCeoWs 会丢掉原会话在途的 sessions.patch;武装一次性豁免,防止切换后迟到的计数补算生成假 unread
-    armCeoSessionUnreadExemption(previousActiveId);
     S.activeSessionId = targetId;
     S.activeSessionFamily = String(
         session?.session_family
@@ -11815,7 +11818,7 @@ async function activateCeoSession(sessionId) {
         return;
     }
     const targetSession = S.ceoSessions.find((item) => String(item?.session_id || "") === targetId) || null;
-    if (targetSession) markCeoSessionRead(targetId, { messageCount: sessionMessageCount(targetSession) });
+    if (targetSession) markCeoSessionRead(targetId, { replySeq: sessionReplySeq(targetSession) });
     const switchToken = ++S.ceoSessionSwitchToken;
     S.ceoSessionBusy = true;
     const { previousActiveId, switched } = applyOptimisticCeoSessionSwitch(targetId, targetSession);
@@ -11855,8 +11858,6 @@ async function createNewCeoSession() {
     renderCeoSessions();
     syncCeoPrimaryButton();
     try {
-        // 新建会话等于离开当前会话:同样武装一条豁免,防止当前会话在离开瞬间被误判 unread
-        armCeoSessionUnreadExemption(activeSessionId());
         const payload = await ApiClient.createCeoSession({});
         const nextActiveId = applyCeoSessionsPayload(payload);
         // 新建出的是本地会话：把左栏切到它所在的栏，否则停在渠道页签时看不到刚建的会话。
@@ -12689,11 +12690,6 @@ function initCeoWs() {
     };
     S.ceoWs.onclose = () => {
         if (token !== S.ceoWsToken) return;
-        // 连接在回合中途断掉 = 界面上的正文停在半截，服务端仍会把这一轮跑完。
-        // 为本地会话记一笔自驱标记：补回来的归档/续写行不算别人发来的新消息。
-        if (String(activeSessionId()).startsWith("web:") && ceoSessionHasLiveTurn(activeSessionId())) {
-            noteCeoSessionSelfDrivenRun(activeSessionId());
-        }
         S.ceoWs = null;
         S.ceoPauseBusy = false;
         S.ceoSessionBusy = false;

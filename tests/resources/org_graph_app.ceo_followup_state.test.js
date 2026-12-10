@@ -140,7 +140,6 @@ function loadApp() {
             applyCeoSessionPatch,
             renderCeoSessionCard,
             markCeoSessionUnread,
-            noteCeoSelfSentMessages,
             sendCeoMessage,
             maybeDispatchQueuedCeoFollowUps,
             addCeoUserMessage,
@@ -209,56 +208,6 @@ test("renderQueuedCeoFollowUps: 会话没有活跃回合时不画插话按钮", 
     api.renderQueuedCeoFollowUps("web:a");
     assert.equal(String(queue.innerHTML).includes("data-follow-up-flush"), false);
     assert.ok(String(queue.innerHTML).includes("data-follow-up-remove"));
-});
-
-test("noteCeoSelfSentMessages: 自己发出的补充推进基线，服务端随后报同一计数不记未读", () => {
-    const api = loadApp();
-    api.S.activeSessionId = "web:b";
-    api.S.ceoSessions = [{ session_id: "web:a", message_count: 10 }];
-    api.S.ceoSessionMessageCounts = { "web:a": 10 };
-    api.S.ceoSessionUnread = { "web:a": 0 };
-    api.S.ceoSessionHydrated = true;
-    api.noteCeoSelfSentMessages("web:a", 1);
-    assert.equal(api.S.ceoSessionMessageCounts["web:a"], 11);
-    api.syncCeoSessionUnreadState([{ session_id: "web:a", message_count: 11 }], "web:b");
-    assert.equal(api.S.ceoSessionUnread["web:a"], 0);
-    assert.equal(api.pushedToasts().length, 0);
-});
-
-test("noteCeoSelfSentMessages: 服务端补算多一条时由自发送豁免吃掉，不弹提醒", () => {
-    const api = loadApp();
-    api.S.activeSessionId = "web:b";
-    api.S.ceoSessionMessageCounts = { "web:a": 10 };
-    api.S.ceoSessionUnread = { "web:a": 0 };
-    api.S.ceoSessionHydrated = true;
-    api.noteCeoSelfSentMessages("web:a", 1);
-    api.syncCeoSessionUnreadState([{ session_id: "web:a", message_count: 12 }], "web:b");
-    assert.equal(api.S.ceoSessionUnread["web:a"], 0);
-    assert.equal(api.pushedToasts().length, 0);
-});
-
-test("noteCeoSelfSentMessages: 豁免只吞自己发出的条数，外部真消息仍记未读并提醒", () => {
-    const api = loadApp();
-    api.S.activeSessionId = "web:b";
-    api.S.ceoSessionMessageCounts = { "web:a": 10 };
-    api.S.ceoSessionUnread = { "web:a": 0 };
-    api.S.ceoSessionHydrated = true;
-    api.noteCeoSelfSentMessages("web:a", 1);
-    api.syncCeoSessionUnreadState([{ session_id: "web:a", message_count: 13 }], "web:b");
-    assert.equal(api.S.ceoSessionUnread["web:a"], 1);
-    assert.equal(api.pushedToasts().length, 1);
-});
-
-test("noteCeoSelfSentMessages: 没有基线时只武装豁免，不伪造基线", () => {
-    const api = loadApp();
-    api.S.ceoSessionMessageCounts = {};
-    api.S.ceoSessionUnread = {};
-    api.S.ceoSessionHydrated = true;
-    api.noteCeoSelfSentMessages("web:a", 1);
-    assert.equal(Object.prototype.hasOwnProperty.call(api.S.ceoSessionMessageCounts, "web:a"), false);
-    api.S.activeSessionId = "web:b";
-    api.syncCeoSessionUnreadState([{ session_id: "web:a", message_count: 120 }], "web:b");
-    assert.equal(api.S.ceoSessionUnread["web:a"], 0);
 });
 
 test("addCeoUserMessage: 同一 key 第二次调用不再新增气泡", () => {
