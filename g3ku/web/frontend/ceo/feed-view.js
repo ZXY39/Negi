@@ -21,6 +21,7 @@ let ceoFeedViewportHoldSeq = 0;
 let ceoFeedStableTop = 0;
 let ceoFeedStableAnchor = null;
 let ceoFeedStableSessionId = "";
+let ceoFeedMutationDepth = 0;
 
 function loadOlderCeoFeedMessages({ upToKey = "", maxPages = 1 } = {}) {
     const source = S.ceoFeedWindowSource;
@@ -444,10 +445,16 @@ function mutateCeoFeed(mutator, { scrollMode = "preserve" } = {}) {
     if (typeof mutator !== "function") return null;
     if (!U.ceoFeed) return mutator();
     if (ceoFeedBatchDepth > 0) return mutator();
+    // 已经在一次受保护的 mutation 里：内层直接执行，不重复捕获/还原。压缩线的
+    // 几个入口会互相调用（换终态 → 删 running 线 → 重算分组），每层各存一份快照
+    // 只会在同一任务里反复写回中间态。
+    if (ceoFeedMutationDepth > 0) return mutator();
+    ceoFeedMutationDepth += 1;
     const snapshot = scrollMode === "bottom" ? null : captureCeoFeedScrollSnapshot();
     try {
         return mutator();
     } finally {
+        ceoFeedMutationDepth = Math.max(0, ceoFeedMutationDepth - 1);
         // 同 withCeoFeedBatch：异常路径也必须把位置放回去。
         try {
             if (typeof syncCeoSilentTurnGroups === "function") syncCeoSilentTurnGroups();
@@ -480,13 +487,16 @@ function ceoFeedNearScrollTop(feed, scrollTop) {
         const child = children[index];
         if (!child || typeof child.getBoundingClientRect !== "function") continue;
         const rect = child.getBoundingClientRect();
+        const height = Math.max(0, Number(rect.height || 0));
+        // 隐藏 / 未布局的节点占 0 高，拿它做锚点等于把位置钉在一个不存在的地方。
+        if (height <= 0) continue;
         const contentTop = rect.top - feedRect.top + (feed.scrollTop || 0);
-        const height = Math.max(1, Number(rect.height || 1));
         if (contentTop + height > scrollTop) {
             const dataKey = ceoFeedElementDataKey(child);
-            return dataKey
-                ? { key: dataKey, offsetInElement: Math.max(0, scrollTop - contentTop) }
-                : { endIndex: children.length - 1 - index, offsetInElement: Math.max(0, scrollTop - contentTop) };
+            // 没有稳定 key 的节点（压缩线、分隔线、旧数据）不参与锚定：索引兜底在
+            // 结构变化后会指到另一个元素，写出来的位置比像素兜底更不可信。
+            if (!dataKey) return null;
+            return { key: dataKey, offsetInElement: Math.max(0, scrollTop - contentTop) };
         }
     }
     return null;
@@ -497,11 +507,13 @@ function ceoFeedAnchoredScrollTop(feed, anchor = null) {
     const children = Array.from(feed.children || []);
     let el = null;
     if (anchor.key) el = children.find((child) => ceoFeedElementDataKey(child) === anchor.key) || null;
-    if (!el && Number.isInteger(anchor.endIndex)) {
-        el = children[children.length - 1 - anchor.endIndex] || null;
-    }
+    // 只认稳定 key：索引兜底在子节点数量变化（压缩、分页、分组）后会指到另一个元素。
     if (!el || typeof el.getBoundingClientRect !== "function") return null;
+    // 重建后锚点元素可能被收起 / 隐藏：rect 全 0 时算出来的偏移偏小，而且仍在可达
+    // 范围内，写下去就是一次无声的跳顶。这种锚点直接作废，交给 prevTop 与挂起逻辑。
+    if (typeof el.getClientRects === "function" && el.getClientRects().length === 0) return null;
     const elRect = el.getBoundingClientRect();
+    if (!(Number(elRect.height || 0) > 0) && !(Number(elRect.width || 0) > 0)) return null;
     const feedRect = feed.getBoundingClientRect();
     // 元素内容顶坐标 = rect.top - feedRect.top + scrollTop;还原时按当前 rect 重新计算,
     // 上方内容高度变化不会把锚点漂走。

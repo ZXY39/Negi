@@ -30,6 +30,8 @@ class TestNode {
         return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
     }
     getBoundingClientRect() {
+        // 0 高等价于 display:none / hidden 的元素：rect 全 0，不能当锚点。
+        if (this._height === 0) return { top: 0, height: 0 };
         const feed = this._parent;
         if (!feed) return { top: 0, height: this._height };
         return { top: feed.contentTopOf(this) - feed.scrollTop, height: this._height };
@@ -132,7 +134,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { mutateCeoFeed, captureCeoFeedScrollSnapshot, handleCeoFeedUserGesture, S, U };`,
+        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { mutateCeoFeed, captureCeoFeedScrollSnapshot, applyCeoFeedViewportTarget, handleCeoFeedUserGesture, S, U };`,
         context
     );
     const api = context.__testExports;
@@ -267,5 +269,41 @@ test("用户手势刚发生后位置被改小：按用户的新位置走，不�
     flushRaf();
 
     assert.equal(feed.scrollTop, 200, "手势窗口内以用户滚到的位置为准");
+});
+
+test("锚点元素被隐藏时不用它算偏移：回退到像素位置", () => {
+    const { api, feed } = loadApp();
+    api.S.ceoFeedFollowLatest = false;
+    seedFeed(feed);
+    feed.scrollTop = 1200;
+    // k:2 在重建后收起/隐藏：rect 全 0，按它算出的偏移会偏小且「可达」。
+    const k2 = feed.children.find((child) => child.dataset.ceoKey === "k:2");
+    k2._height = 0;
+
+    const applied = api.applyCeoFeedViewportTarget({
+        kind: "anchor",
+        anchor: { key: "k:2", offsetInElement: 200 },
+        prevTop: 1200,
+    });
+
+    assert.equal(applied, true);
+    assert.equal(feed.scrollTop, 1200, "隐藏锚点不能把位置算偏");
+});
+
+test("无稳定 key 的节点不当锚点：索引兜底会指到别的元素", () => {
+    const { api, feed } = loadApp();
+    api.S.ceoFeedFollowLatest = false;
+    // 中间是压缩线这类没有 data-ceo-key 的节点。
+    feed.replaceChildren(
+        new TestNode("k:1", 1000),
+        new TestNode("", 800),
+        new TestNode("k:3", 1000)
+    );
+    feed.scrollTop = 1500;   // 停在压缩线上（1000~1800）
+
+    const snapshot = api.captureCeoFeedScrollSnapshot();
+
+    assert.equal(snapshot.anchor, null, "无 key 节点不能成为锚点");
+    assert.equal(snapshot.prevTop, 1500);
 });
 

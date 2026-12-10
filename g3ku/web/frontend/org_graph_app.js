@@ -2207,29 +2207,33 @@ function activeCeoRuntimeUsageEstimate(sessionId = activeSessionId()) {
 function convertCeoRunningDividerToTerminal(state, detail = "") {
     if (!U.ceoFeed) return false;
     if (state !== "completed" && state !== "paused" && state !== "failed") return false;
-    const selector = `.${CEO_COMPRESSION_DIVIDER_CLASS}.is-running`;
-    const first = typeof U.ceoFeed.querySelector === "function" ? U.ceoFeed.querySelector(selector) : null;
-    const all = typeof U.ceoFeed.querySelectorAll === "function"
-        ? Array.from(U.ceoFeed.querySelectorAll(selector))
-        : [];
-    const el = [first, ...all].find(Boolean);
-    if (!el) return false;
-    const classes = new Set(String(el.className || "").split(/\s+/).filter(Boolean));
-    classes.delete("is-running");
-    classes.add(`is-${state}`);
-    el.className = [...classes].join(" ");
-    if (el.dataset) {
-        el.dataset.ceoCompressionState = state;
-        // 就地转终态时先落原话，等转录行重建时它带的是同一句话，不会出现两种写法。
-        if (detail) el.dataset.ceoCompressionDetail = String(detail);
-    }
-    el.setAttribute?.("aria-live", "off");
-    el.innerHTML = ceoCompressionDividerInner(state, {
-        interactive: false,
-        detail: String(el.dataset?.ceoCompressionDetail || ""),
-    });
-    syncCeoCompressionRetryAffordances();
-    return true;
+    // 换文案会改这一行的高度：进 feed 的守卫，压缩终态帧不再把视口夹走。
+    const run = () => {
+        const selector = `.${CEO_COMPRESSION_DIVIDER_CLASS}.is-running`;
+        const first = typeof U.ceoFeed.querySelector === "function" ? U.ceoFeed.querySelector(selector) : null;
+        const all = typeof U.ceoFeed.querySelectorAll === "function"
+            ? Array.from(U.ceoFeed.querySelectorAll(selector))
+            : [];
+        const el = [first, ...all].find(Boolean);
+        if (!el) return false;
+        const classes = new Set(String(el.className || "").split(/\s+/).filter(Boolean));
+        classes.delete("is-running");
+        classes.add(`is-${state}`);
+        el.className = [...classes].join(" ");
+        if (el.dataset) {
+            el.dataset.ceoCompressionState = state;
+            // 就地转终态时先落原话，等转录行重建时它带的是同一句话，不会出现两种写法。
+            if (detail) el.dataset.ceoCompressionDetail = String(detail);
+        }
+        el.setAttribute?.("aria-live", "off");
+        el.innerHTML = ceoCompressionDividerInner(state, {
+            interactive: false,
+            detail: String(el.dataset?.ceoCompressionDetail || ""),
+        });
+        syncCeoCompressionRetryAffordances();
+        return true;
+    };
+    return typeof mutateCeoFeed === "function" ? mutateCeoFeed(run, { scrollMode: "preserve" }) : run();
 }
 
 function activeCeoSessionModelRetryStatus() {

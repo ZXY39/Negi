@@ -277,19 +277,24 @@ function ceoCompressionDividerExists(turnId, state, boundary = "") {
 
 function removeCeoCompressionLiveDivider() {
     if (!U.ceoFeed) return false;
-    const selector = `.${CEO_COMPRESSION_DIVIDER_CLASS}.is-running`;
-    const first = typeof U.ceoFeed.querySelector === "function" ? U.ceoFeed.querySelector(selector) : null;
-    const all = typeof U.ceoFeed.querySelectorAll === "function"
-        ? Array.from(U.ceoFeed.querySelectorAll(selector))
-        : [];
-    // 测试桩的 querySelector 会造节点、querySelectorAll 不会；两边取并集，
-    // 真实 DOM 里 Set 去重，桩里也能把 querySelector 造出的那条摘掉。
-    const rows = [...new Set([first, ...all].filter(Boolean))];
-    if (!rows.length) return false;
-    rows.forEach((el) => el?.remove?.());
-    // 压缩线把两段静默隔开，线一撤就可能连成一组：分组必须跟着重算。
-    if (typeof syncCeoSilentTurnGroups === "function") syncCeoSilentTurnGroups();
-    return true;
+    // 删线 + 分组重算是一次真实的高度变化：放进 feed 的守卫里，上翻着的用户
+    // 不会因为压缩结束被夹走阅读位置。
+    const run = () => {
+        const selector = `.${CEO_COMPRESSION_DIVIDER_CLASS}.is-running`;
+        const first = typeof U.ceoFeed.querySelector === "function" ? U.ceoFeed.querySelector(selector) : null;
+        const all = typeof U.ceoFeed.querySelectorAll === "function"
+            ? Array.from(U.ceoFeed.querySelectorAll(selector))
+            : [];
+        // 测试桩的 querySelector 会造节点、querySelectorAll 不会；两边取并集，
+        // 真实 DOM 里 Set 去重，桩里也能把 querySelector 造出的那条摘掉。
+        const rows = [...new Set([first, ...all].filter(Boolean))];
+        if (!rows.length) return false;
+        rows.forEach((el) => el?.remove?.());
+        // 压缩线把两段静默隔开，线一撤就可能连成一组：分组必须跟着重算。
+        if (typeof syncCeoSilentTurnGroups === "function") syncCeoSilentTurnGroups();
+        return true;
+    };
+    return typeof mutateCeoFeed === "function" ? mutateCeoFeed(run, { scrollMode: "preserve" }) : run();
 }
 
 function clearCeoCachedRunningCompression(sessionId) {
@@ -322,37 +327,41 @@ function syncCeoCompressionDivider() {
     }
     ceoCompressionSyncQueued = false;
     ensureCeoContextCompressionPolling();
-    const state = activeCeoSessionCompressionState();
-    const running = !!state;
-    const existing = U.ceoFeed.querySelector(`.${CEO_COMPRESSION_DIVIDER_CLASS}.is-running`);
-    // 只有手动压缩那条线挂暂停按钮：它打的是 /compress-context/cancel，而回合内的
-    // 自动压缩由那条端点返回 409（它只认手动任务的状态），点了只会得到一个假承诺。
-    // 自动压缩的停手本来就是 composer 那颗主暂停键（服务端 pause() 掐同一颗代际）。
-    const interactive = String(state?.source || "").trim().toLowerCase() === "manual_context_compression";
-    if (running) {
-        const label = ceoCompressionRunningLabel(state);
-        if (!existing) {
-            appendCeoCompressionDivider("running", { interactive, label });
-            // 只有本来就在跟随最新时才钉底：这条线现在也由 renderCeoSnapshot 在每次整页重建后
-            // 重挂，若无条件钉底会把正在往上翻历史的用户每次重建都拽回底部。
-            if (S.ceoFeedFollowLatest !== false) scrollCeoFeedToBottom();
-            syncCeoCompressionRetryAffordances();
-            return;
-        }
-        // 块进度是覆盖写而不是新线：每块到达时只改同一行的文案，绝不追加第二条。
-        const currentLabel = String(existing.dataset?.ceoCompressionLabel || "");
-        const currentInteractive = String(existing.dataset?.ceoCompressionInteractive ?? "") === "1";
-        if (currentLabel !== label || currentInteractive !== interactive) {
-            if (existing.dataset) {
-                existing.dataset.ceoCompressionLabel = label;
-                existing.dataset.ceoCompressionInteractive = interactive ? "1" : "";
+    // 增线 / 换文案 / 撤线都改高度：进 feed 的守卫，压缩开始与结束不再把
+    // 正在读历史的视口夹走。
+    mutateCeoFeed(() => {
+        const state = activeCeoSessionCompressionState();
+        const running = !!state;
+        const existing = U.ceoFeed.querySelector(`.${CEO_COMPRESSION_DIVIDER_CLASS}.is-running`);
+        // 只有手动压缩那条线挂暂停按钮：它打的是 /compress-context/cancel，而回合内的
+        // 自动压缩由那条端点返回 409（它只认手动任务的状态），点了只会得到一个假承诺。
+        // 自动压缩的停手本来就是 composer 那颗主暂停键（服务端 pause() 掐同一颗代际）。
+        const interactive = String(state?.source || "").trim().toLowerCase() === "manual_context_compression";
+        if (running) {
+            const label = ceoCompressionRunningLabel(state);
+            if (!existing) {
+                appendCeoCompressionDivider("running", { interactive, label });
+                // 只有本来就在跟随最新时才钉底：这条线现在也由 renderCeoSnapshot 在每次整页重建后
+                // 重挂，若无条件钉底会把正在往上翻历史的用户每次重建都拽回底部。
+                if (S.ceoFeedFollowLatest !== false) scrollCeoFeedToBottom();
+                syncCeoCompressionRetryAffordances();
+                return;
             }
-            existing.innerHTML = ceoCompressionDividerInner("running", { interactive, label });
-            icons();
+            // 块进度是覆盖写而不是新线：每块到达时只改同一行的文案，绝不追加第二条。
+            const currentLabel = String(existing.dataset?.ceoCompressionLabel || "");
+            const currentInteractive = String(existing.dataset?.ceoCompressionInteractive ?? "") === "1";
+            if (currentLabel !== label || currentInteractive !== interactive) {
+                if (existing.dataset) {
+                    existing.dataset.ceoCompressionLabel = label;
+                    existing.dataset.ceoCompressionInteractive = interactive ? "1" : "";
+                }
+                existing.innerHTML = ceoCompressionDividerInner("running", { interactive, label });
+                icons();
+            }
+        } else if (existing) {
+            removeCeoCompressionLiveDivider();
         }
-    } else if (existing) {
-        removeCeoCompressionLiveDivider();
-    }
+    }, { scrollMode: "preserve" });
     syncCeoCompressionRetryAffordances();
 }
 
@@ -524,30 +533,35 @@ function applyCeoCompressionMarker(sessionId = "", marker = null) {
         // 自动压缩的终局只走这一帧，不经过手动压缩那条轮询状态道。
         scheduleCeoComposerUsageRefresh({ immediate: true });
     }
-    removeCeoCompressionLiveDivider();
-    const stats = (marker || {}).stats || {};
-    const turnId = String((marker || {}).turn_id || stats.turn_id || "").trim();
-    const errorText = String((marker || {}).error_text || stats.error_text || "").trim();
-    const boundary = Number(stats.boundary_turn_seq);
-    // boundary 0 也是有效落点（本次压缩折的是更早的历史，整条回合都在线下方）：
-    // 把它当成"没有边界"就会退回追 feed 尾部，压缩之后跑出来的内容全在线上方。
-    if (state === "completed" && Number.isFinite(boundary) && boundary >= 0) {
-        const turn = ceoLiveTurnForCompressionMarker(turnId);
-        if (turn && splitCeoTurnAtCompression(turn, boundary, state)) return true;
-    }
-    const dividerBoundary = Number.isFinite(boundary) && boundary > 0 ? boundary : "";
-    if (ceoCompressionDividerExists(turnId, state, dividerBoundary)) return true;
-    const anchorEl = findCeoCompressionAnchor(turnId);
-    appendCeoCompressionDivider(state, {
-        interactive: false,
-        anchorEl,
-        turnId,
-        boundary: dividerBoundary,
-        detail: errorText,
-    });
-    // 钉底只在"线就是最后一条"时成立：插进历史里的那条不该把正在往上翻的人拽回底部。
-    if (!anchorEl && S.ceoFeedFollowLatest !== false) scrollCeoFeedToBottom();
-    return true;
+    // 换线 + 切分回合都会改高度：整段放进 feed 的守卫，压缩完成的这一刻不夹走阅读位置。
+    // 删 running 线也在这个 guard 里做（内层入口检测到已在 mutation 中会直接执行）。
+    const run = () => {
+        removeCeoCompressionLiveDivider();
+        const stats = (marker || {}).stats || {};
+        const turnId = String((marker || {}).turn_id || stats.turn_id || "").trim();
+        const errorText = String((marker || {}).error_text || stats.error_text || "").trim();
+        const boundary = Number(stats.boundary_turn_seq);
+        // boundary 0 也是有效落点（本次压缩折的是更早的历史，整条回合都在线下方）：
+        // 把它当成"没有边界"就会退回追 feed 尾部，压缩之后跑出来的内容全在线上方。
+        if (state === "completed" && Number.isFinite(boundary) && boundary >= 0) {
+            const turn = ceoLiveTurnForCompressionMarker(turnId);
+            if (turn && splitCeoTurnAtCompression(turn, boundary, state)) return true;
+        }
+        const dividerBoundary = Number.isFinite(boundary) && boundary > 0 ? boundary : "";
+        if (ceoCompressionDividerExists(turnId, state, dividerBoundary)) return true;
+        const anchorEl = findCeoCompressionAnchor(turnId);
+        appendCeoCompressionDivider(state, {
+            interactive: false,
+            anchorEl,
+            turnId,
+            boundary: dividerBoundary,
+            detail: errorText,
+        });
+        // 钉底只在"线就是最后一条"时成立：插进历史里的那条不该把正在往上翻的人拽回底部。
+        if (!anchorEl && S.ceoFeedFollowLatest !== false) scrollCeoFeedToBottom();
+        return true;
+    };
+    return typeof mutateCeoFeed === "function" ? mutateCeoFeed(run, { scrollMode: "preserve" }) : run();
 }
 
 function applyCeoInflightCompressionRule(messages = [], inflightTurn = null) {
