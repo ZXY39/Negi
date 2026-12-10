@@ -345,3 +345,21 @@ def test_external_api_token_create_reserves_the_qq_bridge_prefix(client: TestCli
     created = client.post("/api/external-api/tokens", json={"bridge_id": "qq"})
     assert created.status_code == 200
     assert [item["bridge_id"] for item in created.json()["items"]] == ["qq"]
+
+
+def test_external_api_token_create_rejects_silent_bridge_fallback(client: TestClient) -> None:
+    """一个合法字符都没有的标识不能再被悄悄折成 bridge。
+
+    旧行为：`_normalize_external_token_id()` 把「中文」「!!!」折成 "bridge"，
+    表单里填什么都会建出一条同名凭证。现在必须 400，且不能留下任何条目。
+    """
+    for raw in ("中文桥", "!!!", "-", "-bridge-"):
+        response = client.post("/api/external-api/tokens", json={"bridge_id": raw})
+        assert response.status_code == 400, raw
+        assert response.json()["detail"]["code"] == "bridge_id_invalid", raw
+
+    # 字面量 bridge 本身仍是合法标识，不能被这条守卫误伤。
+    created = client.post("/api/external-api/tokens", json={"bridge_id": "bridge"})
+    assert created.status_code == 200
+    assert created.json()["bridge_id"] == "bridge"
+    assert [item["bridge_id"] for item in created.json()["items"]] == ["bridge"]

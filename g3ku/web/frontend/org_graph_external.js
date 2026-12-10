@@ -201,6 +201,14 @@ function _setExternalFormOpen(open) {
     }
 }
 
+// 与后端 validate_external_token_id 同一形状：小写字母/数字开头结尾，中间可带 - 和 _。
+// 不合法必须当场提示——旧逻辑会在后端把不合规输入归一成 "bridge" 静默建号。
+const EXTERNAL_BRIDGE_ID_RE = /^[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?$/;
+
+function isValidExternalBridgeId(value) {
+    return EXTERNAL_BRIDGE_ID_RE.test(String(value || "").trim());
+}
+
 async function createExternalToken(event) {
     if (event) event.preventDefault();
     if (EXTERNAL_API_VIEW_STATE.busy) return;
@@ -213,6 +221,19 @@ async function createExternalToken(event) {
         if (bridgeInput) bridgeInput.focus();
         return;
     }
+    if (!isValidExternalBridgeId(bridgeId)) {
+        showToast({
+            title: "桥接标识不合规",
+            text: "只能用小写字母、数字、- 和 _，且首尾必须是字母或数字，例如 napcat-home。",
+            kind: "error",
+        });
+        if (bridgeInput) {
+            bridgeInput.setAttribute("aria-invalid", "true");
+            bridgeInput.focus();
+        }
+        return;
+    }
+    if (bridgeInput) bridgeInput.removeAttribute("aria-invalid");
     const body = { bridge_id: bridgeId, label: String(labelInput ? labelInput.value : "").trim() };
     const customToken = String(customInput ? customInput.value : "").trim();
     if (customToken) body.token = customToken;
@@ -409,6 +430,14 @@ function initExternalApiView() {
 
     const form = _externalFormEl();
     if (form) form.addEventListener("submit", (event) => void createExternalToken(event));
+
+    // 边输边清掉上一次的报错标记，避免改对之后输入框仍标红。
+    const bridgeInput = document.getElementById("external-token-bridge-input");
+    if (bridgeInput) {
+        bridgeInput.addEventListener("input", () => {
+            if (isValidExternalBridgeId(bridgeInput.value)) bridgeInput.removeAttribute("aria-invalid");
+        });
+    }
 
     const formCancel = document.getElementById("external-token-form-cancel");
     if (formCancel) {

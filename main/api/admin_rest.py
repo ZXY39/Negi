@@ -21,7 +21,12 @@ from loguru import logger
 from g3ku import audit_events
 from g3ku.config.loader import load_config, save_config
 from g3ku.config.model_manager import _UNSET, VALID_SCOPES, ModelManager
-from g3ku.config.schema import Config, ExternalApiTokenConfig, _normalize_external_token_id
+from g3ku.config.schema import (
+    Config,
+    ExternalApiTokenConfig,
+    _normalize_external_token_id,
+    normalize_external_token_id_for_create,
+)
 from g3ku.deployment.data_root import data_root, resource_workspace
 from g3ku.resources import get_shared_resource_manager
 from g3ku.resources.models import ResourceKind
@@ -1155,7 +1160,17 @@ async def create_external_api_token(payload: dict | None = Body(default=None)):
     raw_bridge_id = str(body.get('bridge_id') or body.get('bridgeId') or '').strip()
     if not raw_bridge_id:
         raise HTTPException(status_code=400, detail={'code': 'bridge_id_required', 'message': '需要桥接标识（bridge_id）'})
-    bridge_id = _normalize_external_token_id(raw_bridge_id)
+    # 不能直接走 normalize：那会把非法输入改写成 "bridge" 并静默建号。
+    try:
+        bridge_id = normalize_external_token_id_for_create(raw_bridge_id)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                'code': 'bridge_id_invalid',
+                'message': '桥接标识只能用小写字母、数字、- 和 _，且首尾必须是字母或数字',
+            },
+        ) from None
     if _is_builtin_qq_token_id(bridge_id):
         # 该前缀是内置 QQ 桥的命名空间，且它的凭证不在 token 列表里显示：放行就等于
         # 造一条操作员看不见也没法停用的有效凭证。

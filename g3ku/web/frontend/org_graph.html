@@ -969,7 +969,9 @@
                                 <label class="resource-field">
                                     <span class="resource-field-label">桥接标识（bridge_id）*</span>
                                     <input id="external-token-bridge-input" class="resource-search" type="text"
-                                        placeholder="如 napcat-home（小写字母 / 数字 / - / _）" autocomplete="off">
+                                        placeholder="如 napcat-home（小写字母 / 数字 / - / _）" autocomplete="off"
+                                        spellcheck="false" pattern="[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?"
+                                        title="只能用小写字母、数字、- 和 _，且首尾必须是字母或数字">
                                 </label>
                                 <label class="resource-field">
                                     <span class="resource-field-label">备注名（可选）</span>

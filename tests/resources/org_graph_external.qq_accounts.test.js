@@ -160,7 +160,7 @@ function loadModule({
     vm.createContext(context);
     vm.runInContext(
         `${CODE}
-        this.__t = { QQ_BOT_STATE, QQ_MASTER_BIND, renderQqBotAccounts, _collectQqBotRows, _qqBotRowsBody, _qqBotRowStatus, _registerQqMaster, _unregisterQqMaster, openQqMasterBindingModal, _pollQqMasterBinding, _copyQqMasterCode, _closeQqMasterBindingModal };`,
+        this.__t = { QQ_BOT_STATE, QQ_MASTER_BIND, renderQqBotAccounts, _collectQqBotRows, _qqBotRowsBody, _qqBotRowStatus, _registerQqMaster, _unregisterQqMaster, openQqMasterBindingModal, _pollQqMasterBinding, _copyQqMasterCode, _closeQqMasterBindingModal, isValidExternalBridgeId };`,
         context,
     );
     return { t: context.__t, created, confirms, calls, toasts, copied, bind };
@@ -365,4 +365,16 @@ test("QQ 账号面板：状态摘要按号计数，行状态区分未配置", ()
     const status = t._qqBotRowStatus(t.QQ_BOT_STATE.rows[1]);
     assert.equal(status.state, "error");
     assert.match(status.text, /错误（intents 未开通）/);
+});
+
+test("桥接标识：只接受小写字母/数字开头收尾，中间可带 - _", () => {
+    const { t } = loadModule({ listEl: makeListEl(), statusEl: { textContent: "", className: "" } });
+
+    for (const value of ["napcat-home", "qq", "a1_b-2", "0", "bridge"]) {
+        assert.equal(t.isValidExternalBridgeId(value), true, value);
+    }
+    // 中文、空格、大写、斜杠与首尾分隔符都不能放行：后端会把它折成别的名字。
+    for (const value of ["", "  ", "中文桥", "QQ Home", "-napcat", "napcat-", "a/b", "a.b", "！"]) {
+        assert.equal(t.isValidExternalBridgeId(value), false, value);
+    }
 });

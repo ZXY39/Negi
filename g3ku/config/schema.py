@@ -1056,6 +1056,22 @@ class ExternalApiTokenConfig(Base):
     trusted_senders: list[str] = Field(default_factory=list)
 
 
+def normalize_external_token_id_for_create(value: Any) -> str:
+    """Normalize operator input for a new token, refusing the silent fallback.
+
+    历史行为：`_normalize_external_token_id()` 会把「中文」「!!!」这类一个合法
+    字符都没有的输入折成 ``"bridge"``，于是表单里填什么都会建出一条名叫
+    bridge 的凭证。这里保留原有的大小写/空格归一（``"QQ Home" -> "qq-home"``），
+    只拒绝两种会静默改名的输入：归一后为空，或除字面量 ``bridge`` 之外被折成
+    兜底名。旧配置读取仍走 ``_normalize_external_token_id()``，不受影响。
+    """
+    raw = str(value or "").strip()
+    normalized = _normalize_external_token_id(raw)
+    if not raw or (normalized == "bridge" and raw.lower() != "bridge"):
+        raise ValueError("invalid external token id")
+    return normalized
+
+
 def _normalize_external_token_id(value: Any) -> str:
     normalized = re.sub(r"[^a-z0-9_-]+", "-", str(value or "").strip().lower()).strip("-")
     return normalized or "bridge"
