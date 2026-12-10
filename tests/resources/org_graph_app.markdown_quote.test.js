@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const { readFrontendSources } = require("./support/frontend_sources.js");
 
-// 引用块：整块右上角要有悬浮复制按钮（无边框，鼠标移入才出现）。
+// 引用块只做排版：整条消息的复制按钮已经覆盖复制需求，块内不再挂悬浮复制按钮。
 const APP_CODE = readFrontendSources(["app"]).join("\n");
 
 class StubElement {}
@@ -77,11 +77,13 @@ function loadApp() {
     return context.__testExports;
 }
 
-test("renderMarkdown: 引用块内部右上角带复制按钮", () => {
+test("renderMarkdown: 引用块渲染正文，不再挂块级复制按钮", () => {
     const { renderMarkdown } = loadApp();
     const html = renderMarkdown("> 引用一句话\n>\n> 第二段");
     assert.ok(html.includes("<blockquote>"), html);
-    assert.ok(html.includes("md-block"), html);
-    assert.ok(html.includes("data-md-block-copy"), html);
-    assert.ok(html.includes("复制引用"), html);
+    assert.ok(html.includes("引用一句话"), html);
+    assert.ok(html.includes("第二段"), html);
+    assert.ok(!html.includes("data-md-block-copy"), html);
+    assert.ok(!html.includes("md-block-copy"), html);
+    assert.ok(!html.includes("复制引用"), html);
 });

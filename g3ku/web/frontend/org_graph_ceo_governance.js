@@ -530,6 +530,11 @@ function openCeoRiskPanel() {
     if (typeof closeCeoModelModePanel === "function") closeCeoModelModePanel();
     state.panelOpen = true;
     renderCeoRiskPanel();
+    // 行内编辑时面板可能得翻到输入行下方，避免被消息流的滚动容器裁掉。
+    if (typeof syncCeoInlineComposerPanels === "function") {
+        syncCeoInlineComposerPanels();
+        window.requestAnimationFrame?.(syncCeoInlineComposerPanels);
+    }
     if (typeof syncCeoComposerFloatingPill === "function") syncCeoComposerFloatingPill();
     if (!state.loaded && !state.loading) void loadToolGovernanceMode({ quiet: false });
 }
@@ -540,6 +545,7 @@ function closeCeoRiskPanel() {
     if (!state.panelOpen) return;
     state.panelOpen = false;
     renderCeoRiskPanel();
+    if (typeof clearCeoInlineComposerPanelFlip === "function") clearCeoInlineComposerPanelFlip();
     if (typeof syncCeoComposerFloatingPill === "function") syncCeoComposerFloatingPill();
 }
 

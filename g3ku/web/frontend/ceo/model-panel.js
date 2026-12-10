@@ -868,6 +868,11 @@ function openCeoModelModePanel() {
     };
     if (U.ceoModelPickerSearch) U.ceoModelPickerSearch.value = "";
     syncCeoModelModeControl();
+    // 行内编辑时面板可能得翻到输入行下方，避免被消息流的滚动容器裁掉。
+    if (typeof syncCeoInlineComposerPanels === "function") {
+        syncCeoInlineComposerPanels();
+        window.requestAnimationFrame?.(syncCeoInlineComposerPanels);
+    }
     if (S.ceoModelSelection.pickerOpen) U.ceoModelPickerSearch?.focus();
     void refreshCeoModelSelection(sessionId);
     // 每次打开都重读目录：面板显示的是"此刻生效的那条链"，不能是本页上次加载时的快照。
@@ -896,6 +901,7 @@ function closeCeoModelModePanel() {
         dragFrom: -1,
         dropIndex: null,
     };
+    if (typeof clearCeoInlineComposerPanelFlip === "function") clearCeoInlineComposerPanelFlip();
     if (typeof syncCeoComposerFloatingPill === "function") syncCeoComposerFloatingPill();
     else if (typeof setCeoModelRetryFloatSuppressed === "function") setCeoModelRetryFloatSuppressed(false);
     if (typeof setCeoApprovalViewportSuppressed === "function") setCeoApprovalViewportSuppressed(false);

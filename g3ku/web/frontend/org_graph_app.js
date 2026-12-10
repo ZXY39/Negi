@@ -3577,11 +3577,9 @@ function renderMarkdownBlocks(value) {
                 quoteLines.push(current.replace(/^ {0,3}> ?/, ""));
                 index += 1;
             }
-            // 引用块整体作为一个可复制单元：右上角悬浮按钮只在鼠标移入/聚焦时出现。
-            blocks.push(
-                `<div class="md-block md-quote"><blockquote>${renderMarkdownBlocks(quoteLines.join("\n")).join("")}</blockquote>`
-                + `<button type="button" class="md-block-copy" data-md-block-copy="1" aria-label="复制引用" title="复制引用"><i data-lucide="copy"></i></button></div>`
-            );
+            // 引用块只做排版，不再挂块级复制按钮：整条消息的复制按钮已经覆盖这个需求，
+            // 块内悬浮按钮会压住正文，点选引用文字时也容易误触。
+            blocks.push(`<blockquote>${renderMarkdownBlocks(quoteLines.join("\n")).join("")}</blockquote>`);
             continue;
         }
 
@@ -3823,25 +3821,6 @@ function ceoUserMessageKey(sessionId, message = {}, index = 0) {
 function buildCeoBubbleCopyMarkup(label = "复制内容") {
     const safeLabel = esc(label);
     return `<button type="button" class="msg-copy-btn" data-ceo-copy="1" title="${safeLabel}" aria-label="${safeLabel}"><i data-lucide="copy"></i></button>`;
-}
-
-// 引用块右上角的悬浮复制：取整块的可见文本，不复制按钮自己。
-async function copyCeoMarkdownBlock(button) {
-    const block = button?.closest?.(".md-block");
-    const text = String(block?.textContent || "").trim();
-    if (!text) return false;
-    let copied = false;
-    try {
-        copied = await copyTextToClipboard(text);
-    } catch (error) {
-        void error;
-    }
-    showToast({
-        title: copied ? "已复制引用" : "复制失败",
-        text: copied ? "引用内容已复制到剪贴板。" : "请手动选中引用内容后复制。",
-        kind: copied ? "success" : "error",
-    });
-    return copied;
 }
 
 // 路径链接：能打开就直接弹窗查看（本地只读文件通道），打不开再回退成复制路径。
@@ -4872,23 +4851,140 @@ function renderCeoEditResendBanner() {
     icons();
 }
 
-function enterCeoEditResendMode(message = {}, turnId = "") {
+// 编辑历史消息：输入区整块搬到被编辑气泡的位置。输入的 DOM 不复制、只移动，
+// 这样脑图标/权限面板/附件/语音这些既有绑定一个都不用重写；底部草稿由编辑状态暂存。
+function ceoComposerAreaEl() {
+    const input = U.ceoInput;
+    return input && typeof input.closest === "function" ? input.closest(".chat-input-area") : null;
+}
+
+function mountCeoInlineEditComposer(messageEl) {
+    const state = S.ceoEditResend;
+    const area = ceoComposerAreaEl();
+    if (!state || !area || !messageEl || typeof messageEl.appendChild !== "function") return false;
+    if (!state.composerHome) {
+        state.composerHome = { parent: area.parentNode || null, nextSibling: area.nextSibling || null };
+    }
+    messageEl.appendChild(area);
+    messageEl.classList?.add("is-inline-editing");
+    area.classList?.add("is-inline-edit");
+    state.messageEl = messageEl;
+    return true;
+}
+
+function restoreCeoInlineEditComposer() {
+    const state = S.ceoEditResend;
+    const area = ceoComposerAreaEl();
+    if (state?.messageEl) {
+        state.messageEl.classList?.remove("is-inline-editing");
+        state.messageEl = null;
+    }
+    if (!area) return;
+    area.classList?.remove("is-inline-edit");
+    clearCeoInlineComposerPanelFlip();
+    const home = state?.composerHome;
+    const parent = home?.parent;
+    if (!parent) return;
+    const next = home.nextSibling;
+    if (next && next.parentNode === parent && typeof parent.insertBefore === "function") {
+        parent.insertBefore(area, next);
+    } else if (typeof parent.appendChild === "function") {
+        parent.appendChild(area);
+    }
+    state.composerHome = null;
+}
+
+// 快照整页重建会换掉承载输入区的那条消息：按 turn_id 找回新节点再挂回去。
+function remountCeoInlineEditComposer() {
+    const state = S.ceoEditResend;
+    const feed = U.ceoFeed;
+    const turnId = String(state?.turnId || "").trim();
+    if (!state || !feed || !turnId) return false;
+    const candidates = typeof feed.querySelectorAll === "function"
+        ? Array.from(feed.querySelectorAll("[data-ceo-edit-resend]") || [])
+        : [];
+    const button = candidates.find((el) => String(el?.dataset?.ceoEditResend || "").trim() === turnId);
+    const messageEl = button && typeof button.closest === "function" ? button.closest(".message") : null;
+    if (!messageEl) return false;
+    return mountCeoInlineEditComposer(messageEl);
+}
+
+// 行内编辑时模型/权限面板仍锚在输入行上方；消息流是滚动容器，离顶部太近就会被裁掉。
+// 打开面板时量一次上下余量，上方放不下就翻到输入行下方展开。
+function syncCeoInlineComposerPanelPlacement(panelEl = null) {
+    const area = ceoComposerAreaEl();
+    const panel = panelEl;
+    if (!area || !panel) return;
+    if (!area.classList?.contains?.("is-inline-edit")) {
+        panel.classList?.remove("is-flipped");
+        return;
+    }
+    const feed = U.ceoFeed;
+    const row = panel.parentElement;
+    if (!feed || !row || typeof panel.getBoundingClientRect !== "function") return;
+    const feedRect = feed.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    const panelHeight = Number(panel.getBoundingClientRect().height) || 0;
+    const gap = 12;
+    const spaceAbove = rowRect.top - feedRect.top;
+    const spaceBelow = feedRect.bottom - rowRect.bottom;
+    const flip = panelHeight > 0 && spaceAbove < panelHeight + gap && spaceBelow >= panelHeight + gap;
+    panel.classList?.toggle?.("is-flipped", flip);
+}
+
+function syncCeoInlineComposerPanels() {
+    const area = ceoComposerAreaEl();
+    if (!area || typeof area.querySelectorAll !== "function") return;
+    Array.from(area.querySelectorAll(".ceo-model-mode-panel, .ceo-risk-panel") || [])
+        .forEach((panel) => syncCeoInlineComposerPanelPlacement(panel));
+}
+
+function clearCeoInlineComposerPanelFlip() {
+    const area = ceoComposerAreaEl();
+    if (!area || typeof area.querySelectorAll !== "function") return;
+    Array.from(area.querySelectorAll(".is-flipped") || [])
+        .forEach((panel) => panel.classList?.remove("is-flipped"));
+}
+
+function enterCeoEditResendMode(message = {}, turnId = "", messageEl = null) {
     const sessionId = activeSessionId();
     const key = String(turnId || "").trim();
     if (!sessionId || !key) return;
     const prevDraft = captureCeoComposerDraftFromUi();
-    S.ceoEditResend = { sessionId, turnId: key, prevDraft };
+    S.ceoEditResend = { sessionId, turnId: key, prevDraft, composerHome: null, messageEl: null };
+    // 输入区搬进消息流会给 feed 增高；若还挂着「跟随最新」或上一次重建的钉底目标，
+    // 高度一变就被拽回底部，正在编辑的这条消息反而滚出视野。编辑是显式定位动作，
+    // 先脱离跟随并撤掉挂起的还原，再按气泡位置落位。
+    if (typeof stopCeoFeedViewportHold === "function") stopCeoFeedViewportHold();
+    if (typeof setCeoFeedFollowLatest === "function") setCeoFeedFollowLatest(false);
     if (U.ceoInput) U.ceoInput.value = String(message?.content || "");
     S.ceoUploads = normalizeUploadList(message?.attachments);
     renderPendingCeoUploads();
+    // 输入区整块搬到被编辑的气泡里：脑图标、权限按钮、附件、语音、发送键一起过去，
+    // 底部那份草稿留在状态里不被覆盖，取消时原样放回。
+    const mounted = mountCeoInlineEditComposer(messageEl) || remountCeoInlineEditComposer();
     renderCeoEditResendBanner();
     syncCeoInputHeight();
     syncCeoPrimaryButton();
-    U.ceoInput?.focus();
+    if (mounted && messageEl && typeof messageEl.scrollIntoView === "function") {
+        try {
+            messageEl.scrollIntoView({ block: "nearest" });
+        } catch (error) {
+            void error;
+        }
+    }
+    try {
+        U.ceoInput?.focus?.({ preventScroll: true });
+    } catch (error) {
+        void error;
+        U.ceoInput?.focus?.();
+    }
 }
 
 function exitCeoEditResendMode({ restoreDraft = false } = {}) {
     const state = S.ceoEditResend;
+    // 先搬回底部再清状态：卸载要读 composerHome。
+    restoreCeoInlineEditComposer();
     S.ceoEditResend = null;
     if (restoreDraft && state) {
         if (U.ceoInput) U.ceoInput.value = String(state.prevDraft?.text || "");
@@ -4900,9 +4996,10 @@ function exitCeoEditResendMode({ restoreDraft = false } = {}) {
     renderCeoEditResendBanner();
 }
 
-function handleCeoEditResendClick(turnId) {
+function handleCeoEditResendClick(turnId, triggerEl = null) {
     const key = String(turnId || "").trim();
     if (!key) return;
+    const messageEl = triggerEl && typeof triggerEl.closest === "function" ? triggerEl.closest(".message") : null;
     const busyReason = ceoHistoryEditBusyReason();
     if (busyReason) {
         showToast({ title: "当前不可编辑", text: busyReason, kind: "warn" });
@@ -4926,7 +5023,7 @@ function handleCeoEditResendClick(turnId) {
         return;
     }
     if (S.ceoEditResend) exitCeoEditResendMode({ restoreDraft: true });
-    enterCeoEditResendMode(message, key);
+    enterCeoEditResendMode(message, key, messageEl);
 }
 
 function whenCeoWsOpen(timeoutMs = 10000) {
@@ -7134,6 +7231,10 @@ function renderCeoSnapshot(messages = [], inflightTurn = null, { sessionId = "",
             normalizedInflightTurn,
             { sessionId: targetSessionId, cacheField: "inflight_turn" }
         );
+        // 编辑中的输入区挂在消息节点里：整页重建后按 turn_id 挂回新气泡，找不到就退出编辑。
+        if (S.ceoEditResend && !remountCeoInlineEditComposer()) {
+            exitCeoEditResendMode({ restoreDraft: true });
+        }
         // 转录里进行中回合的压缩标记行改切进回合回合轨道（见函数注）。
         applyCeoInflightCompressionRule(messages, normalizedInflightTurn);
         const representedMessages = [
@@ -14162,13 +14263,6 @@ function bindCeoComposerAndFeedActions() {
             void copyCeoPathText(pathCopy);
             return;
         }
-        const mdBlockCopy = e.target.closest("[data-md-block-copy]");
-        if (mdBlockCopy) {
-            e.preventDefault();
-            e.stopPropagation();
-            void copyCeoMarkdownBlock(mdBlockCopy);
-            return;
-        }
         const copyBtn = e.target.closest("[data-ceo-copy]");
         if (copyBtn) {
             e.preventDefault();
@@ -14201,7 +14295,7 @@ function bindCeoComposerAndFeedActions() {
         if (editBtn) {
             e.preventDefault();
             e.stopPropagation();
-            handleCeoEditResendClick(String(editBtn.dataset.ceoEditResend || ""));
+            handleCeoEditResendClick(String(editBtn.dataset.ceoEditResend || ""), editBtn);
             return;
         }
         const forkBtn = e.target.closest("[data-ceo-fork]");

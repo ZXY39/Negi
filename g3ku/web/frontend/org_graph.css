@@ -5476,6 +5476,33 @@ textarea {
     min-width: 0;
 }
 
+/* 编辑历史消息：整块输入区搬到被编辑气泡的位置，底部草稿保持不动。
+   浮层（模型/权限/重试/审批）仍是 area 的后代，跟着一起走，不用另建一套。 */
+.message.is-inline-editing {
+    justify-content: center;
+    align-items: stretch;
+}
+
+.message.is-inline-editing > .message-stack {
+    display: none;
+}
+
+.chat-input-area.is-inline-edit {
+    position: relative;
+    inset: auto;
+    width: min(50vw, 100%);
+    margin: 0 auto;
+    padding: 0;
+    z-index: 1;
+}
+
+/* 行内编辑时面板默认仍向上开；上方余量不足（会被消息流裁掉）时由 JS 翻到下方。 */
+.chat-input-area.is-inline-edit .ceo-model-mode-panel.is-flipped,
+.chat-input-area.is-inline-edit .ceo-risk-panel.is-flipped {
+    top: calc(100% + 12px);
+    bottom: auto;
+}
+
 .ceo-scroll-to-latest-btn {
     position: absolute;
     left: 0;
@@ -8138,43 +8165,6 @@ textarea {
 .msg-path-link:hover,
 .msg-path-link:focus-visible {
     color: var(--brand-primary);
-}
-
-/* 引用块右上角的悬浮复制：默认透明、不占正文布局，鼠标移入或键盘聚焦才出现。 */
-.md-block {
-    position: relative;
-}
-
-.md-block-copy {
-    position: absolute;
-    top: 4px;
-    right: 6px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--text-muted);
-    opacity: 0;
-    pointer-events: none;
-    cursor: pointer;
-    transition: opacity 140ms ease, color 140ms ease;
-}
-
-.md-block:hover .md-block-copy,
-.md-block:focus-within .md-block-copy {
-    opacity: 1;
-    pointer-events: auto;
-}
-
-.md-block-copy:hover,
-.md-block-copy:focus-visible {
-    color: var(--brand-primary);
-    background: transparent;
 }
 
 .msg-file-chip:hover {
