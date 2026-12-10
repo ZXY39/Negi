@@ -125,6 +125,7 @@ function loadOutputRows() {
         console,
         esc: escapeHtml,
         formatAuditTimestamp: (value) => `T(${value})`,
+        formatCompactTime: (value) => `C(${value})`,
         // showStatus=false 时不会被调用；留桩只为切片里那处引用能解析。
         traceStatusLabel: (status) => String(status || ""),
     };
@@ -137,11 +138,23 @@ function loadOutputRows() {
         "    buildTaskOutputSteps,",
         "    taskOutputStepDescriptors,",
         "    buildTaskOutputListInnerHtml,",
+        "    taskOutputTimeText,",
         "    renderTraceStep,",
         "};",
     ].join("\n"), context);
     return context.__out;
 }
+
+// 时间列与消息列表同口径：同一天只留时分秒、跨天补 MM/DD；绝不回退到审计全量时间戳
+// （旧版大块留下的 `2026-12-10 20:39:17` 就是用户看到的「默认显示日期」）。
+test("两区行的时间走消息列表同款紧凑格式", () => {
+    const { taskOutputTimeText } = loadOutputRows();
+    assert.equal(taskOutputTimeText({ at: "2026-12-10T20:39:17+08:00" }), "C(2026-12-10T20:39:17+08:00)");
+    assert.equal(taskOutputTimeText({}), "");
+    const slice = sliceBetween(DETAIL_CODE, "function taskOutputTimeText(", "function taskOutputTargetRef(");
+    assert.doesNotMatch(slice, /formatAuditTimestamp/, "两区时间又退回审计全量时间戳");
+    assert.match(slice, /formatCompactTime/);
+});
 
 // 提交历史：载荷给的是旧→新，两区必须铺成最新在前。
 const OUTPUT_ENTRIES = [
@@ -192,7 +205,7 @@ test("两区每条是一行与消息列表同型的折叠行，倒序、首条�
     assert.equal((steps.filter((step) => step.open).length), 1, "只有最新一条默认展开");
 
     // 摘要行只有「时间 + 指向药丸」，药丸带方向图标。
-    assert.match(html, /class="task-message-time">T\(2026-12-08T00:30:00\+08:00\)</);
+    assert.match(html, /class="task-message-time">C\(2026-12-08T00:30:00\+08:00\)</);
     assert.match(html, /data-node-jump="node:acceptance-child"/);
     assert.match(html, /data-lucide="arrow-up-right"/);
 

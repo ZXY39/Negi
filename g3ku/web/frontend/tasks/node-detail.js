@@ -2752,13 +2752,14 @@ function sortedTaskOutputEntries(entries) {
         .sort((left, right) => String(right.at || "").localeCompare(String(left.at || "")));
 }
 
+// 与消息列表同一口径（taskMessageTimeText → formatCompactTime）：同一天只留时分秒，
+// 跨天补 MM/DD。审计全量时间戳只留给历史错误这类审计面，消息行不摆年份。
 function taskOutputTimeText(entry) {
     const at = String(entry?.at || "").trim();
     if (!at) return "";
-    const formatted = typeof formatAuditTimestamp === "function"
-        ? String(formatAuditTimestamp(at) || "").trim()
-        : "";
-    return formatted || at;
+    return typeof formatCompactTime === "function"
+        ? String(formatCompactTime(at) || "").trim() || at
+        : at;
 }
 
 // 指向药丸：提交交给验收节点/上级节点/任务会话，验收结果投给被校验节点。
