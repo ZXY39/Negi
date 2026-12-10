@@ -279,6 +279,10 @@ test("CSS 合同：滚动条、工具栏高度、文件窗口宽度与模型字�
     // 工具面板正文折行：路径按钮与参数/输出框按容器宽度收缩，长路径/长 JSON
     // 不会把面板撑宽（撑宽后文字会被抽屉边缘裁掉、底部多出一条横向滚动条）。
     assert.match(cssRule(".task-trace-field"), /min-width:\s*0/);
+    // 字段是 grid：隐式轨道 auto 会按内容 min-content 撑到内容宽度（nowrap 的
+    // note 标题、长正文），轨道比字段还宽，正文于是从字段右边漏出去被外壳裁掉。
+    // 轨道钉成 minmax(0, 1fr)，宽度永远等于字段。
+    assert.match(cssRule(".task-trace-field"), /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
     // 参数行末尾的查看钮：跟文字基线走，且有图标尺寸约束。
     assert.match(cssRule(".trace-code-path-open"), /display:\s*inline-flex/);
     assert.match(cssRule(".trace-code-path-open"), /margin-left:\s*6px/);

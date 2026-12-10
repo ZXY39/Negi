@@ -5197,6 +5197,10 @@ textarea {
 
 .task-trace-field {
     display: grid;
+    /* 隐式轨道默认是 auto：轨道按内容 min-content 长，nowrap 的 note 标题或一段
+       长正文能把轨道顶得比字段还宽，正文就从字段右边漏出去、被外壳裁掉。钉成
+       minmax(0, 1fr) 后轨道永远等于字段宽度，超长内容走折行或省略号。 */
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-2);
     min-width: 0;
 }
