@@ -215,25 +215,24 @@ function makeChipRow({ id = "", title = "", status = "success", finishedAt = "",
     };
 }
 
-test("flow header reports the tool that finished last instead of a step count", () => {
+test("flow header reports the newest tool call, not the last one that finished", () => {
     const api = loadApp();
     const turn = makeTurn({ requestedAt: ISO(Date.now() - 65000) });
 
-    // 还没有任何工具收尾时只留秒数，不印一个 0。
+    // 还没有任何工具时只留秒数，不印一个 0。
     turn.listEl = { querySelectorAll: () => [] };
     api.refreshCeoFlowUsage(turn);
     assert.equal(turn.flowUsageEl.textContent, "65s");
 
-    // 同一批并行调用按完成时间取最新那一跳，不按文档里最后追加的那一跳。
+    // 并行发起：A 已收尾、B 还在跑 —— 报最新发起的那一跳（B），而不是最后收尾的 A。
     turn.listEl = {
         querySelectorAll: () => [
-            makeChipRow({ title: "编辑 A 文件", status: "success", finishedAt: "2026-10-25T10:00:09+08:00" }),
-            makeChipRow({ title: "编辑 B 文件", status: "success", finishedAt: "2026-10-25T10:00:04+08:00" }),
-            makeChipRow({ title: "写入 C 文件", status: "running" }),
+            makeChipRow({ id: "c1", title: "编辑 A 文件", status: "success", finishedAt: "2026-10-25T10:00:09+08:00" }),
+            makeChipRow({ id: "c2", title: "写入 B 文件", status: "running" }),
         ],
     };
     api.refreshCeoFlowUsage(turn);
-    assert.equal(turn.flowUsageEl.textContent, "65s\u00a0\u00a0\u00a0编辑 A 文件");
+    assert.equal(turn.flowUsageEl.textContent, "65s\u00a0\u00a0\u00a0写入 B 文件");
 });
 
 test("a tool without a written title reads as a plain call sentence", () => {
@@ -435,11 +434,11 @@ test("a long label is cut to the column and ends with exactly one ellipsis", () 
     assert.equal(ceoFlowFitLabel("abcdefgh", null), "abcdefgh");
 });
 
-test("the summary label only moves forward, never back to an older tool", () => {
+test("the summary label only moves forward, never back to an older call", () => {
     const api = loadApp();
     const turn = makeTurn({ requestedAt: ISO(Date.now() - 65000) });
     const rowA = makeChipRow({ id: "c1", title: "编辑 A 文件", status: "success", finishedAt: "2026-10-25T10:00:12+08:00" });
-    const rowB = makeChipRow({ id: "c2", title: "写入 B 文件", status: "success", finishedAt: "2026-10-25T10:00:12+08:00" });
+    const rowB = makeChipRow({ id: "c2", title: "写入 B 文件", status: "running" });
     let rows = [rowA, rowB];
     turn.listEl = { querySelectorAll: () => rows };
     api.refreshCeoFlowUsage(turn);
@@ -452,14 +451,8 @@ test("the summary label only moves forward, never back to an older tool", () => 
     api.refreshCeoFlowUsage(turn);
     assert.equal(turn.flowUsageEl.textContent, first);
 
-    // 收尾后又来一帧非终态，旧行暂时丢了完成时刻：也不能退回更早那一跳。
-    rowA.dataset.finishedAt = "";
-    turn.flowUsageToolLabelAt = 0;
-    api.refreshCeoFlowUsage(turn);
-    assert.equal(turn.flowUsageEl.textContent, first);
-
-    // 真有一个新调用收尾时才往前走。
-    rows = [rowB, rowA, makeChipRow({ id: "c3", title: "读取记忆", status: "success", finishedAt: "2026-10-25T10:00:18+08:00" })];
+    // 真有一个新调用发起时才往前走。
+    rows = [rowB, rowA, makeChipRow({ id: "c3", title: "读取记忆", status: "running" })];
     turn.flowUsageToolLabelAt = 0;
     api.refreshCeoFlowUsage(turn);
     assert.equal(turn.flowUsageEl.textContent, "65s\u00a0\u00a0\u00a0读取记忆");

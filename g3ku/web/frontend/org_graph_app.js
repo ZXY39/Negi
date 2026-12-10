@@ -8776,7 +8776,6 @@ function updateRuntimeBadge(element, runtimeEl, { runningPrefix = "已运行 ", 
 // 报中途文本条数没有信息量，模型调用轮数已经由 token 行的「轮数」表达。
 // 标题与展开时的行同一份写法，没有专门写法的工具退成「调用 xxx 工具」。
 const CEO_FLOW_TOOL_LABEL_MIN_GAP_MS = 200;
-const CEO_FLOW_TOOL_DONE_STATUS = new Set(["success", "error", "interrupted"]);
 
 function ceoFlowToolRowTitle(row) {
     const titleEl = row?.querySelector?.(".interaction-step-title")
@@ -8791,66 +8790,48 @@ function ceoFlowToolLabel(title) {
     return /^[A-Za-z][A-Za-z0-9_.-]*$/.test(text) ? `调用 ${text} 工具` : text;
 }
 
-// 轨道里已经收尾的调用。id 用 tool_call_id：同一次调用在实时条带与账本里各有一颗 chip，
-// 靠它认成同一件事，标题在两条车道上偶尔不同字（账本参数被截断）也不会来回换。
-function ceoFlowCompletedToolRows(turn) {
+// 轨道里的工具行（实时条带与账本 chip 同形，都按发起顺序追加）。id 用 tool_call_id：
+// 同一次调用在两条车道上各有一颗 chip，靠它认成同一件事，标题偶尔不同字也不会来回换。
+function ceoFlowToolRows(turn) {
     const listEl = turn?.listEl;
     if (!listEl?.querySelectorAll) return [];
     const rows = Array.from(
         listEl.querySelectorAll(".task-trace-live-steps .interaction-step, .task-trace-round-chip") || []
     );
-    const done = [];
-    rows.forEach((row, index) => {
+    const items = [];
+    rows.forEach((row) => {
         if (!row || row.hidden) return;
         // 批次被实时行接管时，账本里同一次调用的 chip 是藏着的（宿主的 hidden 或整组的
         // is-tool-shadowed）：藏着的那份不算"看得见的最新"。
         if (typeof row.closest === "function" && row.closest("[hidden], .is-tool-shadowed")) return;
-        const status = String(row.dataset?.stepState || row.dataset?.traceStatus || "").trim().toLowerCase();
-        if (!CEO_FLOW_TOOL_DONE_STATUS.has(status)) return;
         const label = ceoFlowToolLabel(ceoFlowToolRowTitle(row));
         if (!label) return;
-        const finishedMs = Date.parse(String(row.dataset?.finishedAt || ""));
-        done.push({
-            id: String(row.dataset?.toolCallId || "").trim() || `label:${label}`,
-            label,
-            score: Number.isFinite(finishedMs) ? finishedMs : Number.NEGATIVE_INFINITY,
-            index,
-        });
+        items.push({ id: String(row.dataset?.toolCallId || "").trim() || `label:${label}`, label });
     });
-    return done;
+    return items;
 }
 
-// 一组收尾里"最新"的那一跳：按完成时刻，并列时取文档顺序靠后的（同一帧里一起收尾的）。
-function ceoFlowLatestToolRow(rows) {
-    let best = null;
-    rows.forEach((row) => {
-        if (!best || row.score >= best.score) best = row;
-    });
-    return best;
-}
-
-// 一串工具连着收尾时按最短间隔合并：窗口里先按老的读数显示，窗口一结束直接落到最新那条，
-// 不逐条闪过去（快速连收尾时文字会像抽搐）。
+// 读数报"最新发起的那一跳"：按创建顺序取最后一行，不看完成时刻。完成时刻只到秒，同批
+// 并行收尾会并列；收尾后的非终态帧还会把它删掉。按它决胜就会在两条工具之间来回跳。
 //
-// 只认"又有一个调用收尾了"：每次记下已经当过读数的那批 tool_call_id，只有没见过的 id
-// 才能改写这一行。账本重建、实时条带搬到别的组、同一批重排、某一行暂时丢了完成时刻，
-// 都不会把读数拽回更早的那一跳。
+// 只认"又有一个调用发起了"：记下已经当过读数的 tool_call_id，只有没见过的 id 才能改写
+// 这一行。账本重建、实时条带搬到别的组、同一批重排都不会把读数拽回更早的那一跳。
 function resolveCeoFlowToolUsageLabel(turn, nowMs) {
     const shown = String(turn?.flowUsageToolLabel || "");
-    const rows = ceoFlowCompletedToolRows(turn);
-    const seen = turn?.flowUsageDoneIds instanceof Set ? turn.flowUsageDoneIds : null;
+    const rows = ceoFlowToolRows(turn);
+    const seen = turn?.flowUsageSeenToolIds instanceof Set ? turn.flowUsageSeenToolIds : null;
     if (!seen) {
-        // 首帧（刷新后重建、切会话、历史回合）：把现有已收尾的调用都记下，读数取最新那一跳。
-        turn.flowUsageDoneIds = new Set(rows.map((row) => row.id));
+        // 首帧（刷新后重建、切会话、历史回合）：把现有调用都记下，读数取最新发起的那一跳。
+        turn.flowUsageSeenToolIds = new Set(rows.map((row) => row.id));
         if (!rows.length) return shown;
-        const latest = ceoFlowLatestToolRow(rows);
+        const latest = rows[rows.length - 1];
         turn.flowUsageToolLabel = latest.label;
         turn.flowUsageToolLabelAt = nowMs;
         return latest.label;
     }
     const fresh = rows.filter((row) => !seen.has(row.id));
     if (!fresh.length) return shown;
-    const latest = ceoFlowLatestToolRow(fresh);
+    const latest = fresh[fresh.length - 1];
     if (latest.label === shown) {
         fresh.forEach((row) => seen.add(row.id));
         return shown;
