@@ -19,6 +19,9 @@ function renderTasks() {
         return;
     }
     S.taskGridSignature = signature;
+    // 开态先剪枝再重建：被删/被筛掉/多选/忙碌的卡片这一帧不再画菜单，
+    // 不剪的话整网格重建会把旧开态原样画回来。
+    pruneTaskCardMenuState(meta.items);
     S.taskHallStats = {
         ...(S.taskHallStats || {}),
         task_hall_full_render_count: Number(S.taskHallStats?.task_hall_full_render_count || 0) + 1,
@@ -109,6 +112,7 @@ function renderTasks() {
             return `<div class="pc-metric" data-task-metric="${item.key}"><span class="pc-metric-label">${item.label}</span><strong class="pc-metric-value" data-task-metric-value="${item.key}">${valueMarkup}</strong></div>`;
         }).join("");
         const cardActions = taskCardActions(task);
+        const menuOpen = taskId === S.taskCardMenuOpenId;
         const el = document.createElement("div");
         el.className = `project-card${selected ? " is-selected" : ""}${S.multiSelectMode ? " is-multi-mode" : ""}`;
         el.dataset.taskId = taskId;
@@ -126,11 +130,11 @@ function renderTasks() {
                     </div>
                 </div>
                 ${cardActions.length ? `
-                    <div class="pc-card-menu-shell toolbar-dropdown" data-task-menu="${esc(taskId)}">
-                        <button class="icon-btn pc-card-menu-trigger" type="button" data-task-menu-toggle="${esc(taskId)}" title="更多操作" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false" ${S.taskBusy ? "disabled" : ""}>
+                    <div class="pc-card-menu-shell toolbar-dropdown${menuOpen ? " is-open" : ""}" data-task-menu="${esc(taskId)}">
+                        <button class="icon-btn pc-card-menu-trigger" type="button" data-task-menu-toggle="${esc(taskId)}" title="更多操作" aria-label="更多操作" aria-haspopup="menu" aria-expanded="${menuOpen ? "true" : "false"}" ${S.taskBusy ? "disabled" : ""}>
                             <i data-lucide="more-horizontal"></i>
                         </button>
-                        <div class="toolbar-menu pc-card-menu" role="menu" hidden>
+                        <div class="toolbar-menu pc-card-menu" role="menu"${menuOpen ? "" : " hidden"}>
                             ${cardActions.map((action) => `<button class="toolbar-menu-item ${action.tone}" type="button" data-task-card-action="${action.action}" role="menuitem" ${S.taskBusy ? "disabled" : ""}>${esc(action.label)}</button>`).join("")}
                         </div>
                     </div>
@@ -195,6 +199,22 @@ function renderTasks() {
     icons();
     // 同页重建还原滚动位置；翻页（页码变化）维持从顶部开始的既有行为。
     if (U.taskGrid && meta.currentPage === prevPage) U.taskGrid.scrollTop = prevScrollTop;
+}
+
+// 开态只跟"这一帧真正画出来的任务卡"走：被删除、被搜索/分页筛掉、进入多选或
+// 忙碌态（这时卡片菜单不画）都要剪掉，否则下一次整网格重建会把它画回来。
+// 放在 renderTasks 之后、renderTaskTokenStats 之前：按切片加载渲染函数的测试
+// 从 `function renderTasks` 切到这里，能一起带上它。
+function pruneTaskCardMenuState(items = []) {
+    const openId = String(S.taskCardMenuOpenId || "").trim();
+    if (!openId) return false;
+    const rendered = Array.isArray(items) ? items : [];
+    const stillVisible = !S.multiSelectMode
+        && !S.taskBusy
+        && rendered.some((task) => String(task?.task_id || "").trim() === openId);
+    if (stillVisible) return false;
+    S.taskCardMenuOpenId = "";
+    return true;
 }
 
 function renderTaskTokenStats(options = {}) {

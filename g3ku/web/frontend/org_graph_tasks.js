@@ -32,6 +32,10 @@ function setTaskMenuVisibility() {
 }
 
 function closeTaskCardMenus({ restoreFocus = false } = {}) {
+    // 先清数据态：整网格重建后 shell 已经不在 DOM 里，只清 DOM 会让开态留在 S，
+    // 下一次渲染把它画回来。
+    const hadOpenState = !!S.taskCardMenuOpenId;
+    S.taskCardMenuOpenId = "";
     const openMenus = [...(U.taskGrid?.querySelectorAll(".pc-card-menu-shell.is-open") || [])];
     let closed = false;
     openMenus.forEach((shell) => {
@@ -44,12 +48,14 @@ function closeTaskCardMenus({ restoreFocus = false } = {}) {
         }
         closed = true;
     });
-    return closed;
+    return closed || hadOpenState;
 }
 
 function setTaskCardMenuOpen(taskId, open, { restoreFocus = false } = {}) {
     const targetId = String(taskId || "").trim();
     if (!targetId) return false;
+    // 数据态先落：卡片可能刚被重建、shell 不在 DOM 里，下一次渲染按它投影。
+    S.taskCardMenuOpenId = open ? targetId : "";
     let matched = false;
     [...(U.taskGrid?.querySelectorAll(".pc-card-menu-shell[data-task-menu]") || [])].forEach((shell) => {
         const currentId = String(shell.dataset.taskMenu || "").trim();
@@ -82,6 +88,15 @@ function closeTaskMenus({ restoreFocus = false } = {}) {
     setTaskMenuVisibility();
     const cardClosed = closeTaskCardMenus({ restoreFocus });
     return hadToolbarOpen || cardClosed;
+}
+
+// 开态只跟"这一帧真正画出来的任务卡"走：被删除、被搜索/分页筛掉、进入多选或
+// 忙碌态（这时卡片菜单不画）都要剪掉，否则下一次整网格重建会把它画回来。
+function closeTaskMenusOnViewLeave(view) {
+    // 任务卡菜单挂在大厅网格里：切到别的视图（含 task-details）后网格只是被隐藏，
+    // 不清理的话切回来会自己弹开。进入任务视图时不动。
+    if (String(view || "").trim() === "tasks") return false;
+    return closeTaskMenus();
 }
 
 function setMultiSelectMode(enabled) {

@@ -304,6 +304,8 @@ const S = {
     multiSelectMode: false,
     taskFilterMenuOpen: false,
     taskBusy: false,
+    // 任务卡三点菜单的开态同样是数据态：renderTasks() 的整网格重建带不过 DOM class。
+    taskCardMenuOpenId: "",
     taskPage: 1,
     taskPageSize: RESOURCE_PAGE_SIZES[0],
     taskSortMode: "time",
@@ -13854,6 +13856,8 @@ function switchView(view) {
     const leavingTaskDetails = view !== "task-details" && !!U.viewTaskDetails?.classList.contains("active");
     if (view !== "task-details" && typeof taskProcessesClose === "function") taskProcessesClose();
     if (view !== "ceo") ceoBgJobsClose();
+    // 任务卡菜单只属于大厅网格：切走后网格只是被隐藏，不清理会在切回来时自己弹开。
+    if (view !== "tasks" && typeof closeTaskMenusOnViewLeave === "function") closeTaskMenusOnViewLeave(view);
     S.view = navView;
     // 沙箱页按需加载：首次进入才挂 iframe，避免主界面一打开就多一份轮询。
     if (view === "sandbox" && U.sandboxFrame && U.sandboxFrame.getAttribute("src") === "about:blank") {
