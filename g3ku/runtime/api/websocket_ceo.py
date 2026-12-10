@@ -156,6 +156,10 @@ def _reply_delta_frame(payload: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 # 静默回合的历史占位文案：存量转录里仍带这一行，快照层按静默归一化后不显示到会话框。
 _LEGACY_SILENT_REPLY_TEXT = "信息已静默"
+# 插话归档行的占位正文：它在落入转录时代表「接管那一刻还没有正文」，不是内容本身。
+# 快照读到这里必须换成空正文，否则刷新后会被当成一条正常消息，永远停在「处理中」。
+_FOLLOW_UP_ARCHIVE_PLACEHOLDER_TEXTS = frozenset({"处理中...", "处理中…"})
+
 _APPROVAL_INTERRUPT_KINDS = {
     "frontdoor_tool_approval",
     "frontdoor_tool_approval_batch",
@@ -1383,7 +1387,15 @@ def _build_ceo_snapshot(
             str(raw.get('turn_id') or '').strip()
             or str((metadata.get('_transcript_turn_id')) or '').strip()
         )
-        row_turns = copy.deepcopy(turns_by_turn_id.get(row_turn_id) or []) if row_turn_id else []
+        # 归档行的复合 turn_id（`{原轮}:followup:{随机}`）只是转录侧身份；它承载的
+        # 工具轨道仍按被归档的原轮次记账，`archived_from_turn_id` 是唯一的回查入口。
+        # 不换 id 会让归档行永远挂不到 turns，刷新后连一条工具都画不出来。
+        track_turn_id = row_turn_id
+        if role == 'assistant' and ':followup:' in track_turn_id:
+            archived_turn_id = str(metadata.get('archived_from_turn_id') or '').strip()
+            if archived_turn_id:
+                track_turn_id = archived_turn_id
+        row_turns = copy.deepcopy(turns_by_turn_id.get(track_turn_id) or []) if track_turn_id else []
         paused_tools = [
             dict(item)
             for item in list(metadata.get('paused_tools') or [])
@@ -1406,6 +1418,17 @@ def _build_ceo_snapshot(
                 content = raw_text
         if role == 'assistant' and session_id:
             content = _render_assistant_media(session_id, content)
+        is_follow_up_archive_row = (
+            role == 'assistant'
+            and str(metadata.get('source') or '').strip().lower() == 'follow_up_archive'
+        )
+        archive_placeholder_restored = bool(
+            is_follow_up_archive_row and content.strip() in _FOLLOW_UP_ARCHIVE_PLACEHOLDER_TEXTS
+        )
+        if archive_placeholder_restored:
+            # 占位文案不是内容：读时还原成空正文，再由 follow_up_interrupt 交给前端
+            # 画成「正常结束、无最终正文」。存量转录里的同款行也一并按这条修好。
+            content = ''
         attachments = _normalize_snapshot_attachments(raw, session_id) if role == 'user' else []
         compression = (
             dict(raw.get('compression'))
@@ -1418,7 +1441,15 @@ def _build_ceo_snapshot(
             if role == 'assistant' and isinstance(raw.get('thinking'), dict)
             else {}
         )
-        if not content and not attachments and not row_turns and not paused_tools and not compression and not thinking:
+        if (
+            not content
+            and not attachments
+            and not row_turns
+            and not paused_tools
+            and not compression
+            and not thinking
+            and not archive_placeholder_restored
+        ):
             continue
         item = {'role': role, 'content': content}
         if role == 'assistant':
@@ -1430,6 +1461,9 @@ def _build_ceo_snapshot(
             if metadata.get('follow_up_interrupt') is True:
                 # 被补充消息接管的一轮走静默投递闸门，但呈现是"正常结束、无最终正文"：
                 # 前端据此跳过静默折叠行，把工具轨道与中途文本照常留下。
+                item['follow_up_interrupt'] = True
+            elif is_follow_up_archive_row and not content.strip():
+                # 占位正文被还原成空正文的归档行：同一呈现契约，避免画出空气泡。
                 item['follow_up_interrupt'] = True
             if metadata.get('silent_reply') is True or content == _LEGACY_SILENT_REPLY_TEXT:
                 # 保留正文：它是折叠行「展开」要显示的内容，也是模型下一轮的痕迹。
@@ -1447,7 +1481,7 @@ def _build_ceo_snapshot(
                 # 手动暂停掐掉的工具停在归档行的 metadata 上：它们永远不会走完工具周期，
                 # 也就永远不会进账本，这一行是它们唯一的落点。
                 item['turns'] = (
-                    _append_tools_turn(row_turns, turn_id, paused_tools)
+                    _append_tools_turn(row_turns, track_turn_id or turn_id, paused_tools)
                     if paused_tools
                     else row_turns
                 )
@@ -1486,7 +1520,7 @@ def _build_ceo_snapshot(
             # transcript 级 usage 优先（收尾时持久化，不随请求工件修剪丢失），
             # 旧 transcript 无该字段时回退按 turn_id 聚合的工件用量。
             transcript_usage = _transcript_message_token_usage(raw.get('usage'))
-            turn_usage = transcript_usage or (usage_by_turn.get(turn_id) if turn_id else None)
+            turn_usage = transcript_usage or (usage_by_turn.get(track_turn_id) if track_turn_id else None)
             if turn_usage:
                 item['usage'] = turn_usage
             # 历史行的「思考 Ns · ~N tok」就地从转录读数出，不依赖任何请求工件；
