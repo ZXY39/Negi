@@ -143,9 +143,10 @@ function applyCeoFeedViewportTarget(target = null) {
 
 const CEO_FEED_VIEWPORT_HOLD_MAX_FRAMES = 60;
 const CEO_FEED_VIEWPORT_HOLD_STABLE_FRAMES = 3;
-// 回合轨道占位的上限：hydrate 一般一两帧就回来，给到 3 秒足够兜住慢网络；
-// 超时仍撤占位，免得分页/压缩把内容真删掉时页面留一块空白。
-const CEO_TOOL_FLOW_HEIGHT_HOLD_MAX_FRAMES = 180;
+// 回合轨道占位的上限：hydrate 一般一两帧就回来，给到 1 秒足够兜住慢网络；
+// 超时或内容连续几帧不再长高就撤占位，免得分页/内容合法变矮时页面留一块空白。
+const CEO_TOOL_FLOW_HEIGHT_HOLD_MAX_FRAMES = 60;
+const CEO_TOOL_FLOW_HEIGHT_HOLD_STABLE_FRAMES = 6;
 
 // 回合轨道 wipe 的占位。resetCeoToolFlow 会 listEl.replaceChildren() 再整段重画，
 // 展开的工具块有几干像素高：清空那一刻浏览器立刻把外层 scrollTop 夹到新的 maxTop
@@ -171,6 +172,8 @@ function releaseCeoToolFlowHeight(turn = null) {
     turn.liveFlowHeightHoldSeq = seq;
     const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
     let frames = 0;
+    let lastHeight = -1;
+    let stableFrames = 0;
     // min-height 生效时 scrollHeight 被占位撑着，内容的真实高度要看最后一个条目的底边。
     const contentHeight = () => {
         const last = list.lastElementChild;
@@ -197,8 +200,21 @@ function releaseCeoToolFlowHeight(turn = null) {
     };
     const tick = () => {
         if (seq !== turn.liveFlowHeightHoldSeq) return;
+        if (list.isConnected === false) {
+            // 列表已脱离文档：占位没有意义，别把 min-height 留在旧节点上。
+            turn.liveFlowHeightHold = 0;
+            if (list.style) list.style.minHeight = "";
+            return;
+        }
         frames += 1;
-        if (frames > CEO_TOOL_FLOW_HEIGHT_HOLD_MAX_FRAMES || contentHeight() >= held - 1) {
+        const height = contentHeight();
+        stableFrames = Math.abs(height - lastHeight) < 1 ? stableFrames + 1 : 0;
+        lastHeight = height;
+        // 高度追平、超时，或内容连续几帧不再长高（hydrate 没回来/内容合法变矮）：
+        // 都撤掉占位，别让旧高度撑出一块空白。
+        if (frames > CEO_TOOL_FLOW_HEIGHT_HOLD_MAX_FRAMES
+            || height >= held - 1
+            || (stableFrames >= CEO_TOOL_FLOW_HEIGHT_HOLD_STABLE_FRAMES && height < held - 1)) {
             finish();
             return;
         }
@@ -544,10 +560,8 @@ function captureCeoFeedViewState(sessionId = "") {
         if (!turnEl) return;
         const identity = ceoFeedTurnIdentity(turnEl, turns.length - 1 - index);
         const flowEl = turnEl.querySelector(".interaction-flow");
-        const toggleEl = turnEl.querySelector(".interaction-flow-toggle");
         state.turnFlows[identity] = {
             flowOpen: !!(flowEl && flowEl.open),
-            historyExpanded: !!(toggleEl && typeof toggleEl.getAttribute === "function" && toggleEl.getAttribute("aria-expanded") === "true"),
         };
         Array.from(turnEl.querySelectorAll(".task-trace-step") || []).forEach((stepEl) => {
             if (!stepEl?.dataset || typeof stepEl.dataset.traceKey !== "string") return;
@@ -588,19 +602,6 @@ function applyCeoFeedViewState(viewState = null) {
         if (flowState) {
             const flowEl = turnEl.querySelector(".interaction-flow");
             if (flowEl && typeof flowState.flowOpen === "boolean") flowEl.open = flowState.flowOpen;
-            if (flowState.historyExpanded) {
-                const footerEl = turnEl.querySelector(".interaction-flow-footer");
-                if (footerEl && "hidden" in footerEl) footerEl.hidden = false;
-                const toggleEl = turnEl.querySelector(".interaction-flow-toggle");
-                if (toggleEl) {
-                    if ("textContent" in toggleEl) toggleEl.textContent = "收起旧进度";
-                    if (typeof toggleEl.setAttribute === "function") toggleEl.setAttribute("aria-expanded", "true");
-                }
-                Array.from(turnEl.querySelectorAll(".interaction-step") || []).forEach((item) => {
-                    if (item && "hidden" in item) item.hidden = false;
-                    if (item?.classList && typeof item.classList.remove === "function") item.classList.remove("is-collapsed-history");
-                });
-            }
         }
         Array.from(turnEl.querySelectorAll(".task-trace-step") || []).forEach((stepEl) => {
             if (!stepEl?.dataset || typeof stepEl.dataset.traceKey !== "string") return;

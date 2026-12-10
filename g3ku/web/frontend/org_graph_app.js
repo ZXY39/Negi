@@ -26,7 +26,6 @@ const TASK_DEPTH_CUSTOM_VALUE = "__custom__";
 // 行下不再常驻预览，避免同批并行工具被挤出可视区、条带高度随帧跳动。
 const CEO_TOOL_OUTPUT_PENDING_TEXT = "正在等待输出";
 const CEO_TOOL_PROGRESS_MAX_LINES = 4;
-const CEO_TOOL_STEP_MAX = 5;
 const TASK_DETAIL_SESSION_KEY = "g3ku.task-detail.session.v1";
 const CEO_SESSION_SNAPSHOT_CACHE_KEY = "g3ku.ceo.session-snapshots.v2";
 const CEO_SESSION_SNAPSHOT_CACHE_LIMIT = 6;
@@ -6308,14 +6307,8 @@ function resetCeoToolFlow(turn) {
     turn.listEl.replaceChildren();
     turn.steps = 0;
     turn.hasError = false;
-    turn.historyExpanded = false;
     turn.flowEl.hidden = true;
     turn.flowEl.open = false;
-    if (turn.footerEl instanceof HTMLElement) turn.footerEl.hidden = true;
-    if (turn.toggleEl instanceof HTMLButtonElement) {
-        turn.toggleEl.textContent = "展开全部";
-        turn.toggleEl.setAttribute("aria-expanded", "false");
-    }
 }
 
 function renderCeoToolEventsIntoTurn(turn, toolEvents = [], { source = "" } = {}) {
@@ -6819,6 +6812,8 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false } 
     if (turn.liveToolBatchOpen && turn.liveToolStepsEl?.children?.length) {
         const liveKeys = new Set();
         Array.from(turn.liveToolStepsEl.children).forEach((item) => {
+            // 已被折叠/隐藏的行不算"实时行还在"，否则账本会跟着把它藏起来。
+            if (item?.hidden) return;
             const key = ceoToolCallKey(item?.dataset?.toolCallId);
             if (key) liveKeys.add(key);
         });
@@ -6833,7 +6828,18 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false } 
                         hiddenCount += 1;
                     }
                 });
-                if (hiddenCount && hiddenCount === chips.length) hostEl.hidden = true;
+                if (hiddenCount && hiddenCount === chips.length) {
+                    hostEl.hidden = true;
+                    // 整组都被实时行接管时，组骨架（6px 组间距 + 内边距）也不该占位；
+                    // 但组里正挂着实时行宿主时不能藏，否则行跟着消失。
+                    const groupEl = typeof hostEl.closest === "function"
+                        ? hostEl.closest(".task-trace-round-group")
+                        : null;
+                    const holdsLiveRows = !!(groupEl && turn.liveToolStepsEl
+                        && typeof groupEl.contains === "function"
+                        && groupEl.contains(turn.liveToolStepsEl));
+                    if (groupEl && !holdsLiveRows) groupEl.classList?.add?.("is-tool-shadowed");
+                }
             });
         }
     }
@@ -6871,6 +6877,8 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false } 
     syncCeoFlowGuideLength(turn);
     // 展开的组要等 hydrate 才把高度长回来：占位挂到高度追平（或 3 秒超时）再撤。
     releaseCeoToolFlowHeight(turn);
+    // 整帧重建会换掉列表内容：跟随态下把视图送回底部。
+    scrollCeoLiveToolListToBottom(turn);
     return turn.steps;
 }
 
@@ -7555,14 +7563,10 @@ function createPendingCeoTurn(source = "user", { scrollMode = "preserve", reques
                         <span class="interaction-flow-guide" aria-hidden="true"></span>
                     </summary>
                     <div class="interaction-flow-list task-trace-list" role="list"></div>
-                    <div class="interaction-flow-footer" hidden>
-                        <button type="button" class="interaction-flow-toggle">展开全部</button>
-                    </div>
                 </details>
             </div>
         `;
         ceoFeedAppendHost().appendChild(el);
-        const toggleButton = el.querySelector(".interaction-flow-toggle");
         const turn = {
             el,
             textEl: el.querySelector(".assistant-text"),
@@ -7571,14 +7575,11 @@ function createPendingCeoTurn(source = "user", { scrollMode = "preserve", reques
             flowUsageEl: el.querySelector("[data-flow-usage]"),
             metaEl: el.querySelector(".interaction-flow-meta"),
             listEl: el.querySelector(".interaction-flow-list"),
-            footerEl: el.querySelector(".interaction-flow-footer"),
-            toggleEl: toggleButton,
             // 静默折叠行（在气泡外面），由 renderCeoSilentTurn 建一次。
             silentLineEl: null,
             steps: 0,
             hasError: false,
             finalized: false,
-            historyExpanded: false,
             lastExecutionTraceSummary: null,
             // 表情轮里"先流式显示、后调用看图工具"的那几段正文（脱离内嵌轨道后留在气泡里）。
             stickerSheetStreamTexts: [],
@@ -7596,11 +7597,6 @@ function createPendingCeoTurn(source = "user", { scrollMode = "preserve", reques
         };
         turn.textEl?.classList?.add?.("assistant-text-loading");
         syncCeoAssistantLoadingAria(turn.textEl, CEO_ASSISTANT_LOADING_LABEL);
-        toggleButton?.addEventListener("click", (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            toggleCeoToolHistory(turn);
-        });
         // 展开/收起会换掉列表高度：线跟着重算，收起时交回 CSS。
         // toggle 不冒泡，用捕获接住内部每条中途正文的开合。
         turn.flowEl?.addEventListener?.("toggle", () => syncCeoFlowGuideLength(turn), true);
@@ -8587,45 +8583,6 @@ async function copyCeoSessionId(button) {
     });
 }
 
-function trimCeoToolSteps(turn) {
-    if (!turn?.liveToolStepsEl) return;
-    // 实时行现在住在分组卡体内的容器里，"较早进度"的封顶只按这些行算，不再数分组卡。
-    const items = Array.from(turn.liveToolStepsEl.children || []).filter((item) => (
-        item instanceof HTMLElement
-    ));
-    const hiddenCount = Math.max(0, items.length - CEO_TOOL_STEP_MAX);
-    items.forEach((item, index) => {
-        const shouldHide = !turn.historyExpanded && index < hiddenCount;
-        item.hidden = shouldHide;
-        item.classList.toggle("is-collapsed-history", shouldHide);
-    });
-    turn.steps = items.length;
-    if (!turn.footerEl || !turn.toggleEl) return;
-    const hasOverflow = hiddenCount > 0;
-    turn.footerEl.hidden = !hasOverflow;
-    if (!hasOverflow) {
-        turn.toggleEl.textContent = "展开全部";
-        turn.toggleEl.setAttribute("aria-expanded", "false");
-        return;
-    }
-    if (turn.historyExpanded) {
-        turn.toggleEl.textContent = "收起旧进度";
-        turn.toggleEl.setAttribute("aria-expanded", "true");
-    } else {
-        turn.toggleEl.textContent = `展开全部（还有 ${hiddenCount} 条较早进度）`;
-        turn.toggleEl.setAttribute("aria-expanded", "false");
-    }
-}
-
-function toggleCeoToolHistory(turn) {
-    if (!turn?.listEl) return;
-    mutateCeoFeed(() => {
-        turn.historyExpanded = !turn.historyExpanded;
-        trimCeoToolSteps(turn);
-        icons();
-    }, { scrollMode: "preserve" });
-}
-
 function applyCeoToolStepState(item, { status = "running", toolName = "tool", purpose = "", detail = "", toolCallId = "", kind = "", allowEmptyOutput = false } = {}) {
     if (!(item instanceof HTMLElement)) return;
     const statusLabel = ({ running: "进行中", success: "完成", error: "出错", background: "后台运行", background_running: "后台运行" })[status] || "更新";
@@ -8814,6 +8771,43 @@ function ceoCommittedToolCallKeys(summary = null) {
         });
     });
     return keys;
+}
+
+// 实时工具行的跟随态：新行追加时贴底；用户上滚超过一行余量就停止跟随，
+// 自己滑回底部再恢复。程序化贴底会打一个标记，避免被自己派发的 scroll 判成用户手势。
+const CEO_LIVE_TOOL_FOLLOW_GAP_PX = 24;
+
+function ceoLiveToolListScrollGap(list) {
+    if (!list) return 0;
+    const scrollHeight = Number(list.scrollHeight) || 0;
+    const clientHeight = Number(list.clientHeight) || 0;
+    const scrollTop = Number(list.scrollTop) || 0;
+    return Math.max(0, scrollHeight - clientHeight - scrollTop);
+}
+
+function bindCeoLiveToolFollow(turn) {
+    const list = turn?.listEl;
+    if (!list || turn.liveToolFollowBound) return;
+    if (typeof list.addEventListener !== "function") return;
+    turn.liveToolFollowBound = true;
+    if (turn.liveToolFollowLatest === undefined) turn.liveToolFollowLatest = true;
+    // 贴底写到底部后 gap 为 0，浏览器随后派发的那次 scroll 同样会被判成"仍在跟随"，
+    // 不需要额外标记；用户上滚时 gap 变大，这里自然把跟随关掉。
+    list.addEventListener("scroll", () => {
+        turn.liveToolFollowLatest = ceoLiveToolListScrollGap(list) <= CEO_LIVE_TOOL_FOLLOW_GAP_PX;
+    }, { passive: true });
+}
+
+function scrollCeoLiveToolListToBottom(turn) {
+    const list = turn?.listEl;
+    if (!list) return;
+    bindCeoLiveToolFollow(turn);
+    if (turn.liveToolFollowLatest === false) return;
+    const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+    raf(() => {
+        if (!turn?.listEl || turn.liveToolFollowLatest === false) return;
+        list.scrollTop = list.scrollHeight;
+    });
 }
 
 // 在飞工具行的家：同一批工具共用一个宿主。批次开跑时锁定当时那一组，
@@ -9112,7 +9106,9 @@ function applyCeoToolEventToTurn(turn, event = {}) {
     syncCeoBackgroundDetailState(item, { rawDetail: rawText });
     turn.flowEl.hidden = false;
     turn.hasError = turn.hasError || status === "error";
-    trimCeoToolSteps(turn);
+    // 实时行不再有 5 条上限：steps 至少反映已落下的行数，收尾前 flow 也能显示。
+    turn.steps = Math.max(Number(turn.steps) || 0, host?.children?.length || 0);
+    scrollCeoLiveToolListToBottom(turn);
     // 有轨道时保住那行一直在动的计数，只在没有轨道（纯工具回合）才用状态句子
     updateCeoTurnMeta(turn, ceoRailMetaLabel(turn) || stage.meta);
     updateCeoBackgroundDetail(item);

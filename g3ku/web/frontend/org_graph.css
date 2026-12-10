@@ -4292,39 +4292,6 @@ textarea {
     padding: 0 var(--space-4) var(--space-4);
 }
 
-.interaction-flow-footer {
-    display: flex;
-    justify-content: flex-start;
-    padding: 0 var(--space-4) var(--space-4);
-}
-
-.interaction-flow-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    min-height: 34px;
-    padding: 0 14px;
-    border-radius: 999px;
-    border: 1px solid color-mix(in srgb, var(--border-color) 72%, transparent);
-    background: color-mix(in srgb, var(--bg-app) 78%, transparent);
-    color: var(--text-secondary);
-    font-size: 0.78rem;
-    font-weight: 600;
-    transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast), transform var(--transition-fast);
-}
-
-.interaction-flow-toggle:hover {
-    color: var(--text-primary);
-    border-color: color-mix(in srgb, var(--brand-primary) 32%, var(--border-color));
-    background: color-mix(in srgb, var(--brand-primary) 10%, var(--bg-app));
-    transform: translateY(-1px);
-}
-
-.interaction-flow-toggle:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--brand-primary) 72%, transparent);
-    outline-offset: 2px;
-}
-
 .interaction-step {
     position: relative;
     padding-left: var(--space-4);
@@ -4812,6 +4779,11 @@ textarea {
     display: grid;
     /* 一轮一组：组间只靠这点行距分层，工具行本身不再有外框，放宽就成了散落的文字。 */
     gap: 0.375rem;
+}
+
+/* 整组工具都已被实时行接管时的组骨架：不占位，否则每组 6px 组间距会积成一块空白。 */
+.is-tool-shadowed {
+    display: none !important;
 }
 
 /* 无标题的工具段没有 body 来撑行距，轮与轮之间在这一层补一条。 */

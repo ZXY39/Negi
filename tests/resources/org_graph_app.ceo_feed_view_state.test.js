@@ -89,24 +89,13 @@ function makeFeed({ children = [], scrollTop = 0, scrollHeight = 0, clientHeight
     return feed;
 }
 
-function makeTurn({ key = "", contentTop = 0, height = 10, steps = [], roundHosts = [], flowOpen = false, historyExpanded = false } = {}) {
+function makeTurn({ key = "", contentTop = 0, height = 10, steps = [], roundHosts = [], flowOpen = false } = {}) {
     const turn = new StubHTMLElement();
     turn._isTurn = true;
     turn._contentTop = contentTop;
     turn._height = height;
     if (key) turn.dataset.ceoKey = key;
     turn._qs[".interaction-flow"] = { open: flowOpen };
-    turn._qs[".interaction-flow-toggle"] = {
-        textContent: historyExpanded ? "收起旧进度" : "展开全部",
-        setAttribute(name, value) {
-            this.attributes[name] = String(value);
-        },
-        getAttribute(name) {
-            return this.attributes && Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
-        },
-        attributes: historyExpanded ? { "aria-expanded": "true" } : {},
-    };
-    turn._qs[".interaction-flow-footer"] = { hidden: false };
     turn._qsAll[".task-trace-step"] = steps;
     turn._qsAll[".task-trace-round-tools"] = roundHosts;
     turn._qsAll[".interaction-step"] = [];
@@ -197,7 +186,6 @@ test("capture 记录阶段展开态与回合流容器状态,并按回合身份�
         key: "turn:t1",
         steps: [stepA, stepB],
         flowOpen: true,
-        historyExpanded: true,
     });
     const api = setup({ feed: makeFeed({ children: [turn] }) });
 
@@ -208,7 +196,8 @@ test("capture 记录阶段展开态与回合流容器状态,并按回合身份�
     assert.equal(state.steps["k:turn:t1::ceo:stage:s2"], false);
     // 跨 realm 对象不做 deepStrictEqual,逐字段断言。
     assert.equal(state.turnFlows["k:turn:t1"].flowOpen, true);
-    assert.equal(state.turnFlows["k:turn:t1"].historyExpanded, true);
+    // 实时行的 5 条上限已退役：视图状态只保留 flowOpen，不再记录 historyExpanded。
+    assert.equal("historyExpanded" in state.turnFlows["k:turn:t1"], false);
 });
 
 test("capture 用回合内 DOM 顺序分域 round 工具选中,空 round key 不跨轮次撞车", () => {
@@ -245,7 +234,7 @@ test("apply 把阶段展开态与流容器状态还原到重建后的新 DOM", (
         atBottom: false,
         prevTop: 0,
         anchor: null,
-        turnFlows: { "k:turn:t1": { flowOpen: false, historyExpanded: false } },
+        turnFlows: { "k:turn:t1": { flowOpen: false } },
         steps: { "k:turn:t1::ceo:stage:s1": true },
         roundTools: {},
     };
@@ -253,29 +242,6 @@ test("apply 把阶段展开态与流容器状态还原到重建后的新 DOM", (
 
     assert.equal(newTurn._qsAll[".task-trace-step"][0].open, true);
     assert.equal(newTurn._qs[".interaction-flow"].open, false);
-});
-
-test("apply 还原 historyExpanded:展开较早步骤并更新按钮文案", () => {
-    const hiddenStep = new StubHTMLElement();
-    hiddenStep.hidden = true;
-    const turn = makeTurn({ key: "turn:t1" });
-    turn._qsAll[".interaction-step"] = [hiddenStep];
-    const api = setup({ feed: makeFeed({ children: [turn] }) });
-    api.U.ceoFeed._qsAll[".task-trace-step"] = [];
-
-    api.applyCeoFeedViewState({
-        sessionId: "s1",
-        atBottom: false,
-        prevTop: 0,
-        anchor: null,
-        turnFlows: { "k:turn:t1": { flowOpen: true, historyExpanded: true } },
-        steps: {},
-        roundTools: {},
-    });
-
-    assert.equal(hiddenStep.hidden, false);
-    assert.equal(turn._qs[".interaction-flow-toggle"].textContent, "收起旧进度");
-    assert.equal(turn._qs[".interaction-flow-toggle"].getAttribute("aria-expanded"), "true");
 });
 
 test("apply 通过 setTraceRoundActiveTool 还原轮次工具选中", () => {
