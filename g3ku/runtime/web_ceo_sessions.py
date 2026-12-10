@@ -78,6 +78,9 @@ SESSION_TASK_DEFAULTS_SCOPE_SESSION = "session"
 SESSION_MODEL_SELECTION_KEY = "model_selection"
 SESSION_MODEL_SELECTION_MODE_CHAIN = "chain"
 SESSION_MODEL_SELECTION_MODE_MODEL = "model"
+# 可见回复序号：每落盘一条可见 assistant 行就 +1（覆盖写也算一条），用户消息 /
+# 编辑 / 删除 / 压缩 / 暂停归档都不动。未读判据用它做差，而不是 message_count。
+SESSION_REPLY_SEQ_KEY = "reply_seq"
 DEFAULT_LIVE_RAW_TAIL_TURNS = 4
 _TASK_MEMORY_MAX_IDS = 3
 _TASK_ID_PATTERN = re.compile(r'task:[A-Za-z0-9][\w:-]*')
@@ -1007,6 +1010,35 @@ def normalize_ceo_metadata(
     else:
         normalized.pop(SESSION_MODEL_SELECTION_KEY, None)
     return normalized
+
+
+def ceo_session_reply_seq(session: Any) -> int:
+    """会话的可见回复序号；缺省 0，落盘的字符串也归一成 int。
+
+    只由「写入/覆盖一条可见 assistant 行」的落盘车道推进（见
+    `bump_ceo_session_reply_seq`）；用户消息、编辑、删除、压缩、暂停归档都不动。
+    """
+    metadata = getattr(session, "metadata", None)
+    if not isinstance(metadata, dict):
+        return 0
+    try:
+        return max(0, int(metadata.get(SESSION_REPLY_SEQ_KEY) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def bump_ceo_session_reply_seq(session: Any) -> int:
+    """把会话的可见回复序号 +1 并写回 metadata，返回新值。
+
+    调用方必须保证这次 +1 与它要落盘的那条 assistant 行进同一次
+    `sessions.save()`：序号是未读判据的唯一来源，先落行后 bump 会漏掉
+    「行到了、序号没到」的那一次刷新。异常由调用方包住，不允许打断回合。
+    """
+    next_seq = ceo_session_reply_seq(session) + 1
+    metadata = dict(getattr(session, "metadata", {}) or {})
+    metadata[SESSION_REPLY_SEQ_KEY] = next_seq
+    session.metadata = metadata
+    return next_seq
 
 
 def ensure_ceo_session_metadata(session: Any) -> bool:
@@ -2065,11 +2097,16 @@ def build_session_summary(
     if _inflight_user_message(inflight_turn) is not None:
         message_count += 1
     last_llm_output = latest_llm_output_at(session)
+    try:
+        reply_seq = max(0, int(metadata.get(SESSION_REPLY_SEQ_KEY) or 0))
+    except (TypeError, ValueError):
+        reply_seq = 0
     item = {
         "session_id": session_key,
         "title": title,
         "preview_text": preview_text,
         "message_count": message_count,
+        "reply_seq": reply_seq,
         "created_at": created_at.isoformat() if isinstance(created_at, datetime) else str(created_at or ""),
         "updated_at": updated_at_text,
         "last_llm_output_at": last_llm_output,

@@ -22,6 +22,7 @@ from g3ku.runtime.session_keys import normalize_account_id, parse_china_session_
 from g3ku.runtime.tool_jobs import TOOL_JOB_TERMINAL_STATUSES
 from g3ku.runtime.web_ceo_sessions import (
     _extract_task_ids_from_text,
+    bump_ceo_session_reply_seq,
     clear_inflight_turn_snapshot,
     ensure_ceo_session_metadata,
     injected_heartbeat_event_keys,
@@ -1933,9 +1934,12 @@ class WebSessionHeartbeatService:
                 assistant_payload["turn_id"] = normalized_turn_id
             session.add_message("assistant", str(text or "").strip(), **assistant_payload)
             reply_already_persisted = False
+            reply_seq_changed = True
         else:
             existing = dict(session.messages[existing_index] or {})
-            existing["content"] = str(text or "").strip()
+            previous_text = str(existing.get("content") or "").strip()
+            next_text = str(text or "").strip()
+            existing["content"] = next_text
             if normalized_turn_id:
                 existing["turn_id"] = normalized_turn_id
             merged_metadata = (
@@ -1951,6 +1955,14 @@ class WebSessionHeartbeatService:
             if hasattr(session, "updated_at"):
                 session.updated_at = datetime.now()
             reply_already_persisted = True
+            # 同 turn 同正文的覆盖只是重写同一行，不是「一条新回复」；正文真变了
+            # （心跳修复轮重写）才算，未读角标也就该亮。
+            reply_seq_changed = previous_text != next_text
+        if reply_seq_changed:
+            try:
+                bump_ceo_session_reply_seq(session)
+            except Exception:
+                logger.exception("reply_seq bump failed for heartbeat session {}", session_id)
         if handled_terminal_dedupe_keys:
             self._merge_handled_terminal_keys(session, handled_terminal_dedupe_keys)
         self._session_manager.save(session)

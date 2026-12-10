@@ -3972,6 +3972,15 @@ class RuntimeAgentSession:
                 if turn_id
                 else None
             )
+            if self._state.session_key.startswith("web:"):
+                # 一条可见回复落盘 = 未读序号 +1；覆盖暂停归档行也算（正文确实变了）。
+                # 必须与这条 assistant 行同一次 save：失败只记日志，不能打断回合。
+                from g3ku.runtime.web_ceo_sessions import bump_ceo_session_reply_seq
+
+                try:
+                    bump_ceo_session_reply_seq(persisted_session)
+                except Exception:
+                    logger.exception("reply_seq bump failed for {}", self._state.session_key)
             if archived_index is None:
                 persisted_session.add_message("assistant", assistant_text, **assistant_payload)
             else:
