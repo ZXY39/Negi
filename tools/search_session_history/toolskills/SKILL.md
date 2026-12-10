@@ -42,7 +42,9 @@ Every search also returns `history`:
   excluding internal prompt rows and UI-only rows.
 - `conversation_messages`: the same count including the current turn.
 - `reply_seq`: the monotonic visible-reply counter, or null when unknown.
-- `turn_counter`: the session's user-turn counter, or null when unknown.
+- `turn_counter`: the session's user-turn counter, or null when unknown. It
+  counts user rows including internal heartbeat/cron prompts; judge the history
+  state from `state` and `prior_conversation_messages`, not from this number.
 
 The two counts ignore `roles`, `include_internal` and `include_current_turn`:
 widening a search never changes them.
