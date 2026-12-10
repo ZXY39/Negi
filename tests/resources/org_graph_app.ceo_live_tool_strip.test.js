@@ -227,7 +227,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { applyCeoToolEventToTurn, toggleCeoToolStepOutput, pruneCeoLiveToolSteps, syncPendingLedgerPanelKeys, syncCeoLiveStripEdgeFade, ceoLiveStripScrollGap, ceoToolCallKey, renderExecutionRoundToolChip, renderExecutionRoundToolStrip, renderTurnRoundBlock, HTMLElement };`,
+        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { applyCeoToolEventToTurn, toggleCeoToolStepOutput, pruneCeoLiveToolSteps, recordToolExpansion, getTurnExpansion, syncCeoLiveStripEdgeFade, ceoLiveStripScrollGap, ceoToolCallKey, renderExecutionRoundToolChip, renderExecutionRoundToolStrip, renderTurnRoundBlock, HTMLElement, S };`,
         context
     );
     return context.__testExports;
@@ -405,8 +405,9 @@ test("批次关闭后只摘账本已接手的 chip（连面板），仍在跑的
     void second;
 });
 
-test("批次关闭 + 账本接手：条带序列与账本提交顺序一致，点开的面板按 tool_call_id 交接", () => {
-    const { applyCeoToolEventToTurn, toggleCeoToolStepOutput, pruneCeoLiveToolSteps, syncPendingLedgerPanelKeys } = loadApp();
+test("批次关闭 + 账本接手：点开的面板按 tool_call_id 进入展开意图", () => {
+    const { applyCeoToolEventToTurn, toggleCeoToolStepOutput, pruneCeoLiveToolSteps, getTurnExpansion, S } = loadApp();
+    S.activeSessionId = "s1";
     const turn = makeTurn();
 
     for (let index = 1; index <= 3; index += 1) {
@@ -414,8 +415,8 @@ test("批次关闭 + 账本接手：条带序列与账本提交顺序一致，�
     }
     // 用户点开了第二颗。
     toggleCeoToolStepOutput(stripChildren(turn)[1]);
-    const pending = syncPendingLedgerPanelKeys(turn);
-    assert.deepEqual([...pending], ["call_strip_2"], "面板按 tool_call_id 交给账本");
+    const intent = getTurnExpansion(turn);
+    assert.deepEqual(Object.keys(intent.tools), ["call_strip_2"], "面板按 tool_call_id 进入展开意图");
 
     const liveOrder = callIdSeq(stripChildren(turn));
     turn.lastExecutionTraceSummary = {

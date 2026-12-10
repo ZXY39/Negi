@@ -241,7 +241,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { ceoFriendlyToolName, applyCeoToolEventToTurn, resolveCeoToolEventStatus, toggleCeoToolStepOutput, setCeoToolStepOutput, syncPendingLedgerPanelKeys, activatePendingLedgerToolPanels, ceoLiveToolStepHost, ceoLiveToolPanelsHost, ceoToolCallKey, HTMLElement };`,
+        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { ceoFriendlyToolName, applyCeoToolEventToTurn, resolveCeoToolEventStatus, toggleCeoToolStepOutput, setCeoToolStepOutput, applyCeoExpansionIntent, recordToolExpansion, getTurnExpansion, ceoLiveToolStepHost, ceoLiveToolPanelsHost, ceoToolCallKey, HTMLElement, S };`,
         context
     );
     return context.__testExports;
@@ -522,36 +522,35 @@ function ledgerHandoffTurn(callId = "call_patch", expanded = "true") {
 }
 
 test("an expanded live chip hands its panel over to the ledger chip", () => {
-    const { syncPendingLedgerPanelKeys, activatePendingLedgerToolPanels } = loadApp();
+    const { applyCeoExpansionIntent, recordToolExpansion, S } = loadApp();
+    S.activeSessionId = "s1";
     const { turn, liveHost, panel } = ledgerHandoffTurn();
+    turn.turnId = "turn-handoff";
 
-    const pending = syncPendingLedgerPanelKeys(turn);
-    assert.deepEqual([...pending], ["call_patch"]);
+    // 用户在实时行上点开了这一颗：意图按调用 id 记在回合上。
+    recordToolExpansion(turn, "call_patch", true);
 
     // 账本帧：实时行被摘掉之后才渲染 chip 面板。
     liveHost.children.length = 0;
 
-    activatePendingLedgerToolPanels(turn);
+    applyCeoExpansionIntent(turn);
 
     assert.equal(panel.hidden, false);
-    assert.equal(pending.size, 0);
 });
 
 test("collapsing the live chip before the ledger frame keeps the ledger panel closed", () => {
-    const { syncPendingLedgerPanelKeys, activatePendingLedgerToolPanels } = loadApp();
-    const { turn, liveHost, row, panel } = ledgerHandoffTurn();
+    const { applyCeoExpansionIntent, recordToolExpansion, S } = loadApp();
+    S.activeSessionId = "s1";
+    const { turn, liveHost, panel } = ledgerHandoffTurn();
+    turn.turnId = "turn-handoff";
 
-    const pending = syncPendingLedgerPanelKeys(turn);
-    assert.deepEqual([...pending], ["call_patch"]);
-
-    row.dataset.outputExpanded = "false";
-    syncPendingLedgerPanelKeys(turn);
+    recordToolExpansion(turn, "call_patch", true);
+    recordToolExpansion(turn, "call_patch", false);
     liveHost.children.length = 0;
 
-    activatePendingLedgerToolPanels(turn);
+    applyCeoExpansionIntent(turn);
 
     assert.equal(panel.hidden, true);
-    assert.equal(pending.size, 0);
 });
 
 test("同批 chip 在账本带来新组后仍留在开启批次时那一组，不搬家", () => {

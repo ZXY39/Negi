@@ -169,7 +169,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { renderCeoTurnsIntoTurn, mutateCeoFeed, scrollCeoFeedToBottom, updateCeoScrollToLatestButton, syncCeoFeedTurnActiveClass, setCeoFeedFollowLatest, handleCeoFeedUserGesture, handleCeoFeedScrollEvent, markCeoFeedProgrammaticScroll, S, U };`,
+        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { renderCeoTurnsIntoTurn, recordFlowExpansion, recordStepExpansion, recordToolExpansion, mutateCeoFeed, scrollCeoFeedToBottom, updateCeoScrollToLatestButton, syncCeoFeedTurnActiveClass, setCeoFeedFollowLatest, handleCeoFeedUserGesture, handleCeoFeedScrollEvent, markCeoFeedProgrammaticScroll, S, U };`,
         context
     );
     return context.__testExports;
@@ -196,11 +196,23 @@ function makeRebuildingListEl() {
             });
             this._selectorLists[".task-trace-step"] = steps;
             const roundKeys = [...html.matchAll(/data-round-key="([^"]*)"/g)].map((match) => match[1]);
+            // 账本 chip：意图层按 tool_call_id 找它，所以桩也要把这两个属性带上。
+            const chipTags = [...html.matchAll(/<button[^>]*class="[^"]*task-trace-round-chip[^"]*"[^>]*>/g)]
+                .map((match) => match[0]);
+            const chips = chipTags.map((tag) => {
+                const chip = new StubHTMLElement();
+                const key = /data-tool-key="([^"]*)"/.exec(tag);
+                const callId = /data-tool-call-id="([^"]*)"/.exec(tag);
+                chip.dataset.toolKey = key ? key[1] : "";
+                chip.dataset.toolCallId = callId ? callId[1] : "";
+                return chip;
+            });
             this._selectorLists[".task-trace-round-tools"] = roundKeys.map((roundKey) => {
                 const host = new StubHTMLElement();
                 host.dataset.roundKey = roundKey;
                 host.dataset.activeToolKey = "";
                 host.closest = () => null;
+                host._selectorLists[".task-trace-round-chip"] = chips;
                 return host;
             });
         },
@@ -210,6 +222,7 @@ function makeRebuildingListEl() {
 
 function makeTurn({ flowOpen = false } = {}) {
     return {
+        turnId: "turn-live-a",
         textEl: new StubHTMLElement(),
         flowEl: { hidden: true, open: flowOpen },
         metaEl: { textContent: "" },
@@ -276,7 +289,8 @@ test("同一回合并行 purpose exec 保持一条横向工具条", () => {
 });
 
 test("直播重建保留用户展开的分组与折叠的 Interaction Flow", () => {
-    const { renderCeoTurnsIntoTurn } = loadApp();
+    const { renderCeoTurnsIntoTurn, recordFlowExpansion, recordStepExpansion, recordToolExpansion, S } = loadApp();
+    S.activeSessionId = "s1";
     const turn = makeTurn();
 
     renderCeoTurnsIntoTurn(turn, [turnFixture(1, { withTools: true })]);
@@ -287,11 +301,9 @@ test("直播重建保留用户展开的分组与折叠的 Interaction Flow", () 
     assert.equal(firstSteps[0].open, false);
 
     // 用户操作:展开第一组、选中组里的某个工具、折叠 Flow 容器。
-    firstSteps[0].open = true;
-    const firstHosts = turn.listEl.querySelectorAll(".task-trace-round-tools");
-    assert.ok(firstHosts.length >= 1);
-    firstHosts[0].dataset.activeToolKey = "turn:1:tool:0";
-    turn.flowEl.open = false;
+    recordStepExpansion(turn, "turn:1", true);
+    recordToolExpansion(turn, "call-1", true);
+    recordFlowExpansion(turn, false);
 
     // 新回合增量到达 → 整段重建。
     renderCeoTurnsIntoTurn(turn, [turnFixture(1, { withTools: true }), turnFixture(2)]);
@@ -303,20 +315,20 @@ test("直播重建保留用户展开的分组与折叠的 Interaction Flow", () 
     assert.equal(group1.open, true, "用户展开的分组在重建后必须保持展开");
     assert.equal(group2.open, false, "新分组保持默认折叠");
     const hosts = turn.listEl.querySelectorAll(".task-trace-round-tools");
-    assert.equal(hosts[0].dataset.activeToolKey, "turn:1:tool:0", "组内工具选中必须按组 key 还原");
+    assert.equal(hosts[0].dataset.activeToolKey, "turn:1:tool:call-1", "组内工具选中必须按调用 id 还原");
     assert.equal(turn.flowEl.open, false, "用户折叠的 Flow 容器不能被重建强制展开");
 });
 
-test("首渲染与换轨(turnId 变更清空轨道)仍走默认折叠语义", () => {
-    const { renderCeoTurnsIntoTurn } = loadApp();
+test("换轮(turnId 变更)不沿用上一轮的展开意图", () => {
+    const { renderCeoTurnsIntoTurn, recordStepExpansion, S } = loadApp();
+    S.activeSessionId = "s1";
     const turn = makeTurn();
 
     renderCeoTurnsIntoTurn(turn, [turnFixture(1)]);
-    turn.listEl.querySelectorAll(".task-trace-step")[0].open = true;
+    recordStepExpansion(turn, "turn:1", true);
 
-    // patchCeoInflightTurn 在 turnId 变化时清空 lastExecutionTraceSummary:
-    // 新一轮渲染不得沿用上一轮的展开态(组 key 跨轮会重复)。
-    turn.lastExecutionTraceSummary = null;
+    // 意图按 turnId 隔离：换轮后组 key 会重复，但不得沿用上一轮的表态。
+    turn.turnId = "turn-live-b";
     turn.flowEl.open = false;
     renderCeoTurnsIntoTurn(turn, [turnFixture(1)]);
 

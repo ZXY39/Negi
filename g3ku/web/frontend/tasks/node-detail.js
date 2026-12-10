@@ -1051,7 +1051,7 @@ function renderExecutionRoundToolStrip(round, tools) {
     `;
 }
 
-function setTraceRoundActiveTool(roundHost, nextToolKey = "") {
+function setTraceRoundActiveTool(roundHost, nextToolKey = "", { reason = "restore" } = {}) {
     if (!(roundHost instanceof HTMLElement)) return;
     const normalizedToolKey = String(nextToolKey || "").trim();
     roundHost.dataset.activeToolKey = normalizedToolKey;
@@ -1071,6 +1071,10 @@ function setTraceRoundActiveTool(roundHost, nextToolKey = "") {
             hydrateNoteReadNames(panel);
         }
     });
+    // 用户点开的这一颗要写进回合的展开意图（重建后还开在这一颗上）；程序恢复不写。
+    if (typeof ceoTraceRoundToolIntentHook === "function") {
+        ceoTraceRoundToolIntentHook(roundHost, normalizedToolKey, { reason });
+    }
 }
 
 function bindTraceRoundToolStrips(traceList) {
@@ -1083,7 +1087,7 @@ function bindTraceRoundToolStrips(traceList) {
         if (!(roundHost instanceof HTMLElement)) return;
         const toolKey = String(chip.dataset.toolKey || "").trim();
         const currentToolKey = String(roundHost.dataset.activeToolKey || "").trim();
-        setTraceRoundActiveTool(roundHost, currentToolKey === toolKey ? "" : toolKey);
+        setTraceRoundActiveTool(roundHost, currentToolKey === toolKey ? "" : toolKey, { reason: "user" });
         if (typeof scheduleTaskDetailSessionPersist === "function") scheduleTaskDetailSessionPersist();
     });
 }

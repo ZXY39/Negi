@@ -6295,6 +6295,225 @@ function queueCeoReplyDelta(payload = {}, { sessionId = activeSessionId() } = {}
     return true;
 }
 
+// --- 回合展开意图层 ---------------------------------------------------------------
+// 折叠态不能只活在 DOM 上：renderCeoTurnsIntoTurn 每次整段重建，capture 只能看到
+// 「当前长什么样」，分不清默认展开与用户要求。这里按 turnId 记「用户改过什么」，
+// 渲染时先画默认值，再按意图覆盖；程序恢复写入用 WeakMap 屏蔽，不落成用户意图。
+// 同一范式见会话菜单 S.ceoSessionMenuOpenId 与任务卡 S.taskCardMenuOpenId。
+const CEO_EXPANSION_MAX_TURNS = 200;
+const CEO_EXPANSION_WRITE_GUARD = new WeakMap();
+
+function ceoExpansionStore({ create = true } = {}) {
+    // 测试与极早启动阶段可能没有 ApiClient：只认已落地的 S.activeSessionId，
+    // 认不出会话就不记意图（宁可回到默认折叠，也不跨会话串态）。
+    const sessionId = String(S.activeSessionId || "").trim()
+        || (typeof ApiClient !== "undefined" && typeof ApiClient?.getActiveSessionId === "function"
+            ? String(ApiClient.getActiveSessionId() || "").trim()
+            : "");
+    if (!sessionId) return null;
+    if (!S.ceoExpansion || typeof S.ceoExpansion !== "object") {
+        if (!create) return null;
+        S.ceoExpansion = {};
+    }
+    if (!S.ceoExpansion[sessionId] || typeof S.ceoExpansion[sessionId] !== "object") {
+        if (!create) return null;
+        S.ceoExpansion[sessionId] = {};
+    }
+    return S.ceoExpansion[sessionId];
+}
+
+function ceoTurnExpansionKey(turn) {
+    return String(normalizeCeoTurnId(turn?.turnId || "") || "").trim();
+}
+
+function getTurnExpansion(turn) {
+    const key = ceoTurnExpansionKey(turn);
+    if (!key) return null;
+    const store = ceoExpansionStore({ create: false });
+    const entry = store?.[key];
+    return entry && typeof entry === "object" ? entry : null;
+}
+
+function ensureTurnExpansion(turn) {
+    const key = ceoTurnExpansionKey(turn);
+    if (!key) return null;
+    const store = ceoExpansionStore();
+    if (!store) return null;
+    if (!store[key] || typeof store[key] !== "object") {
+        store[key] = { steps: {}, tools: {}, updatedAt: 0 };
+    }
+    store[key].updatedAt = Date.now();
+    return store[key];
+}
+
+function pruneCeoExpansionState() {
+    const store = ceoExpansionStore({ create: false });
+    if (!store) return;
+    const keys = Object.keys(store);
+    if (keys.length <= CEO_EXPANSION_MAX_TURNS) return;
+    keys
+        .sort((a, b) => Number(store[a]?.updatedAt || 0) - Number(store[b]?.updatedAt || 0))
+        .slice(0, keys.length - CEO_EXPANSION_MAX_TURNS)
+        .forEach((key) => { delete store[key]; });
+}
+
+function recordFlowExpansion(turn, open) {
+    const entry = ensureTurnExpansion(turn);
+    if (!entry) return null;
+    entry.flow = !!open;
+    pruneCeoExpansionState();
+    return entry;
+}
+
+function recordStepExpansion(turn, traceKey, open) {
+    const key = String(traceKey || "").trim();
+    const entry = ensureTurnExpansion(turn);
+    if (!key || !entry) return null;
+    if (!entry.steps || typeof entry.steps !== "object") entry.steps = {};
+    entry.steps[key] = !!open;
+    pruneCeoExpansionState();
+    return entry;
+}
+
+function setExpansionState(el, open) {
+    if (!el) return;
+    const next = !!open;
+    if (el.open === next) return;
+    CEO_EXPANSION_WRITE_GUARD.set(el, next);
+    el.open = next;
+}
+
+function handleCeoExpansionToggle(turn, target) {
+    if (!turn || !target) return false;
+    // 每个程序写只消费一次：事件到达即摘掉记录，残留不会把下一次用户操作吞掉。
+    const guarded = CEO_EXPANSION_WRITE_GUARD.get(target);
+    if (guarded !== undefined) {
+        CEO_EXPANSION_WRITE_GUARD.delete(target);
+        if (guarded === !!target.open) return false;
+    }
+    if (turn.flowEl && target === turn.flowEl) {
+        recordFlowExpansion(turn, !!target.open);
+        return true;
+    }
+    if (target.classList?.contains?.("task-trace-step")) {
+        const traceKey = String(target.dataset?.traceKey || "").trim();
+        if (traceKey) {
+            recordStepExpansion(turn, traceKey, !!target.open);
+            return true;
+        }
+    }
+    return false;
+}
+
+function bindCeoExpansionIntent(turn) {
+    const host = turn?.el;
+    if (!host || host.ceoExpansionBound) return;
+    if (typeof host.addEventListener !== "function") return;
+    host.ceoExpansionBound = true;
+    // toggle 不冒泡，只能挂在祖先的捕获阶段；flow 与组 details 都在这棵子树里。
+    host.addEventListener("toggle", (event) => {
+        handleCeoExpansionToggle(turn, event?.target || null);
+    }, true);
+}
+
+function recordToolExpansion(turn, callKey, expanded) {
+    const key = String(callKey || "").trim();
+    const entry = ensureTurnExpansion(turn);
+    if (!key || !entry) return null;
+    if (!entry.tools || typeof entry.tools !== "object") entry.tools = {};
+    if (expanded) {
+        // 与在飞/账本现有的「一次只开一颗」同义：整批只保留一个调用。
+        entry.tools = { [key]: true };
+    } else {
+        delete entry.tools[key];
+    }
+    pruneCeoExpansionState();
+    return entry;
+}
+
+function ceoTurnFromElement(el) {
+    const turnEl = el && typeof el.closest === "function" ? el.closest(".ceo-turn-message") : null;
+    return turnEl?.__ceoTurn || el?.__ceoTurn || null;
+}
+
+// 账本 chip 的点击走 node-detail 的 setTraceRoundActiveTool；只有用户点击（reason=user）
+// 才写意图，程序恢复（restore）不写。
+function ceoTraceRoundToolIntentHook(roundHost, toolKey, { reason = "restore" } = {}) {
+    if (reason !== "user") return;
+    const turn = ceoTurnFromElement(roundHost);
+    if (!turn) return;
+    const chips = Array.from(roundHost?.querySelectorAll?.(".task-trace-round-chip") || []);
+    const normalizedToolKey = String(toolKey || "").trim();
+    const chip = chips.find((candidate) => String(candidate?.dataset?.toolKey || "").trim() === normalizedToolKey);
+    const callKey = ceoToolCallKey(chip?.dataset?.toolCallId || "");
+    if (!callKey) return;
+    recordToolExpansion(turn, callKey, !!normalizedToolKey);
+}
+
+// 程序恢复面板开合：只改 DOM，不写意图（用户入口是 toggleCeoToolStepOutput）。
+function setToolPanelExpanded(chip, expanded) {
+    if (!(chip instanceof HTMLElement)) return;
+    const next = expanded ? "true" : "false";
+    if (chip.dataset.outputExpanded === next) return;
+    chip.dataset.outputExpanded = next;
+    if (next === "true") collapseSiblingCeoToolPanels(chip);
+    syncCeoToolStepOutput(chip);
+}
+
+// 用户点开的面板要让它的宿主可见：组与流程框没有用户表态时临时打开（不写意图），
+// 用户明确折叠过的不强行打开。
+function ensureExpansionVisible(turn, el) {
+    if (!turn || !el) return;
+    const intent = getTurnExpansion(turn);
+    const stepEl = typeof el.closest === "function" ? el.closest(".task-trace-step") : null;
+    if (stepEl) {
+        const traceKey = String(stepEl?.dataset?.traceKey || "").trim();
+        const value = traceKey ? intent?.steps?.[traceKey] : undefined;
+        if (typeof value !== "boolean" && !stepEl.open) setExpansionState(stepEl, true);
+    }
+    const flowValue = intent?.flow;
+    if (turn.flowEl && typeof flowValue !== "boolean" && !turn.flowEl.open) {
+        setExpansionState(turn.flowEl, true);
+    }
+}
+
+function applyCeoExpansionIntent(turn) {
+    if (!turn?.listEl) return;
+    const intent = getTurnExpansion(turn);
+    if (turn.flowEl && typeof intent?.flow === "boolean") {
+        setExpansionState(turn.flowEl, intent.flow);
+    }
+    Array.from(turn.listEl.querySelectorAll(".task-trace-step") || []).forEach((stepEl) => {
+        const traceKey = String(stepEl?.dataset?.traceKey || "").trim();
+        if (!traceKey) return;
+        const value = intent?.steps?.[traceKey];
+        if (typeof value === "boolean") setExpansionState(stepEl, value);
+    });
+    const tools = intent?.tools && typeof intent.tools === "object" ? intent.tools : {};
+    const wantedCallKey = Object.keys(tools).find((key) => tools[key]) || "";
+    if (!wantedCallKey) return;
+    // 在飞条带优先：交接期同一次调用两边都在，账本那一颗本来就被 liveKeys 藏着。
+    const liveChip = ceoLiveToolRounds(turn)
+        .flatMap((roundEl) => Array.from(ceoLiveToolStripOf(roundEl)?.children || []))
+        .find((item) => ceoToolCallKey(item?.dataset?.toolCallId || "") === wantedCallKey);
+    if (liveChip) {
+        setToolPanelExpanded(liveChip, true);
+        ensureExpansionVisible(turn, liveChip);
+        return;
+    }
+    // 账本条带：按 tool_call_id 前缀认同一颗 chip，恢复它自己的 toolKey。
+    Array.from(turn.listEl.querySelectorAll(".task-trace-round-tools") || []).forEach((host) => {
+        const chips = Array.from(host.querySelectorAll?.(".task-trace-round-chip") || []);
+        const chip = chips.find((candidate) => ceoToolCallKey(candidate?.dataset?.toolCallId || "") === wantedCallKey);
+        const toolKey = String(chip?.dataset?.toolKey || "").trim();
+        if (!chip || !toolKey) return;
+        if (typeof setTraceRoundActiveTool === "function") {
+            setTraceRoundActiveTool(host, toolKey, { reason: "restore" });
+        }
+        ensureExpansionVisible(turn, chip);
+    });
+}
+
 function resetCeoToolFlow(turn) {
     if (!turn?.listEl || !turn?.flowEl) return;
     // 先撑住旧高度再清空：清空那一刻外层会把 scrollTop 夹到新的 maxTop，
@@ -6395,6 +6614,34 @@ function applyCeoTurnTraceViewState(turn = null, viewState = null) {
             if (!turn?.listEl || turn.appliedTraceViewState !== viewState) return;
             Array.from(turn.listEl.querySelectorAll(".task-trace-step") || []).forEach((stepEl) => {
                 applyNestedScrollState(stepEl, String(stepEl?.dataset?.traceKey || "").trim(), viewState.scrolls);
+            });
+        });
+    }
+}
+
+// 滚动位置仍按 DOM 捕获（它不是「意图」）：展开态换成意图层后，只有 scrollTop 还需要
+// 在整段重建前记一份、重建后放回去；hydrate 落地内容变高后再补一次。
+function captureCeoTurnScrolls(turn = null) {
+    if (!turn?.listEl || typeof turn.listEl.querySelectorAll !== "function") return null;
+    const scrolls = {};
+    Array.from(turn.listEl.querySelectorAll(".task-trace-step") || []).forEach((stepEl) => {
+        const traceKey = String(stepEl?.dataset?.traceKey || "").trim();
+        if (traceKey) captureNestedScrollState(stepEl, traceKey, scrolls);
+    });
+    return scrolls;
+}
+
+function applyCeoTurnScrolls(turn = null, scrolls = null) {
+    if (!scrolls || !turn?.listEl || typeof turn.listEl.querySelectorAll !== "function") return;
+    Array.from(turn.listEl.querySelectorAll(".task-trace-step") || []).forEach((stepEl) => {
+        applyNestedScrollState(stepEl, String(stepEl?.dataset?.traceKey || "").trim(), scrolls);
+    });
+    turn.appliedTraceScrolls = scrolls;
+    if (typeof whenTraceHydrationSettled === "function") {
+        whenTraceHydrationSettled().then(() => {
+            if (!turn?.listEl || turn.appliedTraceScrolls !== scrolls) return;
+            Array.from(turn.listEl.querySelectorAll(".task-trace-step") || []).forEach((stepEl) => {
+                applyNestedScrollState(stepEl, String(stepEl?.dataset?.traceKey || "").trim(), scrolls);
             });
         });
     }
@@ -6806,10 +7053,9 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false } 
     // 按轨道实际吸收的正文剪一遍，避免同一段在轨道与气泡各显示一次。
     pruneCeoStickerSheetStreamTexts(turn, descriptors);
     syncCeoTurnLoadingOnlyState(turn, false);
-    const turnViewState = captureCeoTurnTraceViewState(turn);
-    // 实时行此刻还挂在（旧）DOM 上：先把用户点开的面板记下来，行被摘掉后由账本 chip 接手。
-    syncPendingLedgerPanelKeys(turn);
+    const turnScrolls = captureCeoTurnScrolls(turn);
     resetCeoToolFlow(turn);
+    if (turn.el) turn.el.__ceoTurn = turn;
     turn.el?.classList?.add?.("ceo-timeline");
     let lastGroupIndex = -1;
     descriptors.forEach((step, index) => {
@@ -6876,13 +7122,13 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false } 
     // 框默认折叠；用户此前展开过的话由 applyCeoTurnTraceViewState 按 flowOpen 还原。
     refreshCeoFlowUsage(turn);
     syncCeoFlowDotGeometry();
-    applyCeoTurnTraceViewState(turn, turnViewState);
     // 整帧重建换掉了 listEl，实时行先躲在容器里；这一帧账本已经画上的调用让它退场，
     // 还在跑的挂回新的组体内——同一件事不再因为换帧而改变位置。
     pruneCeoLiveToolSteps(turn, turn.lastExecutionTraceSummary);
     if (turn?.liveToolStepsEl?.children?.length) ceoLiveToolHostAttach(turn);
-    // 实时行已退场的调用：账本里同一次调用的面板按用户先前点开的状态激活，不再折叠。
-    activatePendingLedgerToolPanels(turn);
+    // 意图要在实时容器重挂之后应用：ensureExpansionVisible 需要完整的祖先链。
+    applyCeoExpansionIntent(turn);
+    applyCeoTurnScrolls(turn, turnScrolls);
     updateCeoTurnMeta(turn, turn.railMetaLabel);
     if (typeof bindTraceOutputAutoLoad === "function") bindTraceOutputAutoLoad(turn.listEl);
     if (typeof hydrateTraceOutputBlocks === "function") {
@@ -6896,6 +7142,7 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false } 
     releaseCeoToolFlowHeight(turn);
     // 整帧重建会换掉列表内容：跟随态下把视图送回底部。
     scrollCeoLiveToolListToBottom(turn);
+    bindCeoExpansionIntent(turn);
     return turn.steps;
 }
 
@@ -6955,9 +7202,6 @@ function patchCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = "i
         turn.usage = null;
         turn.completedAt = "";
         turn.requestedAt = "";
-        // 上一轮没收尾的实时行不能跟着回合对象带到新轮次里；跨轮复用时用户点开的
-        // 面板不能继承到新回合的工具上（call id 也不相同）。
-        turn.pendingLedgerPanelKeys = new Set();
         // 上一轮没收尾的实时行不能跟着回合对象带到新轮次里
         clearCeoLiveToolSteps(turn);
     }
@@ -8587,6 +8831,12 @@ function toggleCeoToolStepOutput(item) {
         const argsCode = ceoLiveToolPanelFor(item)?.querySelector?.(".live-tool-field-arguments .task-trace-code");
         if (argsCode) void ensureTraceArgumentsCodeBlockContent(argsCode);
     }
+    // 用户点开/收起这一颗是意图，重建（含交接给账本）后还开在它上面。
+    const turn = ceoTurnFromElement(item);
+    const callKey = ceoToolCallKey(item.dataset?.toolCallId || "");
+    if (turn && callKey) {
+        recordToolExpansion(turn, callKey, next === "true");
+    }
 }
 
 async function copyCeoBubbleContent(button) {
@@ -9302,41 +9552,6 @@ function clearCeoLiveToolSteps(turn) {
     if (host?.parentElement && typeof host.remove === "function") host.remove();
 }
 
-// 实时行被账本接手时，用户点开的面板要跟着这次调用留在账本里：行会随补丁帧被摘掉，
-// DOM 上的展开态随行消失（看起来就是"工具成功后自动折叠"）。按 tool_call_id（`|`
-// 前缀口径）把展开的实时调用记在回合上，等账本同一次调用的 chip 出现时激活它的面板；
-// 仍在飞的行被用户收回时同步撤销，行被摘掉后保留到有 chip 消费它。
-function syncPendingLedgerPanelKeys(turn) {
-    if (!(turn?.pendingLedgerPanelKeys instanceof Set)) turn.pendingLedgerPanelKeys = new Set();
-    ceoLiveToolChips(turn).forEach((item) => {
-        if (!(item instanceof HTMLElement)) return;
-        const key = ceoToolCallKey(item.dataset?.toolCallId || "");
-        if (!key) return;
-        if (item.dataset?.outputExpanded === "true") turn.pendingLedgerPanelKeys.add(key);
-        else turn.pendingLedgerPanelKeys.delete(key);
-    });
-    return turn.pendingLedgerPanelKeys;
-}
-
-function activatePendingLedgerToolPanels(turn) {
-    const pending = turn?.pendingLedgerPanelKeys;
-    if (!(pending instanceof Set) || !pending.size) return;
-    if (!(turn?.listEl instanceof HTMLElement) || typeof setTraceRoundActiveTool !== "function") return;
-    const consumed = new Set();
-    Array.from(turn.listEl.querySelectorAll(".task-trace-round-tools") || []).forEach((host) => {
-        if (!(host instanceof HTMLElement)) return;
-        const chip = Array.from(host.querySelectorAll(".task-trace-round-chip") || []).find((candidate) => {
-            const key = ceoToolCallKey(candidate?.dataset?.toolCallId || "");
-            return key && pending.has(key) && !consumed.has(key);
-        });
-        const toolKey = String(chip?.dataset?.toolKey || "").trim();
-        if (!chip || !toolKey) return;
-        setTraceRoundActiveTool(host, toolKey);
-        consumed.add(ceoToolCallKey(chip.dataset?.toolCallId || ""));
-    });
-    consumed.forEach((key) => pending.delete(key));
-}
-
 // 面板里的一个字段（「参数」或「工具输出」）：标签行 + 复制钮 + 代码框。
 // 结构与账本 renderTraceField 那一份对齐（同一批 class），样式不用另写。
 function buildCeoLiveToolField({ fieldClass = "", labelText = "" } = {}) {
@@ -9488,6 +9703,8 @@ function applyCeoToolEventToTurn(turn, event = {}) {
         item = document.createElement("button");
         item.setAttribute("type", "button");
         item.className = "task-trace-round-chip running";
+        // chip 出生就认自己的回合：用户点开时写意图不依赖 DOM 祖先链（整帧重建期间会断）。
+        item.__ceoTurn = turn;
         if (callKey) item.dataset.toolKey = `live:${callKey}`;
         item.dataset.outputExpanded = "false";
         item.setAttribute("aria-pressed", "false");
@@ -9705,8 +9922,7 @@ function finalizeCeoTurn(text, meta = {}) {
             }
             if (finalTurns.length) {
                 // 收尾帧先摘掉实时行：正式工具这时已经在这组里，留着一份就是同一件事画两遍。
-                // 摘之前把用户点开的面板记进回合，账本 chip 落地后照原样激活。
-                syncPendingLedgerPanelKeys(turn);
+                // 用户点开的面板已经在回合展开意图里，账本 chip 落地后按 tool_call_id 激活。
                 clearCeoLiveToolSteps(turn);
                 renderCeoTurnsIntoTurn(turn, finalTurns);
             }
@@ -9795,8 +10011,7 @@ function finalizeCeoTurn(text, meta = {}) {
             }
             if (finalTurns.length) {
                 // 收尾帧先摘掉实时行：正式工具这时已经在这组里，留着一份就是同一件事画两遍。
-                // 摘之前把用户点开的面板记进回合，账本 chip 落地后照原样激活。
-                syncPendingLedgerPanelKeys(turn);
+                // 用户点开的面板已经在回合展开意图里，账本 chip 落地后按 tool_call_id 激活。
                 clearCeoLiveToolSteps(turn);
                 renderCeoTurnsIntoTurn(turn, finalTurns);
             }
