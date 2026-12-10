@@ -8791,16 +8791,16 @@ function ceoFlowToolLabel(title) {
     return /^[A-Za-z][A-Za-z0-9_.-]*$/.test(text) ? `调用 ${text} 工具` : text;
 }
 
-// 轨道里最新收尾的那一跳：实时行与账本 chip 两条车道共用一份标题，按完成时刻取最新；
-// 账本 chip 不带完成时刻，退成文档顺序（同一批并行时谁后发起就算谁后收尾）。
-function ceoFlowLatestToolLabel(turn) {
+// 轨道里已经收尾的调用。id 用 tool_call_id：同一次调用在实时条带与账本里各有一颗 chip，
+// 靠它认成同一件事，标题在两条车道上偶尔不同字（账本参数被截断）也不会来回换。
+function ceoFlowCompletedToolRows(turn) {
     const listEl = turn?.listEl;
-    if (!listEl?.querySelectorAll) return "";
+    if (!listEl?.querySelectorAll) return [];
     const rows = Array.from(
         listEl.querySelectorAll(".task-trace-live-steps .interaction-step, .task-trace-round-chip") || []
     );
-    let best = null;
-    rows.forEach((row) => {
+    const done = [];
+    rows.forEach((row, index) => {
         if (!row || row.hidden) return;
         // 批次被实时行接管时，账本里同一次调用的 chip 是藏着的（宿主的 hidden 或整组的
         // is-tool-shadowed）：藏着的那份不算"看得见的最新"。
@@ -8810,23 +8810,57 @@ function ceoFlowLatestToolLabel(turn) {
         const label = ceoFlowToolLabel(ceoFlowToolRowTitle(row));
         if (!label) return;
         const finishedMs = Date.parse(String(row.dataset?.finishedAt || ""));
-        const score = Number.isFinite(finishedMs) ? finishedMs : Number.NEGATIVE_INFINITY;
-        if (!best || score >= best.score) best = { score, label };
+        done.push({
+            id: String(row.dataset?.toolCallId || "").trim() || `label:${label}`,
+            label,
+            score: Number.isFinite(finishedMs) ? finishedMs : Number.NEGATIVE_INFINITY,
+            index,
+        });
     });
-    return best ? best.label : "";
+    return done;
+}
+
+// 一组收尾里"最新"的那一跳：按完成时刻，并列时取文档顺序靠后的（同一帧里一起收尾的）。
+function ceoFlowLatestToolRow(rows) {
+    let best = null;
+    rows.forEach((row) => {
+        if (!best || row.score >= best.score) best = row;
+    });
+    return best;
 }
 
 // 一串工具连着收尾时按最短间隔合并：窗口里先按老的读数显示，窗口一结束直接落到最新那条，
 // 不逐条闪过去（快速连收尾时文字会像抽搐）。
+//
+// 只认"又有一个调用收尾了"：每次记下已经当过读数的那批 tool_call_id，只有没见过的 id
+// 才能改写这一行。账本重建、实时条带搬到别的组、同一批重排、某一行暂时丢了完成时刻，
+// 都不会把读数拽回更早的那一跳。
 function resolveCeoFlowToolUsageLabel(turn, nowMs) {
     const shown = String(turn?.flowUsageToolLabel || "");
-    const latest = ceoFlowLatestToolLabel(turn);
-    if (!latest || latest === shown) return shown;
+    const rows = ceoFlowCompletedToolRows(turn);
+    const seen = turn?.flowUsageDoneIds instanceof Set ? turn.flowUsageDoneIds : null;
+    if (!seen) {
+        // 首帧（刷新后重建、切会话、历史回合）：把现有已收尾的调用都记下，读数取最新那一跳。
+        turn.flowUsageDoneIds = new Set(rows.map((row) => row.id));
+        if (!rows.length) return shown;
+        const latest = ceoFlowLatestToolRow(rows);
+        turn.flowUsageToolLabel = latest.label;
+        turn.flowUsageToolLabelAt = nowMs;
+        return latest.label;
+    }
+    const fresh = rows.filter((row) => !seen.has(row.id));
+    if (!fresh.length) return shown;
+    const latest = ceoFlowLatestToolRow(fresh);
+    if (latest.label === shown) {
+        fresh.forEach((row) => seen.add(row.id));
+        return shown;
+    }
     const lastAt = Number(turn?.flowUsageToolLabelAt) || 0;
     if (!shown || nowMs - lastAt >= CEO_FLOW_TOOL_LABEL_MIN_GAP_MS) {
-        turn.flowUsageToolLabel = latest;
+        fresh.forEach((row) => seen.add(row.id));
+        turn.flowUsageToolLabel = latest.label;
         turn.flowUsageToolLabelAt = nowMs;
-        return latest;
+        return latest.label;
     }
     if (!turn.flowUsageToolLabelTimer && typeof setTimeout === "function") {
         turn.flowUsageToolLabelTimer = setTimeout(() => {

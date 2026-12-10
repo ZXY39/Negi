@@ -206,10 +206,10 @@ test("flow header renders the turn duration and the live ticker refreshes it", (
     assert.equal(turn.flowUsageEl.textContent, "65s");
 });
 
-function makeChipRow({ title = "", status = "success", finishedAt = "", hidden = false } = {}) {
+function makeChipRow({ id = "", title = "", status = "success", finishedAt = "", hidden = false } = {}) {
     return {
         hidden,
-        dataset: { traceStatus: status, finishedAt },
+        dataset: { toolCallId: id, traceStatus: status, finishedAt },
         querySelector: (selector) => (String(selector).includes("title") ? { textContent: title } : null),
         closest: () => null,
     };
@@ -433,4 +433,49 @@ test("a long label is cut to the column and ends with exactly one ellipsis", () 
     assert.equal(ceoFlowFitLabel("abcdefgh", () => false), "\u2026");
     // 没有尺子（这一行还没排出来）时原样返回，交给 CSS 的省略号兜底。
     assert.equal(ceoFlowFitLabel("abcdefgh", null), "abcdefgh");
+});
+
+test("the summary label only moves forward, never back to an older tool", () => {
+    const api = loadApp();
+    const turn = makeTurn({ requestedAt: ISO(Date.now() - 65000) });
+    const rowA = makeChipRow({ id: "c1", title: "编辑 A 文件", status: "success", finishedAt: "2026-10-25T10:00:12+08:00" });
+    const rowB = makeChipRow({ id: "c2", title: "写入 B 文件", status: "success", finishedAt: "2026-10-25T10:00:12+08:00" });
+    let rows = [rowA, rowB];
+    turn.listEl = { querySelectorAll: () => rows };
+    api.refreshCeoFlowUsage(turn);
+    const first = turn.flowUsageEl.textContent;
+    assert.equal(first, "65s\u00a0\u00a0\u00a0写入 B 文件");
+
+    // 同一批重排（账本重建、实时条带换挂载位置）：读数不能跟着换。
+    rows = [rowB, rowA];
+    turn.flowUsageToolLabelAt = 0;
+    api.refreshCeoFlowUsage(turn);
+    assert.equal(turn.flowUsageEl.textContent, first);
+
+    // 收尾后又来一帧非终态，旧行暂时丢了完成时刻：也不能退回更早那一跳。
+    rowA.dataset.finishedAt = "";
+    turn.flowUsageToolLabelAt = 0;
+    api.refreshCeoFlowUsage(turn);
+    assert.equal(turn.flowUsageEl.textContent, first);
+
+    // 真有一个新调用收尾时才往前走。
+    rows = [rowB, rowA, makeChipRow({ id: "c3", title: "读取记忆", status: "success", finishedAt: "2026-10-25T10:00:18+08:00" })];
+    turn.flowUsageToolLabelAt = 0;
+    api.refreshCeoFlowUsage(turn);
+    assert.equal(turn.flowUsageEl.textContent, "65s\u00a0\u00a0\u00a0读取记忆");
+});
+
+test("a call keeps its label when the ledger renders it with a shorter title", () => {
+    const api = loadApp();
+    const turn = makeTurn({ requestedAt: ISO(Date.now() - 65000) });
+    const live = makeChipRow({ id: "c1", title: "编辑 JS 文件", status: "success", finishedAt: "2026-10-25T10:00:12+08:00" });
+    turn.listEl = { querySelectorAll: () => [live] };
+    api.refreshCeoFlowUsage(turn);
+    assert.equal(turn.flowUsageEl.textContent, "65s\u00a0\u00a0\u00a0编辑 JS 文件");
+
+    // 实时行退场、账本接手同一次调用：账本参数被截断，标题掉了扩展名，读数不该跟着变。
+    turn.listEl = { querySelectorAll: () => [makeChipRow({ id: "c1", title: "编辑文件", status: "success" })] };
+    turn.flowUsageToolLabelAt = 0;
+    api.refreshCeoFlowUsage(turn);
+    assert.equal(turn.flowUsageEl.textContent, "65s\u00a0\u00a0\u00a0编辑 JS 文件");
 });
