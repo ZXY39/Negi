@@ -1,3 +1,4 @@
+import errno
 import os
 
 
@@ -34,6 +35,29 @@ def describe_exception(exc: BaseException | None) -> str:
     if rendered and rendered != f'{name}()':
         return f'{name}: {rendered}'
     return name
+
+
+def is_resource_exhaustion(exc: BaseException | None) -> bool:
+    """资源耗尽类异常：可恢复，不应写成不可逆的 failed 终态。
+
+    覆盖 Python 堆耗尽（MemoryError）、系统级 ENOMEM，以及 SQLite 在内存不足时
+    抛出的 OperationalError('out of memory')。磁盘满（ENOSPC）走独立的磁盘治理道，
+    不在这里归并。
+    """
+    if exc is None:
+        return False
+    if isinstance(exc, MemoryError):
+        return True
+    if isinstance(exc, OSError) and getattr(exc, 'errno', None) == errno.ENOMEM:
+        return True
+    try:
+        import sqlite3
+
+        if isinstance(exc, sqlite3.OperationalError) and 'out of memory' in str(exc or '').lower():
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def describe_exception_chain(exc: BaseException | None, *, max_depth: int = 5) -> str:

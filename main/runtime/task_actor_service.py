@@ -8,7 +8,7 @@ from typing import Any
 
 from loguru import logger
 
-from main.errors import NodePausedError, TaskPausedError, describe_exception
+from main.errors import NodePausedError, TaskPausedError, describe_exception, is_resource_exhaustion
 from main.models import (
     NodeFinalResult,
     normalize_final_acceptance_metadata,
@@ -1189,6 +1189,24 @@ class TaskActorService:
                 blocking_reason='canceled',
             )
         except Exception as exc:
+            if is_resource_exhaustion(exc) and root_node is not None:
+                # 资源耗尽（内存/ENOMEM/SQLite out of memory）是环境问题，不是任务
+                # 业务失败：把根节点转成可恢复的 error 暂停，任务保持 in_progress，
+                # 交给 resume 或重启恢复。直接判 failed 会把可恢复的引擎级错误写成
+                # 不可逆终态（2026-12-10 task:93f215c1db72）。
+                text = describe_exception(exc)
+                try:
+                    self._node_runner._mark_node_paused(
+                        task_id,
+                        root_node.node_id,
+                        reason='error',
+                        remark=text,
+                        escalation_reason=text,
+                    )
+                except Exception:
+                    pass
+                control_only_return = True
+                return
             text = describe_exception(exc)
             result = NodeFinalResult(
                 status='failed',

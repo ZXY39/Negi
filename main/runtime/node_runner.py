@@ -474,8 +474,16 @@ class NodeRunner:
         return text[: max_chars - 3].rstrip() + '...'
 
     def _capture_memory_error_diagnostics(self, *, task_id: str, node_id: str, exc: MemoryError) -> None:
-        task = self._store.get_task(task_id)
-        node = self._store.get_node(node_id)
+        # 内存耗尽时读库本身可能再次失败；诊断是附加信息，绝不允许把异常从
+        # error-pause 路径上顶掉。
+        try:
+            task = self._store.get_task(task_id)
+        except Exception:
+            task = None
+        try:
+            node = self._store.get_node(node_id)
+        except Exception:
+            node = None
         frame: dict[str, Any] = {}
         reader = getattr(self._log_service, 'read_runtime_frame', None)
         if callable(reader):
@@ -727,8 +735,31 @@ class NodeRunner:
         gate = _NodeTurnGate()
         self._node_turn_gates[node_id] = gate
         try:
-            gate.result = await self._run_node_turn(task_id, node_id)
-            return gate.result
+            try:
+                gate.result = await self._run_node_turn(task_id, node_id)
+                return gate.result
+            except (NodePausedError, TaskPausedError, asyncio.CancelledError):
+                raise
+            except Exception as exc:
+                # 最后一道：任何非控制类异常都归一化为可恢复的 error 暂停。
+                # 这一步不再依赖 _run_node_turn 内部的任何保护；落账失败也不阻断。
+                text = describe_exception(exc)
+                node = None
+                try:
+                    node = self._store.get_node(node_id)
+                except Exception:
+                    node = None
+                try:
+                    self._persist_error_and_pause_best_effort(
+                        task_id=task_id,
+                        node_id=node_id,
+                        text=text,
+                        node_goal=str(getattr(node, 'goal', '') or ''),
+                        escalation_reason=text,
+                    )
+                except Exception:
+                    pass
+                raise NodePausedError(task_id, node_id) from exc
         except BaseException as exc:
             gate.error = exc
             raise
@@ -737,48 +768,50 @@ class NodeRunner:
             gate.done.set()
 
     async def _run_node_turn(self, task_id: str, node_id: str) -> NodeFinalResult:
-        task = self._store.get_task(task_id)
-        node = self._store.get_node(node_id)
-        if task is None or node is None:
-            raise ValueError(f'missing task or node: {task_id} / {node_id}')
-        if node.node_kind == KIND_ACCEPTANCE:
-            node = self._refresh_acceptance_node_metadata(task=task, node=node)
-        if node.status in {STATUS_SUCCESS, STATUS_FAILED}:
-            return self._result_from_record(node)
-        # Cancellation has priority over a node pause so a canceled task cannot
-        # leave a paused node and its dispatcher waiter stranded.
-        if bool(getattr(task, 'cancel_requested', False)):
-            return self._mark_failed(task_id, node.node_id, reason='canceled')
-        if bool(getattr(node, 'pause_requested', False)) or bool(getattr(node, 'is_paused', False)):
-            self._log_service.set_node_pause_state(
-                task_id,
-                node.node_id,
-                pause_requested=True,
-                is_paused=True,
-                pause_reason=str(getattr(node, 'pause_reason', '') or 'manual'),
-            )
-            raise NodePausedError(task_id, node.node_id)
-        if self._pause_requested(task_id):
-            self._log_service.set_pause_state(task_id, pause_requested=True, is_paused=True)
-            raise TaskPausedError(task_id)
-        terminal_reason = self._task_terminal_reason(task_id, task=task)
-        if terminal_reason:
-            return self._mark_failed(task_id, node.node_id, reason=terminal_reason)
-        if task.cancel_requested:
-            return self._mark_failed(task_id, node.node_id, reason='canceled')
-        freeze_reason = self._final_acceptance_freeze_reason(task=task, node=node)
-        if freeze_reason:
-            self._log_service.refresh_task_view(task_id, mark_unread=True)
-            return NodeFinalResult(
-                status=STATUS_SUCCESS,
-                delivery_status='partial',
-                summary=freeze_reason,
-                answer='',
-                evidence=[],
-                remaining_work=[],
-                blocking_reason='',
-            )
+        task = None
+        node = None
         try:
+            task = self._store.get_task(task_id)
+            node = self._store.get_node(node_id)
+            if task is None or node is None:
+                raise ValueError(f'missing task or node: {task_id} / {node_id}')
+            if node.node_kind == KIND_ACCEPTANCE:
+                node = self._refresh_acceptance_node_metadata(task=task, node=node)
+            if node.status in {STATUS_SUCCESS, STATUS_FAILED}:
+                return self._result_from_record(node)
+            # Cancellation has priority over a node pause so a canceled task cannot
+            # leave a paused node and its dispatcher waiter stranded.
+            if bool(getattr(task, 'cancel_requested', False)):
+                return self._mark_failed(task_id, node.node_id, reason='canceled')
+            if bool(getattr(node, 'pause_requested', False)) or bool(getattr(node, 'is_paused', False)):
+                self._log_service.set_node_pause_state(
+                    task_id,
+                    node.node_id,
+                    pause_requested=True,
+                    is_paused=True,
+                    pause_reason=str(getattr(node, 'pause_reason', '') or 'manual'),
+                )
+                raise NodePausedError(task_id, node.node_id)
+            if self._pause_requested(task_id):
+                self._log_service.set_pause_state(task_id, pause_requested=True, is_paused=True)
+                raise TaskPausedError(task_id)
+            terminal_reason = self._task_terminal_reason(task_id, task=task)
+            if terminal_reason:
+                return self._mark_failed(task_id, node.node_id, reason=terminal_reason)
+            if task.cancel_requested:
+                return self._mark_failed(task_id, node.node_id, reason='canceled')
+            freeze_reason = self._final_acceptance_freeze_reason(task=task, node=node)
+            if freeze_reason:
+                self._log_service.refresh_task_view(task_id, mark_unread=True)
+                return NodeFinalResult(
+                    status=STATUS_SUCCESS,
+                    delivery_status='partial',
+                    summary=freeze_reason,
+                    answer='',
+                    evidence=[],
+                    remaining_work=[],
+                    blocking_reason='',
+                )
             if self._context_preparer is not None:
                 await self._await_with_runtime_marker(
                     task_id=task_id,
@@ -969,27 +1002,46 @@ class NodeRunner:
             self._flush_latest_valid_result_if_paused(task_id=task_id, node_id=node.node_id)
             raise
         except Exception as exc:
-            if isinstance(exc, MemoryError):
-                self._capture_memory_error_diagnostics(task_id=task_id, node_id=node.node_id, exc=exc)
-            latest_task = self._store.get_task(task_id)
-            terminal_reason = self._task_terminal_reason(task_id, task=latest_task or task)
-            if latest_task is not None and (bool(getattr(latest_task, 'cancel_requested', False)) or terminal_reason):
-                return self._mark_failed(task_id, node.node_id, reason=terminal_reason or 'canceled')
+            # 控制流先定：错误文本必须是纯内存计算，后续任何一步落账失败都不能
+            # 阻止 NodePausedError 抛出。内存耗尽时诊断/读库/写库都可能二次失败，
+            # 顺序反了就会让裸 MemoryError 冒到 dispatcher，被任务级兜底判成 failed。
             text = model_failure_facts.facts_for(exc) or describe_exception(exc)
+            if isinstance(exc, MemoryError):
+                try:
+                    self._capture_memory_error_diagnostics(task_id=task_id, node_id=node_id, exc=exc)
+                except Exception:
+                    pass
+            # 终态判定本身要读库；读不到时按“未终态”保守处理——把节点转成可恢复的
+            # error 暂停，而不是在资源耗尽时写一个不可逆的 failed。
+            try:
+                latest_task = self._store.get_task(task_id)
+                terminal_reason = self._task_terminal_reason(task_id, task=latest_task or task)
+                if latest_task is not None and (
+                    bool(getattr(latest_task, 'cancel_requested', False)) or terminal_reason
+                ):
+                    try:
+                        return self._mark_failed(task_id, node_id, reason=terminal_reason or 'canceled')
+                    except Exception:
+                        pass
+            except Exception:
+                pass
             # 磁盘治理（P0）：error_log 与 pause 记录各自独立降级——2026-09-09 事故中
             # 这两行在磁盘满时二次写盘再炸，导致 31 个节点连锁 error-pause。
             # 记录失败绝不阻断 NodePausedError 的控制流（先例：react_loop "Error-history
             # persistence must never break the ReAct loop"）。
             # provider 整条链耗尽是从这里落地的；父节点升级由 `_mark_node_paused`
             # 统一发出。错误行、父信箱正文、根节点心跳读的是同一份 text。
-            self._persist_error_and_pause_best_effort(
-                task_id=task_id,
-                node_id=node.node_id,
-                text=text,
-                node_goal=str(getattr(node, 'goal', '') or ''),
-                escalation_reason=text,
-            )
-            raise NodePausedError(task_id, node.node_id) from exc
+            try:
+                self._persist_error_and_pause_best_effort(
+                    task_id=task_id,
+                    node_id=node_id,
+                    text=text,
+                    node_goal=str(getattr(node, 'goal', '') or ''),
+                    escalation_reason=text,
+                )
+            except Exception:
+                pass
+            raise NodePausedError(task_id, node_id) from exc
         finally:
             if self._context_finalizer is not None:
                 self._context_finalizer(task=task, node=node)
