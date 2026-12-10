@@ -30,11 +30,13 @@ READING_RULES = (
     ".ceo-silent-line",
     ".ceo-thinking-line",
     ".media-viewer-markdown",
+    # Fork / 编辑按钮与同一行读数（.msg-meta / .ceo-turn-usage）共用一个档位：
+    # 2026-12 用户要求它跟随阅读字号，原来归在 FIXED_RULES 里的判断已退役。
+    ".msg-action-btn",
 )
 
 # 控件与页面框架：字号档位不许碰它们，否则按钮/侧栏会跟正文脱节。
 FIXED_RULES = (
-    ".msg-action-btn",
     ".interaction-flow-toggle",
     ":root .nav-item",
     ".ceo-session-title",

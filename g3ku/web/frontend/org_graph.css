@@ -3972,7 +3972,9 @@ textarea {
     border-radius: 999px;
     background: transparent;
     color: var(--text-secondary);
-    font-size: 0.76rem;
+    /* 与同一行的读数（.msg-meta / .ceo-turn-usage 都是 calc(0.76rem * scale)）同一个档位：
+       写死 0.76rem 会让放大字号后这颗按钮比旁边的「完成于 …」小一圈。 */
+    font-size: calc(0.76rem * var(--reading-font-scale));
     line-height: 1.2;
     cursor: pointer;
     transition: color 140ms ease, border-color 140ms ease, background 140ms ease,
@@ -3980,8 +3982,10 @@ textarea {
 }
 
 .msg-action-btn svg {
-    width: 13px;
-    height: 13px;
+    /* 图标跟字号同乘一个档位：13px 是 0.76rem 档位下的实测尺寸，放大后若仍是 13px，
+       图标会缩成一颗小点，与按钮文字的视觉比例也对不上。 */
+    width: calc(13px * var(--reading-font-scale));
+    height: calc(13px * var(--reading-font-scale));
     /* 图标按线盒居中时，墨迹底边比文字（无下伸部）低 1px，读起来就是图标往下掉。
        实测「Fork」9.25px / git-fork 10.75px、铅笔 11.75px / 「编辑」11px，抬 1px 后底边齐。 */
     transform: translateY(-1px);
@@ -8236,10 +8240,11 @@ textarea {
 /* 文件卡片只靠颜色和图标区分，不再套灰色胶囊：底色在正文里像一段被框住的
    代码，而且同屏多个文件会连成一排灰条。悬停用虚线下划线（和正文链接同族）。 */
 .msg-file-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    margin: 2px 0;
+    /* 行内流，不是 inline-flex：flex 容器的基线取第一个 flex item，而首个子元素是那颗
+       svg（替换元素的基线=底边），chip 里的文字就被顶到正文基线之上；图标按 em 定尺，
+       字号越大抬得越多。走行内流后基线就是文字自己的基线，图标用 vertical-align 微调，
+       行盒高度也不变（行内盒的上下外边距不参与布局）。 */
+    display: inline;
     padding: 0;
     border: 0;
     border-radius: 0;
@@ -8248,6 +8253,16 @@ textarea {
     text-decoration: none;
     /* 可点内容与正文同字号、跟随全局缩放：写死 px 会在放大字号时缩成小字。 */
     font-size: inherit;
+}
+
+/* 卡片里那颗文件图标：尺寸与基线位移都按 em 定，跟着正文一起缩放。
+   0.9em 比 1em 略小 —— 图标盒若高过正文的 ascender，行盒会被它撑高一行。 */
+.msg-file-chip-icon {
+    width: 0.9em;
+    height: 0.9em;
+    margin-inline-end: 5px;
+    vertical-align: -0.15em;
+    opacity: 0.9;
 }
 
 /* 正文里的文件路径：可点但无跳转，点击复制。与 markdown 链接同一条视觉线。 */
@@ -8276,11 +8291,6 @@ textarea {
     text-decoration-style: dashed;
     text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
     text-underline-offset: 3px;
-}
-
-.msg-file-chip-icon {
-    flex: none;
-    opacity: 0.9;
 }
 
 .chat-attachment-image-meta {
@@ -21453,6 +21463,26 @@ a.artifact-item-link:focus-visible {
 #ad-spawn-reviews .task-trace-list {
     padding-left: 24px;
     padding-right: 24px;
+}
+
+/* 空态不吃这层落指沟：沟是给列表内滚动条留的，空态没有滚动条，留着就比同页
+   「提交输出 / 验收结果」那两块 .code-block 左右各窄 24px（合计 48px）。
+   三处列表宿主都只包一层 .task-trace-list，空态是它的直接子元素。 */
+#ad-input .task-trace-list:has(> .task-trace-empty),
+#ad-messages .task-trace-list:has(> .task-trace-empty),
+#ad-spawn-reviews .task-trace-list:has(> .task-trace-empty) {
+    padding-left: 0;
+    padding-right: 0;
+}
+
+/* 空态框与输出框同高同圆角：输出框是 72px / 14px（.task-trace-output、
+   .task-trace-acceptance 与 .code-block），空态原本是 96px / 16px，
+   两处并排时高度差 24px 一眼可见。 */
+#ad-input .task-trace-list > .task-trace-empty,
+#ad-messages .task-trace-list > .task-trace-empty,
+#ad-spawn-reviews .task-trace-list > .task-trace-empty {
+    min-height: 72px;
+    border-radius: 14px;
 }
 
 #ad-input .task-trace-step,
