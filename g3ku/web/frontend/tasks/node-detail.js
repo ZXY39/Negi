@@ -2740,8 +2740,9 @@ function renderExecutionTrace(node, { viewState = null } = {}) {
 // 两区不再是常驻展开的大块，而是和「消息列表」完全同一种行：
 // <details class="interaction-step task-trace-step info task-trace-step--message">，
 // summary 里只放「时间 + 指向药丸」，title 是正文首行预览，点开展开正文。
-// 不画状态图标（renderTaskMessageStatus 不参与），也不写「提交/打回/最终提交/去向」
-// 这些标签——类型差异只由正文自己体现。
+// 行右端不挂状态文案（renderTaskMessageStatus 不参与），也不写「提交/打回/最终提交/去向」
+// 这些标签——类型差异由正文自己体现。行左上角的状态点只有验收结果区按裁决结论染色
+// （通过绿 / 未通过红），提交输出区保持中性灰。
 
 // 新→旧：后端已排过一次，这里再排一次防止载荷乱序。
 function sortedTaskOutputEntries(entries) {
@@ -2775,8 +2776,20 @@ function taskOutputTargetRef(entry) {
     return "";
 }
 
+// 行左上角状态点的取色档：验收结果行按裁决结论映射到 success / error 两档，
+// 由 .interaction-step.success::before / .error::before 的既有状态色出绿/红；
+// 没有结论（旧数据、还没裁决）不给色，落回中性 pending 档。
+function taskOutputVerdictStatus(verdict) {
+    const normalized = String(verdict || "").trim().toLowerCase();
+    if (normalized === "pass") return "success";
+    if (normalized === "reject" || normalized === "reject_no_progress") return "error";
+    return "info";
+}
+
 // 一条历史 = 一个折叠行描述子，与 buildNodeMessageListSteps 同形，交给 renderTraceStep 铺。
-function buildTaskOutputSteps(entries, { tracePrefix = "output" } = {}) {
+// statusFromVerdict：验收结果区用它按 verdict 上色；提交输出区不看 verdict——提交本身
+// 没有通过/不通过，行点保持中性。
+function buildTaskOutputSteps(entries, { tracePrefix = "output", statusFromVerdict = false } = {}) {
     return sortedTaskOutputEntries(entries).map((entry, index) => {
         const text = String(entry?.text || "");
         const timeText = taskOutputTimeText(entry);
@@ -2786,10 +2799,10 @@ function buildTaskOutputSteps(entries, { tracePrefix = "output" } = {}) {
         ].join("");
         return {
             traceKey: `${tracePrefix}:${String(entry?.submission_id || entry?.at || index).trim() || index}`,
-            // 折叠态一行：时间 + 指向药丸 + 正文首行预览；行右端不挂状态。
+            // 折叠态一行：时间 + 指向药丸 + 正文首行预览；行右端不挂状态文案。
             title: taskMessagePreviewText(text),
             leadHtml,
-            status: "info",
+            status: statusFromVerdict ? taskOutputVerdictStatus(entry?.verdict) : "info",
             showStatus: false,
             open: index === 0,
             extraClass: "task-trace-step--message",
@@ -2799,9 +2812,10 @@ function buildTaskOutputSteps(entries, { tracePrefix = "output" } = {}) {
 }
 
 // 行描述子：历史条目各一行；没有历史但还留着整份正文（提交了还没进验收、或旧数据）时，
-// 那段正文自己也占一行——中间态不该整块消失，也不退回常驻大块。
-function taskOutputStepDescriptors(entries, { tracePrefix = "output", fallbackText = "" } = {}) {
-    const descriptors = buildTaskOutputSteps(entries, { tracePrefix });
+// 那段正文自己也占一行——中间态不该整块消失，也不退回常驻大块。整份正文那一行没有
+// 裁决结论，永远给中性档。
+function taskOutputStepDescriptors(entries, { tracePrefix = "output", fallbackText = "", statusFromVerdict = false } = {}) {
+    const descriptors = buildTaskOutputSteps(entries, { tracePrefix, statusFromVerdict });
     const fallback = String(fallbackText || "").trim();
     if (!descriptors.length && fallback) {
         descriptors.push({
@@ -2826,13 +2840,14 @@ function buildTaskOutputListInnerHtml(stepHtmlList, { emptyText = "" } = {}) {
 
 // 两区宿主共用这一条渲染车道：与 renderMessageList 同构（内层 .task-trace-list、
 // 渲染签名、展开态按视图状态还原、滚动位置还原），只是数据源换成了历史条目。
-function renderTaskOutputList(host, { entries, emptyText = "", fallbackText = "", viewState = null, tracePrefix = "output" } = {}) {
+// statusFromVerdict 只有验收结果区打开：行左上角的状态点按裁决结论出绿/红。
+function renderTaskOutputList(host, { entries, emptyText = "", fallbackText = "", viewState = null, tracePrefix = "output", statusFromVerdict = false } = {}) {
     if (!(host instanceof HTMLElement)) return false;
     const effectiveViewState = normalizeTaskDetailViewState(viewState || captureTaskDetailViewState());
     const itemsKey = `${tracePrefix}Items`;
     const scrollKey = `${tracePrefix}ScrollTop`;
     const preservedScrollTop = Number(effectiveViewState?.[scrollKey] || 0);
-    const stepDescriptors = taskOutputStepDescriptors(entries, { tracePrefix, fallbackText });
+    const stepDescriptors = taskOutputStepDescriptors(entries, { tracePrefix, fallbackText, statusFromVerdict });
     const steps = stepDescriptors.map((step, index) => renderTraceStep({
         ...step,
         open: resolveTraceStepOpenState(
@@ -2897,6 +2912,8 @@ function renderAcceptanceResult(text, entries = [], { viewState = null } = {}) {
         emptyText: "暂无验收结果",
         viewState,
         tracePrefix: "acceptance",
+        // 验收结果区每行左上角的状态点按裁决结论上色（pass 绿 / reject* 红）。
+        statusFromVerdict: true,
     });
     return changed;
 }

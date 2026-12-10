@@ -276,6 +276,77 @@ test("两区悬浮复制按钮彻底退役", () => {
     assert.equal(TASKS_CODE.includes("syncTaskOutputCopyButtons"), false, "org_graph_tasks.js 的重置路径还在同步按钮");
 });
 
+// 验收结果区每行的左上角状态点按裁决结论上色：通过绿、未通过红；提交输出区保持中性。
+const VERDICT_ENTRIES = [
+    {
+        at: "2026-12-09T09:10:00+08:00",
+        label: "reject",
+        label_text: "打回",
+        verdict: "reject",
+        text: "打回：空态仍然偏宽。",
+        submission_id: "sub-1",
+    },
+    {
+        at: "2026-12-09T09:20:00+08:00",
+        label: "reject",
+        label_text: "打回",
+        verdict: "reject_no_progress",
+        text: "打回：同一个缺陷重复出现。",
+        submission_id: "sub-2",
+    },
+    {
+        at: "2026-12-09T09:30:00+08:00",
+        label: "pass",
+        label_text: "通过",
+        verdict: "pass",
+        text: "通过：三处修正都已核对。",
+        submission_id: "sub-3",
+    },
+];
+
+test("验收结果行的状态点按结论上色：通过绿、未通过红、无结论中性", () => {
+    const { buildTaskOutputSteps, renderTraceStep } = loadOutputRows();
+    const checkHtml = buildTaskOutputSteps(VERDICT_ENTRIES, {
+        tracePrefix: "acceptance",
+        statusFromVerdict: true,
+    }).map((step) => renderTraceStep(step)).join("");
+
+    // reject / reject_no_progress → error（红），pass → pass → success（绿）。
+    assert.match(
+        checkHtml,
+        /class="interaction-step task-trace-step error task-trace-step--message"/,
+        "未通过的验收行没落到 error 档",
+    );
+    assert.equal(
+        (checkHtml.match(/task-trace-step error/g) || []).length,
+        2,
+        "reject 与 reject_no_progress 两条都应给红点",
+    );
+    assert.match(
+        checkHtml,
+        /class="interaction-step task-trace-step success task-trace-step--message"/,
+        "通过的验收行没落到 success 档",
+    );
+    assert.doesNotMatch(checkHtml, /task-trace-step info/, "验收行不该再统一给中性档");
+
+    // 无裁决结论（旧数据 / 未裁决）仍回中性档。
+    const neutralHtml = buildTaskOutputSteps([
+        { at: "2026-12-09T09:40:00+08:00", label: "reject", verdict: "", text: "等待裁决。", submission_id: "sub-4" },
+    ], { tracePrefix: "acceptance", statusFromVerdict: true }).map((step) => renderTraceStep(step)).join("");
+    assert.match(neutralHtml, /class="interaction-step task-trace-step info task-trace-step--message"/);
+
+    // 提交输出区不看 verdict：同一条 reject 也只给中性档——提交本身没有通过/不通过。
+    const outputHtml = buildTaskOutputSteps(VERDICT_ENTRIES, { tracePrefix: "output" })
+        .map((step) => renderTraceStep(step)).join("");
+    assert.doesNotMatch(outputHtml, /task-trace-step (success|error)/, "提交输出区不该被裁决结论染色");
+
+    // 状态文案仍不画（showStatus=false），颜色只由 status class 与现有状态色给出。
+    assert.doesNotMatch(checkHtml, /interaction-step-status/);
+    assert.match(cssBody(".interaction-step.success::before"), /background:\s*var\(--status-success-text\)/);
+    assert.match(cssBody(".interaction-step.error::before"), /background:\s*var\(--status-failed-text\)/);
+    assert.match(cssBody(".interaction-step::before"), /background:\s*var\(--status-pending-text\)/);
+});
+
 test("两区列表吃消息列表那套落指沟与内滚封顶", () => {
     for (const host of ["#ad-output", "#ad-check"]) {
         const listBody = cssBody(`${host} .task-trace-list`);
