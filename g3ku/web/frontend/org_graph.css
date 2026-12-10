@@ -21500,34 +21500,8 @@ a.artifact-item-link:focus-visible {
     padding-right: 30px;
 }
 
-/* 提交输出 / 验收结果：右上角一个裸图标复制按钮（滚动时浮在框上，空态不画）。
-   两区的内容是与消息列表同构的折叠行列表，行的样式全由 .task-trace-step 给出，
-   这里只负责按钮与宿主容器的定位。 */
-.task-output-shell {
-    position: relative;
-}
-
-.task-output-copy {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    width: 30px;
-    height: 30px;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--text-secondary);
-}
-
-.task-output-copy:hover {
-    border: 0;
-    background: none;
-    color: var(--brand-primary);
-}
-
-.task-output-copy[hidden] {
-    display: none !important;
-}
+/* 提交输出 / 验收结果：两区的内容是与消息列表同构的折叠行列表，行的样式全由
+    .task-trace-step 给出；宿主（.task-trace-host）只当列表容器，不额外包一层。 */
 
 /* ---- 执行流程总框：整段流程共用一张卡，内部条目扁平化 ---- */
 .task-flow-box {

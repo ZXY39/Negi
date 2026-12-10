@@ -2408,69 +2408,6 @@ function flashTraceCopyButton(button, succeeded = true) {
     }, 1400));
 }
 
-const TASK_OUTPUT_COPY_TARGETS = [
-    { targetId: "ad-output", buttonId: "ad-output-copy", label: "提交输出", emptyText: "暂无提交输出" },
-    { targetId: "ad-check", buttonId: "ad-check-copy", label: "验收结果", emptyText: "暂无验收结果" },
-];
-
-// 两区渲染时记下的复制正文：宿主 id → 这一区的「全部行正文」+ 当时铺进去的那个列表。
-// 复制不依赖展开态（折叠态的行正文也在 DOM 里），也不从药丸/时间里倒推。
-const taskOutputCopyLedgers = new Map();
-
-function taskOutputHostList(host) {
-    return host && typeof host.querySelector === "function" ? host.querySelector(".task-trace-list") : null;
-}
-
-// 复制口径与 taskOutputCopyPlainText 同一份：该区**全部行**的正文（新→旧、行间空一行），
-// 不带时间与指向药丸。宿主被别的车道改回纯文本（如 org_graph_tasks 直接写 textContent）时
-// 那份记录随列表一起失效，改读宿主文本——空态占位串照旧算「没有内容」，按钮不出现。
-function taskOutputCopyText(entry) {
-    const host = document.getElementById(entry.targetId);
-    const ledger = taskOutputCopyLedgers.get(entry.targetId);
-    if (ledger && ledger.text && ledger.list && taskOutputHostList(host) === ledger.list) {
-        return ledger.text;
-    }
-    return String(host?.textContent || "").trim();
-}
-
-// 判空与复制同源：读同一份 textContent，空态不画按钮，而不是留一颗点了报错的。
-function syncTaskOutputCopyButtons() {
-    TASK_OUTPUT_COPY_TARGETS.forEach((entry) => {
-        const button = document.getElementById(entry.buttonId);
-        if (!(button instanceof HTMLButtonElement)) return;
-        const text = taskOutputCopyText(entry);
-        button.hidden = !text || text === entry.emptyText;
-    });
-}
-
-function bindTaskOutputCopyActions() {
-    TASK_OUTPUT_COPY_TARGETS.forEach((entry) => {
-        const button = document.getElementById(entry.buttonId);
-        if (!(button instanceof HTMLButtonElement) || button.dataset.copyBound === "true") return;
-        button.dataset.copyBound = "true";
-        button.addEventListener("click", async (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            const text = taskOutputCopyText(entry);
-            let copied = false;
-            try {
-                copied = typeof copyTextToClipboard === "function" && await copyTextToClipboard(text);
-            } catch {
-                copied = false;
-            }
-            flashTraceCopyButton(button, !!copied);
-            if (typeof showToast === "function") {
-                showToast({
-                    title: copied ? "已复制" : "复制失败",
-                    text: copied ? `${entry.label}已复制到剪贴板。` : "请手动选中文本后复制。",
-                    kind: copied ? "success" : "error",
-                });
-            }
-        });
-    });
-    syncTaskOutputCopyButtons();
-}
-
 async function resolveTraceFieldCopyText(code) {
     if (!(code instanceof HTMLElement)) return "";
     // 入参：显示面按一屏封顶过，DOM 里那句已经不是全量，复制一律按 call_id
@@ -2887,20 +2824,6 @@ function buildTaskOutputListInnerHtml(stepHtmlList, { emptyText = "" } = {}) {
     return steps.length ? steps.join("") : `<div class="empty-state task-trace-empty">${esc(emptyText)}</div>`;
 }
 
-// 区级复制口径：**该区全部行的正文**（新→旧、行间空一行），不带时间与指向药丸。
-// 选「全部」而不是「最新一条」：两区是按事件攒起来的历史，操作员点复制通常要把这一段
-// 提交/裁决整串贴走；只要最新一条时，行内自己就能选中复制。
-function joinTaskOutputBodies(bodies) {
-    return (Array.isArray(bodies) ? bodies : [])
-        .map((text) => String(text || "").trim())
-        .filter(Boolean)
-        .join("\n\n");
-}
-
-function taskOutputCopyPlainText(entries) {
-    return joinTaskOutputBodies(sortedTaskOutputEntries(entries).map((entry) => entry?.text));
-}
-
 // 两区宿主共用这一条渲染车道：与 renderMessageList 同构（内层 .task-trace-list、
 // 渲染签名、展开态按视图状态还原、滚动位置还原），只是数据源换成了历史条目。
 function renderTaskOutputList(host, { entries, emptyText = "", fallbackText = "", viewState = null, tracePrefix = "output" } = {}) {
@@ -2927,12 +2850,6 @@ function renderTaskOutputList(host, { entries, emptyText = "", fallbackText = ""
         host.replaceChildren();
         host.appendChild(traceList);
     }
-    // 复制按钮的正文与「铺进去的那个列表」一起记账：列表被换掉（换节点、空态重铺、
-    // 别的车道直接改写宿主）时这份记录自然失效。
-    taskOutputCopyLedgers.set(String(host.id || tracePrefix), {
-        list: traceList,
-        text: taskOutputCopyPlainText(entries) || String(fallbackText || "").trim(),
-    });
     const renderSignature = buildTraceRenderSignature(stepDescriptors);
     const renderNodeId = String(S.selectedNodeId || "").trim();
     const shouldReplace = traceList.dataset.renderSignature !== renderSignature
@@ -2969,7 +2886,6 @@ function renderFinalOutput(text, entries = [], { viewState = null } = {}) {
         viewState,
         tracePrefix: "output",
     });
-    syncTaskOutputCopyButtons();
     return changed;
 }
 
@@ -2982,7 +2898,6 @@ function renderAcceptanceResult(text, entries = [], { viewState = null } = {}) {
         viewState,
         tracePrefix: "acceptance",
     });
-    syncTaskOutputCopyButtons();
     return changed;
 }
 

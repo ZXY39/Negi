@@ -761,9 +761,7 @@ const U = {
     adNoticeSend: document.getElementById("ad-notice-send"),
     adSpawnReviews: document.getElementById("ad-spawn-reviews"),
     adOutput: document.getElementById("ad-output"),
-    adOutputCopy: document.getElementById("ad-output-copy"),
     adAcceptance: document.getElementById("ad-check"),
-    adAcceptanceCopy: document.getElementById("ad-check-copy"),
     adErrorHistory: document.getElementById("ad-error-history"),
     adErrorHistoryRefresh: document.getElementById("ad-error-history-refresh"),
     adFlowHeading: document.getElementById("ad-input")?.closest(".agent-detail-section")?.querySelector("h4"),
@@ -9921,7 +9919,6 @@ function configureTaskDetailSections() {
     }
     if (U.nodeEmpty) U.nodeEmpty.textContent = "选择任务树中的节点后，这里会显示执行流程、提交输出、验收结果和工件。";
     if (typeof bindTaskMessageTabs === "function") bindTaskMessageTabs();
-    if (typeof bindTaskOutputCopyActions === "function") bindTaskOutputCopyActions();
     if (U.adOutputSection) U.adOutputSection.hidden = false;
     if (U.adLogsSection) U.adLogsSection.hidden = true;
     icons();

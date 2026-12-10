@@ -6027,7 +6027,7 @@ def test_spawn_review_steps_offer_view_tree_for_rounds_with_children() -> None:
     assert result["blockedOnly"] is False
 
 
-def test_detail_boxes_are_line_capped_and_outputs_have_copy_buttons() -> None:
+def test_detail_boxes_are_line_capped_and_outputs_share_row_walls() -> None:
     css = (REPO_ROOT / "g3ku/web/frontend/org_graph.css").read_text(encoding="utf-8")
     # 消息列表 / 派生记录：10.5 条封顶；max-height 让不足 11 条时不预占空白。
     assert "max-height: calc(10.5 * 48px + 10 * var(--space-3))" in css
@@ -6105,13 +6105,18 @@ def test_detail_boxes_are_line_capped_and_outputs_have_copy_buttons() -> None:
             for body in list_bodies
         ), f"{selector} 需与消息列表同一档位（10.5 条封顶 + 框内滚动）"
     html = (REPO_ROOT / "g3ku/web/frontend/org_graph.html").read_text(encoding="utf-8")
-    # 两区宿主不再是代码框：按消息列表那样只当列表容器，id 与复制按钮不变。
+    # 两区宿主不再是代码框：按消息列表那样只当列表容器。
     assert 'class="task-trace-host" id="ad-output"' in html
     assert 'class="task-trace-host" id="ad-check"' in html
     assert 'class="code-block" id="ad-output"' not in html
     assert 'class="code-block" id="ad-check"' not in html
-    assert 'id="ad-output-copy"' in html
-    assert 'id="ad-check-copy"' in html
+    # 两区悬浮复制按钮（含只为定位它而存在的包裹层）已退役，页面与样式都不留残余。
+    assert 'id="ad-output-copy"' not in html
+    assert 'id="ad-check-copy"' not in html
+    assert "task-output-copy" not in html
+    assert "task-output-shell" not in html
+    assert ".task-output-copy" not in css
+    assert ".task-output-shell" not in css
     # 初始提示词独立成框；执行流程总框是可折叠 details，标题行放节点用量。
     assert 'id="ad-initial-prompt"' in html
     assert 'id="task-flow-box" class="task-flow-box"' in html

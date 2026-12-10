@@ -1,10 +1,11 @@
 "use strict";
 
-// 节点详情页五项优化的前端契约（空的节点详情面板、Fork/编辑按钮字号、正文可点内容基线、
-// 打回消息的展示层词表、提交输出/验收结果两区与消息列表同构的折叠行）。
+// 节点详情页的前端契约（空的节点详情面板、Fork/编辑按钮字号、正文可点内容基线、
+// 打回消息的展示层词表、提交输出/验收结果两区与消息列表同构的折叠行、
+// 空态占位盒与非空行框同宽、验收结果行的状态点按结论上色）。
 //
-// 这里只钉 CSS 与纯函数渲染的契约；真实几何（同宽同高、基线差 1px 内）由隔离实例上的
-// 无头浏览器量，vm 沙箱里没有布局引擎。
+// 这里只钉 CSS 与纯函数渲染的契约；真实几何（空态盒与行框的左右边差、状态点的
+// 计算色）由隔离实例上的无头浏览器量，vm 沙箱里没有布局引擎。
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -17,6 +18,9 @@ const FRONTEND = path.join(ROOT, "g3ku", "web", "frontend");
 const DETAIL_CODE = fs.readFileSync(path.join(FRONTEND, "tasks", "node-detail.js"), "utf8")
     .replace(/\r\n/g, "\n");
 const CSS_RAW = fs.readFileSync(path.join(FRONTEND, "org_graph.css"), "utf8").replace(/\r\n/g, "\n");
+const ORG_HTML = fs.readFileSync(path.join(FRONTEND, "org_graph.html"), "utf8").replace(/\r\n/g, "\n");
+const APP_CODE = fs.readFileSync(path.join(FRONTEND, "org_graph_app.js"), "utf8").replace(/\r\n/g, "\n");
+const TASKS_CODE = fs.readFileSync(path.join(FRONTEND, "org_graph_tasks.js"), "utf8").replace(/\r\n/g, "\n");
 
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
     "&": "&amp;",
@@ -118,7 +122,6 @@ function loadOutputRows() {
         "    buildTaskOutputSteps,",
         "    taskOutputStepDescriptors,",
         "    buildTaskOutputListInnerHtml,",
-        "    taskOutputCopyPlainText,",
         "    renderTraceStep,",
         "};",
     ].join("\n"), context);
@@ -227,18 +230,35 @@ test("没有历史但仍有一整份正文时，那段正文自己占一行", ()
     assert.equal(taskOutputStepDescriptors([], { tracePrefix: "output", fallbackText: "   " }).length, 0);
 });
 
-test("区级复制口径：复制该区全部行的正文（新→旧、行间空一行）", () => {
-    const { taskOutputCopyPlainText } = loadOutputRows();
-    assert.equal(
-        taskOutputCopyPlainText(OUTPUT_ENTRIES),
-        "第二版交付摘要\n\n第一版交付摘要",
-        "复制口径不是「全部行正文、新→旧、行间空一行」",
-    );
-    // 空白条目不算内容，空态复制回来是空串（按钮据此不出现）。
-    assert.equal(taskOutputCopyPlainText([{ at: "2026-12-08T00:00:00+08:00", text: "   " }]), "");
-    assert.equal(taskOutputCopyPlainText([]), "");
-    // 复制按钮仍在，空态隐藏口径不变。
-    assert.match(cssBody(".task-output-copy"), /position:\s*absolute/);
+test("两区悬浮复制按钮彻底退役", () => {
+    // 用户口径：这两区的悬浮复制按钮不要了，相关代码不留死代码。
+    for (const token of [
+        "TASK_OUTPUT_COPY_TARGETS",
+        "taskOutputCopyLedgers",
+        "taskOutputCopyText",
+        "taskOutputCopyPlainText",
+        "joinTaskOutputBodies",
+        "syncTaskOutputCopyButtons",
+        "bindTaskOutputCopyActions",
+    ]) {
+        assert.equal(DETAIL_CODE.includes(token), false, `node-detail.js 里 ${token} 没删干净`);
+    }
+    for (const selector of [
+        ".task-output-copy",
+        ".task-output-copy:hover",
+        ".task-output-copy[hidden]",
+        ".task-output-shell",
+    ]) {
+        assert.equal(cssBodiesOf(selector).length, 0, `${selector} 规则应随按钮一起删掉`);
+    }
+    for (const token of ["task-output-copy", "task-output-shell", "ad-output-copy", "ad-check-copy"]) {
+        assert.equal(ORG_HTML.includes(token), false, `org_graph.html 里还留着 ${token}`);
+    }
+    // 调用点一并清掉：app 的 U 引用与绑定入口、任务视图的重置路径。
+    for (const token of ["adOutputCopy", "adAcceptanceCopy", "bindTaskOutputCopyActions"]) {
+        assert.equal(APP_CODE.includes(token), false, `org_graph_app.js 里还留着 ${token}`);
+    }
+    assert.equal(TASKS_CODE.includes("syncTaskOutputCopyButtons"), false, "org_graph_tasks.js 的重置路径还在同步按钮");
 });
 
 test("两区列表吃消息列表那套落指沟与内滚封顶", () => {
@@ -278,13 +298,12 @@ test("旧的常驻大块陈列彻底退役", () => {
 });
 
 test("宿主不再是代码框，与消息列表一样只当列表容器", () => {
-    const html = fs.readFileSync(path.join(FRONTEND, "org_graph.html"), "utf8").replace(/\r\n/g, "\n");
     for (const id of ["ad-output", "ad-check"]) {
-        const tag = html.match(new RegExp(`<div class="([^"]*)" id="${id}">`));
+        const tag = ORG_HTML.match(new RegExp(`<div class="([^"]*)" id="${id}">`));
         assert.ok(tag, `org_graph.html 里找不到 #${id}`);
         assert.doesNotMatch(tag[1], /code-block/, `#${id} 仍是代码框`);
         assert.match(tag[1], /task-trace-host/, `#${id} 没按消息列表那样当容器`);
-        // id 与复制按钮都在。
-        assert.match(html, new RegExp(`id="${id}-copy"`));
     }
+    // 复制按钮退役后不再需要那层只为定位按钮的包裹：宿主直接挂在分区下。
+    assert.doesNotMatch(ORG_HTML, /task-output-shell/, "两区还包在复制按钮的定位层里");
 });
