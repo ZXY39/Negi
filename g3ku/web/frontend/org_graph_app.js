@@ -8837,15 +8837,93 @@ function resolveCeoFlowToolUsageLabel(turn, nowMs) {
     return shown;
 }
 
+// 汇总行标题能长到哪儿：正文那条竖线的右缘减去这一行文字的起点。
+// 省略号是 CSS 画在盒子右端的，所以正文实际写到的位置正好是「右缘 − 省略号长度」，
+// 省略号自己贴在那条线上。多出来的那段落在汇总行的右内边距里，不出卡片。
+function ceoFlowUsageMaxWidthPx(usage) {
+    const flow = usage?.closest?.(".interaction-flow") || null;
+    const column = flow?.parentElement || null;
+    if (!(flow instanceof HTMLElement) || !(column instanceof HTMLElement)) return 0;
+    const usageRect = usage.getBoundingClientRect();
+    const columnRect = column.getBoundingClientRect();
+    if (!(columnRect.width > 0) || !(usageRect.height > 0)) return 0;
+    // 视口读数要减回本地像素：max-width 写在 body 子树里，渲染时会再乘一次 zoom。
+    const width = (columnRect.right - usageRect.left) / ceoUiZoomFactor();
+    return width > 0 ? width : 0;
+}
+
+function syncCeoFlowUsageWidth(usage) {
+    if (!usage?.style || typeof usage.getBoundingClientRect !== "function") return 0;
+    const width = ceoFlowUsageMaxWidthPx(usage);
+    if (!(width > 0)) {
+        usage.style.maxWidth = "";
+        if (usage.dataset) delete usage.dataset.flowUsageMaxWidth;
+        return 0;
+    }
+    const value = `${Math.round(width * 100) / 100}px`;
+    if (usage.dataset?.flowUsageMaxWidth === value) return width;
+    if (usage.dataset) usage.dataset.flowUsageMaxWidth = value;
+    usage.style.maxWidth = value;
+    return width;
+}
+
+// 窗口、字号、缩放变化都会让这条线挪位置：整页扫一遍，只有值真的变了才写。
+function syncCeoFlowUsageWidths() {
+    document.querySelectorAll?.(".interaction-flow-usage")?.forEach((usage) => syncCeoFlowUsageWidth(usage));
+}
+
+// 头部秒数按本轮起点与终点现算：整帧重建只算一次，长回合跑着的时候读数会停在上一帧；
+// 每秒重算一次才会持续往上加，收尾帧落下 completedAt 后定稿。
+// 标题按可用宽度自己截：CSS 的 ellipsis 在字符边界停下，右端会留 0~1 个字的空档，
+// 跟正文右缘对不齐；这里直接拿这一行自己的排版当尺子（fits 写一次候选、读一次是否还溢出），
+// 二分出「可用宽度 − 省略号」能放下的最长前缀，再补一个省略号。
+function ceoFlowFitLabel(text, fits) {
+    const value = String(text || "");
+    if (!value || typeof fits !== "function") return value;
+    const ellipsis = "\u2026";
+    if (fits(value)) return value;
+    let low = 0;
+    let high = value.length;
+    while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        if (fits(`${value.slice(0, mid).trimEnd()}${ellipsis}`)) low = mid;
+        else high = mid - 1;
+    }
+    return low > 0 ? `${value.slice(0, low).trimEnd()}${ellipsis}` : ellipsis;
+}
+
 // 头部秒数按本轮起点与终点现算：整帧重建只算一次，长回合跑着的时候读数会停在上一帧；
 // 每秒重算一次才会持续往上加，收尾帧落下 completedAt 后定稿。
 function refreshCeoFlowUsage(turn) {
     if (!turn?.flowUsageEl || !turn?.flowEl || turn.flowEl.hidden) return;
+    const usage = turn.flowUsageEl;
     const seconds = ceoTurnElapsedSeconds(turn);
     const base = seconds === null ? "--" : (formatCeoExecutionSeconds(seconds) || "--");
     const label = resolveCeoFlowToolUsageLabel(turn, Date.now());
-    const text = label ? `${base}\u00a0\u00a0\u00a0${label}` : base;
-    if (turn.flowUsageEl.textContent !== text) turn.flowUsageEl.textContent = text;
+    const fullText = label ? `${base}\u00a0\u00a0\u00a0${label}` : base;
+    // 先落一版完整读数：空盒量不出它所在的列，截断要靠这一行撑出来的高度。
+    if (usage.textContent !== fullText) usage.textContent = fullText;
+    const maxWidth = syncCeoFlowUsageWidth(usage);
+    if (!label) {
+        turn.flowUsageFitKey = "";
+        return;
+    }
+    // 截断跟「读数 + 标签 + 可用宽度 + 字号 + 缩放」有关：都没变就复用上一帧量好的成品；
+    // 真溢出了（换了缩放、字体晚到）也重截一次，同一段文字在不同缩放下排版宽度并不完全等价。
+    const fitKey = `${base}|${label}|${Math.round(maxWidth * 100)}|${getComputedStyle?.(usage)?.fontSize || ""}|${ceoUiZoomFactor()}`;
+    const overflowing = usage.clientWidth > 0 && usage.scrollWidth > usage.clientWidth;
+    if (turn.flowUsageFitKey !== fitKey || overflowing) {
+        turn.flowUsageFitKey = fitKey;
+        // 量不了（这一行还没排出来）就原样放着，CSS 的省略号照样兜底。
+        turn.flowUsageFitLabel = usage.clientWidth > 0
+            ? ceoFlowFitLabel(label, (candidate) => {
+                usage.textContent = `${base}\u00a0\u00a0\u00a0${candidate}`;
+                return usage.scrollWidth <= usage.clientWidth;
+            })
+            : label;
+    }
+    const text = `${base}\u00a0\u00a0\u00a0${turn.flowUsageFitLabel || label}`;
+    if (usage.textContent !== text) usage.textContent = text;
 }
 
 function refreshLiveDurationBadges() {
@@ -14124,6 +14202,7 @@ function syncZoomLayout() {
     if (!desktopShellReady() && typeof window.dispatchEvent === "function" && typeof Event === "function") {
         window.dispatchEvent(new Event("resize"));
     }
+    if (typeof syncCeoFlowUsageWidths === "function") syncCeoFlowUsageWidths();
     if (typeof syncCeoFlowDotGeometry === "function") syncCeoFlowDotGeometry();
 }
 
@@ -14157,6 +14236,7 @@ function syncOpenCeoFlowGeometry() {
 function syncReadingTextGeometry() {
     // 圆点必须先量：引导线的 top 读的就是 --ceo-flow-dot-y，先量线后移点时，
     // 线的长度是按旧圆心定下的，线尾会正好差一个墨迹中线的位移。
+    if (typeof syncCeoFlowUsageWidths === "function") syncCeoFlowUsageWidths();
     if (typeof syncCeoFlowDotGeometry === "function") syncCeoFlowDotGeometry();
     syncOpenCeoFlowGeometry();
 }

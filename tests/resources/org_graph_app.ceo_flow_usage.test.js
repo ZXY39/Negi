@@ -124,7 +124,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${APP_CODE}\nthis.__testExports = { formatCeoExecutionSeconds, ceoTurnElapsedSeconds, refreshCeoFlowUsage, refreshLiveDurationBadges, buildCeoRequestedAtByTurn, ceoFlowDotMetricsPx, syncCeoFlowDotGeometry, setCeoTurnUsage, S, HTMLElement };`,
+        `${APP_CODE}\nthis.__testExports = { formatCeoExecutionSeconds, ceoTurnElapsedSeconds, refreshCeoFlowUsage, refreshLiveDurationBadges, buildCeoRequestedAtByTurn, ceoFlowDotMetricsPx, ceoFlowFitLabel, syncCeoFlowDotGeometry, syncCeoFlowUsageWidth, setCeoTurnUsage, S, HTMLElement };`,
         context
     );
     return { ...context.__testExports, __probe: probe, __document: context.document };
@@ -324,6 +324,11 @@ test("flow dot and guide line are painted from one box", () => {
     assert.match(usage[1], /white-space:\s*nowrap/);
     assert.match(usage[1], /text-overflow:\s*ellipsis/);
     assert.match(usage[1], /min-width:\s*0/);
+    // 不参与 flex 收缩（否则永远够不到正文右缘），默认上限是整行宽 + 汇总行右内缩，
+    // 并用负右边距抵消那段内缩；脚本按正文右缘算出的 max-width 再覆盖上限。
+    assert.match(usage[1], /flex:\s*0 0 auto/);
+    assert.match(usage[1], /max-width:\s*calc\(100% \+ var\(--ceo-flow-summary-inset/);
+    assert.match(usage[1], /margin-right:\s*calc\(-1 \* var\(--ceo-flow-summary-inset/);
 
     const guide = /\.interaction-flow-guide\s*\{([\s\S]*?)\n\}/.exec(CSS);
     assert.ok(guide, "guide rule not found");
@@ -391,4 +396,41 @@ test("dot center is measured in local pixels so any UI zoom keeps the same align
     api.__probe.zoom = "1.25";
     api.syncCeoFlowDotGeometry();
     assert.equal(props["--ceo-flow-dot-y"], "39.8px");
+});
+
+test("the summary label may run out to the right edge of the message text", () => {
+    const api = loadApp();
+    const column = new api.HTMLElement();
+    column.getBoundingClientRect = () => ({ left: 80, right: 600, width: 520, top: 0, height: 40 });
+    const flow = new api.HTMLElement();
+    flow.parentElement = column;
+    const usage = new api.HTMLElement();
+    usage.closest = () => flow;
+    usage.getBoundingClientRect = () => ({ left: 80, right: 180, width: 100, top: 0, height: 16 });
+
+    // 正文右缘 600、这一行文字从 80 起：整行可用 520，比汇总行的内边距宽出 16px 也照样给它。
+    assert.equal(api.syncCeoFlowUsageWidth(usage), 520);
+    assert.equal(usage.style.maxWidth, "520px");
+
+    // 缩放 0.9：视口里 520 是本地 577.78，同一套换算不能少。
+    api.__probe.zoom = "0.9";
+    api.syncCeoFlowUsageWidth(usage);
+    assert.equal(usage.style.maxWidth, "577.78px");
+
+    // 找不到所在列（脱离 DOM）时清掉上限，交回样式表里的默认行为。
+    usage.closest = () => null;
+    api.syncCeoFlowUsageWidth(usage);
+    assert.equal(usage.style.maxWidth, "");
+});
+
+test("a long label is cut to the column and ends with exactly one ellipsis", () => {
+    const { ceoFlowFitLabel } = loadApp();
+    // 尺子：一行最多放 5 个字（含省略号）。
+    const fits = (value) => value.length <= 5;
+
+    assert.equal(ceoFlowFitLabel("abcd", fits), "abcd");
+    assert.equal(ceoFlowFitLabel("abcdefgh", fits), "abcd\u2026");
+    assert.equal(ceoFlowFitLabel("abcdefgh", () => false), "\u2026");
+    // 没有尺子（这一行还没排出来）时原样返回，交给 CSS 的省略号兜底。
+    assert.equal(ceoFlowFitLabel("abcdefgh", null), "abcdefgh");
 });

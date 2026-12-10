@@ -21551,6 +21551,9 @@ a.artifact-item-link:focus-visible {
     justify-content: flex-start;
     gap: 26px;
     padding-left: 0;
+    /* 汇总行的右内缩记成变量：秒数那一行要能吃到正文右缘，由它自己抵消这段内边距。 */
+    --ceo-flow-summary-inset: var(--space-4);
+    padding-right: var(--ceo-flow-summary-inset);
 }
 
 /* 前门头部的圆点与向下引导线共用一组坐标（--ceo-flow-dot-x / -y），两者都相对
@@ -21558,9 +21561,13 @@ a.artifact-item-link:focus-visible {
    纵向的 y 由脚本按秒数实际盒子和字体墨迹中线量出（见 org_graph_app.js）；缺省值按
    Fira Sans、默认字号给出。 */
 .interaction-flow-usage {
-    /* 旁边报的是工具名字，长短不一：可缩、单行、超了打省略号，行高不跟着标题变。 */
-    flex: 0 1 auto;
+    /* 旁边报的是工具名字，长短不一：单行、超了打省略号，行高不跟着标题变。
+       宽度上限由脚本按「正文右缘」写进来；脚本还没跑时先按卡片右缘算（整行宽 + 右内缩）。 */
+    flex: 0 0 auto;
     min-width: 0;
+    max-width: calc(100% + var(--ceo-flow-summary-inset, var(--space-4)));
+    /* 汇总行的右内边距只服务别的内容：这一行用它换回那 16px，标题才能走到正文右缘。 */
+    margin-right: calc(-1 * var(--ceo-flow-summary-inset, var(--space-4)));
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
