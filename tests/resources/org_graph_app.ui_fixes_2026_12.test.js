@@ -181,6 +181,24 @@ function cssRule(selector) {
     return match[2];
 }
 
+// 选择器整行精确匹配（cssRule 的 [^{]* 会吞掉 "*,\n*::before" 这类并列选择器）
+function cssRuleStrict(selector) {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = new RegExp(`(^|\\n)${escaped} \\{([\\s\\S]*?)\\n\\}`).exec(CSS);
+    assert.ok(match, `缺少规则 ${selector}`);
+    return match[2];
+}
+
+test("CSS 合同：滚动条默认隐形，鼠标进入可滚动区域才显形", () => {
+    // 默认透明：滑块与轨道都不画；::-webkit-scrollbar 的 12px 轨道仍在，显隐不挤动布局。
+    assert.match(cssRuleStrict("*"), /scrollbar-color: transparent transparent/);
+    assert.match(cssRuleStrict("*:hover"), /scrollbar-color: var\(--scrollbar-thumb\)/);
+    assert.match(cssRule("*::-webkit-scrollbar"), /width: 12px/);
+    assert.match(cssRule("*::-webkit-scrollbar-thumb"), /background-color: transparent/);
+    assert.match(cssRule("*:hover::-webkit-scrollbar-thumb"), /background-color: var\(--scrollbar-thumb\)/);
+    assert.match(cssRule("*::-webkit-scrollbar-thumb:hover"), /var\(--scrollbar-thumb-hover\)/);
+});
+
 test("CSS 合同：滚动条、工具栏高度、文件窗口宽度与模型字号", () => {
     assert.match(cssRule(".task-trace-round-strip,\n.task-trace-live-steps"), /scrollbar-width: none/);
     assert.match(cssRule(".task-trace-round-strip:hover,\n.task-trace-live-steps:hover,\n.task-trace-round-strip:focus-within,\n.task-trace-live-steps:focus-within"), /scrollbar-width: thin/);
