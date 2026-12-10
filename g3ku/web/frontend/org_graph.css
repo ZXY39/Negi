@@ -1950,6 +1950,19 @@ textarea {
     border-radius: 10px;
 }
 
+/* 图片放大后可以按住拖动：抓手光标 + 关掉浏览器自带拖拽/选中。 */
+.media-viewer-image {
+    cursor: grab;
+    user-select: none;
+    -webkit-user-drag: none;
+    touch-action: none;
+}
+
+.media-viewer-body.is-panning,
+.media-viewer-body.is-panning .media-viewer-image {
+    cursor: grabbing;
+}
+
 .media-viewer-video {
     background: #000;
 }

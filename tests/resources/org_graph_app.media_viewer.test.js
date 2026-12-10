@@ -86,7 +86,7 @@ function loadApp({ onHydrate = null, fetchImpl = null } = {}) {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${CODE}\nthis.__testExports = { renderInlineMarkdown, renderStructuredChatAttachmentCard, resolveMediaViewerMode, openMediaAnchor, openMediaViewer, closeMediaViewer, isMediaViewerOpen, bindMediaViewer, mediaViewerState, downloadConfigBundleFile, handleMediaViewerWheel, mediaViewerZoomScrollShift };`,
+        `${CODE}\nthis.__testExports = { renderInlineMarkdown, renderStructuredChatAttachmentCard, resolveMediaViewerMode, openMediaAnchor, openMediaViewer, closeMediaViewer, isMediaViewerOpen, bindMediaViewer, mediaViewerState, downloadConfigBundleFile, handleMediaViewerWheel, mediaViewerZoomScrollShift, beginMediaViewerPan, moveMediaViewerPan, endMediaViewerPan };`,
         context
     );
     return { ...vm.runInContext("this.__testExports", context), context, document };
@@ -559,6 +559,50 @@ test("滚轮缩放以光标为中心：图片放大后补滚动量", () => {
     });
     assert.equal(shift.left, 0);
     assert.equal(shift.top, 0);
+});
+
+test("图片按住拖动：滚动量跟着指针反向移动，松手清状态", () => {
+    const { beginMediaViewerPan, moveMediaViewerPan, endMediaViewerPan, mediaViewerState } = loadApp();
+    const classes = new Set();
+    const body = {
+        scrollLeft: 50,
+        scrollTop: 20,
+        classList: {
+            add(name) { classes.add(name); },
+            remove(name) { classes.delete(name); },
+            contains(name) { return classes.has(name); },
+        },
+    };
+    const img = { setPointerCapture() {}, releasePointerCapture() {} };
+    mediaViewerState.open = true;
+    mediaViewerState.body = body;
+    mediaViewerState.imageEl = img;
+
+    beginMediaViewerPan({ pointerId: 1, pointerType: "mouse", button: 0, clientX: 100, clientY: 100, preventDefault() {} });
+    assert.equal(mediaViewerState.pan.startX, 100);
+    assert.equal(classes.has("is-panning"), true);
+
+    moveMediaViewerPan({ pointerId: 1, clientX: 60, clientY: 80 });
+    assert.equal(body.scrollLeft, 90, "向左拖 40px，滚动条往右补 40px");
+    assert.equal(body.scrollTop, 40, "向上拖 20px，滚动条往下补 20px");
+
+    // 拖过头时夹到 0，不出现负滚动。
+    moveMediaViewerPan({ pointerId: 1, clientX: 400, clientY: 400 });
+    assert.equal(body.scrollLeft, 0);
+    assert.equal(body.scrollTop, 0);
+
+    endMediaViewerPan({ pointerId: 1 });
+    assert.equal(mediaViewerState.pan, null);
+    assert.equal(classes.has("is-panning"), false);
+});
+
+test("非左键不进入拖动", () => {
+    const { beginMediaViewerPan, mediaViewerState } = loadApp();
+    mediaViewerState.open = true;
+    mediaViewerState.body = { scrollLeft: 0, scrollTop: 0, classList: { add() {}, remove() {}, contains() { return false; } } };
+    mediaViewerState.imageEl = { setPointerCapture() {} };
+    beginMediaViewerPan({ pointerId: 2, pointerType: "mouse", button: 2, clientX: 10, clientY: 10 });
+    assert.equal(mediaViewerState.pan, null);
 });
 
 test("非图片档不吃滚轮", () => {

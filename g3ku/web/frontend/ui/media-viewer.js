@@ -67,6 +67,7 @@ const mediaViewerState = {
     zoomBar: null,
     zoomLabel: null,
     imageEl: null,
+    pan: null,
     codeEl: null,
     url: "",
     name: "",
@@ -227,11 +228,72 @@ function ensureMediaViewerSurface() {
     });
 }
 
+// 图片放大后按住拖动：记录按下时的滚动位置，指针移动多少就把滚动反向补多少，
+// 视觉上就是图片跟着手走。小图没有滚动余量时拖动不产生位移，也不会误触别的动作。
+function beginMediaViewerPan(event) {
+    const img = mediaViewerState.imageEl;
+    const body = mediaViewerState.body;
+    if (!mediaViewerState.open || !img || !body) return;
+    if (event?.pointerType === "mouse" && event.button !== 0) return;
+    mediaViewerState.pan = {
+        pointerId: Number.isInteger(event?.pointerId) ? event.pointerId : null,
+        startX: Number(event?.clientX) || 0,
+        startY: Number(event?.clientY) || 0,
+        scrollLeft: Number(body.scrollLeft) || 0,
+        scrollTop: Number(body.scrollTop) || 0,
+    };
+    body.classList?.add("is-panning");
+    if (typeof img.setPointerCapture === "function" && mediaViewerState.pan.pointerId !== null) {
+        try {
+            img.setPointerCapture(mediaViewerState.pan.pointerId);
+        } catch (error) {
+            void error;
+        }
+    }
+    event?.preventDefault?.();
+}
+
+function moveMediaViewerPan(event) {
+    const pan = mediaViewerState.pan;
+    const body = mediaViewerState.body;
+    if (!pan || !body) return;
+    const pointerId = Number.isInteger(event?.pointerId) ? event.pointerId : null;
+    if (pan.pointerId !== null && pointerId !== null && pan.pointerId !== pointerId) return;
+    body.scrollLeft = Math.max(0, pan.scrollLeft - (Number(event?.clientX) - pan.startX || 0));
+    body.scrollTop = Math.max(0, pan.scrollTop - (Number(event?.clientY) - pan.startY || 0));
+    event?.preventDefault?.();
+}
+
+function endMediaViewerPan(event) {
+    const pan = mediaViewerState.pan;
+    if (!pan) return;
+    const pointerId = Number.isInteger(event?.pointerId) ? event.pointerId : null;
+    if (pan.pointerId !== null && pointerId !== null && pan.pointerId !== pointerId) return;
+    const img = mediaViewerState.imageEl;
+    mediaViewerState.pan = null;
+    mediaViewerState.body?.classList?.remove("is-panning");
+    if (img && typeof img.releasePointerCapture === "function" && pan.pointerId !== null) {
+        try {
+            img.releasePointerCapture(pan.pointerId);
+        } catch (error) {
+            void error;
+        }
+    }
+}
+
 function renderMediaViewerImage(url, title) {
     const img = document.createElement("img");
     img.className = "media-viewer-image";
     img.src = url;
     img.alt = title;
+    // 放大后要能按住拖动：先关掉浏览器自带的图片拖拽与选中，再走指针拖动滚动。
+    img.draggable = false;
+    img.addEventListener("dragstart", (event) => event.preventDefault?.());
+    img.addEventListener("pointerdown", beginMediaViewerPan);
+    img.addEventListener("pointermove", moveMediaViewerPan);
+    img.addEventListener("pointerup", endMediaViewerPan);
+    img.addEventListener("pointercancel", endMediaViewerPan);
+    img.addEventListener("lostpointercapture", endMediaViewerPan);
     img.addEventListener("error", () => {
         mediaViewerState.body.innerHTML = '<div class="empty-state">这个文件已经读不到了。</div>';
         if (mediaViewerState.zoomBar) mediaViewerState.zoomBar.hidden = true;
@@ -758,6 +820,8 @@ function openMediaViewer({ mode = "image", url = "", title = "内容预览", sub
     mediaViewerState.name = name;
     mediaViewerState.text = "";
     mediaViewerState.imageEl = null;
+    mediaViewerState.pan = null;
+    mediaViewerState.body?.classList?.remove?.("is-panning");
     mediaViewerState.codeEl = null;
     mediaViewerState.sizeText = "";
     mediaViewerState.infoText = "";
@@ -818,6 +882,8 @@ function closeMediaViewer() {
     mediaViewerState.name = "";
     mediaViewerState.text = "";
     mediaViewerState.imageEl = null;
+    mediaViewerState.pan = null;
+    mediaViewerState.body?.classList?.remove?.("is-panning");
     mediaViewerState.codeEl = null;
     // 收起动画（160ms）走完再拆内容和尺寸：立刻清空会在淡出途中露出一张空白窗。
     if (mediaViewerState.closeTimer) window.clearTimeout(mediaViewerState.closeTimer);
