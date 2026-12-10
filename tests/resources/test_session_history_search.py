@@ -413,3 +413,149 @@ async def test_discovered_tool_executes_with_runtime_context(tmp_path: Path):
     assert payload["ok"] is True
     assert payload["total_matches"] == 3
     assert len(payload["hits"]) == 1
+
+
+def _first_turn_messages() -> list[dict]:
+    return [
+        {
+            "role": "user",
+            "content": "这是本会话的第一句话，之前在聊什么？",
+            "timestamp": "2026-12-10T18:00:00",
+            "metadata": {"_transcript_turn_id": "t1", "_transcript_state": "pending"},
+        },
+    ]
+
+
+def test_search_reports_empty_history_on_the_first_turn():
+    result = search_messages(
+        _first_turn_messages(),
+        keywords=["第一句话"],
+        current_turn_id="t1",
+        session_meta={"reply_seq": 0, "turn_counter": 1},
+    )
+
+    history = result["history"]
+    assert history["state"] == "empty"
+    assert history["prior_conversation_messages"] == 0
+    assert history["conversation_messages"] == 1
+    assert history["reply_seq"] == 0
+    assert history["turn_counter"] == 1
+    assert result["total_matches"] == 0
+    assert result["message"] == "This session has no earlier conversation; nothing was searched."
+
+
+def test_search_reports_available_history_when_earlier_messages_exist():
+    messages = [
+        {
+            "role": "user",
+            "content": "上次说预算 120 万",
+            "timestamp": "2026-12-10T17:00:00",
+            "metadata": {"_transcript_turn_id": "t1"},
+        },
+        {
+            "role": "assistant",
+            "content": "预算记下了",
+            "turn_id": "t1",
+            "timestamp": "2026-12-10T17:01:00",
+        },
+        {
+            "role": "user",
+            "content": "现在呢",
+            "timestamp": "2026-12-10T17:02:00",
+            "metadata": {"_transcript_turn_id": "t2"},
+        },
+    ]
+
+    result = search_messages(
+        messages,
+        keywords=["预算"],
+        current_turn_id="t2",
+        session_meta={"reply_seq": 1, "turn_counter": 2},
+    )
+
+    history = result["history"]
+    assert history["state"] == "available"
+    assert history["prior_conversation_messages"] == 2
+    assert history["conversation_messages"] == 3
+    assert result["total_matches"] == 2
+    assert "message" not in result
+
+
+def test_search_reports_cleared_history_when_rows_were_removed():
+    result = search_messages(
+        _first_turn_messages(),
+        keywords=["第一句话"],
+        current_turn_id="t1",
+        session_meta={"reply_seq": 7, "turn_counter": 1},
+    )
+
+    history = result["history"]
+    assert history["state"] == "cleared"
+    assert history["prior_conversation_messages"] == 0
+    assert history["reply_seq"] == 7
+    assert result["message"] == (
+        "Earlier replies were recorded but no conversation rows remain; "
+        "history was cleared or messages were deleted."
+    )
+
+
+def test_history_counts_ignore_search_scope_switches():
+    messages = _messages()
+    base = search_messages(
+        messages,
+        keywords=["预算"],
+        current_turn_id="t3",
+        session_meta={"reply_seq": 2, "turn_counter": 2},
+    )
+    widened = search_messages(
+        messages,
+        keywords=["预算"],
+        current_turn_id="t3",
+        include_internal=True,
+        include_current_turn=True,
+        roles=["assistant"],
+        session_meta={"reply_seq": 2, "turn_counter": 2},
+    )
+
+    assert base["history"] == widened["history"]
+    assert base["history"]["state"] == "available"
+    assert base["history"]["prior_conversation_messages"] == 3
+    assert base["history"]["conversation_messages"] == 5
+
+
+def test_history_state_is_unknown_without_session_metadata():
+    result = search_messages(
+        _first_turn_messages(),
+        keywords=["第一句话"],
+        current_turn_id="t1",
+    )
+
+    assert result["history"]["state"] == "unknown"
+    assert result["history"]["reply_seq"] is None
+    assert result["history"]["turn_counter"] is None
+
+
+async def test_tool_reports_history_from_session_metadata(tmp_path: Path):
+    manager = _persisted_session(tmp_path)
+    session = manager.get_or_create("web:test-session")
+    session.metadata["reply_seq"] = 2
+    manager.save(session)
+    manager.invalidate("web:test-session")
+
+    tool = _load_tool(SimpleNamespace(sessions=manager))
+    runtime = {
+        "session_key": "web:test-session",
+        "loop": SimpleNamespace(sessions=manager),
+        "turn_id": "t3",
+        "trust_level": "owner",
+    }
+
+    payload = json.loads(
+        await tool.execute(__g3ku_runtime=runtime, keywords=["预算"])
+    )
+
+    history = payload["history"]
+    assert history["state"] == "available"
+    assert history["reply_seq"] == 2
+    assert history["prior_conversation_messages"] == 3
+    assert history["conversation_messages"] == 5

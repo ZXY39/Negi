@@ -254,10 +254,73 @@ def _build_hit(
     return hit
 
 
+def _optional_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _history_snapshot(
+    rows: Sequence[Any],
+    *,
+    session_meta: Any,
+    current_turn_id: str,
+) -> dict[str, Any]:
+    """Report whether the session had conversation before the current turn.
+
+    The counts ignore ``include_internal`` / ``include_current_turn`` / ``roles``
+    on purpose: "was there anything before this turn" must read the same from
+    every call, otherwise the answer flips as soon as the caller widens a filter.
+    ``reply_seq`` is the monotonic visible-reply counter, which edit, delete,
+    compression and ``Session.clear()`` do not touch, so a zero prior count
+    with a positive ``reply_seq`` means the history was cleared rather than
+    never written.
+    """
+    current_turn = str(current_turn_id or "").strip()
+
+    def _count(*, include_current_turn: bool) -> int:
+        return sum(
+            1
+            for row in rows
+            if _is_selected(
+                row,
+                roles=CONVERSATION_ROLES,
+                include_internal=False,
+                include_current_turn=include_current_turn,
+                current_turn_id=current_turn,
+            )
+        )
+
+    conversation = _count(include_current_turn=True)
+    prior = _count(include_current_turn=False)
+    meta = session_meta if isinstance(session_meta, dict) else {}
+    reply_seq = _optional_int(meta.get("reply_seq"))
+    turn_counter = _optional_int(meta.get("turn_counter"))
+    if prior > 0:
+        state = "available"
+    elif reply_seq is None:
+        state = "unknown"
+    elif reply_seq > 0:
+        state = "cleared"
+    else:
+        state = "empty"
+    return {
+        "state": state,
+        "conversation_messages": conversation,
+        "prior_conversation_messages": prior,
+        "reply_seq": reply_seq,
+        "turn_counter": turn_counter,
+    }
+
+
 def search_messages(
     messages: Sequence[Any] | None,
     *,
     keywords: Any,
+    session_meta: Any = None,
     match: str = "all",
     roles: Any = None,
     include_internal: bool = False,
@@ -337,6 +400,11 @@ def search_messages(
         "order": normalized_order,
         "limit": normalized_limit,
         "offset": normalized_offset,
+        "history": _history_snapshot(
+            rows,
+            session_meta=session_meta,
+            current_turn_id=current_turn,
+        ),
         "scanned_messages": len(rows),
         "searched_messages": searched,
         "total_matches": total,
@@ -345,10 +413,20 @@ def search_messages(
         "next_offset": normalized_offset + len(hits) if has_more else None,
     }
     if not hits:
-        payload["message"] = (
-            "No matching messages. Matching is literal and case-insensitive; "
-            "try fewer keywords or match='any'."
-        )
+        if payload["history"]["state"] == "empty":
+            payload["message"] = (
+                "This session has no earlier conversation; nothing was searched."
+            )
+        elif payload["history"]["state"] == "cleared":
+            payload["message"] = (
+                "Earlier replies were recorded but no conversation rows remain; "
+                "history was cleared or messages were deleted."
+            )
+        else:
+            payload["message"] = (
+                "No matching messages. Matching is literal and case-insensitive; "
+                "try fewer keywords or match='any'."
+            )
     return payload
 
 

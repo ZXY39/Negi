@@ -49,6 +49,21 @@ def _resolve_trust(runtime: dict[str, Any], session_key: str) -> str:
     return "third_party"
 
 
+def _session_history_meta(session: Any) -> dict[str, Any]:
+    """Hand the search the session-level counters it cannot derive from rows.
+
+    `reply_seq` is read only when the metadata row really carries it: a missing
+    key means "this session never went through the CEO reply writer", which the
+    search must report as unknown instead of treating it as a fresh session.
+    """
+    metadata = getattr(session, "metadata", None)
+    reply_seq = metadata.get("reply_seq") if isinstance(metadata, dict) and "reply_seq" in metadata else None
+    return {
+        "reply_seq": reply_seq,
+        "turn_counter": getattr(session, "commit_turn_counter", None),
+    }
+
+
 class _SearchSessionHistoryTool(Tool):
     rerun_safe = True
 
@@ -131,6 +146,7 @@ class _SearchSessionHistoryTool(Tool):
                     offset=kwargs.get("offset"),
                     order=str(kwargs.get("order") or "recent"),
                     snippet_chars=kwargs.get("snippet_chars"),
+                    session_meta=_session_history_meta(session),
                 )
         except ValueError as exc:
             text = str(exc).strip()

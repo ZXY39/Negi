@@ -207,6 +207,8 @@ exec 与 memory 工具：
 
 默认排除内部心跳/cron 提示行、压缩区分线、`follow_up_archive` 归档行与当前回合；`include_internal` / `include_current_turn` 才纳入。它不索引工具入参/出参、附件正文或跨会话内容；匹配是子串而非分词/语义，同义词由调用方换词重试。
 
+每次 search 另返回 `history`，把「此前有没有对话」变成可直接读的状态而不是推断：`state` 取 `available` / `empty` / `cleared` / `unknown`，由「排除当前回合后的对话行数」与 metadata 行的 `reply_seq` 共同判定。`reply_seq` 只随可见 assistant 行推进，用户消息、编辑、删除、压缩与 `Session.clear()` 都不动它，所以「零对话行 + 正 `reply_seq`」表示历史被清空或被删，而不是从未写过；metadata 缺该键时不做断言，报 `unknown`。`prior_conversation_messages` / `conversation_messages` 只数 user/assistant 且非内部、非 UI-only 的行，并且不受 `roles` / `include_internal` / `include_current_turn` 影响——否则调用方一放宽过滤，同一个「此前有没有对话」就会翻转。空历史的 `message` 直接说明没有更早对话，不提示换关键词；`cleared` 单独说明行已被移除。
+
 命中与展开的消息按"只在有意义时出现"的形状多带两键：`silent_reply: true`（该行当时一个字都没送达——静默轮的正文本来就只为上下文留痕，缺了这颗标记，模型会把搜到的一句结论当成"已经告诉过用户"）与 `source`（运行时记录的来路，如 `cron` / `heartbeat` / `runtime_error`）。两键都不带 = 非静默、无记录来路；判"发没发"只认 `silent_reply`，不认句子读起来像不像已交付。
 
 会话键只从工具运行时取，模型不能传 `session_id` 或 `path`，因此没有跨会话读取面。工具级信任判据只服务 owner 会话：第三方会话即使能看见这颗 CEO 工具（`jailed` 档会拿到 CEO 工具面）也会被拒，因为转录可能包含信任降级前的历史。结果走普通工具结果信封；默认 8 条 × 240 字符，避免把上下文撑爆。

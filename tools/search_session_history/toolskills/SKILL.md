@@ -32,6 +32,21 @@ Search returns `hits` with `message_index`, `turn_id`, `role`, `timestamp`,
 `truncated` and `remaining_chars` tell you when it was cut) and any stored
 `attachments`.
 
+Every search also returns `history`:
+
+- `state`: `available` (earlier conversation exists), `empty` (first turn,
+  nothing earlier), `cleared` (earlier replies were recorded but no conversation
+  rows remain - history was cleared or messages were deleted), `unknown`
+  (session metadata is unavailable, so no claim is made).
+- `prior_conversation_messages`: user/assistant rows before the current turn,
+  excluding internal prompt rows and UI-only rows.
+- `conversation_messages`: the same count including the current turn.
+- `reply_seq`: the monotonic visible-reply counter, or null when unknown.
+- `turn_counter`: the session's user-turn counter, or null when unknown.
+
+The two counts ignore `roles`, `include_internal` and `include_current_turn`:
+widening a search never changes them.
+
 A hit or an opened message also carries `silent_reply: true` when that reply
 was never delivered, and `source` when the runtime recorded where the message
 came from (`heartbeat`, `cron`, `runtime_error`, ...). Absent means not silent
@@ -49,6 +64,8 @@ something the user already received: that text stayed in the transcript only.
   For task tool output, use `content_open` / `content_search` on the task
   artifact instead.
 - Matching is a literal substring, not tokenization or semantic search. If no
-  hits arrive, try fewer terms, synonyms, or `match=any`.
+  hits arrive, try fewer terms, synonyms, or `match=any` - unless
+  `history.state` is `empty` (nothing earlier to find) or `cleared` (rows were
+  removed); retrying keywords cannot change either.
 - Interrupted turns may have no persisted assistant row, and messages removed
   by edit-resend/Fork, session clear or session delete are not searchable.
