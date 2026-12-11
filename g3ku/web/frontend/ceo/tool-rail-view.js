@@ -15,6 +15,17 @@ function ceoToolRailElementFromHtml(html = "") {
     return template.content?.firstElementChild || null;
 }
 
+// 整段重写会换掉用户选中的那个文本节点，选区随即塌成元素上的光标；按元素内字符偏移原位放回。
+function ceoToolRailRewriteHtml(element, html) {
+    const captured = typeof captureElementSelectionOffsets === "function"
+        ? captureElementSelectionOffsets(element)
+        : null;
+    element.innerHTML = html;
+    if (captured && typeof restoreElementSelectionOffsets === "function") {
+        restoreElementSelectionOffsets(element, captured);
+    }
+}
+
 function ceoToolRailDirectChildren(parent, className) {
     return Array.from(parent?.children || []).filter((child) => child?.classList?.contains?.(className));
 }
@@ -151,7 +162,7 @@ function ceoToolRailPatchCode(existing, fresh) {
         && (Boolean(existing.dataset.outputHydrated) || existing.dataset.outputHydrating === "true");
     let changed = identityChanged;
     if (!preserveAdoptedText && !preserveHydration && String(existing.textContent || "") !== String(fresh.textContent || "")) {
-        existing.innerHTML = fresh.innerHTML;
+        ceoToolRailRewriteHtml(existing, fresh.innerHTML);
         changed = true;
     }
     delete existing.__ceoPreserveAdoptedText;
@@ -212,14 +223,14 @@ function ceoToolRailPatchPanel(panel, tool, renderRound, toolKey, toolIndex) {
     const existingFields = Array.from(panel.querySelectorAll(".task-trace-field"));
     const freshFields = Array.from(fresh.querySelectorAll(".task-trace-field"));
     if (existingFields.length !== freshFields.length) {
-        panel.innerHTML = fresh.innerHTML;
+        ceoToolRailRewriteHtml(panel, fresh.innerHTML);
         panel.__ceoRenderedHtml = fresh.innerHTML;
         return { changed: true, iconsChanged: true, hydrate: true };
     }
     if (!existingFields.length) {
         const renderedHtml = String(fresh.innerHTML || "");
         if (String(panel.__ceoRenderedHtml || "") !== renderedHtml) {
-            panel.innerHTML = renderedHtml;
+            ceoToolRailRewriteHtml(panel, renderedHtml);
             panel.__ceoRenderedHtml = renderedHtml;
             changed = true;
             hydrate = true;
@@ -229,7 +240,7 @@ function ceoToolRailPatchPanel(panel, tool, renderRound, toolKey, toolIndex) {
     for (let index = 0; index < existingFields.length; index += 1) {
         const result = ceoToolRailPatchField(existingFields[index], freshFields[index]);
         if (!result) {
-            panel.innerHTML = fresh.innerHTML;
+            ceoToolRailRewriteHtml(panel, fresh.innerHTML);
             panel.__ceoRenderedHtml = fresh.innerHTML;
             return { changed: true, iconsChanged: true, hydrate: true };
         }

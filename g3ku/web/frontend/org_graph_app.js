@@ -1795,6 +1795,58 @@ function setElementScrollTop(element, value) {
     element.scrollTop = Math.max(0, numericValue);
 }
 
+// 选区按「元素内字符偏移」存取：整段重写会把选中的那个文本节点换掉，浏览器随之把选区收成
+// 元素上的一个光标，用户刚选好的那段就没了。只覆盖选区整体落在该元素内的情况，不做跨 DOM
+// 的通用序列化；新文本更短时偏移按新内容封顶。
+function captureElementSelectionOffsets(element) {
+    if (!(element instanceof HTMLElement)) return null;
+    const selection = typeof window.getSelection === "function" ? window.getSelection() : null;
+    if (!selection || selection.rangeCount === 0) return null;
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+    if (!anchorNode || !focusNode) return null;
+    if (!element.contains(anchorNode) || !element.contains(focusNode)) return null;
+    const measure = (node, offset) => {
+        const probe = document.createRange();
+        probe.selectNodeContents(element);
+        probe.setEnd(node, offset);
+        return probe.toString().length;
+    };
+    try {
+        return { anchor: measure(anchorNode, anchorOffset), focus: measure(focusNode, focusOffset) };
+    } catch (error) {
+        return null;
+    }
+}
+
+function restoreElementSelectionOffsets(element, captured) {
+    if (!(element instanceof HTMLElement) || !captured) return;
+    const selection = typeof window.getSelection === "function" ? window.getSelection() : null;
+    if (!selection) return;
+    const locate = (target) => {
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        let node = walker.nextNode();
+        if (!node) return null;
+        let consumed = 0;
+        let last = node;
+        while (node) {
+            const length = String(node.nodeValue || "").length;
+            if (target <= consumed + length) return { node, offset: Math.max(0, target - consumed) };
+            consumed += length;
+            last = node;
+            node = walker.nextNode();
+        }
+        return { node: last, offset: String(last.nodeValue || "").length };
+    };
+    const anchor = locate(Number(captured.anchor) || 0);
+    const focus = locate(Number(captured.focus) || 0);
+    if (!anchor || !focus) return;
+    try {
+        selection.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
+    } catch (error) {
+        // 还原点落在已不存在的节点上时放弃：选区留在元素上，不影响正文。
+    }
+}
+
 function setTextContentPreservingScroll(element, text) {
     // 工具输出框自身就是滚动容器(封顶 max-height + overflow auto)。重写 textContent
     // 会替换全部子节点、把内容高度瞬间压到 0,浏览器随之把 scrollTop 归零——用户正在
@@ -1804,6 +1856,7 @@ function setTextContentPreservingScroll(element, text) {
     const next = String(text ?? "");
     if (element.textContent === next) return;
     const previousTop = Number(element.scrollTop || 0);
+    const selectionOffsets = captureElementSelectionOffsets(element);
     element.textContent = next;
     if (previousTop > 0) setElementScrollTop(element, previousTop);
     // 参数框里的「查看文件」钮挂在路径那行文字后面，重写正文会把它一起冲掉：
@@ -1813,6 +1866,7 @@ function setTextContentPreservingScroll(element, text) {
         decorateTraceCodePathButton(element);
         if (previousTop > 0) setElementScrollTop(element, previousTop);
     }
+    if (selectionOffsets) restoreElementSelectionOffsets(element, selectionOffsets);
 }
 
 // 整段重建（innerHTML / replaceChildren）会把重建容器里**每一个**滚动容器归零：外层列表

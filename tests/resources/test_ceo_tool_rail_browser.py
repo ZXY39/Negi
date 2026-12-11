@@ -971,6 +971,113 @@ def test_late_tool_frame_updates_an_adopted_node_without_creating_a_second_live_
     }
 
 
+def test_selection_survives_in_place_field_rewrites(browser_page):
+    result = browser_page.evaluate(
+        """async () => {
+            document.getElementById('boot-shell').hidden = true;
+            document.getElementById('app-layout').classList.remove('boot-hidden');
+            U.ceoFeed.replaceChildren();
+            S.activeSessionId = 'browser-selection';
+            S.ceoFeedRenderSessionId = 'browser-selection';
+            S.ceoFeedFollowLatest = false;
+            const selection = window.getSelection();
+            const selectOffsets = (element, start, end) => {
+                const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+                const node = walker.nextNode();
+                const range = document.createRange();
+                range.setStart(node, start);
+                range.setEnd(node, end);
+                selection.removeAllRanges();
+                selection.addRange(range);
+                return selection.toString();
+            };
+            const turn = createPendingCeoTurn('user', { scrollMode: 'preserve' });
+            applyCeoToolEventToTurn(turn, {
+                kind: 'tool_start', tool_name: 'exec', status: 'running', tool_call_id: 'call-live', turn_seq: 1,
+                arguments_text: 'exec (purpose=live)', timestamp: '2026-12-11T09:00:00Z', source: 'user',
+            });
+            const liveChip = turn.liveToolStepsEl.querySelector('[data-tool-call-id="call-live"]');
+            const livePanel = liveChip.livePanelEl;
+            liveChip.click();
+            turn.flowEl.open = true;
+            const liveOutput = livePanel.querySelector('.live-tool-field-output .task-trace-code');
+            const liveSelected = selectOffsets(liveOutput, 0, 4);
+            liveChip.focus();
+            applyCeoToolEventToTurn(turn, {
+                kind: 'tool_end', tool_name: 'exec', status: 'success', tool_call_id: 'call-live', turn_seq: 1,
+                text: 'first output line', timestamp: '2026-12-11T09:00:01Z', source: 'user',
+            });
+            const live = {
+                selectedText: liveSelected,
+                collapsed: selection.isCollapsed,
+                anchorIsText: selection.anchorNode?.nodeType === 3,
+                insideOutput: liveOutput.contains(selection.anchorNode),
+                text: selection.toString(),
+                focusPreserved: document.activeElement === liveChip,
+            };
+            const scratch = document.createElement('div');
+            scratch.className = 'code-block task-trace-code';
+            scratch.textContent = 'alpha beta gamma';
+            document.body.appendChild(scratch);
+            selectOffsets(scratch, 6, 10);
+            setTextContentPreservingScroll(scratch, 'alpha beta gamma delta');
+            const writerPreserved = selection.toString();
+            selectOffsets(scratch, 0, 16);
+            setTextContentPreservingScroll(scratch, 'alpha');
+            const writerClamped = selection.toString();
+            const outside = document.createElement('div');
+            outside.textContent = 'outside selection';
+            document.body.appendChild(outside);
+            const outsideText = selectOffsets(outside, 0, 7);
+            setTextContentPreservingScroll(scratch, 'alpha beta');
+            const outsideUntouched = selection.anchorNode?.parentElement === outside && selection.toString() === outsideText;
+            scratch.remove();
+            outside.remove();
+            const ledgerTurn = createPendingCeoTurn('user', { scrollMode: 'preserve' });
+            const ledgerTool = (argumentsText) => ({
+                tool_call_id: 'call-k', tool_name: 'exec', status: 'success',
+                arguments_text: argumentsText, output_text: 'k output',
+            });
+            renderCeoTurnsIntoTurn(ledgerTurn, [{ seq: 1, turn_id: 'turn-1', text: '', status: 'completed', tools: [ledgerTool('exec (purpose=first)')] }]);
+            const ledgerChip = ledgerTurn.listEl.querySelector('[data-tool-call-id="call-k"]');
+            const ledgerPanel = ledgerTurn.listEl.querySelector('.task-trace-round-panel');
+            ledgerTurn.flowEl.open = true;
+            const ledgerStep = ledgerChip.closest('.task-trace-step');
+            if (ledgerStep) ledgerStep.open = true;
+            ledgerChip.click();
+            const ledgerArgs = ledgerPanel.querySelector('.task-trace-field .task-trace-code');
+            const ledgerSelected = selectOffsets(ledgerArgs, 0, 4);
+            ledgerChip.focus();
+            renderCeoTurnsIntoTurn(ledgerTurn, [{ seq: 1, turn_id: 'turn-1', text: '', status: 'completed', tools: [ledgerTool('exec (purpose=second, rewritten)')] }], { mode: 'keyed' });
+            await whenTraceHydrationSettled();
+            const keyed = {
+                selectedText: ledgerSelected,
+                sameArgsCode: ledgerTurn.listEl.querySelector('.task-trace-field .task-trace-code') === ledgerArgs,
+                collapsed: selection.isCollapsed,
+                anchorIsText: selection.anchorNode?.nodeType === 3,
+                insideArgs: ledgerArgs.contains(selection.anchorNode),
+                focusPreserved: document.activeElement === ledgerChip,
+            };
+            return { live, writerPreserved, writerClamped, outsideUntouched, keyed };
+        }"""
+    )
+
+    assert result["live"]["selectedText"] != ""
+    assert result["live"]["collapsed"] is False
+    assert result["live"]["anchorIsText"] is True
+    assert result["live"]["insideOutput"] is True
+    assert result["live"]["focusPreserved"] is True
+    assert result["writerPreserved"] == "beta"
+    assert result["writerClamped"] == "alpha"
+    assert result["outsideUntouched"] is True
+    assert result["keyed"]["selectedText"] != ""
+    assert result["keyed"]["sameArgsCode"] is True
+    assert result["keyed"]["collapsed"] is False
+    assert result["keyed"]["anchorIsText"] is True
+    assert result["keyed"]["insideArgs"] is True
+    assert result["keyed"]["focusPreserved"] is True
+
+
 def test_keyed_rail_reorders_removes_and_falls_back_on_duplicate_identity(browser_page):
     result = browser_page.evaluate(
         """async () => {
