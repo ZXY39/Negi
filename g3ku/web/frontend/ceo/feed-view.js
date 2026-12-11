@@ -8,6 +8,9 @@ const CEO_FEED_ANCHOR_EXPANSION_PAGES = 3;
 
 let ceoFeedUserScrollIntentAt = 0;
 let ceoFeedProgrammaticScrollUntil = 0;
+let ceoFeedScrollEventSequence = 0;
+let ceoFeedUserScrollIntentSequence = 0;
+let ceoFeedLastProgrammaticScrollSequence = 0;
 let ceoFeedLastMutationAt = 0;
 let ceoFeedBatchDepth = 0;
 
@@ -123,7 +126,13 @@ function ceoFeedGestureReachesFeed(event, scrollingUp) {
     return true;
 }
 
+function nextCeoFeedScrollEventSequence() {
+    ceoFeedScrollEventSequence += 1;
+    return ceoFeedScrollEventSequence;
+}
+
 function markCeoFeedProgrammaticScroll() {
+    ceoFeedLastProgrammaticScrollSequence = nextCeoFeedScrollEventSequence();
     ceoFeedProgrammaticScrollUntil = Date.now() + 1000;
 }
 
@@ -347,6 +356,7 @@ function setCeoFeedFollowLatest(on) {
 
 function handleCeoFeedUserGesture(event = null) {
     ceoFeedUserScrollIntentAt = Date.now();
+    ceoFeedUserScrollIntentSequence = nextCeoFeedScrollEventSequence();
     const type = String(event?.type || "");
     const scrollingUp = type === "wheel"
         ? Number(event?.deltaY || 0) < 0
@@ -360,8 +370,21 @@ function handleCeoFeedUserGesture(event = null) {
     if (reachesFeed) setCeoFeedFollowLatest(false);
 }
 
+// 量序保证这格 scroll 来自用户手势之后，而不是同一毫秒里的程序钉底。
+function ceoFeedUserReturnedToBottom(now = Date.now()) {
+    if (S.ceoFeedFollowLatest !== false) return false;
+    if (!ceoFeedUserScrollIntentSequence || ceoFeedUserScrollIntentSequence <= ceoFeedLastProgrammaticScrollSequence) return false;
+    if (now - ceoFeedUserScrollIntentAt >= 1500) return false;
+    return ceoFeedNearBottom();
+}
+
 function handleCeoFeedScrollEvent() {
     const now = Date.now();
+    if (ceoFeedUserReturnedToBottom(now)) {
+        stopCeoFeedViewportHold();
+        setCeoFeedFollowLatest(true);
+        applyCeoFeedViewportTarget({ kind: "bottom" });
+    }
     // 方向不可判的拖动（拖滚动条 / 触摸滑动）只能靠读数本身判：当前读数跑到程序上次
     // 落定值上方，说明这一格是用户往回滚的。必须放在「补页补偿 / 程序滚动窗口 /
     // 突变静默期」之前——补页补偿会改写基线、后两条在流式期间永远为真。

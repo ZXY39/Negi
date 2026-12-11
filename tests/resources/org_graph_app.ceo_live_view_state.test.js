@@ -558,6 +558,55 @@ test("竞态序列:程序钉底派发的 scroll 不得重新武装跟随", () =>
     assert.equal(api.S.ceoFeedFollowLatest, false, "程序滚动落在手势窗口内也不得翻转意图位");
 });
 
+test("程序滚动窗口内拖回底部:手势晚于最后落位时恢复跟随", () => {
+    const childA = makeFeedChild({ key: "m:1", contentTop: 0, height: 1000 });
+    const feed = makeFeed({ children: [childA], scrollTop: 300, scrollHeight: 1000, clientHeight: 200 });
+    const api = setupScrollApi(feed);
+    api.S.ceoFeedFollowLatest = false;
+
+    api.markCeoFeedProgrammaticScroll();
+    api.handleCeoFeedUserGesture({ type: "pointerdown", target: feed });
+    feed.scrollTop = 790;
+    api.handleCeoFeedScrollEvent();
+
+    assert.equal(api.S.ceoFeedFollowLatest, true, "拖回底部必须重新武装跟随，不能被程序窗口吞掉");
+    assert.equal(feed.scrollTop, 1000, "恢复跟随后应走现有钉底路径");
+    assert.equal(api.U.ceoScrollToLatestBtn.hidden, true);
+});
+
+test("程序滚动窗口内拖回底部后内容变矮:位置仍钉在最新底部", () => {
+    const childA = makeFeedChild({ key: "m:1", contentTop: 0, height: 1000 });
+    const feed = makeFeed({ children: [childA], scrollTop: 300, scrollHeight: 1000, clientHeight: 200 });
+    const api = setupScrollApi(feed);
+    api.S.ceoFeedFollowLatest = false;
+
+    api.markCeoFeedProgrammaticScroll();
+    api.handleCeoFeedUserGesture({ type: "pointerdown", target: feed });
+    feed.scrollTop = 790;
+    api.handleCeoFeedScrollEvent();
+
+    api.mutateCeoFeed(() => {
+        childA._height = 800;
+        feed.scrollHeight = 800;
+    }, { scrollMode: "preserve" });
+
+    assert.equal(api.S.ceoFeedFollowLatest, true);
+    assert.equal(feed.scrollTop, 800, "内容合法变矮后不能停在被夹取的中间位置");
+});
+
+test("程序落位晚于手势:同一毫秒或程序后续写都不能恢复跟随", () => {
+    const childA = makeFeedChild({ key: "m:1", contentTop: 0, height: 1000 });
+    const feed = makeFeed({ children: [childA], scrollTop: 790, scrollHeight: 1000, clientHeight: 200 });
+    const api = setupScrollApi(feed);
+    api.S.ceoFeedFollowLatest = false;
+
+    api.handleCeoFeedUserGesture({ type: "pointerdown", target: feed });
+    api.markCeoFeedProgrammaticScroll();
+    api.handleCeoFeedScrollEvent();
+
+    assert.equal(api.S.ceoFeedFollowLatest, false, "手势之后又有程序落位时，这一格 scroll 属于程序滚动");
+});
+
 test("对照:无程序标记且几何近底+手势窗口内,滚动事件会恢复跟随(用户自己滚回底部)", () => {
     const childA = makeFeedChild({ key: "m:1", contentTop: 0, height: 1000 });
     const feed = makeFeed({ children: [childA], scrollTop: 800, scrollHeight: 1000, clientHeight: 200 });
@@ -566,9 +615,9 @@ test("对照:无程序标记且几何近底+手势窗口内,滚动事件会恢�
     api.handleCeoFeedUserGesture();
     api.mutateCeoFeed(() => {}, { scrollMode: "preserve" }); // 刷新最近突变时间戳之外的路径不带标记
 
-    // 静默期(250ms)内事件被吞掉：意图位保持不变
+    // 静默期不再压过「手势晚于最后程序落位」：这一格没有后续程序写，归属用户。
     api.handleCeoFeedScrollEvent();
-    assert.equal(api.S.ceoFeedFollowLatest, false, "直播突变静默期内的程序滚动不改意图");
+    assert.equal(api.S.ceoFeedFollowLatest, true, "手势之后没有程序落位时，近底 scroll 应恢复跟随");
 });
 
 // 流式车道(ceo.reply.delta)每帧都钉底并把「程序滚动」窗口续到 now+1000ms,
