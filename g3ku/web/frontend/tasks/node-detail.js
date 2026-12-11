@@ -589,7 +589,9 @@ function normalizeToolPurposeText(value) {
 
 function execPurposeFromStep(step) {
     if (String(step?.tool_name || "").trim() !== "exec") return "";
-    const raw = String(step?.arguments_full ?? step?.arguments_text ?? "");
+    // 节点详情归一化会把缺省的 arguments_full 补成空串：空串是"这一档没有"，
+    // 必须回退到 arguments_text，否则标题会退回裸工具名（参数面板用的是 `||`）。
+    const raw = String(step?.arguments_full || step?.arguments_text || "");
     if (!raw.trim()) return "";
     try {
         const parsed = JSON.parse(raw);
@@ -607,7 +609,8 @@ function execPurposeFromStep(step) {
 }
 
 function toolArgumentsObject(step) {
-    const rawValue = step?.arguments_full ?? step?.arguments_text;
+    // 同 execPurposeFromStep：arguments_full 可能是归一化补出来的空串，空串要回退。
+    const rawValue = step?.arguments_full || step?.arguments_text;
     if (rawValue && typeof rawValue === "object") return rawValue;
     const raw = String(rawValue || "").trim();
     if (!raw) return null;
@@ -621,7 +624,7 @@ function toolArgumentsObject(step) {
 
 // 参数被截断时仍尽量把 path/paths 抠出来：标题要显示真实扩展名，不能退回裸工具名。
 function looseArgumentString(step, keys = []) {
-    const raw = String(step?.arguments_full ?? step?.arguments_text ?? "");
+    const raw = String(step?.arguments_full || step?.arguments_text || "");
     for (const key of keys) {
         const match = raw.match(new RegExp(`"${key}"\\s*:\\s*(?:\\[\\s*)?\"((?:[^\"\\\\]|\\\\.)*)\"`));
         if (match) return match[1].replace(/\\(.)/g, "$1").trim();

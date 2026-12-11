@@ -264,3 +264,66 @@ test("在飞 chip 按 dataset 里的路径与 purpose 出标题", () => {
     applyCeoToolStepState(execItem, { status: "running", toolName: "exec", toolCallId: "call-exec" });
     assert.equal(execTitle.textContent, "检查测试");
 });
+
+// 节点详情归一化（tasks/node-detail-store.js）会把没有 arguments_full 的步骤补成空串：
+// 空串是"这一档没有"，标题取数必须回退到 arguments_text，不能停在空串上退回裸工具名。
+test("节点详情把 arguments_full 归一化成空串时，exec 标题仍读 arguments_text 的 purpose", () => {
+    const { renderExecutionRoundToolChip } = loadApp();
+    const html = renderExecutionRoundToolChip(
+        { round_id: "r1" },
+        {
+            tool_call_id: "call-node-exec",
+            tool_name: "exec",
+            status: "success",
+            arguments_full: "",
+            arguments_text: JSON.stringify(
+                {
+                    command: "uv run --with pytest python -m pytest tests/resources/test_ceo_runtime_progress.py -q",
+                    purpose: PURPOSE,
+                    timeout_seconds: 300,
+                },
+                null,
+                2,
+            ),
+        },
+        0,
+    );
+    assert.ok(html.includes(`<span class="task-trace-round-chip-title">${PURPOSE}</span>`), html);
+    assert.ok(html.includes("has-purpose"), html);
+});
+
+test("arguments_full 是空串时，复制工具仍按 operations 里的扩展名出标题", () => {
+    const { renderExecutionRoundToolChip } = loadApp();
+    const html = renderExecutionRoundToolChip(
+        { round_id: "r1" },
+        {
+            tool_call_id: "call-node-copy",
+            tool_name: "filesystem_copy",
+            status: "success",
+            arguments_full: "",
+            arguments_text: JSON.stringify(
+                { operations: [{ source: "C:/x/a.js", destination: "C:/x/b.js" }] },
+                null,
+                2,
+            ),
+        },
+        0,
+    );
+    assert.ok(html.includes('<span class="task-trace-round-chip-title">复制 JS 文件</span>'), html);
+});
+
+test("arguments_full 是空串时，只带 ref 的 content_open 标题仍是「打开引用内容」", () => {
+    const { renderExecutionRoundToolChip } = loadApp();
+    const html = renderExecutionRoundToolChip(
+        { round_id: "r1" },
+        {
+            tool_call_id: "call-node-open",
+            tool_name: "content_open",
+            status: "success",
+            arguments_full: "",
+            arguments_text: JSON.stringify({ ref: "artifact:abc123" }, null, 2),
+        },
+        0,
+    );
+    assert.ok(html.includes('<span class="task-trace-round-chip-title">打开引用内容</span>'), html);
+});
