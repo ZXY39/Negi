@@ -170,6 +170,15 @@ function noteCeoFeedStablePosition(target = null) {
     ceoFeedStableHeight = height;
 }
 
+// 整页清空（切会话、重连、收尾回退的全量重建）之后，旧内容的确认位置与高度都失效：
+// 不重置的话，下一次 capture 会拿一个属于旧内容的位置去救，目标不可达、位置卡住。
+function resetCeoFeedStablePosition() {
+    ceoFeedStableTop = 0;
+    ceoFeedStableAnchor = null;
+    ceoFeedStableSessionId = "";
+    ceoFeedStableHeight = 0;
+}
+
 function ceoFeedViewportTargetFromSnapshot(snapshot = null) {
     if (!snapshot) return null;
     if (snapshot.atBottom) return { kind: "bottom" };

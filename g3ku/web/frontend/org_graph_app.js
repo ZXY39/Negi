@@ -5753,6 +5753,9 @@ function resetCeoFeed() {
     U.ceoFeed.replaceChildren();
     S.ceoPendingTurns = [];
     S.ceoPausedArchiveTurns = {};
+    // 旧内容的确认位置与高度跟着清掉：留着会让下一次 capture 拿一个属于旧内容的位置
+    // 去救，目标不可达、位置卡住。
+    if (typeof resetCeoFeedStablePosition === "function") resetCeoFeedStablePosition();
 }
 
 function ceoInflightTurnHasVisibleAssistantState(snapshot = null) {

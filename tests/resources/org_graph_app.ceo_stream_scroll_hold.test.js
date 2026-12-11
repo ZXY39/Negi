@@ -133,7 +133,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { mutateCeoFeed, handleCeoFeedUserGesture, noteCeoFeedStablePosition, S, U };`,
+        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { mutateCeoFeed, handleCeoFeedUserGesture, noteCeoFeedStablePosition, resetCeoFeed, S, U };`,
         context
     );
     const api = context.__testExports;
@@ -206,4 +206,22 @@ test("塌陷派发的 scroll 不污染确认位置", () => {
     api.mutateCeoFeed(() => {}, { scrollMode: "preserve" });
     flushRaf();
     assert.equal(feed.scrollTop, 4200);
+});
+test("整页清空后旧确认位置失效：不会把新内容的位置带偏", () => {
+    const { api, feed } = loadApp();
+    api.S.ceoFeedFollowLatest = false;
+    feed.replaceChildren(new TestNode("m:1", 5000));
+    feed.scrollTop = 4200;
+    api.mutateCeoFeed(() => {}, { scrollMode: "preserve" });
+    flushRaf();
+    assert.equal(feed.scrollTop, 4200);
+
+    // 整页清空重建：新内容 6000 高，用户停在新内容的 3000。
+    api.resetCeoFeed();
+    feed.replaceChildren(new TestNode("n:1", 6000));
+    feed.scrollTop = 3000;
+    api.mutateCeoFeed(() => {}, { scrollMode: "preserve" });
+    flushRaf();
+
+    assert.equal(feed.scrollTop, 3000, "旧确认位置 4200 不能把新内容带偏");
 });
