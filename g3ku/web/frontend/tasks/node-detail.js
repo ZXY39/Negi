@@ -1057,6 +1057,7 @@ function renderExecutionRoundToolStrip(round, tools) {
 
 function setTraceRoundActiveTool(roundHost, nextToolKey = "", { reason = "restore" } = {}) {
     if (!(roundHost instanceof HTMLElement)) return;
+    const previousToolKey = String(roundHost.dataset.activeToolKey || "").trim();
     const normalizedToolKey = String(nextToolKey || "").trim();
     roundHost.dataset.activeToolKey = normalizedToolKey;
     const chips = Array.from(roundHost.querySelectorAll(".task-trace-round-chip"));
@@ -1077,7 +1078,7 @@ function setTraceRoundActiveTool(roundHost, nextToolKey = "", { reason = "restor
     });
     // 用户点开的这一颗要写进回合的展开意图（重建后还开在这一颗上）；程序恢复不写。
     if (typeof ceoTraceRoundToolIntentHook === "function") {
-        ceoTraceRoundToolIntentHook(roundHost, normalizedToolKey, { reason });
+        ceoTraceRoundToolIntentHook(roundHost, normalizedToolKey, { reason, previousToolKey });
     }
 }
 

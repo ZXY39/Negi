@@ -6588,14 +6588,19 @@ function ceoTurnFromElement(el) {
 
 // 账本 chip 的点击走 node-detail 的 setTraceRoundActiveTool；只有用户点击（reason=user）
 // 才写意图，程序恢复（restore）不写。
-function ceoTraceRoundToolIntentHook(roundHost, toolKey, { reason = "restore" } = {}) {
+function ceoTraceRoundToolIntentHook(roundHost, toolKey, { reason = "restore", previousToolKey = "" } = {}) {
     if (reason !== "user") return;
     const turn = ceoTurnFromElement(roundHost);
     if (!turn) return;
     const chips = Array.from(roundHost?.querySelectorAll?.(".task-trace-round-chip") || []);
     const normalizedToolKey = String(toolKey || "").trim();
-    const chip = chips.find((candidate) => String(candidate?.dataset?.toolKey || "").trim() === normalizedToolKey);
+    const targetToolKey = normalizedToolKey || String(previousToolKey || "").trim();
+    const chip = chips.find((candidate) => String(candidate?.dataset?.toolKey || "").trim() === targetToolKey);
     const callKey = ceoToolCallKey(chip?.dataset?.toolCallId || "");
+    chips.forEach((candidate) => {
+        if (!candidate?.livePanelEl) return;
+        candidate.dataset.outputExpanded = String(candidate.dataset.toolKey || "").trim() === normalizedToolKey ? "true" : "false";
+    });
     if (!callKey) return;
     recordToolExpansion(turn, callKey, !!normalizedToolKey);
 }
@@ -7350,6 +7355,7 @@ function patchCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = "i
     }
     if (turnId && turn.turnId && turnId !== turn.turnId) {
         turn.lastExecutionTraceSummary = null;
+        turn.ceoAdoptedToolCallKeys = new Set();
         turn.turns = [];
         turn.liveStreamText = "";
         turn.stickerSheetStreamTexts = [];
@@ -8359,6 +8365,15 @@ function toggleCeoMessageMetaReveal(target = null) {
     messageEl.classList.toggle("meta-open");
 }
 
+function findCeoLedgerToolChip(turn, callKey, { adoptedOnly = false } = {}) {
+    if (!turn?.listEl || !callKey) return null;
+    return Array.from(turn.listEl.querySelectorAll?.(".task-trace-round-chip") || []).find((chip) => (
+        !chip?.closest?.(".task-trace-live-steps")
+        && ceoToolCallKey(chip?.dataset?.toolCallId || "") === callKey
+        && (!adoptedOnly || chip.livePanelEl instanceof HTMLElement)
+    )) || null;
+}
+
 function findCeoToolStep(turn, { toolCallId = "", toolName = "" } = {}) {
     // chip 分布在各轮条带里：先按「轮次升序 + 轮内顺序」摊平，再从后往前找最近的那颗。
     const items = ceoLiveToolChips(turn);
@@ -8367,7 +8382,7 @@ function findCeoToolStep(turn, { toolCallId = "", toolName = "" } = {}) {
             const item = items[index];
             if (String(item?.dataset?.toolCallId || "").trim() === toolCallId) return item;
         }
-        return null;
+        return findCeoLedgerToolChip(turn, ceoToolCallKey(toolCallId), { adoptedOnly: true });
     }
     if (toolName) {
         for (let index = items.length - 1; index >= 0; index -= 1) {
@@ -9133,11 +9148,11 @@ function applyCeoToolStepState(item, { status = "running", toolName = "tool", pu
     item.dataset.stepState = status;
     item.dataset.traceStatus = chipStatus;
     item.dataset.toolName = String(toolName || "tool").trim() || "tool";
-    if (toolCallId) item.dataset.toolCallId = toolCallId;
+    if (toolCallId && item.dataset.ceoOwner !== "ledger") item.dataset.toolCallId = toolCallId;
     item.dataset.progressKind = String(kind || "").trim();
     // 面板建行时 chip 还没有 tool_call_id：这里补上，面板与 chip 按同一个 key 对得上。
     const livePanelEl = item.livePanelEl;
-    if (livePanelEl instanceof HTMLElement && toolCallId) {
+    if (livePanelEl instanceof HTMLElement && toolCallId && item.dataset.ceoOwner !== "ledger") {
         livePanelEl.dataset.toolKey = ceoToolCallKey(toolCallId) || toolCallId;
     }
     // 标题用原始 tool_id：与账本里工具卡（chip 标题）同字，运行中与完成后不换名字。
@@ -9866,6 +9881,11 @@ function adoptCeoLiveToolItem(turn, item, committed) {
     });
     setCeoLedgerRoundToolState(liveRound, activeToolKey);
     focusedItem?.focus?.({ preventScroll: true });
+    if (!(turn.ceoAdoptedToolCallKeys instanceof Set)) turn.ceoAdoptedToolCallKeys = new Set();
+    adoptions.forEach(({ liveItem }) => {
+        const callKey = ceoToolCallKey(liveItem.dataset.toolCallId || "");
+        if (callKey) turn.ceoAdoptedToolCallKeys.add(callKey);
+    });
     if (!Array.isArray(turn.adoptedCeoToolPanels)) turn.adoptedCeoToolPanels = [];
     adoptions.forEach(({ liveItem, livePanel }) => {
         if (liveItem.dataset.outputExpanded === "true") {
@@ -10071,8 +10091,9 @@ function applyCeoToolEventToTurn(turn, event = {}) {
     // 两边不会同时可见；而 purpose 与参数只有开跑帧带，丢掉它就只能由终态帧新建
     // 一条「裸 exec + 无参数」的行，位置也会跟着当时那一组走。
     let item = findCeoToolStep(turn, { toolCallId, toolName });
+    if (!(item instanceof HTMLElement) && toolCallId && turn.ceoAdoptedToolCallKeys?.has?.(ceoToolCallKey(toolCallId))) return null;
     // 账本换帧会把容器从旧组上摘下来：每次工具帧都校一次位置（轮次内容不受影响）。
-    ceoLiveToolHostAttach(turn);
+    if (item?.dataset?.ceoOwner !== "ledger") ceoLiveToolHostAttach(turn);
     let stripEl = item instanceof HTMLElement ? ceoLiveToolStripOf(ceoLiveToolRoundOfChip(item)) : null;
     const stage = ceoToolStage(toolName, rawText, status);
     if (!(item instanceof HTMLElement)) {
