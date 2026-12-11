@@ -133,7 +133,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { mutateCeoFeed, handleCeoFeedUserGesture, S, U };`,
+        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { mutateCeoFeed, handleCeoFeedUserGesture, noteCeoFeedStablePosition, S, U };`,
         context
     );
     const api = context.__testExports;
@@ -162,4 +162,48 @@ test("滚轮上翻后：下一帧流式 mutation 不得把用户刚滚出的位�
     flushRaf();
 
     assert.equal(feed.scrollTop, 3800, "手势窗口内不得把位置写回手势前的快照");
+});
+
+test("手势窗口内发生塌陷：仍按确认位置救回", () => {
+    const { api, feed } = loadApp();
+    api.S.ceoFeedFollowLatest = false;
+    feed.replaceChildren(new TestNode("m:1", 5000));
+    feed.scrollTop = 4200;
+    api.mutateCeoFeed(() => {}, { scrollMode: "preserve" });
+    flushRaf();
+    assert.equal(feed.scrollTop, 4200);
+
+    // 用户滚轮上翻（进入手势窗口），随后发生塌陷：内容 5000 → 1200，浏览器夹到 628。
+    api.handleCeoFeedUserGesture({ type: "wheel", deltaY: -120, target: feed });
+    feed.replaceChildren(new TestNode("m:1", 1200));
+    feed.scrollTop = 628;
+
+    // 下一帧流式 mutation：塌陷已在 capture 之前发生，快照目标应取确认位置。
+    api.mutateCeoFeed(() => {}, { scrollMode: "preserve" });
+    // 异步 hydrate 落地，高度回涨。
+    feed.replaceChildren(new TestNode("m:1", 5000));
+    flushRaf();
+
+    assert.equal(feed.scrollTop, 4200, "回涨后回到确认位置，而不是留在顶上");
+});
+
+test("塌陷派发的 scroll 不污染确认位置", () => {
+    const { api, feed } = loadApp();
+    api.S.ceoFeedFollowLatest = false;
+    feed.replaceChildren(new TestNode("m:1", 5000));
+    feed.scrollTop = 4200;
+    api.mutateCeoFeed(() => {}, { scrollMode: "preserve" });
+    flushRaf();
+    assert.equal(feed.scrollTop, 4200);
+
+    // 塌陷 + 浏览器夹取；真实浏览器会因此派发 scroll 事件。
+    feed.replaceChildren(new TestNode("m:1", 1200));
+    feed.scrollTop = 628;
+    api.noteCeoFeedStablePosition(null);
+
+    // 回涨后下一帧仍按确认过的 4200 落位。
+    feed.replaceChildren(new TestNode("m:1", 5000));
+    api.mutateCeoFeed(() => {}, { scrollMode: "preserve" });
+    flushRaf();
+    assert.equal(feed.scrollTop, 4200);
 });

@@ -21,6 +21,9 @@ let ceoFeedViewportHoldSeq = 0;
 let ceoFeedStableTop = 0;
 let ceoFeedStableAnchor = null;
 let ceoFeedStableSessionId = "";
+// 确认位置那一帧的 feed 高度：高度骤降说明发生了塌陷，此时的 scroll 事件多半是
+// 浏览器夹取派发的，不能当成用户滚动去更新确认位置。
+let ceoFeedStableHeight = 0;
 let ceoFeedMutationDepth = 0;
 // 程序上一次写进 scrollTop 的「落定值」（写完后读回，已含浏览器夹取），以及写入时
 // 渲染的是哪个会话。用户拖条/触摸把读数改走时，用这个基线判断「这一下是谁滚的」。
@@ -155,9 +158,16 @@ function ceoFeedUserMovedFromProgrammaticTop(feed = U?.ceoFeed) {
 function noteCeoFeedStablePosition(target = null) {
     const feed = U?.ceoFeed;
     if (!feed) return;
+    const next = Math.max(0, Number(feed.scrollTop || 0));
+    const height = Number(feed.scrollHeight || 0);
+    // 高度骤降、位置同时变小：这是浏览器夹取派发的 scroll，不是用户滚出来的。
+    // 采信它会把「确认位置」污染成塌陷后的值，之后连兜底都救不回来。
+    const collapsed = ceoFeedStableHeight > 0 && (ceoFeedStableHeight - height) > 24;
+    if (collapsed && ceoFeedStableTop - next > 48) return;
     ceoFeedStableSessionId = String(S.ceoFeedRenderSessionId || "");
-    ceoFeedStableTop = Math.max(0, Number(feed.scrollTop || 0));
+    ceoFeedStableTop = next;
     ceoFeedStableAnchor = target && target.kind === "anchor" ? (target.anchor || null) : null;
+    ceoFeedStableHeight = height;
 }
 
 function ceoFeedViewportTargetFromSnapshot(snapshot = null) {
@@ -426,7 +436,11 @@ function captureCeoFeedScrollSnapshot({ anchor = true } = {}) {
     // 没有手势、却比上一次确认的位置小了一截：这是环境改写的读数（重建塌陷、
     // 浏览器夹取、别处误写），不是用户意图。以确认过的位置为基准，别把丢失固化。
     const gestureRecent = Date.now() - ceoFeedUserScrollIntentAt < 1500;
-    const shrunk = !gestureRecent
+    const heightNow = Number(feed.scrollHeight || 0);
+    // 高度比确认位置那一帧矮了一截：塌陷已经发生。这时即使手势窗口还开着，也要按
+    // 确认位置救——夹取后的读数不是用户意图。
+    const collapsedSinceStable = ceoFeedStableHeight > 0 && (ceoFeedStableHeight - heightNow) > 24;
+    const shrunk = (collapsedSinceStable || !gestureRecent)
         && String(S.ceoFeedRenderSessionId || "") === ceoFeedStableSessionId
         && ceoFeedStableTop - domTop > 48;
     const prevTop = shrunk ? ceoFeedStableTop : domTop;
@@ -444,14 +458,15 @@ function captureCeoFeedScrollSnapshot({ anchor = true } = {}) {
     // 的 DOM 读数不是用户要的位置。沿用挂起目标的锚点，夹取后的值才不会变成新基准。
     const pending = ceoFeedViewportTarget;
     if (!atBottom && pending && pending.kind === "anchor" && pending.anchor) {
-        return { prevTop, atBottom: false, anchor: pending.anchor };
+        return { prevTop, atBottom: false, scrollHeight: heightNow, anchor: pending.anchor };
     }
     if (!atBottom && shrunk && ceoFeedStableAnchor) {
-        return { prevTop, atBottom: false, anchor: ceoFeedStableAnchor };
+        return { prevTop, atBottom: false, scrollHeight: heightNow, anchor: ceoFeedStableAnchor };
     }
     return {
         prevTop,
         atBottom,
+        scrollHeight: heightNow,
         // anchor=false：只按像素保持。收尾这类「内容换形态」的帧用这个，避免元素锚
         // 把视口重排到另一条消息上（用户看到的就是「跳到了上一个回合的回复」）。
         anchor: (atBottom || !anchor) ? null : ceoFeedNearScrollTop(feed, prevTop),
@@ -468,9 +483,21 @@ function restoreCeoFeedScrollSnapshot(snapshot = null) {
     // 用户正在动：手势窗口内且已脱离跟随，这一帧不写、也不挂。流式期间每 16ms 都会走
     // 一次 restore，若每次都把「用户动手前那一帧」的位置挂上去，hold 的每帧 apply 会把
     // 用户刚滚出来的位移抹掉——滚一点弹一点，就是原地抽搐。
+    // 塌陷例外：内容已经矮了一截时，夹取发生了，必须按快照/确认位置把阅读位置救回来，
+    // 否则手势窗口内任何一次重建塌陷都会把会话送到顶上。
+    const feed = U.ceoFeed;
+    const heightNow = Number(feed.scrollHeight || 0);
+    const snapshotHeight = Number(snapshot.scrollHeight || 0);
+    const collapsed = snapshotHeight > 0 && (snapshotHeight - heightNow) > 24;
+    // 快照目标比当前读数大了一截：说明 capture 已经判定当前值不可信（塌陷在 capture
+    // 之前就发生了），这一帧要救，不能按「用户正在滚」跳过。
+    const current = Math.max(0, Number(feed.scrollTop || 0));
+    const wantsRescue = Number(snapshot.prevTop || 0) - current > 48;
     if (!snapshot.atBottom
         && Date.now() - ceoFeedUserScrollIntentAt < 1500
-        && S.ceoFeedFollowLatest === false) {
+        && S.ceoFeedFollowLatest === false
+        && !collapsed
+        && !wantsRescue) {
         updateCeoScrollToLatestButton();
         return;
     }
