@@ -89,9 +89,11 @@ class _BusySession:
     def __init__(self):
         self.state = SimpleNamespace(is_running=True, status="running")
         self.queued: list = []
+        self.queued_after_turn: list[bool] = []
 
-    async def queue_follow_up_batch(self, messages, *, persist_transcript=True):
+    async def queue_follow_up_batch(self, messages, *, persist_transcript=True, after_turn=False):
         self.queued.extend(messages)
+        self.queued_after_turn.append(bool(after_turn))
         return list(messages)
 
     def drain_queued_follow_up_messages(self):
@@ -173,8 +175,29 @@ async def test_busy_channel_session_queues_web_message_without_new_turn():
     assert result["receipt"]
     assert bridge.prompts == []
     assert len(session.queued) == 1
+    # 网页输入不显式带 after_turn 时保持插话语义（渠道车道原行为）。
+    assert session.queued_after_turn == [False]
     # 排队不起回合 ⇒ hub 上不该有 turn.* 事件。
     assert get_session_event_hub(EXT_KEY).replay(0) == []
+
+
+@pytest.mark.asyncio
+async def test_busy_channel_session_honors_after_turn_from_web_input():
+    """网页输入框显式选的「本轮结束后发送」要原样落到渠道会话的排队条目上。"""
+    session = _BusySession()
+    bridge = _RelayBridge(session=session)
+    service = ExternalTurnService(runtime_bridge=bridge, register_task=None)
+
+    result = await service.submit(
+        entry=_entry(),
+        user_message="这条等本轮结束再发",
+        after_turn=True,
+    )
+    await asyncio.sleep(0)
+
+    assert result["status"] == "queued"
+    assert session.queued_after_turn == [True]
+    assert bridge.prompts == []
 
 
 # --- 3. 车道接线形状（闭包跑不起真 websocket，锁形状）--------------------------
@@ -183,13 +206,22 @@ async def test_busy_channel_session_queues_web_message_without_new_turn():
 def test_channel_input_branch_uses_the_external_lane_only():
     body = _block("async def _handle_channel_user_input(", "async def sender(")
 
-    assert "await service.submit(entry=external_entry" in body, "网页输入未走外部车道"
+    assert "await service.submit(" in body, "网页输入未走外部车道"
+    assert "entry=external_entry" in body, "网页输入未走外部车道"
     # 绕过 submit 就等于绕过 relay：QQ 端收不到回复，正是本计划要修的形状。
     # 只判调用形状，函数自己的说明文字里会提到这些名字。
     assert "_invoke_user_turn(" not in body
     assert "session.prompt(" not in body
     # 回合 task 归外部车道（注册在 None 键），WS 不得把它当自己的回合。
     assert "current_turn_task =" not in body
+
+
+def test_channel_input_branch_passes_after_turn_to_the_external_lane():
+    """网页输入框的 after_turn 必须穿过渠道车道；渠道入站消息不传，仍按插话语义。"""
+    body = _block("async def _handle_channel_user_input(", "async def sender(")
+
+    assert "after_turn=after_turn" in body
+    assert "await _handle_channel_user_input(user_messages, after_turn=bool(data.get('after_turn')))" in SOURCE
 
 
 def test_queued_channel_input_pushes_state_frame_same_turn():
@@ -271,7 +303,7 @@ def test_channel_input_branch_never_reads_the_channel_transcript():
 
 
 def test_channel_branch_runs_before_the_web_lane_transcript_read():
-    branch = SOURCE.index("await _handle_channel_user_input(user_messages)")
+    branch = SOURCE.index("await _handle_channel_user_input(user_messages, after_turn=")
     # 最后一次出现才是主循环里的 web 车道读取（前面几处在 relay/patch 闭包里）。
     web_read = SOURCE.rindex("persisted = transcript_store.get_or_create(session_id)")
     assert branch < web_read, "渠道分支必须在 web 车道的转录读取之前分叉"

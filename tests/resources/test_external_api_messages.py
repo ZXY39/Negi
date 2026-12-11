@@ -45,7 +45,7 @@ class _FakeSession:
         self.queued: list = []
         self.drained_calls = 0
 
-    async def queue_follow_up_batch(self, messages, *, persist_transcript=True):
+    async def queue_follow_up_batch(self, messages, *, persist_transcript=True, after_turn=False):
         self.queued.extend(messages)
         return list(messages)
 

@@ -155,7 +155,7 @@ class _ChannelSession:
             return self._hold
         return "turn_running" if self.state.is_running else ""
 
-    async def queue_follow_up_batch(self, messages, *, persist_transcript=True):
+    async def queue_follow_up_batch(self, messages, *, persist_transcript=True, after_turn=False):
         self.queue_persist_flags.append(persist_transcript)
         self.queued.extend(messages)
         return list(messages)

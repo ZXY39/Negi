@@ -2157,7 +2157,11 @@ async def ceo_websocket(websocket: WebSocket):
             )
             return
 
-    async def _handle_channel_user_input(user_messages: list[UserInputMessage]) -> None:
+    async def _handle_channel_user_input(
+        user_messages: list[UserInputMessage],
+        *,
+        after_turn: bool = False,
+    ) -> None:
         """渠道会话的网页输入：提交转投外部车道，本 socket 只负责回执与侧栏状态。
 
         为什么不能就地用 `_invoke_user_turn`：对外事件 relay 只挂在
@@ -2169,6 +2173,7 @@ async def ceo_websocket(websocket: WebSocket):
         在途」），本分支不重复排队；也不登记 current_turn_task —— 回合 task 归外部车道
         所有（注册在 None 键），暂停走既有的 `session.pause` 通道。
         渠道转录可达数十 MB，这里一次都不碰转录存储：message_count 不填。
+        ``after_turn`` 只来自网页输入框的显式选择；渠道入站消息不走这里，保持缺省的插话语义。
         """
         if _pending_tool_approval_interrupts(session, session_id, None):
             await _safe_send(
@@ -2199,7 +2204,11 @@ async def ceo_websocket(websocket: WebSocket):
         any_queued = False
         for item in list(user_messages or []):
             try:
-                result = await service.submit(entry=external_entry, user_message=item)
+                result = await service.submit(
+                    entry=external_entry,
+                    user_message=item,
+                    after_turn=after_turn,
+                )
             except Exception as exc:
                 await _safe_send(
                     build_envelope(
@@ -2587,7 +2596,7 @@ async def ceo_websocket(websocket: WebSocket):
             if not user_messages:
                 continue
             if is_channel_session:
-                await _handle_channel_user_input(user_messages)
+                await _handle_channel_user_input(user_messages, after_turn=bool(data.get('after_turn')))
                 continue
             persisted = transcript_store.get_or_create(session_id)
             if _pending_tool_approval_interrupts(session, session_id, persisted):

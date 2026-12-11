@@ -159,6 +159,9 @@ class ExternalTurnService:
         entry: ExternalSessionEntry,
         user_message: str | UserInputMessage,
         idempotency_key: str | None = None,
+        # 网页输入框显式选的「本轮结束后发送」：只在排队分支有意义；渠道入站
+        # 调用方不传，保持缺省的插话语义。
+        after_turn: bool = False,
     ) -> dict[str, Any]:
         session_key = entry.session_key
         idem = str(idempotency_key or "").strip() or None
@@ -197,7 +200,11 @@ class ExternalTurnService:
             # is_running 是假的 false（pause_first 只在点击时正在跑才 pause），此时投递
             # 会起一个真回合，并用压缩前的种子把 durable 基线写回去覆盖摘要。
             if session is not None and SessionRuntimeBridge.frontdoor_inbound_hold(session):
-                await session.queue_follow_up_batch([user_message], persist_transcript=True)
+                await session.queue_follow_up_batch(
+                    [user_message],
+                    persist_transcript=True,
+                    after_turn=after_turn,
+                )
                 if idem:
                     # 排队提交同样要占住幂等位：否则同一条渠道消息在回合运行
                     # 期间重试/重发会反复入队，用户看到多份重复回复。

@@ -60,12 +60,14 @@ class _FakeSession:
         )
         self.queued: list = []
         self.queue_persist_flags: list[bool] = []
+        self.queue_after_turn_flags: list[bool] = []
         self.drain_calls = 0
         self.archive_calls = 0
         self.archive_payloads: list = []
 
-    async def queue_follow_up_batch(self, messages, *, persist_transcript=True):
+    async def queue_follow_up_batch(self, messages, *, persist_transcript=True, after_turn=False):
         self.queue_persist_flags.append(persist_transcript)
+        self.queue_after_turn_flags.append(bool(after_turn))
         self.queued.extend(messages)
         return list(messages)
 
