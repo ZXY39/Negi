@@ -2838,16 +2838,25 @@ function restoreTaskDetailViewState(
     const getAcceptanceList = () => U.adAcceptance?.querySelector(".task-trace-list");
     const getArtifactList = () => U.artifactList;
     const getArtifactContent = () => U.artifactContent;
+    const applyTaskListScroll = (host, wanted) => {
+        if (!(host instanceof HTMLElement)) return;
+        if (typeof applyTaskScrollTopIfReachable === "function") {
+            applyTaskScrollTopIfReachable(host, wanted);
+            if (typeof holdTaskDetailScrollTop === "function") holdTaskDetailScrollTop(host, wanted);
+            return;
+        }
+        setElementScrollTop(host, wanted);
+    };
     const applyScrollPositions = () => {
         const traceList = getTraceList();
         const messageList = getMessageList();
         const spawnReviewList = getSpawnReviewList();
         if (detail) setElementScrollTop(U.detail, state.detailScrollTop);
-        if (trace) setElementScrollTop(traceList, state.traceScrollTop);
-        if (messages) setElementScrollTop(messageList, state.messageScrollTop);
-        if (spawnReviews) setElementScrollTop(spawnReviewList, state.spawnReviewScrollTop);
-        if (output) setElementScrollTop(getOutputList(), state.outputScrollTop);
-        if (acceptance) setElementScrollTop(getAcceptanceList(), state.acceptanceScrollTop);
+        if (trace) applyTaskListScroll(traceList, state.traceScrollTop);
+        if (messages) applyTaskListScroll(messageList, state.messageScrollTop);
+        if (spawnReviews) applyTaskListScroll(spawnReviewList, state.spawnReviewScrollTop);
+        if (output) applyTaskListScroll(getOutputList(), state.outputScrollTop);
+        if (acceptance) applyTaskListScroll(getAcceptanceList(), state.acceptanceScrollTop);
         if (artifactList) setElementScrollTop(getArtifactList(), state.artifactListScrollTop);
         if (artifactContent) setElementScrollTop(getArtifactContent(), state.artifactContentScrollTop);
     };

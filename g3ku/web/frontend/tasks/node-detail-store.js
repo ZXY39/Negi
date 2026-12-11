@@ -1,4 +1,4 @@
-// 节点详情状态层：执行轨迹摘要归一化、回合分组与 live 帧投影。
+﻿// 节点详情状态层：执行轨迹摘要归一化、回合分组与 live 帧投影。
 // 纯数据函数；渲染在 org_graph_task_view.js。
 
 function normalizeLiveToolCalls(frame) {
@@ -219,3 +219,117 @@ function nodeFinalTraceStatus(node) {
     if (String(node?.state || "") === "failed") return "error";
     return "success";
 }
+
+// 节点详情各列表的滚动落位契约。
+// 运行时每个 task.node.patch 都会整段重建列表（innerHTML 替换）：替换那一刻高度归零，
+// 浏览器把 scrollTop 夹到新的 maxTop；展开的输出块是异步水合，高度稍后才长回来。
+// 于是「先被夹小、再长高」的中间值会被下一次重建当成新基准，表现为定期回退。
+// 这里补三件事：重建期间高度占位、落位只在可达时写、不可达挂起等高度回涨。
+const TASK_DETAIL_SCROLL_HOLD_MAX_FRAMES = 120;
+const TASK_DETAIL_SCROLL_HOLD_STABLE_FRAMES = 3;
+const TASK_DETAIL_HEIGHT_HOLD_MAX_FRAMES = 180;
+
+function applyTaskScrollTopIfReachable(host, wanted) {
+    if (!(host instanceof HTMLElement)) return true;
+    const target = Math.max(0, Number(wanted) || 0);
+    const maxTop = Math.max(0, Number(host.scrollHeight || 0) - Number(host.clientHeight || 0));
+    if (target > maxTop + 1) return false;
+    host.scrollTop = target;
+    return true;
+}
+
+function cancelTaskDetailScrollHold(host) {
+    if (!(host instanceof HTMLElement)) return;
+    host.__taskScrollHoldSeq = Number(host.__taskScrollHoldSeq || 0) + 1;
+}
+
+// 目标当前不可达（内容还没长回来）时每帧重试，连续几帧高度稳定才收工；到点也不写
+// 「当前可达的最远位置」——那个值通常就是夹取结果，写下去会把丢失固化。
+function holdTaskDetailScrollTop(host, wanted, { maxFrames = TASK_DETAIL_SCROLL_HOLD_MAX_FRAMES, stableFrames = TASK_DETAIL_SCROLL_HOLD_STABLE_FRAMES } = {}) {
+    if (!(host instanceof HTMLElement)) return;
+    const seq = Number(host.__taskScrollHoldSeq || 0) + 1;
+    host.__taskScrollHoldSeq = seq;
+    const target = Math.max(0, Number(wanted) || 0);
+    let frames = 0;
+    let lastHeight = -1;
+    let stable = 0;
+    const later = (fn) => (typeof setTimeout === "function" ? setTimeout(fn, 16) : null);
+    // 用户一动手就撤：程序不跟人抢滚动位置。
+    const cancel = () => cancelTaskDetailScrollHold(host);
+    const types = ["wheel", "touchstart", "pointerdown"];
+    types.forEach((type) => {
+        if (typeof host.addEventListener === "function") host.addEventListener(type, cancel, { passive: true });
+    });
+    const cleanup = () => {
+        types.forEach((type) => {
+            if (typeof host.removeEventListener === "function") host.removeEventListener(type, cancel);
+        });
+    };
+    const tick = () => {
+        if (Number(host.__taskScrollHoldSeq) !== seq) {
+            cleanup();
+            return;
+        }
+        const applied = applyTaskScrollTopIfReachable(host, target);
+        const height = Number(host.scrollHeight || 0);
+        stable = applied && height === lastHeight ? stable + 1 : 0;
+        lastHeight = height;
+        frames += 1;
+        if (stable >= stableFrames || frames >= maxFrames) {
+            cleanup();
+            return;
+        }
+        later(tick);
+    };
+    // 输出块水合是异步网络往返，落地后高度才真正回来：那时再补一次落位。
+    if (typeof whenTraceHydrationSettled === "function") {
+        Promise.resolve(whenTraceHydrationSettled()).then(() => {
+            if (Number(host.__taskScrollHoldSeq) !== seq) return;
+            applyTaskScrollTopIfReachable(host, target);
+        }).catch(() => {});
+    }
+    later(tick);
+}
+
+// 重建前把列表高度撑住：innerHTML 替换那一下不塌，浏览器就没有夹取的机会。
+function holdTaskDetailListHeight(host) {
+    if (!(host instanceof HTMLElement)) return;
+    if (Number(host.__taskListHeightHold || 0) > 0) return;
+    const height = Number(host.offsetHeight || 0);
+    if (!(height > 0)) return;
+    host.__taskListHeightHold = height;
+    if (host.style) host.style.minHeight = `${height}px`;
+}
+
+// 等内容追平占位高度（或 180 帧超时，兜住内容真的变短）再撤占位。
+function releaseTaskDetailListHeight(host) {
+    if (!(host instanceof HTMLElement) || !(Number(host.__taskListHeightHold || 0) > 0)) return;
+    const held = Number(host.__taskListHeightHold);
+    const seq = Number(host.__taskListHeightHoldSeq || 0) + 1;
+    host.__taskListHeightHoldSeq = seq;
+    const later = (fn) => (typeof setTimeout === "function" ? setTimeout(fn, 16) : null);
+    let frames = 0;
+    const contentHeight = () => {
+        const last = host.lastElementChild;
+        if (!last || typeof last.getBoundingClientRect !== "function" || typeof host.getBoundingClientRect !== "function") {
+            return Number(host.scrollHeight || 0);
+        }
+        return Math.max(0, Number(last.getBoundingClientRect().bottom || 0) - Number(host.getBoundingClientRect().top || 0));
+    };
+    const finish = () => {
+        if (Number(host.__taskListHeightHoldSeq) !== seq) return;
+        host.__taskListHeightHold = 0;
+        if (host.style) host.style.minHeight = "";
+    };
+    const tick = () => {
+        if (Number(host.__taskListHeightHoldSeq) !== seq) return;
+        frames += 1;
+        if (frames > TASK_DETAIL_HEIGHT_HOLD_MAX_FRAMES || contentHeight() >= held - 1) {
+            finish();
+            return;
+        }
+        later(tick);
+    };
+    later(tick);
+}
+

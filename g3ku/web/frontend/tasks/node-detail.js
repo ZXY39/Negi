@@ -2193,11 +2193,15 @@ function renderMessageList(node, { viewState = null } = {}) {
     const shouldReplace = traceList.dataset.renderSignature !== renderSignature
         || traceList.dataset.renderNodeId !== renderNodeId;
     if (shouldReplace) {
+        // 替换前占住当前高度：innerHTML 换掉那一瞬列表会归零，浏览器把 scrollTop
+        // 夹到新的 maxTop；撑住之后夹取根本不发生。
+        holdTaskDetailListHeight(traceList);
         traceList.innerHTML = steps.length
             ? `${steps.join("")}${moreRowHtml}`
             : `<div class="empty-state task-trace-empty">${esc(emptyText)}</div>`;
         traceList.dataset.renderSignature = renderSignature;
         traceList.dataset.renderNodeId = renderNodeId;
+        releaseTaskDetailListHeight(traceList);
         // 状态图标与节点 id 药丸是 lucide 占位，重建后立即水合（切 tab 时 showAgent 不会再兜底）。
         if (typeof icons === "function") icons();
     }
@@ -2207,16 +2211,11 @@ function renderMessageList(node, { viewState = null } = {}) {
     renderMessageHeading(totalMessages);
     syncNoticeComposerState();
     if (shouldReplace) {
-        const restoreScroll = () => {
-            const currentTraceList = U.adMessages?.querySelector(".task-trace-list");
-            if (!(currentTraceList instanceof HTMLElement)) return;
-            setElementScrollTop(currentTraceList, preservedScrollTop);
-        };
-        restoreScroll();
-        window.requestAnimationFrame(() => {
-            restoreScroll();
-            window.requestAnimationFrame(restoreScroll);
-        });
+        const currentTraceList = U.adMessages?.querySelector(".task-trace-list");
+        if (currentTraceList instanceof HTMLElement) {
+            applyTaskScrollTopIfReachable(currentTraceList, preservedScrollTop);
+            holdTaskDetailScrollTop(currentTraceList, preservedScrollTop);
+        }
     }
     return shouldReplace;
 }
@@ -2249,26 +2248,23 @@ function renderSpawnReviewTrace(node, { viewState = null } = {}) {
     const shouldReplace = traceList.dataset.renderSignature !== renderSignature
         || traceList.dataset.renderNodeId !== renderNodeId;
     if (shouldReplace) {
+        holdTaskDetailListHeight(traceList);
         traceList.innerHTML = steps.length
             ? steps.join("")
             : '<div class="empty-state task-trace-empty">当前节点暂无派生记录。</div>';
         traceList.dataset.renderSignature = renderSignature;
         traceList.dataset.renderNodeId = renderNodeId;
+        releaseTaskDetailListHeight(traceList);
         if (typeof icons === "function") icons();
     }
     bindTaskTraceListInteractions(traceList);
     renderSpawnReviewHeading(stepDescriptors.length);
     if (shouldReplace) {
-        const restoreScroll = () => {
-            const currentTraceList = U.adSpawnReviews?.querySelector(".task-trace-list");
-            if (!(currentTraceList instanceof HTMLElement)) return;
-            setElementScrollTop(currentTraceList, preservedScrollTop);
-        };
-        restoreScroll();
-        window.requestAnimationFrame(() => {
-            restoreScroll();
-            window.requestAnimationFrame(restoreScroll);
-        });
+        const currentTraceList = U.adSpawnReviews?.querySelector(".task-trace-list");
+        if (currentTraceList instanceof HTMLElement) {
+            applyTaskScrollTopIfReachable(currentTraceList, preservedScrollTop);
+            holdTaskDetailScrollTop(currentTraceList, preservedScrollTop);
+        }
     }
     return shouldReplace;
 }
@@ -2706,10 +2702,12 @@ function renderExecutionTrace(node, { viewState = null } = {}) {
         || traceList.dataset.renderNodeId !== renderNodeId;
     if (shouldReplace) {
         const rowsHtml = [earlierRowHtml, ...steps].filter(Boolean).join("");
+        holdTaskDetailListHeight(traceList);
         traceList.innerHTML = rowsHtml
             || '<div class="empty-state task-trace-empty">暂无执行流程。</div>';
         traceList.dataset.renderSignature = renderSignature;
         traceList.dataset.renderNodeId = renderNodeId;
+        releaseTaskDetailListHeight(traceList);
     }
     renderFlowHeading();
     renderLatestThinkingLine(trace);
@@ -2728,16 +2726,11 @@ function renderExecutionTrace(node, { viewState = null } = {}) {
     traceItems.filter((item) => item instanceof HTMLElement && item.open).forEach((item) => hydrateTraceOutputBlocks(item));
     refreshTaskDetailScrollRegions();
     if (effectiveViewState && shouldReplace) {
-        const restoreTraceScroll = () => {
-            const currentTraceList = U.adFlow?.querySelector(".task-trace-list");
-            if (!(currentTraceList instanceof HTMLElement)) return;
-            setElementScrollTop(currentTraceList, preservedTraceScrollTop);
-        };
-        restoreTraceScroll();
-        window.requestAnimationFrame(() => {
-            restoreTraceScroll();
-            window.requestAnimationFrame(restoreTraceScroll);
-        });
+        const currentTraceList = U.adFlow?.querySelector(".task-trace-list");
+        if (currentTraceList instanceof HTMLElement) {
+            applyTaskScrollTopIfReachable(currentTraceList, preservedTraceScrollTop);
+            holdTaskDetailScrollTop(currentTraceList, preservedTraceScrollTop);
+        }
     }
     refreshLiveDurationBadges();
     return shouldReplace;
@@ -2878,24 +2871,21 @@ function renderTaskOutputList(host, { entries, emptyText = "", fallbackText = ""
     const shouldReplace = traceList.dataset.renderSignature !== renderSignature
         || traceList.dataset.renderNodeId !== renderNodeId;
     if (shouldReplace) {
+        holdTaskDetailListHeight(traceList);
         traceList.innerHTML = buildTaskOutputListInnerHtml(steps, { emptyText });
         traceList.dataset.renderSignature = renderSignature;
         traceList.dataset.renderNodeId = renderNodeId;
+        releaseTaskDetailListHeight(traceList);
         // 指向药丸是 lucide 占位，重建后立即水合（切 tab 时 showAgent 不会再兜底）。
         if (typeof icons === "function") icons();
     }
     bindTaskTraceListInteractions(traceList);
     if (shouldReplace) {
-        const restoreScroll = () => {
-            const currentTraceList = host.querySelector(".task-trace-list");
-            if (!(currentTraceList instanceof HTMLElement)) return;
-            setElementScrollTop(currentTraceList, preservedScrollTop);
-        };
-        restoreScroll();
-        window.requestAnimationFrame(() => {
-            restoreScroll();
-            window.requestAnimationFrame(restoreScroll);
-        });
+        const currentTraceList = host.querySelector(".task-trace-list");
+        if (currentTraceList instanceof HTMLElement) {
+            applyTaskScrollTopIfReachable(currentTraceList, preservedScrollTop);
+            holdTaskDetailScrollTop(currentTraceList, preservedScrollTop);
+        }
     }
     return shouldReplace;
 }

@@ -162,7 +162,7 @@ function load() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${CODE}\nthis.__x = { captureTaskDetailViewState, normalizeTaskDetailViewState, restoreTaskDetailViewState, applyTaskTraceItemViewState, reapplyTaskTraceNestedScroll, trackTraceHydration, whenTraceHydrationSettled, setTraceRoundActiveTool, S, U };`,
+        `${CODE}\nthis.__x = { captureTaskDetailViewState, normalizeTaskDetailViewState, restoreTaskDetailViewState, applyTaskTraceItemViewState, reapplyTaskTraceNestedScroll, trackTraceHydration, whenTraceHydrationSettled, setTraceRoundActiveTool, applyTaskScrollTopIfReachable, holdTaskDetailScrollTop, holdTaskDetailListHeight, releaseTaskDetailListHeight, S, U };`,
         context,
     );
     const api = context.__x;
@@ -273,4 +273,60 @@ test("没滚过的框不写进状态，归一后零偏移全部丢掉", () => {
     });
     assert.deepEqual(Object.keys(normalized.traceItems[0].scrolls), ["turn:2::strip::0"]);
     assert.equal(normalized.traceItems[0].scrolls["turn:2::strip::0"].left, 12);
+});
+
+// ---- 外层列表的落位契约：可达才写、不可达挂起、重建前占位 ----
+// 节点运行时每个 task.node.patch 都会整段重建 traceList；清空那一刻浏览器把 scrollTop
+// 夹到新的 maxTop，异步水合再把高度长回来。旧实现把「夹取后的值」直接写回并只补两帧，
+// 下一次捕获就把它当基准 —— 操作员看到的就是工具流程的滚动条定期回退。
+
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+test("目标不可达时不写：不把夹取后的位置当成新基准", () => {
+    const api = load();
+    const list = el("DIV", "task-trace-list");
+    list.scrollHeight = 1000;
+    list.clientHeight = 500;   // maxTop = 500
+    list.scrollTop = 0;
+
+    api.applyTaskScrollTopIfReachable(list, 800);
+
+    assert.equal(list.scrollTop, 0, "800 不可达之前不写");
+});
+
+test("高度回涨后挂起的落位补到目标", async () => {
+    const api = load();
+    const list = el("DIV", "task-trace-list");
+    list.scrollHeight = 1000;
+    list.clientHeight = 500;
+
+    api.holdTaskDetailScrollTop(list, 800);
+    await sleep(40);
+    assert.equal(list.scrollTop, 0, "还没长回来，保持不动");
+
+    list.scrollHeight = 2000;   // 水合落地，高度长回来
+    await sleep(60);
+    assert.equal(list.scrollTop, 800, "可达后补到目标位置");
+});
+
+test("重建前占位撑住高度，内容追平后撤销", async () => {
+    const api = load();
+    const list = el("DIV", "task-trace-list");
+    list.offsetHeight = 1000;
+    list.scrollHeight = 1000;
+    list.clientHeight = 500;
+
+    api.holdTaskDetailListHeight(list);
+    assert.equal(list.style.minHeight, "1000px", "重建期间高度不塌");
+
+    const last = el("DIV");
+    last.getBoundingClientRect = () => ({ top: 0, bottom: 1200, height: 1200 });
+    list.appendChild(last);
+    list.getBoundingClientRect = () => ({ top: 0, bottom: 0, height: 0, left: 0, right: 0, width: 0 });
+    api.releaseTaskDetailListHeight(list);
+    await sleep(40);
+
+    assert.equal(list.style.minHeight, "", "内容追平后撤占位");
 });
