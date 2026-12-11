@@ -5,8 +5,11 @@
 
 const CEO_FEED_WINDOW_SIZE = 80;
 const CEO_FEED_ANCHOR_EXPANSION_PAGES = 3;
+const CEO_FEED_SCROLL_DOWN_KEYS = new Set(["PageDown", "End", "ArrowDown", "Down"]);
 
 let ceoFeedUserScrollIntentAt = 0;
+let ceoFeedUserScrollIntentTop = -1;
+let ceoFeedUserScrollIntentDirection = 0;
 let ceoFeedProgrammaticScrollUntil = 0;
 let ceoFeedScrollEventSequence = 0;
 let ceoFeedUserScrollIntentSequence = 0;
@@ -358,6 +361,20 @@ function handleCeoFeedUserGesture(event = null) {
     ceoFeedUserScrollIntentAt = Date.now();
     ceoFeedUserScrollIntentSequence = nextCeoFeedScrollEventSequence();
     const type = String(event?.type || "");
+    // 手势方向与起点读数：判「用户是回到底部还是只是从底部往上挪了一小步」要用。
+    // 滚轮/翻页键方向在事件上就已知；拖滚动条与触摸只能靠起点读数比。
+    const gestureFeed = U?.ceoFeed;
+    ceoFeedUserScrollIntentTop = gestureFeed ? Math.max(0, Number(gestureFeed.scrollTop || 0)) : -1;
+    if (type === "wheel") {
+        ceoFeedUserScrollIntentDirection = Number(event?.deltaY || 0) < 0 ? -1 : 1;
+    } else if (type === "keydown") {
+        const key = String(event?.key || "");
+        ceoFeedUserScrollIntentDirection = CEO_FEED_SCROLL_UP_KEYS.has(key)
+            ? -1
+            : (CEO_FEED_SCROLL_DOWN_KEYS.has(key) ? 1 : 0);
+    } else {
+        ceoFeedUserScrollIntentDirection = 0;
+    }
     const scrollingUp = type === "wheel"
         ? Number(event?.deltaY || 0) < 0
         : (type === "keydown" && CEO_FEED_SCROLL_UP_KEYS.has(String(event?.key || "")));
@@ -371,11 +388,22 @@ function handleCeoFeedUserGesture(event = null) {
 }
 
 // 量序保证这格 scroll 来自用户手势之后，而不是同一毫秒里的程序钉底。
+// 只认「往下回到最新」：手势本身就是往上的（滚轮/上翻键），或方向不可判但读数比手势起点
+// 更靠上（从底部往上拖了一小步、仍在底部阈值内），那都不是回到最新——重新武装跟随会把
+// 这一小步原样抹掉，用户在底部附近就永远翻不上去。
+function ceoFeedUserGestureMovedDown(feed = U?.ceoFeed) {
+    if (ceoFeedUserScrollIntentDirection > 0) return true;
+    if (ceoFeedUserScrollIntentDirection < 0) return false;
+    if (!feed || ceoFeedUserScrollIntentTop < 0) return true;
+    return Math.max(0, Number(feed.scrollTop || 0)) > ceoFeedUserScrollIntentTop;
+}
+
 function ceoFeedUserReturnedToBottom(now = Date.now()) {
     if (S.ceoFeedFollowLatest !== false) return false;
     if (!ceoFeedUserScrollIntentSequence || ceoFeedUserScrollIntentSequence <= ceoFeedLastProgrammaticScrollSequence) return false;
     if (now - ceoFeedUserScrollIntentAt >= 1500) return false;
-    return ceoFeedNearBottom();
+    if (!ceoFeedNearBottom()) return false;
+    return ceoFeedUserGestureMovedDown();
 }
 
 function handleCeoFeedScrollEvent() {
@@ -411,8 +439,13 @@ function handleCeoFeedScrollEvent() {
         return;
     }
     if (ceoFeedNearBottom()) {
-        setCeoFeedFollowLatest(true);
-        noteCeoFeedStablePosition(null);
+        // 手势窗口内只有「往下回到最新」才重新武装跟随：用户从底部往上挪一小步时读数仍在
+        // 底部阈值内，重新武装会把这一步原样抹掉。没有手势时维持原判据（环境把位置夹回
+        // 底部就继续跟）。
+        if (now - ceoFeedUserScrollIntentAt >= 1500 || ceoFeedUserGestureMovedDown()) {
+            setCeoFeedFollowLatest(true);
+            noteCeoFeedStablePosition(null);
+        }
     } else if (now - ceoFeedUserScrollIntentAt < 1500) {
         setCeoFeedFollowLatest(false);
         noteCeoFeedStablePosition(null);

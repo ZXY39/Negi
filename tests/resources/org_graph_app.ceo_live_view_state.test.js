@@ -607,17 +607,29 @@ test("程序落位晚于手势:同一毫秒或程序后续写都不能恢复跟�
     assert.equal(api.S.ceoFeedFollowLatest, false, "手势之后又有程序落位时，这一格 scroll 属于程序滚动");
 });
 
-test("对照:无程序标记且几何近底+手势窗口内,滚动事件会恢复跟随(用户自己滚回底部)", () => {
+test("对照:无程序标记、用户往下回到近底且在手势窗口内,滚动事件会恢复跟随", () => {
     const childA = makeFeedChild({ key: "m:1", contentTop: 0, height: 1000 });
-    const feed = makeFeed({ children: [childA], scrollTop: 800, scrollHeight: 1000, clientHeight: 200 });
+    const feed = makeFeed({ children: [childA], scrollTop: 700, scrollHeight: 1000, clientHeight: 200 });
     const api = setupScrollApi(feed);
     api.S.ceoFeedFollowLatest = false;
-    api.handleCeoFeedUserGesture();
+    api.handleCeoFeedUserGesture({ type: "pointerdown", target: feed });
+    feed.scrollTop = 790; // 用户往下拖回近底
     api.mutateCeoFeed(() => {}, { scrollMode: "preserve" }); // 刷新最近突变时间戳之外的路径不带标记
 
     // 静默期不再压过「手势晚于最后程序落位」：这一格没有后续程序写，归属用户。
     api.handleCeoFeedScrollEvent();
-    assert.equal(api.S.ceoFeedFollowLatest, true, "手势之后没有程序落位时，近底 scroll 应恢复跟随");
+    assert.equal(api.S.ceoFeedFollowLatest, true, "手势之后没有程序落位、且用户确实往下回到近底时，近底 scroll 应恢复跟随");
+});
+
+test("手势往上的一小步不因近底几何恢复跟随", () => {
+    const childA = makeFeedChild({ key: "m:1", contentTop: 0, height: 1000 });
+    const feed = makeFeed({ children: [childA], scrollTop: 800, scrollHeight: 1000, clientHeight: 200 });
+    const api = setupScrollApi(feed);
+    api.S.ceoFeedFollowLatest = false;
+    api.handleCeoFeedUserGesture({ type: "wheel", deltaY: -30, target: {} });
+    feed.scrollTop = 770; // 往上挪了一小步，仍在底部阈值内
+    api.handleCeoFeedScrollEvent();
+    assert.equal(api.S.ceoFeedFollowLatest, false, "往上的一步不能被当成回到最新，否则底部附近永远翻不上去");
 });
 
 // 流式车道(ceo.reply.delta)每帧都钉底并把「程序滚动」窗口续到 now+1000ms,

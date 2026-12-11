@@ -1,0 +1,191 @@
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+import pytest
+from playwright.sync_api import Route, sync_playwright
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+FRONTEND_DIR = (REPO_ROOT / "g3ku" / "web" / "frontend").resolve()
+
+SETUP = """
+() => {
+    document.getElementById('boot-shell').hidden = true;
+    document.getElementById('app-layout').classList.remove('boot-hidden');
+    U.ceoFeed.replaceChildren();
+    S.activeSessionId = 'browser-feed-follow';
+    S.ceoFeedRenderSessionId = 'browser-feed-follow';
+    const longText = Array.from({ length: 80 }, (_, index) => `历史消息第 ${index} 行`).join('\\n');
+    addCeoUserMessage(longText, { scrollMode: 'bottom' });
+    scrollCeoFeedToBottom();
+    bindCeoFeedAndNav();
+    window.__feedState = () => ({
+        follow: S.ceoFeedFollowLatest !== false,
+        top: Math.round(U.ceoFeed.scrollTop),
+        maxTop: Math.round(ceoFeedMaxScrollTop(U.ceoFeed)),
+    });
+    window.__startReasoning = () => {
+        let seq = 0;
+        window.__deltaTimer = setInterval(() => {
+            seq += 1;
+            applyCeoReasoningDelta({
+                turn_id: '', attempt: 1, seq,
+                delta: `${seq % 3 === 0 ? '\\n' : ''}思考片段 ${seq} ${'x'.repeat((seq % 5) * 30)}`,
+                chars: seq * 10, est_tokens: seq * 3, seconds: seq * 0.2, source: 'user',
+            }, { sessionId: activeSessionId() });
+        }, 120);
+    };
+    window.__stopReasoning = () => clearInterval(window.__deltaTimer);
+    return { state: window.__feedState(), rect: U.ceoFeed.getBoundingClientRect().toJSON() };
+}
+"""
+
+
+def _api_response(route: Route) -> None:
+    path = urlparse(route.request.url).path
+    if path == "/api/bootstrap/status":
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps({"ok": True, "item": {"mode": "locked", "auto_unlock": False}}),
+        )
+        return
+    route.fulfill(status=200, content_type="application/json", body=json.dumps({"ok": True, "item": {}}))
+
+
+def _asset_response(route: Route) -> None:
+    path = urlparse(route.request.url).path
+    if path.startswith("/api/"):
+        _api_response(route)
+        return
+    if path == "/favicon.ico":
+        route.fulfill(status=204)
+        return
+    relative = unquote(path).lstrip("/") or "org_graph.html"
+    candidate = (FRONTEND_DIR / relative).resolve()
+    if candidate != FRONTEND_DIR and FRONTEND_DIR not in candidate.parents:
+        route.fulfill(status=404, body="not found")
+        return
+    if not candidate.is_file():
+        route.fulfill(status=404, body="not found")
+        return
+    content_type = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
+    route.fulfill(
+        status=200,
+        content_type=content_type,
+        body=candidate.read_bytes(),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@pytest.fixture()
+def browser_page():
+    errors: list[str] = []
+    with sync_playwright() as playwright:
+        channel = os.environ.get("NEGI_BROWSER_CHANNEL", "msedge")
+        try:
+            browser = playwright.chromium.launch(channel=channel, headless=True)
+        except Exception as error:
+            pytest.skip(f"browser channel {channel!r} is unavailable: {error}")
+        context = browser.new_context(viewport={"width": 1280, "height": 900})
+        page = context.new_page()
+        page.route("**/*", _asset_response)
+        page.on("pageerror", lambda error: errors.append(f"pageerror: {error}"))
+        page.on(
+            "console",
+            lambda message: errors.append(f"console: {message.text} @ {message.location.get('url', '')}")
+            if message.type == "error"
+            else None,
+        )
+        page.goto("http://negi.test/org_graph.html", wait_until="load")
+        page.wait_for_load_state("networkidle")
+        page.wait_for_function("window.G3kuBoot?.getStatus()?.mode === 'locked'")
+        try:
+            yield page
+        finally:
+            page.wait_for_load_state("networkidle")
+            assert errors == [], errors
+            context.close()
+            browser.close()
+
+
+def _setup(browser_page):
+    setup = browser_page.evaluate(SETUP)
+    browser_page.wait_for_timeout(300)
+    rect = setup["rect"]
+    browser_page.mouse.move(rect["x"] + 200, rect["y"] + 300)
+    browser_page.wait_for_timeout(150)
+    return setup
+
+
+def test_small_upward_wheel_from_the_bottom_is_not_undone(browser_page):
+    _setup(browser_page)
+    browser_page.evaluate("window.__startReasoning()")
+    browser_page.wait_for_timeout(1200)
+    before = browser_page.evaluate("window.__feedState()")
+    browser_page.mouse.wheel(0, -30)
+    browser_page.wait_for_timeout(900)
+    after = browser_page.evaluate("window.__feedState()")
+    browser_page.evaluate("window.__stopReasoning()")
+
+    assert before["follow"] is True
+    assert after["follow"] is False
+    assert before["maxTop"] - after["top"] >= 20
+
+
+def test_trackpad_burst_from_the_bottom_keeps_scrolling_up(browser_page):
+    _setup(browser_page)
+    browser_page.evaluate("window.__startReasoning()")
+    browser_page.wait_for_timeout(1200)
+    for _ in range(8):
+        browser_page.mouse.wheel(0, -12)
+        browser_page.wait_for_timeout(30)
+    browser_page.wait_for_timeout(900)
+    after = browser_page.evaluate("window.__feedState()")
+    browser_page.evaluate("window.__stopReasoning()")
+
+    assert after["follow"] is False
+    assert after["maxTop"] - after["top"] >= 60
+
+
+def test_returning_to_the_bottom_rearms_follow(browser_page):
+    _setup(browser_page)
+    browser_page.evaluate("window.__startReasoning()")
+    browser_page.wait_for_timeout(1200)
+    browser_page.mouse.wheel(0, -300)
+    browser_page.wait_for_timeout(600)
+    after_up = browser_page.evaluate("window.__feedState()")
+    browser_page.mouse.wheel(0, 900)
+    browser_page.wait_for_timeout(900)
+    after_back = browser_page.evaluate("window.__feedState()")
+    browser_page.evaluate("window.__stopReasoning()")
+
+    assert after_up["follow"] is False
+    assert after_back["follow"] is True
+    assert after_back["maxTop"] - after_back["top"] <= 2
+
+
+def test_dragging_up_from_the_bottom_disengages_and_is_not_rearmed(browser_page):
+    _setup(browser_page)
+    browser_page.evaluate("window.__startReasoning()")
+    browser_page.wait_for_timeout(1200)
+    result = browser_page.evaluate(
+        """() => {
+            const feed = U.ceoFeed;
+            handleCeoFeedUserGesture({ type: 'pointerdown', target: feed });
+            feed.scrollTop = Math.max(0, ceoFeedMaxScrollTop(feed) - 300);
+            feed.dispatchEvent(new Event('scroll'));
+            return window.__feedState();
+        }"""
+    )
+    browser_page.wait_for_timeout(900)
+    after = browser_page.evaluate("window.__feedState()")
+    browser_page.evaluate("window.__stopReasoning()")
+
+    assert result["follow"] is False
+    assert after["follow"] is False
+    assert after["maxTop"] - after["top"] >= 200
