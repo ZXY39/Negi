@@ -113,6 +113,37 @@ def browser_page():
             browser.close()
 
 
+@pytest.fixture()
+def touch_page():
+    errors: list[str] = []
+    with sync_playwright() as playwright:
+        channel = os.environ.get("NEGI_BROWSER_CHANNEL", "msedge")
+        try:
+            browser = playwright.chromium.launch(channel=channel, headless=True)
+        except Exception as error:
+            pytest.skip(f"browser channel {channel!r} is unavailable: {error}")
+        context = browser.new_context(viewport={"width": 1280, "height": 900}, has_touch=True)
+        page = context.new_page()
+        page.route("**/*", _asset_response)
+        page.on("pageerror", lambda error: errors.append(f"pageerror: {error}"))
+        page.on(
+            "console",
+            lambda message: errors.append(f"console: {message.text} @ {message.location.get('url', '')}")
+            if message.type == "error"
+            else None,
+        )
+        page.goto("http://negi.test/org_graph.html", wait_until="load")
+        page.wait_for_load_state("networkidle")
+        page.wait_for_function("window.G3kuBoot?.getStatus()?.mode === 'locked'")
+        try:
+            yield page
+        finally:
+            page.wait_for_load_state("networkidle")
+            assert errors == [], errors
+            context.close()
+            browser.close()
+
+
 def _setup(browser_page):
     setup = browser_page.evaluate(SETUP)
     browser_page.wait_for_timeout(300)
@@ -167,6 +198,49 @@ def test_returning_to_the_bottom_rearms_follow(browser_page):
     assert after_up["follow"] is False
     assert after_back["follow"] is True
     assert after_back["maxTop"] - after_back["top"] <= 2
+
+
+def _touch_swipe_up(page, distance: float) -> None:
+    rect = page.evaluate("U.ceoFeed.getBoundingClientRect().toJSON()")
+    x = rect["x"] + 300
+    y = rect["y"] + 200
+    cdp = page.context.new_cdp_session(page)
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y, "id": 1}]})
+    steps = 8
+    for step in range(1, steps + 1):
+        # 手指往下滑 = 会话面往上翻。
+        cdp.send("Input.dispatchTouchEvent", {
+            "type": "touchMove",
+            "touchPoints": [{"x": x, "y": y + distance * step / steps, "id": 1}],
+        })
+        page.wait_for_timeout(60)
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+
+def test_touch_swipe_scrolls_up_from_the_bottom(touch_page):
+    _setup(touch_page)
+    touch_page.evaluate("window.__startReasoning()")
+    touch_page.wait_for_timeout(1200)
+    _touch_swipe_up(touch_page, 200)
+    touch_page.wait_for_timeout(900)
+    after = touch_page.evaluate("window.__feedState()")
+    touch_page.evaluate("window.__stopReasoning()")
+
+    assert after["follow"] is False
+    assert after["maxTop"] - after["top"] >= 100
+
+
+def test_small_touch_swipe_is_not_erased_by_the_bottom_band(touch_page):
+    _setup(touch_page)
+    touch_page.evaluate("window.__startReasoning()")
+    touch_page.wait_for_timeout(1200)
+    _touch_swipe_up(touch_page, 40)
+    touch_page.wait_for_timeout(900)
+    after = touch_page.evaluate("window.__feedState()")
+    touch_page.evaluate("window.__stopReasoning()")
+
+    assert after["follow"] is False
+    assert after["maxTop"] - after["top"] >= 10
 
 
 def test_native_scrollbar_scrolling_without_gesture_events_escapes_follow(browser_page):

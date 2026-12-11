@@ -834,7 +834,7 @@ test("外层 overflow:auto 的容器仍然消费滚轮手势", () => {
     assert.equal(api.S.ceoFeedFollowLatest, true, "内层真的能滚，这一格不该算离开会话底部");
 });
 
-test("拖条停在底部阈值内:不算离开跟随", () => {
+test("拖条/触摸往上挪一小步也算离开跟随", () => {
     const childA = makeFeedChild({ key: "m:1", contentTop: 0, height: 1000 });
     const feed = makeFeed({ children: [childA], scrollTop: 800, scrollHeight: 1000, clientHeight: 200 });
     const api = setupScrollApi(feed);
@@ -845,10 +845,11 @@ test("拖条停在底部阈值内:不算离开跟随", () => {
     }, { scrollMode: "preserve" });
     assert.equal(feed.scrollTop, 1040);
 
-    // maxTop = 840：拖到 830 只离底部 10px，仍在「贴底」阈值内。
+    // maxTop = 840：拖到 830 只离底部 10px。不能再设「底部阈值内不算离开」——流式期间
+    // 这一小段会被下一帧钉底抹掉，用户永远攒不到阈值之外（触摸屏在底部翻不上去的根因）。
     api.handleCeoFeedUserGesture({ type: "pointerdown", target: feed });
     feed.scrollTop = 830;
     api.handleCeoFeedScrollEvent();
 
-    assert.equal(api.S.ceoFeedFollowLatest, true, "底部阈值内的微调不应被当成离开跟随");
+    assert.equal(api.S.ceoFeedFollowLatest, false, "用户往上拖的位置必须算数，不能被当成微调抹掉");
 });

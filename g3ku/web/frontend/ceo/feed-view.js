@@ -155,23 +155,17 @@ function writeCeoFeedScrollTop(feed, value) {
     ceoFeedLastProgrammaticSessionId = String(S.ceoFeedRenderSessionId || "");
 }
 
-// 方向不可判的手势（拖滚动条 / 触摸滑动）之后，读数跑到程序上次落定值上方，就是用户
-// 在往回看。原生滚动条的拖拽不派发 pointerdown，手势窗口可能根本没开：这时只要内容没有
-// 变矮，读数跑到基线之上就是用户在拖——不能只认手势窗口，否则流式期间拖滚动条永远被
-// 下一帧钉回底部，怎么拖都翻不上去。
+// 读数跑到程序上次落定值上方，就是用户在往回看。这条判据不看手势窗口：触摸滑动只有
+// touchstart、原生滚动条拖拽连 pointerdown 都没有，而流式期间每一帧都在续期程序滚动窗口。
+// 也不设「底部多少像素内不算离开」的阈值：阈值内的那一小段会被下一帧钉底抹掉，用户永远
+// 攒不到阈值之外——触摸屏在底部附近翻不上去就是这么来的。
+// 唯一的豁免是内容变矮：变矮会把读数夹小，那是浏览器夹取，不是用户离开底部。
 function ceoFeedUserMovedFromProgrammaticTop(feed = U?.ceoFeed) {
     if (!feed || ceoFeedLastProgrammaticTop < 0) return false;
     if (String(S.ceoFeedRenderSessionId || "") !== ceoFeedLastProgrammaticSessionId) return false;
+    if (Number(feed.scrollHeight || 0) < ceoFeedLastProgrammaticHeight - 1) return false;
     const top = Math.max(0, Number(feed.scrollTop || 0));
-    const maxTop = Math.max(0, Number(feed.scrollHeight || 0) - Number(feed.clientHeight || 0));
-    if (Date.now() - ceoFeedUserScrollIntentAt >= 1500) {
-        // 没有手势可读：内容变矮（重建塌陷、合法变矮）造成的读数变小是夹取，不算离开。
-        if (Number(feed.scrollHeight || 0) < ceoFeedLastProgrammaticHeight - 1) return false;
-        return top < ceoFeedLastProgrammaticTop - 2;
-    }
-    // 仍在底部阈值内：用户只是微调滚动条，跟随应继续（与 ceoFeedNearBottom 同口径）。
-    if (maxTop - top <= 64) return false;
-    // 1px 内是子像素与夹取的正常误差。
+    // 2px 内是子像素与夹取的正常误差。
     return top < ceoFeedLastProgrammaticTop - 2;
 }
 
@@ -550,7 +544,8 @@ function captureCeoFeedScrollSnapshot({ anchor = true } = {}) {
     // 拖滚动条/触摸滑动没有方向可判，只在突变前的这一眼几何上补判一次：
     // 手势之后已经离开底部即视为脱离，本帧不再钉底。捕获发生在 DOM 突变之前，
     // 所以「点击展开卡片」那一类增高不会被误读成用户上翻。
-    if (atBottom && ceoFeedUserScrollIntentAt > ceoFeedLastMutationAt && !ceoFeedNearBottom()) {
+    // 读数已被用户拖到程序基线之上时同样算脱离：scroll 事件是异步派发的，可能晚于这次捕获。
+    if (atBottom && ((ceoFeedUserScrollIntentAt > ceoFeedLastMutationAt && !ceoFeedNearBottom()) || userDraggedUp)) {
         setCeoFeedFollowLatest(false);
         atBottom = false;
     }
