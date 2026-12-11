@@ -213,3 +213,54 @@ test("在飞的工具行用 event 里的 purpose 拼标题，收尾帧不带也�
     applyCeoToolStepState(item, { status: "background", toolName: "exec", toolCallId: "call-1" });
     assert.equal(titleEl.textContent, PURPOSE);
 });
+
+// 账本尾巴那条 chip 只有一条被截断的 arguments_text（hint 串），路径与 purpose 取不
+// 出来——标题就退成「打开文件 / 调用 exec 工具」。后端把开跑帧的两个字段补进账本行
+// 之后，chip 模型必须直接用它们：这几条钉的就是「带着字段就别再退回泛称」。
+test("账本 chip 只带 arguments_path 时标题带真实扩展名，不再退回「打开文件」", () => {
+    const { renderExecutionRoundToolChip } = loadApp();
+    const html = renderExecutionRoundToolChip(
+        { round_id: "r1" },
+        {
+            tool_call_id: "call-open",
+            tool_name: "content_open",
+            status: "running",
+            arguments_text: "content_open (path=C:/x/a.md)",
+            arguments_path: "C:/x/a.md",
+        },
+        0,
+    );
+    assert.ok(html.includes('<span class="task-trace-round-chip-title">打开 MD 文件</span>'), html);
+    assert.ok(!html.includes("打开文件"), html);
+});
+
+test("账本 chip 带 tool_purpose 时 exec 的标题就是那一句动机", () => {
+    const { renderExecutionRoundToolChip } = loadApp();
+    const html = renderExecutionRoundToolChip(
+        { round_id: "r1" },
+        {
+            tool_call_id: "call-exec",
+            tool_name: "exec",
+            status: "running",
+            arguments_text: "exec (command=pytest, purpose=检查测试)",
+            tool_purpose: "检查测试",
+        },
+        0,
+    );
+    assert.ok(html.includes('<span class="task-trace-round-chip-title">检查测试</span>'), html);
+    assert.ok(html.includes("has-purpose"), html);
+});
+
+test("在飞 chip 按 dataset 里的路径与 purpose 出标题", () => {
+    const { applyCeoToolStepState } = loadApp();
+
+    const { item: openItem, titleEl: openTitle } = stubToolRow();
+    openItem.dataset.argumentsPath = "C:/x/a.md";
+    applyCeoToolStepState(openItem, { status: "running", toolName: "content_open", toolCallId: "call-open" });
+    assert.equal(openTitle.textContent, "打开 MD 文件");
+
+    const { item: execItem, titleEl: execTitle } = stubToolRow();
+    execItem.dataset.toolPurpose = "检查测试";
+    applyCeoToolStepState(execItem, { status: "running", toolName: "exec", toolCallId: "call-exec" });
+    assert.equal(execTitle.textContent, "检查测试");
+});

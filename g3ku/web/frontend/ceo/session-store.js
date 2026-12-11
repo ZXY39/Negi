@@ -40,6 +40,10 @@ function normalizeCeoSnapshotTurnTool(step = null, index = 0) {
     // 别在归一化这一步丢掉。
     const argumentsPath = String(step?.arguments_path || "").trim();
     if (argumentsPath) next.arguments_path = argumentsPath;
+    // exec 的一句话动机同理：缓存渲染那一遍也要能画成动机，而不是退回裸 exec。
+    // 压成单空格（与 node-detail.js 的 normalizeToolPurposeText 同口径），不跨文件取函数。
+    const toolPurpose = String(step?.tool_purpose ?? "").replace(/\s+/g, " ").trim();
+    if (toolPurpose) next.tool_purpose = toolPurpose;
     const contractDelivery = String(step?.contract_delivery || "").trim();
     if (contractDelivery) next.contract_delivery = contractDelivery;
     const recoveryDecision = String(step?.recovery_decision || "").trim();

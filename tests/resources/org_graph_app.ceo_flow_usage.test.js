@@ -124,7 +124,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${APP_CODE}\nthis.__testExports = { formatCeoExecutionSeconds, ceoTurnElapsedSeconds, refreshCeoFlowUsage, refreshLiveDurationBadges, buildCeoRequestedAtByTurn, ceoFlowDotMetricsPx, ceoFlowFitLabel, syncCeoFlowDotGeometry, syncCeoFlowUsageWidth, setCeoTurnUsage, S, HTMLElement };`,
+        `${APP_CODE}\nthis.__testExports = { formatCeoExecutionSeconds, ceoTurnElapsedSeconds, refreshCeoFlowUsage, refreshLiveDurationBadges, buildCeoRequestedAtByTurn, ceoFlowDotMetricsPx, ceoFlowFitLabel, syncCeoFlowDotGeometry, syncCeoFlowUsageWidth, setCeoTurnUsage, resolveCeoFlowToolUsageLabel, S, HTMLElement };`,
         context
     );
     return { ...context.__testExports, __probe: probe, __document: context.document };
@@ -206,12 +206,19 @@ test("flow header renders the turn duration and the live ticker refreshes it", (
     assert.equal(turn.flowUsageEl.textContent, "65s");
 });
 
-function makeChipRow({ id = "", title = "", status = "success", finishedAt = "", hidden = false } = {}) {
+function makeChipRow({ id = "", title = "", status = "success", finishedAt = "", hidden = false, live = false } = {}) {
     return {
         hidden,
         dataset: { toolCallId: id, traceStatus: status, finishedAt },
         querySelector: (selector) => (String(selector).includes("title") ? { textContent: title } : null),
-        closest: () => null,
+        // 汇总行要分两件事：这颗 chip 藏没藏（宿主的 hidden / 整组 is-tool-shadowed），
+        // 以及它是实时条带里的那颗、还是账本接手后的那颗。
+        closest: (selector) => {
+            const text = String(selector);
+            if (text.includes("[hidden]") || text.includes("is-tool-shadowed")) return null;
+            if (text.includes("task-trace-live-steps")) return live ? { className: "task-trace-live-steps" } : null;
+            return null;
+        },
     };
 }
 
@@ -471,4 +478,74 @@ test("a call keeps its label when the ledger renders it with a shorter title", (
     turn.flowUsageToolLabelAt = 0;
     api.refreshCeoFlowUsage(turn);
     assert.equal(turn.flowUsageEl.textContent, "65s\u00a0\u00a0\u00a0编辑 JS 文件");
+});
+
+// -- 同一次调用在两条车道上两副标题 --------------------------------------------------
+// 服务端先推 `turn.patch`（账本尾巴 chip 只有被截断的参数 → 泛称），再推 `ceo.agent.tool`
+// （带 arguments_path / tool_purpose → 具体标题）。旧规则「id 见过就不再改写」把读数焊在
+// 泛称上，于是几轮工具之后头部只剩「打开文件 / 写入文件 / 调用 exec 工具」。
+
+const NOW = Date.parse("2026-12-11T10:00:00+08:00");
+const rowsOf = (rows) => ({ querySelectorAll: () => rows });
+
+test("the summary row upgrades one call from its generic title to the concrete one", () => {
+    const api = loadApp();
+    const turn = makeTurn({ requestedAt: ISO(NOW - 65000) });
+    const ledger = makeChipRow({ id: "c1", title: "写入文件", status: "running" });
+
+    // 首帧只有账本尾巴那颗：参数被截断，只能画泛称。
+    turn.listEl = rowsOf([ledger]);
+    assert.equal(api.resolveCeoFlowToolUsageLabel(turn, NOW), "写入文件");
+
+    // 实时 chip 带着真实标题到达（同一次调用）。
+    const live = makeChipRow({ id: "c1", title: "写入 PY 文件", status: "running", live: true });
+    turn.listEl = rowsOf([ledger, live]);
+    // 合并窗内先不动字（避免闪字）。
+    assert.equal(api.resolveCeoFlowToolUsageLabel(turn, NOW + 10), "写入文件");
+    // 窗口过后就地升级：不换行、不改顺序，只换这一行字。
+    assert.equal(api.resolveCeoFlowToolUsageLabel(turn, NOW + 300), "写入 PY 文件");
+});
+
+test("the concrete title never falls back to the generic one", () => {
+    const api = loadApp();
+    const turn = makeTurn({ requestedAt: ISO(NOW - 65000) });
+
+    turn.listEl = rowsOf([makeChipRow({ id: "c1", title: "写入 PY 文件", status: "running", live: true })]);
+    assert.equal(api.resolveCeoFlowToolUsageLabel(turn, NOW), "写入 PY 文件");
+
+    // 实时行退场、账本接手同一跳但只有泛称：读数保持具体。
+    turn.listEl = rowsOf([makeChipRow({ id: "c1", title: "写入文件", status: "success" })]);
+    assert.equal(api.resolveCeoFlowToolUsageLabel(turn, NOW + 300), "写入 PY 文件");
+    assert.equal(api.resolveCeoFlowToolUsageLabel(turn, NOW + 900), "写入 PY 文件");
+});
+
+test("one call counts once even when both lanes render a chip", () => {
+    const api = loadApp();
+    const turn = makeTurn({ requestedAt: ISO(NOW - 65000) });
+
+    // 账本那颗排在前面（渲染顺序不是发起顺序的保证）：不能因此取到泛称。
+    turn.listEl = rowsOf([
+        makeChipRow({ id: "c1", title: "写入文件", status: "running" }),
+        makeChipRow({ id: "c1", title: "写入 PY 文件", status: "running", live: true }),
+    ]);
+
+    assert.equal(api.resolveCeoFlowToolUsageLabel(turn, NOW), "写入 PY 文件");
+});
+
+test("a composite ledger id and the live id are the same call", () => {
+    const api = loadApp();
+    const turn = makeTurn({ requestedAt: ISO(NOW - 65000) });
+    // 账本里的 id 是 `call_x|fc_y` 合成形，实时帧只带前半段。
+    const ledger = makeChipRow({ id: "call_x|fc_y", title: "调用 exec 工具", status: "running" });
+
+    turn.listEl = rowsOf([ledger]);
+    assert.equal(api.resolveCeoFlowToolUsageLabel(turn, NOW), "调用 exec 工具");
+
+    const live = makeChipRow({ id: "call_x", title: "检查测试", status: "running", live: true });
+    turn.listEl = rowsOf([ledger, live]);
+    assert.equal(api.resolveCeoFlowToolUsageLabel(turn, NOW + 300), "检查测试");
+    // 两条车道的 id 视为同一次调用：升级一次就定稿，不再来回改写。
+    for (const offset of [600, 900, 1500]) {
+        assert.equal(api.resolveCeoFlowToolUsageLabel(turn, NOW + offset), "检查测试");
+    }
 });

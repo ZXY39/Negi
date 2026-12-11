@@ -73,6 +73,8 @@ function normalizeSummaryTraceToolCall(step, index = 0) {
         arguments_path: String(step?.arguments_path || ""),
         arguments_full: String(step?.arguments_full || ""),
         arguments_truncated: step?.arguments_truncated === true,
+        // exec 的一句话动机同理：掉了这一格，节点详情与 CEO 会话的工具 chip 就不是同字。
+        tool_purpose: String(step?.tool_purpose || ""),
     };
 }
 
@@ -191,6 +193,7 @@ function buildNodeExecutionTrace(node, detail, liveFrame = null) {
             arguments_path: String(step?.arguments_path || ""),
             arguments_full: String(step?.arguments_full || ""),
             arguments_truncated: step?.arguments_truncated === true,
+            tool_purpose: String(step?.tool_purpose || ""),
         })),
         live_tool_calls: normalizeLiveToolCalls(liveFrame),
         live_child_pipelines: normalizeLiveChildPipelines(liveFrame),

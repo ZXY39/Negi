@@ -123,6 +123,7 @@ function loadApp() {
             normalizeTraceTurns,
             normalizeSummaryTraceToolCall,
             buildNodeExecutionTrace,
+            normalizeCeoSnapshotTurnTool,
         };`,
         context
     );
@@ -257,6 +258,55 @@ test("node detail keeps the marker on flat tool steps", () => {
     });
 
     assert.equal(trace.tool_steps[0].contract_delivery, "staged");
+});
+
+// 标题数据（路径 / exec 的一句话动机）是三处 chip 共用的取数来源。归一化是每条渲染
+// 车道的咽喉点：这里抹掉它，节点详情与 CEO 会话就只剩「打开文件 / 调用 exec 工具」。
+test("the title fields survive the session snapshot normalizer", () => {
+    const { normalizeCeoSnapshotTurnTool } = loadApp();
+
+    const step = normalizeCeoSnapshotTurnTool({
+        tool_call_id: "call-1",
+        tool_name: "exec",
+        status: "running",
+        arguments_path: "C:/x/a.md",
+        tool_purpose: "检查测试",
+    }, 0);
+
+    assert.equal(step.arguments_path, "C:/x/a.md");
+    assert.equal(step.tool_purpose, "检查测试");
+    // 空值不落键：旧快照的形状保持不变。
+    const bare = normalizeCeoSnapshotTurnTool({ tool_call_id: "call-2", tool_name: "exec" }, 0);
+    assert.equal("tool_purpose" in bare, false);
+});
+
+test("node detail keeps the title fields on both tool shapes", () => {
+    const { normalizeSummaryTraceToolCall, buildNodeExecutionTrace } = loadApp();
+
+    const summaryStep = normalizeSummaryTraceToolCall({
+        tool_call_id: "call-1",
+        tool_name: "exec",
+        status: "success",
+        tool_purpose: "检查测试",
+    }, 0);
+    assert.equal(summaryStep.tool_purpose, "检查测试");
+
+    const trace = buildNodeExecutionTrace({}, {
+        execution_trace: {
+            tool_steps: [
+                {
+                    tool_call_id: "call-1",
+                    tool_name: "content_open",
+                    status: "success",
+                    arguments_path: "C:/x/a.md",
+                    tool_purpose: "检查测试",
+                    output_text: "ok",
+                },
+            ],
+        },
+    });
+    assert.equal(trace.tool_steps[0].arguments_path, "C:/x/a.md");
+    assert.equal(trace.tool_steps[0].tool_purpose, "检查测试");
 });
 
 test("a direct delivery raises the same tool notice as load_tool_context", () => {

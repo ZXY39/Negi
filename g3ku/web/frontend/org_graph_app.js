@@ -9085,8 +9085,32 @@ function ceoFlowToolLabel(title) {
     return /^[A-Za-z][A-Za-z0-9_.-]*$/.test(text) ? `调用 ${text} 工具` : text;
 }
 
-// 轨道里的工具行（实时条带与账本 chip 同形，都按发起顺序追加）。id 用 tool_call_id：
-// 同一次调用在两条车道上各有一颗 chip，靠它认成同一件事，标题偶尔不同字也不会来回换。
+// 一批 chip 里只有「谁也说不清文件名/动机」的泛称：裸 tool id、被补成「调用 X 工具」的
+// 那一形，以及文件类工具在参数被截断时的兜底写法。同一个 tool_call_id 会有两颗 chip
+// （账本尾巴只有截断参数 → 泛称；实时帧带路径/purpose → 具体），读数要在两者里挑。
+const CEO_FLOW_GENERIC_TITLES = new Set([
+    "打开文件",
+    "写入文件",
+    "编辑文件",
+    "删除文件",
+    "复制文件",
+    "移动文件",
+    "查看文件信息",
+    "提议修改文件",
+]);
+
+// 0 = 泛称，1 = 具体标题。只用于汇总行的取舍，不改 `ceoFlowToolLabel` 的文案。
+function ceoFlowTitleRank(text) {
+    const value = String(text || "").trim();
+    if (!value) return 0;
+    if (/^[A-Za-z][A-Za-z0-9_.-]*$/.test(value)) return 0;
+    if (/^调用 [A-Za-z][A-Za-z0-9_.-]* 工具$/.test(value)) return 0;
+    return CEO_FLOW_GENERIC_TITLES.has(value) ? 0 : 1;
+}
+
+// 轨道里的工具行（实时条带与账本 chip 同形，都按发起顺序追加）。身份用 tool_call_id：
+// 同一次调用在两条车道上各有一颗 chip，靠它认成同一件事——两版只留信息量高的那版，
+// 但位置仍按它第一次出现的次序（「最新发起的那一跳」指的是发起顺序，不是渲染顺序）。
 function ceoFlowToolRows(turn) {
     const listEl = turn?.listEl;
     if (!listEl?.querySelectorAll) return [];
@@ -9094,16 +9118,32 @@ function ceoFlowToolRows(turn) {
         listEl.querySelectorAll(".task-trace-live-steps .interaction-step, .task-trace-round-chip") || []
     );
     const items = [];
+    const indexByIdentity = new Map();
     rows.forEach((row) => {
         if (!row || row.hidden) return;
         // 批次被实时行接管时，账本里同一次调用的 chip 是藏着的（宿主的 hidden 或整组的
         // is-tool-shadowed）：藏着的那份不算"看得见的最新"。
         if (typeof row.closest === "function" && row.closest("[hidden], .is-tool-shadowed")) return;
-        const label = ceoFlowToolLabel(ceoFlowToolRowTitle(row));
+        const title = ceoFlowToolRowTitle(row);
+        const label = ceoFlowToolLabel(title);
         if (!label) return;
-        items.push({ id: String(row.dataset?.toolCallId || "").trim() || `label:${label}`, label });
+        const rawId = String(row.dataset?.toolCallId || "").trim();
+        const identity = ceoToolCallKey(rawId) || (rawId ? rawId : `label:${label}`);
+        const live = typeof row.closest === "function" && !!row.closest(".task-trace-live-steps");
+        const candidate = { id: identity, label, rank: ceoFlowTitleRank(title), live };
+        const position = indexByIdentity.get(identity);
+        if (position === undefined) {
+            indexByIdentity.set(identity, items.length);
+            items.push(candidate);
+            return;
+        }
+        // 标题信息量高者优先；同档 live 优先（实时帧带路径/purpose）；再同档取后到的。
+        const current = items[position];
+        if (candidate.rank > current.rank || (candidate.rank === current.rank && (candidate.live || !current.live))) {
+            items[position] = candidate;
+        }
     });
-    return items;
+    return items.map((item) => ({ id: item.id, label: item.label }));
 }
 
 // 读数报"最新发起的那一跳"：按创建顺序取最后一行，不看完成时刻。完成时刻只到秒，同批
@@ -9111,6 +9151,9 @@ function ceoFlowToolRows(turn) {
 //
 // 只认"又有一个调用发起了"：记下已经当过读数的 tool_call_id，只有没见过的 id 才能改写
 // 这一行。账本重建、实时条带搬到别的组、同一批重排都不会把读数拽回更早的那一跳。
+//
+// 同一次调用例外：两条车道标题不一致时（账本尾巴只有泛称、实时帧带真实标题），标题只
+// 许升不许降——泛称能升级成具体标题，具体标题不许被后面的泛称盖回去。
 function resolveCeoFlowToolUsageLabel(turn, nowMs) {
     const shown = String(turn?.flowUsageToolLabel || "");
     const rows = ceoFlowToolRows(turn);
@@ -9121,22 +9164,45 @@ function resolveCeoFlowToolUsageLabel(turn, nowMs) {
         if (!rows.length) return shown;
         const latest = rows[rows.length - 1];
         turn.flowUsageToolLabel = latest.label;
+        turn.flowUsageToolLabelId = latest.id;
+        turn.flowUsageToolLabelAt = nowMs;
+        return latest.label;
+    }
+    const latest = rows[rows.length - 1];
+    const shownId = String(turn?.flowUsageToolLabelId || "");
+    if (latest && shownId && latest.id === shownId) {
+        // 同一次调用：只有"泛称 → 具体"算新信息，其余（包括具体 → 泛称）一个字都不改。
+        if (ceoFlowTitleRank(latest.label) <= ceoFlowTitleRank(shown)) return shown;
+        const lastAt = Number(turn?.flowUsageToolLabelAt) || 0;
+        if (shown && nowMs - lastAt < CEO_FLOW_TOOL_LABEL_MIN_GAP_MS) {
+            if (!turn.flowUsageToolLabelTimer && typeof setTimeout === "function") {
+                turn.flowUsageToolLabelTimer = setTimeout(() => {
+                    turn.flowUsageToolLabelTimer = null;
+                    refreshCeoFlowUsage(turn);
+                }, Math.max(0, CEO_FLOW_TOOL_LABEL_MIN_GAP_MS - (nowMs - lastAt)));
+            }
+            return shown;
+        }
+        turn.flowUsageToolLabel = latest.label;
         turn.flowUsageToolLabelAt = nowMs;
         return latest.label;
     }
     const fresh = rows.filter((row) => !seen.has(row.id));
     if (!fresh.length) return shown;
-    const latest = fresh[fresh.length - 1];
-    if (latest.label === shown) {
+    const candidate = fresh[fresh.length - 1];
+    if (candidate.label === shown) {
         fresh.forEach((row) => seen.add(row.id));
+        // 读数没换字也要认账：不把 id 挪过来，后续同 id 的升级就全落空。
+        turn.flowUsageToolLabelId = candidate.id;
         return shown;
     }
     const lastAt = Number(turn?.flowUsageToolLabelAt) || 0;
     if (!shown || nowMs - lastAt >= CEO_FLOW_TOOL_LABEL_MIN_GAP_MS) {
         fresh.forEach((row) => seen.add(row.id));
-        turn.flowUsageToolLabel = latest.label;
+        turn.flowUsageToolLabel = candidate.label;
+        turn.flowUsageToolLabelId = candidate.id;
         turn.flowUsageToolLabelAt = nowMs;
-        return latest.label;
+        return candidate.label;
     }
     if (!turn.flowUsageToolLabelTimer && typeof setTimeout === "function") {
         turn.flowUsageToolLabelTimer = setTimeout(() => {
