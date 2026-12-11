@@ -134,7 +134,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { mutateCeoFeed, captureCeoFeedScrollSnapshot, applyCeoFeedViewportTarget, handleCeoFeedUserGesture, S, U };`,
+        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { mutateCeoFeed, captureCeoFeedScrollSnapshot, captureCeoFeedViewState, applyCeoFeedViewportTarget, handleCeoFeedUserGesture, S, U };`,
         context
     );
     const api = context.__testExports;
@@ -320,3 +320,31 @@ test("收尾冻结模式只按像素保持：不产出元素锚", () => {
     assert.equal(snapshot.atBottom, false);
 });
 
+
+test("整页重建的视图态不采信被夹小的读数：锚点仍落在原消息", () => {
+    const { api, feed } = loadApp();
+    api.S.ceoFeedRenderSessionId = "s1";
+    api.S.ceoFeedFollowLatest = false;
+    seedFeed(feed);
+    feed.scrollTop = 1200;
+    api.mutateCeoFeed(() => {}, { scrollMode: "preserve" });
+    flushRaf();
+    assert.equal(feed.scrollTop, 1200);
+
+    // 环境把位置夹小（没有手势）。旧实现会把这个小值当成 prevTop，锚点落到第一条消息，
+    // 收尾整页重建再补页精校过去 —— 用户看到的就是「跳到非常前面」。
+    feed.scrollTop = 0;
+    const viewState = api.captureCeoFeedViewState("s1");
+
+    assert.equal(viewState.prevTop, 1200, "应沿用确认过的位置");
+    assert.equal(viewState.anchor?.key, "k:2", "锚点仍落在原消息，而不是被夹后的第一条");
+});
+
+test("跟随底部或收尾冻结时不为锚点补历史页", () => {
+    const app = APP_CODE;
+    const start = app.indexOf("阅读位置锚点在首屏窗口之外");
+    assert.ok(start >= 0, "补页注释必须存在");
+    const block = app.slice(start, start + 500);
+    assert.match(block, /!freezeScroll/, "收尾冻结时不补页");
+    assert.match(block, /atBottom !== true/, "跟随底部时不补页");
+});

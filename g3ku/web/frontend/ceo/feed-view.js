@@ -633,17 +633,25 @@ function captureCeoFeedViewState(sessionId = "") {
     if (String(S.ceoFeedRenderSessionId || "") !== key) return null;
     if (!U || !U.ceoFeed || typeof U.ceoFeed.querySelectorAll !== "function") return null;
     const feed = U.ceoFeed;
+    const domTop = Math.max(0, Number(feed.scrollTop || 0));
+    // 与 captureCeoFeedScrollSnapshot 同一套兜底：没有手势却比确认位置小了一截，是环境
+    // 改写（重建塌陷、浏览器夹取），不是用户意图。整页重建若采信这个小值，锚点会落到
+    // 很早的一条消息上，再靠补页精校过去——表现就是「跳到非常前面」。
+    const gestureRecent = Date.now() - ceoFeedUserScrollIntentAt < 1500;
+    const shrunk = !gestureRecent
+        && String(S.ceoFeedRenderSessionId || "") === ceoFeedStableSessionId
+        && ceoFeedStableTop - domTop > 48;
     const state = {
         sessionId: key,
         atBottom: S.ceoFeedFollowLatest !== false,
-        prevTop: Math.max(0, Number(feed.scrollTop || 0)),
+        prevTop: shrunk ? ceoFeedStableTop : domTop,
         turnFlows: {},
         steps: {},
         roundTools: {},
         scrolls: {},
         anchor: null,
     };
-    state.anchor = ceoFeedNearScrollTop(feed, state.prevTop);
+    state.anchor = (shrunk && ceoFeedStableAnchor) ? ceoFeedStableAnchor : ceoFeedNearScrollTop(feed, state.prevTop);
     const turns = Array.from(feed.querySelectorAll(".ceo-turn-message") || []);
     turns.forEach((turnEl, index) => {
         if (!turnEl) return;

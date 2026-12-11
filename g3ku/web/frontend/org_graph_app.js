@@ -7929,7 +7929,12 @@ function renderCeoSnapshot(messages = [], inflightTurn = null, { sessionId = "",
         anchor: !freezeScroll,
     });
     // 阅读位置锚点在首屏窗口之外：先补渲染历史分片（有页数上限），再精校。
-    if (viewState?.anchor?.key && !ceoFeedAnchorRendered(viewState.anchor.key)) {
+    // 跟随底部或收尾冻结视口时不补页：这两种场景视口本来就不该被一个锚点带走，
+    // 补页会把用户拽到很早的历史位置。
+    if (!freezeScroll
+        && viewState?.atBottom !== true
+        && viewState?.anchor?.key
+        && !ceoFeedAnchorRendered(viewState.anchor.key)) {
         loadOlderCeoFeedMessages({ upToKey: viewState.anchor.key, maxPages: CEO_FEED_ANCHOR_EXPANSION_PAGES });
     }
     // 「压缩中」那条实时线不属于转录数据，resetCeoFeed 每次重建都会把它抹掉：
@@ -10140,7 +10145,7 @@ function finalizeCeoTurn(text, meta = {}) {
             setCeoTurnUsage(turn, meta?.usage || turn.usage || null, { completedAt: turn.completedAt || completedAt });
             setCeoTurnUsageCollapsed(turn, true);
             icons();
-        }, { scrollMode: "preserve" });
+        }, { scrollMode: "preserve", anchor: false });
         discardPendingCeoTurns({
             force: normalizedSource === "heartbeat",
             source: normalizedSource,
@@ -10229,7 +10234,7 @@ function finalizeCeoTurn(text, meta = {}) {
             setCeoTurnUsage(turn, meta?.usage || turn.usage || null, { completedAt: turn.completedAt || completedAt });
             setCeoTurnUsageCollapsed(turn, true);
             icons();
-        }, { scrollMode: "preserve" });
+        }, { scrollMode: "preserve", anchor: false });
         discardPendingCeoTurns({
             force: normalizedSource === "heartbeat",
             source: normalizedSource,
