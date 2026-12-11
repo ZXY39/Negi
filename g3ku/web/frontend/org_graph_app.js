@@ -6645,8 +6645,74 @@ function applyCeoExpansionIntent(turn) {
     });
 }
 
+function syncCeoLedgerToolShadows(turn) {
+    if (!turn?.listEl) return;
+    const liveKeys = new Set();
+    if (turn.liveToolBatchOpen) {
+        ceoLiveToolChips(turn).forEach((item) => {
+            if (item?.hidden) return;
+            const key = ceoToolCallKey(item?.dataset?.toolCallId);
+            if (key) liveKeys.add(key);
+        });
+    }
+    Array.from(turn.listEl.querySelectorAll?.(".task-trace-round-tools") || []).forEach((hostEl) => {
+        const chips = Array.from(hostEl.querySelectorAll?.(".task-trace-round-chip") || []);
+        let hiddenCount = 0;
+        chips.forEach((chip) => {
+            const key = ceoToolCallKey(chip?.dataset?.toolCallId || "");
+            const hidden = !!key && liveKeys.has(key);
+            if (chip.hidden !== hidden) chip.hidden = hidden;
+            if (hidden) hiddenCount += 1;
+        });
+        const hideHost = chips.length > 0 && hiddenCount === chips.length;
+        if (hostEl.hidden !== hideHost) hostEl.hidden = hideHost;
+        const groupEl = typeof hostEl.closest === "function" ? hostEl.closest(".task-trace-round-group") : null;
+        const holdsLiveRows = !!(groupEl && turn.liveToolStepsEl
+            && typeof groupEl.contains === "function"
+            && groupEl.contains(turn.liveToolStepsEl));
+        groupEl?.classList?.toggle?.("is-tool-shadowed", hideHost && !holdsLiveRows);
+    });
+}
+
+function syncCeoLiveToolExpansionToLedger(turn) {
+    if (!turn?.listEl) return;
+    const ledgerChips = Array.from(turn.listEl.querySelectorAll?.(".task-trace-round-chip") || []);
+    ceoLiveToolChips(turn).forEach((item) => {
+        const callKey = ceoToolCallKey(item?.dataset?.toolCallId || "");
+        if (!callKey) return;
+        const chip = ledgerChips.find((candidate) => ceoToolCallKey(candidate?.dataset?.toolCallId || "") === callKey);
+        const host = chip?.closest?.(".task-trace-round-tools");
+        const toolKey = String(chip?.dataset?.toolKey || "").trim();
+        if (!(host instanceof HTMLElement) || !toolKey) return;
+        if (item.dataset.outputExpanded === "true") {
+            setTraceRoundActiveTool(host, toolKey, { reason: "restore" });
+        } else if (String(host.dataset.activeToolKey || "") === toolKey) {
+            setTraceRoundActiveTool(host, "", { reason: "restore" });
+        }
+    });
+}
+
+function applyCeoExpansionIntentToCreated(turn, createdGroups = [], createdTools = []) {
+    const intent = getTurnExpansion(turn);
+    createdGroups.forEach((group) => {
+        const traceKey = String(group?.dataset?.traceKey || "").trim();
+        const value = traceKey ? intent?.steps?.[traceKey] : undefined;
+        if (typeof value === "boolean") setExpansionState(group, value);
+    });
+    const wantedCallKey = Object.keys(intent?.tools || {}).find((key) => intent.tools[key]) || "";
+    if (!wantedCallKey) return;
+    createdTools.forEach(({ chip, host }) => {
+        if (ceoToolCallKey(chip?.dataset?.toolCallId || "") !== wantedCallKey) return;
+        const toolKey = String(chip?.dataset?.toolKey || "").trim();
+        if (!toolKey || !(host instanceof HTMLElement)) return;
+        setTraceRoundActiveTool(host, toolKey, { reason: "restore" });
+        ensureExpansionVisible(turn, chip);
+    });
+}
+
 function resetCeoToolFlow(turn) {
     if (!turn?.listEl || !turn?.flowEl) return;
+    turn.toolRailKeyed = false;
     // 先撑住旧高度再清空：清空那一刻外层会把 scrollTop 夹到新的 maxTop，
     // 展开的工具块动辄几干像素，夹一次就把阅读位置甩回顶部附近。
     holdCeoToolFlowHeight(turn);
@@ -7140,7 +7206,7 @@ function syncCeoFlowGuideLength(turn) {
     if (height > 0) guide.style.height = `${height}px`;
 }
 
-function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false } = {}) {
+function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false, mode = "rebuild" } = {}) {
     if (!turn?.listEl || !turn?.flowEl) return 0;
     if (typeof buildTurnGroupDescriptors !== "function" || typeof renderTraceStep !== "function") return 0;
     const visibleTurns = filterCeoSilentToolTurns(
@@ -7184,6 +7250,47 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false } 
     // 按轨道实际吸收的正文剪一遍，避免同一段在轨道与气泡各显示一次。
     pruneCeoStickerSheetStreamTexts(turn, descriptors);
     syncCeoTurnLoadingOnlyState(turn, false);
+    if (mode === "keyed" && turn.toolRailKeyed === true && typeof reconcileCeoToolRail === "function") {
+        const reconciled = reconcileCeoToolRail(turn.listEl, descriptors, {
+            interruptedMarker,
+            protectedNode: turn.liveToolStepsEl || null,
+        });
+        if (reconciled) {
+            if (turn.el) turn.el.__ceoTurn = turn;
+            turn.el?.classList?.add?.("ceo-timeline");
+            if (reconciled.iconsChanged && typeof icons === "function") icons();
+            syncCeoLedgerToolShadows(turn);
+            if (typeof bindTraceRoundToolStrips === "function") bindTraceRoundToolStrips(turn.listEl);
+            if (typeof bindTraceFieldCopyActions === "function") bindTraceFieldCopyActions(turn.listEl);
+            if (typeof bindTaskTraceListInteractions === "function") bindTaskTraceListInteractions(turn.listEl);
+            turn.steps = descriptors.length;
+            turn.railTurns = stickerSplit.railTurns;
+            turn.railMetaLabel = ceoRailMetaLabel(turn, stickerSplit.railTurns) || `${descriptors.length} 组`;
+            turn.lastExecutionTraceSummary = { turns: descriptors };
+            turn.flowEl.hidden = false;
+            turn.listEl.dataset.noteSessionKey = traceNoteSessionKey();
+            refreshCeoFlowUsage(turn);
+            syncCeoFlowDotGeometry();
+            syncCeoLiveToolExpansionToLedger(turn);
+            pruneCeoLiveToolSteps(turn, turn.lastExecutionTraceSummary);
+            if (turn?.liveToolStepsEl?.children?.length) ceoLiveToolHostAttach(turn);
+            applyCeoExpansionIntentToCreated(turn, reconciled.createdGroups, reconciled.createdTools);
+            updateCeoTurnMeta(turn, turn.railMetaLabel);
+            if (typeof bindTraceOutputAutoLoad === "function") bindTraceOutputAutoLoad(turn.listEl);
+            if (typeof hydrateTraceOutputBlocks === "function") {
+                reconciled.createdPanels.forEach((panel) => {
+                    const step = typeof panel.closest === "function" ? panel.closest(".task-trace-step") : null;
+                    if (step?.open) hydrateTraceOutputBlocks(panel);
+                });
+            }
+            renderCeoLiveStreamTextIntoTurn(turn);
+            syncCeoFlowGuideLength(turn);
+            if (reconciled.changed) scrollCeoLiveToolListToBottom(turn);
+            bindCeoExpansionIntent(turn);
+            turn.toolRailKeyed = true;
+            return turn.steps;
+        }
+    }
     const turnScrolls = captureCeoTurnScrolls(turn);
     resetCeoToolFlow(turn);
     if (turn.el) turn.el.__ceoTurn = turn;
@@ -7201,42 +7308,7 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false } 
         open: index === lastGroupIndex ? autoOpenLast : false,
         extraClass: interruptedMarker && index === descriptors.length - 1 ? "ceo-turn-interrupted" : "",
     })).join("");
-    // 当前批次由实时行承担显示：账本里同一次调用的 chip 先藏着，避免两处同时出现。
-    // 批次结束（liveToolBatchOpen=false）后不再隐藏，账本在同一帧接手。
-    if (turn.liveToolBatchOpen && ceoLiveToolChips(turn).length) {
-        const liveKeys = new Set();
-        ceoLiveToolChips(turn).forEach((item) => {
-            // 已被折叠/隐藏的行不算"实时行还在"，否则账本会跟着把它藏起来。
-            if (item?.hidden) return;
-            const key = ceoToolCallKey(item?.dataset?.toolCallId);
-            if (key) liveKeys.add(key);
-        });
-        if (liveKeys.size) {
-            Array.from(turn.listEl.querySelectorAll?.(".task-trace-round-tools") || []).forEach((hostEl) => {
-                const chips = Array.from(hostEl.querySelectorAll?.(".task-trace-round-chip") || []);
-                let hiddenCount = 0;
-                chips.forEach((chip) => {
-                    const key = ceoToolCallKey(chip?.dataset?.toolCallId || "");
-                    if (key && liveKeys.has(key)) {
-                        chip.hidden = true;
-                        hiddenCount += 1;
-                    }
-                });
-                if (hiddenCount && hiddenCount === chips.length) {
-                    hostEl.hidden = true;
-                    // 整组都被实时行接管时，组骨架（6px 组间距 + 内边距）也不该占位；
-                    // 但组里正挂着实时行宿主时不能藏，否则行跟着消失。
-                    const groupEl = typeof hostEl.closest === "function"
-                        ? hostEl.closest(".task-trace-round-group")
-                        : null;
-                    const holdsLiveRows = !!(groupEl && turn.liveToolStepsEl
-                        && typeof groupEl.contains === "function"
-                        && groupEl.contains(turn.liveToolStepsEl));
-                    if (groupEl && !holdsLiveRows) groupEl.classList?.add?.("is-tool-shadowed");
-                }
-            });
-        }
-    }
+    syncCeoLedgerToolShadows(turn);
     if (typeof bindTraceRoundToolStrips === "function") bindTraceRoundToolStrips(turn.listEl);
     if (typeof bindTraceFieldCopyActions === "function") bindTraceFieldCopyActions(turn.listEl);
     if (typeof bindTaskTraceListInteractions === "function") bindTaskTraceListInteractions(turn.listEl);
@@ -7274,6 +7346,7 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false } 
     // 整帧重建会换掉列表内容：跟随态下把视图送回底部。
     scrollCeoLiveToolListToBottom(turn);
     bindCeoExpansionIntent(turn);
+    turn.toolRailKeyed = true;
     return turn.steps;
 }
 
@@ -7329,6 +7402,7 @@ function patchCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = "i
     }
     if (turnId && turn.turnId && turnId !== turn.turnId) {
         turn.lastExecutionTraceSummary = null;
+        turn.toolRailKeyed = false;
         turn.turns = [];
         turn.liveStreamText = "";
         turn.stickerSheetStreamTexts = [];
@@ -7361,7 +7435,7 @@ function patchCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = "i
             turn.liveStreamText = "";
             renderCeoAssistantTextIntoTurn(turn, snapshot?.assistant_text || "", { status });
         }
-        const renderedGroups = renderCeoTurnsIntoTurn(turn, turn.turns);
+        const renderedGroups = renderCeoTurnsIntoTurn(turn, turn.turns, { mode: "keyed" });
         // 压缩帧早于轨道到达时留下的半切状态：轨道一落地就把 <= boundary 的组补回头段。
         reconcileDeferredCeoCompressionSplit(turn);
         if (!renderedGroups) {

@@ -957,6 +957,7 @@ function renderExecutionRoundToolChip(round, step, toolIndex) {
             class="${esc(model.classes.join(" "))}"
             data-tool-key="${esc(toolKey)}"
             data-tool-call-id="${esc(model.toolCallId)}"
+            data-tool-name="${esc(String(step?.tool_name || ""))}"
             data-trace-status="${esc(model.normalizedStatus)}"
             aria-pressed="false"${titleAttr}
         >
