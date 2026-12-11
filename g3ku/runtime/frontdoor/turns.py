@@ -4,6 +4,7 @@ import json
 from datetime import datetime
 from typing import Any
 
+from g3ku.runtime.frontdoor.tool_fields import tool_arguments_path, tool_display_purpose
 from g3ku.runtime.tool_impulse import CONTRACT_DELIVERY_FIELD
 
 FRONTDOOR_TURNS_MAX = 200
@@ -48,6 +49,10 @@ def _normalized_tool(raw: Any) -> dict[str, Any] | None:
             if str(raw.get(CONTRACT_DELIVERY_FIELD) or "").strip()
             else {}
         ),
+        # chip 标题的两格取数来源（见 `frontdoor/tool_fields.py`）。只在非空时带：旧数据
+        # 没这两个键，前端会退回解析 `arguments_text`。
+        **({"arguments_path": str(raw.get("arguments_path") or "").strip()} if str(raw.get("arguments_path") or "").strip() else {}),
+        **({"tool_purpose": str(raw.get("tool_purpose") or "").strip()} if str(raw.get("tool_purpose") or "").strip() else {}),
     }
 
 
@@ -160,6 +165,24 @@ def _derived_elapsed_seconds(started_at: str, finished_at: str) -> float | None:
     return max(0.0, delta.total_seconds())
 
 
+def _arguments_mapping(arguments: Any) -> dict[str, Any]:
+    """入参可能是 dict（标准路），也可能是被序列化过的 JSON 字符串（回放/摘要档）。
+
+    取不回来就返回空 dict：标题退回泛称，而不是让整条落账失败。
+    """
+    if isinstance(arguments, dict):
+        return arguments
+    if isinstance(arguments, str):
+        text = arguments.strip()
+        if text[:1] in {"{", "["}:
+            try:
+                parsed = json.loads(text)
+            except Exception:
+                return {}
+            return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
 def build_frontdoor_turn_tools(
     tool_call_payloads: Any,
     tool_results: Any,
@@ -175,6 +198,12 @@ def build_frontdoor_turn_tools(
             arguments_text = json.dumps(arguments, ensure_ascii=False, indent=2)
         else:
             arguments_text = str(arguments or "")
+        tool_name = str(payload.get("name") or payload.get("tool_name") or "tool").strip() or "tool"
+        # 标题数据从入参现算，不让它依赖「`arguments_text` 必须是完整 JSON」：任何一层
+        # 把入参投影/截断掉，标题也不会跟着退成泛称。
+        arguments_object = _arguments_mapping(arguments)
+        arguments_path = tool_arguments_path(arguments_object)
+        tool_purpose = tool_display_purpose(tool_name, arguments_object)
         # 咽喉点兜底：任何车道漏带计时都给"落账时刻"锚点——前端的头部秒数会回退到
         # "本轮最早工具开始时间"，空串会让整轮退成 `--`。已收尾的行没有终点时用
         # 起点补零宽（不然前端"耗时"徽章会拿 now-started 无限增长）；后台工具
@@ -189,7 +218,7 @@ def build_frontdoor_turn_tools(
         tools.append(
             {
                 "tool_call_id": str(payload.get("id") or payload.get("tool_call_id") or "").strip(),
-                "tool_name": str(payload.get("name") or payload.get("tool_name") or "tool").strip() or "tool",
+                "tool_name": tool_name,
                 "status": str(result.get("status") or "success").strip() or "success",
                 "arguments_text": arguments_text,
                 "arguments_ref": "",
@@ -205,6 +234,10 @@ def build_frontdoor_turn_tools(
                     if str(result.get(CONTRACT_DELIVERY_FIELD) or "").strip()
                     else {}
                 ),
+                # 标题数据（扩展名 / exec 的一句动机）随行落账：账本 chip 与实时条带
+                # 共用同一份取数，刷新或切回会话后标题不退回泛称。
+                **({"arguments_path": arguments_path} if arguments_path else {}),
+                **({"tool_purpose": tool_purpose} if tool_purpose else {}),
             }
         )
     return tools

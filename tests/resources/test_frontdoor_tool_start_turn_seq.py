@@ -223,3 +223,92 @@ def test_coerce_turn_seq_accepts_only_positive_integers() -> None:
     for bogus in (0, -3, None, "5", True, False, 3.5):
         assert coerce_turn_seq(bogus) == 0, bogus
 
+
+# -- 标题数据：两条序列化出口都要透传 ----------------------------------------------
+# 与轮号同一条教训：白名单出口漏一个键，前端读到的就是 undefined。`arguments_path` /
+# `tool_purpose` 是 chip 标题唯一的取数来源，缺一个就退成「打开文件 / 调用 exec 工具」。
+
+
+def test_websocket_serializer_passes_path_and_purpose_through() -> None:
+    serialized = websocket_ceo._serialize_tool_event(
+        _start_event(
+            {
+                "tool_name": "filesystem_write",
+                "tool_call_id": "call-1",
+                "arguments_path": "C:/x/a.md",
+                "tool_purpose": "检查测试",
+            }
+        )
+    )
+
+    assert serialized is not None
+    assert serialized["arguments_path"] == "C:/x/a.md"
+    assert serialized["tool_purpose"] == "检查测试"
+
+
+def test_heartbeat_serializer_passes_path_and_purpose_through() -> None:
+    # 心跳内部轮跑的是同一批 frontdoor 工具，这条车道漏了就一直只有泛称标题。
+    service = object.__new__(WebSessionHeartbeatService)
+
+    serialized = service._serialize_tool_event(
+        _start_event(
+            {
+                "tool_name": "filesystem_write",
+                "tool_call_id": "call-1",
+                "arguments_path": " C:/x/a.md ",
+                "tool_purpose": " 检查测试 ",
+            }
+        )
+    )
+
+    assert serialized is not None
+    assert serialized["arguments_path"] == "C:/x/a.md"
+    assert serialized["tool_purpose"] == "检查测试"
+
+
+def test_heartbeat_serializer_keeps_the_web_exit_shape_without_a_purpose() -> None:
+    """与 web 出口同口径：路径带空串，purpose 只在非空时带（前端按 truthy 判）。"""
+    service = object.__new__(WebSessionHeartbeatService)
+
+    serialized = service._serialize_tool_event(_start_event({"tool_call_id": "call-1"}))
+
+    assert serialized is not None
+    assert serialized["arguments_path"] == ""
+    assert "tool_purpose" not in serialized
+
+
+@pytest.mark.asyncio
+async def test_real_tool_start_frame_keeps_path_and_purpose_after_serialization() -> None:
+    """发帧侧 → 两条序列化：真实 tool_start 的标题数据必须活到 `ceo.agent.tool` 帧。"""
+    service = object.__new__(WebSessionHeartbeatService)
+
+    for tool_name, arguments, expected in (
+        ("content_open", {"path": "C:/x/a.md"}, {"arguments_path": "C:/x/a.md"}),
+        ("exec", {"purpose": "检查测试"}, {"tool_purpose": "检查测试"}),
+    ):
+        events: list[tuple[str, dict]] = []
+        harness = _Harness(_FakeLoop())
+
+        def _on_progress(content, **kwargs):
+            events.append((str(content), dict(kwargs)))
+
+        await harness._execute_tool_call_with_raw_result(
+            tool=_QuickTool(),
+            tool_name=tool_name,
+            arguments=arguments,
+            runtime_context=_context(),
+            on_progress=_on_progress,
+            tool_call_id="call-title-1",
+        )
+        start_data = next(
+            dict(payload.get("event_data") or {})
+            for _content, payload in events
+            if payload.get("event_kind") == "tool_start"
+        )
+        frame = _start_event(start_data)
+
+        for serialized in (websocket_ceo._serialize_tool_event(frame), service._serialize_tool_event(frame)):
+            assert serialized is not None
+            for key, value in expected.items():
+                assert serialized[key] == value, (tool_name, key)
+

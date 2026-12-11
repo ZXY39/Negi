@@ -15,6 +15,7 @@ from g3ku.runtime.config_refresh import refresh_loop_runtime_config
 from g3ku.runtime.frontdoor.exposure_resolver import CeoExposureResolver
 from g3ku.runtime.frontdoor.message_builder import CeoMessageBuilder
 from g3ku.runtime.frontdoor.prompt_builder import CeoPromptBuilder
+from g3ku.runtime.frontdoor.tool_fields import tool_arguments_path, tool_display_purpose
 from g3ku.runtime.frontdoor.turns import coerce_turn_seq
 from g3ku.runtime.tool_error_guidance import (
     append_parameter_error_guidance,
@@ -486,44 +487,13 @@ class CeoFrontDoorSupport:
 
     @staticmethod
     def _tool_arguments_path(arguments: dict[str, Any]) -> str:
-        """实时行只带一个文件路径：标题/图标够用，完整参数点开时按需回取。
-
-        只认 path / paths 的第一个字符串；复制/移动的 operations=[{source,
-        destination}] 下钻一层取 source（缺了取 destination），别的工具没有这些键
-        就返回空，不把整份参数塞进 tool_start 帧。
-        """
-        for key in ("path", "paths"):
-            value = arguments.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-            if isinstance(value, list):
-                for item in value:
-                    if isinstance(item, str) and item.strip():
-                        return item.strip()
-        operations = arguments.get("operations")
-        if isinstance(operations, list):
-            for operation in operations:
-                if isinstance(operation, str) and operation.strip():
-                    return operation.strip()
-                if not isinstance(operation, dict):
-                    continue
-                for key in ("source", "destination"):
-                    value = operation.get(key)
-                    if isinstance(value, str) and value.strip():
-                        return value.strip()
-        return ""
+        """薄委托：判据在 `frontdoor/tool_fields.py`（账本侧也调同一份，不许各写一套）。"""
+        return tool_arguments_path(arguments)
 
     @staticmethod
     def _tool_display_purpose(tool_name: str, arguments: dict[str, Any]) -> str:
-        """exec 的 purpose 原样外发：前端带 purpose 时把这一跳的标题画成这一句动机。
-
-        实时帧的 `arguments_text` 是 `_tool_invocation_hint` 那条截断串（前 3 个键、
-        值砍到 48 字），purpose 排在后面或写得长一点就不在里面了，所以单独带一个字段。
-        """
-        if str(tool_name or "").strip() != "exec":
-            return ""
-        payload = arguments if isinstance(arguments, dict) else {}
-        return " ".join(str(payload.get("purpose") or "").split())
+        """薄委托：判据在 `frontdoor/tool_fields.py`（账本侧也调同一份，不许各写一套）。"""
+        return tool_display_purpose(tool_name, arguments)
 
     async def _emit_progress(
         self,

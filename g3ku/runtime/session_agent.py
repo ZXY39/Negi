@@ -3599,13 +3599,23 @@ class RuntimeAgentSession:
         self._pending_tool_call_names[call_id] = normalized
         self._pending_tool_name_calls.setdefault(normalized, deque()).append(call_id)
         payload = data if isinstance(data, dict) else {}
-        self._pending_tool_call_details[call_id] = {
+        detail: dict[str, Any] = {
             "tool_call_id": call_id,
             "tool_name": normalized,
             "status": "running",
             "arguments_text": str(payload.get("arguments_text") or ""),
             "started_at": self._now(),
         }
+        # 标题数据跟着在飞明细走：账本尾巴那一行只有被截断的 `arguments_text`（hint
+        # 串），没有这两个键就只能画成「写入文件 / 调用 exec 工具」。只在非空时写入，
+        # 保持「没有这些键」的旧形状不变。
+        arguments_path = str(payload.get("arguments_path") or "").strip()
+        if arguments_path:
+            detail["arguments_path"] = arguments_path
+        tool_purpose = str(payload.get("tool_purpose") or "").strip()
+        if tool_purpose:
+            detail["tool_purpose"] = tool_purpose
+        self._pending_tool_call_details[call_id] = detail
         return call_id
 
     def _settle_unfinished_inflight_tool_calls(

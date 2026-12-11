@@ -16,8 +16,10 @@ from typing import Any
 
 from g3ku.runtime.frontdoor.turns import (
     TOOL_INTERRUPTED_FINISH_REASON,
+    build_frontdoor_turn_tools,
     interrupt_open_tools,
     interrupt_open_tools_in_turns,
+    normalize_frontdoor_turns,
 )
 from g3ku.runtime.session_agent import RuntimeAgentSession
 
@@ -129,3 +131,74 @@ def test_turn_end_with_nothing_in_flight_is_a_no_op() -> None:
     agent._pending_tool_name_calls = {}
 
     assert agent._settle_unfinished_inflight_tool_calls() == []
+
+
+# -- 标题数据穿过账本归一化 ----------------------------------------------------------
+# 账本 chip 的标题取 `arguments_path` / `tool_purpose`（有就直接用，没有才去解析入参）。
+# 归一化是每次落账、每次重建都要走的咽喉点：这里丢掉它们，尾巴 chip 的标题就退成
+# 「打开文件 / 调用 exec 工具」，而实时条带同时还是具体标题——同一跳两副标题。
+
+
+def test_open_tool_settlement_keeps_the_title_fields() -> None:
+    tools, _settled = interrupt_open_tools(
+        [
+            _tool("call-1", "running", arguments_path="C:/x/a.py", tool_purpose="检查测试"),
+        ],
+        finished_at="2026-12-08T10:00:30",
+    )
+
+    assert tools[0]["status"] == "interrupted"
+    assert tools[0]["arguments_path"] == "C:/x/a.py"
+    assert tools[0]["tool_purpose"] == "检查测试"
+
+
+def test_turn_normalization_round_trips_the_title_fields() -> None:
+    turns = [
+        {
+            "seq": 1,
+            "turn_id": "t1",
+            "text": "",
+            "status": "completed",
+            "tools": [
+                _tool(
+                    "call-1",
+                    "success",
+                    arguments_path="C:/x/a.py",
+                    tool_purpose="检查测试",
+                    contract_delivery="content_open",
+                ),
+                _tool("call-2", "success"),
+            ],
+        }
+    ]
+
+    normalized = normalize_frontdoor_turns(turns)
+
+    first, second = normalized[0]["tools"]
+    assert first["arguments_path"] == "C:/x/a.py"
+    assert first["tool_purpose"] == "检查测试"
+    # 与既有的条件键共存：谁都不覆盖谁。
+    assert first["contract_delivery"] == "content_open"
+    # 没有这两格的行保持原样（旧前端/旧数据都按缺键处理）。
+    assert "arguments_path" not in second
+    assert "tool_purpose" not in second
+
+
+def test_build_turn_tools_derives_the_title_fields_from_arguments() -> None:
+    tools = build_frontdoor_turn_tools(
+        [
+            {"id": "call-1", "name": "filesystem_write", "arguments": {"path": "C:/x/a.py", "content": "x"}},
+            {"id": "call-2", "name": "exec", "arguments": {"command": "ls", "purpose": "  检查  测试 "}},
+            # 入参是 JSON 字符串（历史回放/摘要档）：best-effort 解析，解析不了就不带。
+            {"id": "call-3", "name": "filesystem_write", "arguments": '{"path": "C:/y/b.md"}'},
+            {"id": "call-4", "name": "exec", "arguments": "exec (command=ls)"},
+        ],
+        [],
+    )
+
+    assert [(tool.get("arguments_path"), tool.get("tool_purpose")) for tool in tools] == [
+        ("C:/x/a.py", None),
+        (None, "检查 测试"),
+        ("C:/y/b.md", None),
+        (None, None),
+    ]

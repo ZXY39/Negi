@@ -47,6 +47,35 @@ def test_registering_a_tool_call_keeps_its_ledger_shaped_detail() -> None:
     }
 
 
+def test_registering_a_tool_call_keeps_the_path_and_purpose_for_the_ledger_row() -> None:
+    """在飞明细要自己带标题数据：尾巴 chip 只有 hint 串时标题只能退成「写入文件」。
+
+    这两个键是账本那条路唯一的取数来源（实时帧的 `arguments_path` / `tool_purpose`
+    传不到这里），少了它们同一跳工具在两条车道上就是两副标题。
+    """
+    agent = _session_stub()
+
+    agent._register_pending_tool_call(
+        "filesystem_write",
+        {
+            "tool_call_id": "call-1",
+            "arguments_text": "filesystem_write (path=C:/x/a.py, content=...)",
+            "arguments_path": " C:/x/a.py ",
+            "tool_purpose": "",
+        },
+    )
+    assert agent._pending_tool_call_details["call-1"]["arguments_path"] == "C:/x/a.py"
+    # 空值不落键：旧调用方/旧断言看到的还是原来那五个键。
+    assert "tool_purpose" not in agent._pending_tool_call_details["call-1"]
+
+    agent._register_pending_tool_call(
+        "exec",
+        {"tool_call_id": "call-2", "arguments_path": "", "tool_purpose": " 检查测试 "},
+    )
+    assert agent._pending_tool_call_details["call-2"]["tool_purpose"] == "检查测试"
+    assert "arguments_path" not in agent._pending_tool_call_details["call-2"]
+
+
 def test_resolving_a_tool_call_drops_its_detail() -> None:
     agent = _session_stub()
     agent._register_pending_tool_call("exec", {"tool_call_id": "call-1"})
@@ -85,6 +114,47 @@ def test_live_turn_payload_carries_inflight_tools_as_a_ledger_turn() -> None:
     assert turns[1]["seq"] == 2
     assert turns[1]["tools"][0]["tool_call_id"] == "call-1"
     assert turns[1]["tools"][0]["status"] == "running"
+
+
+def test_inflight_tool_keeps_its_path_and_purpose_on_the_trailing_ledger_turn() -> None:
+    """在飞明细 → 快照 → 尾部 turn：路径与 purpose 一路不能掉。
+
+    掉一个字段，尾巴 chip 的标题就只能从被截断的 hint 串里猜，于是同一跳工具在
+    「实时条带」与「账本尾巴」上是两副标题。
+    """
+    agent = _session_stub()
+    agent._register_pending_tool_call(
+        "filesystem_write",
+        {
+            "tool_call_id": "call-1",
+            "arguments_text": "filesystem_write (path=C:/x/a.py, content=...)",
+            "arguments_path": "C:/x/a.py",
+            "tool_purpose": "",
+        },
+    )
+    agent._register_pending_tool_call(
+        "exec",
+        {"tool_call_id": "call-2", "arguments_text": "exec (command=ls)", "tool_purpose": "检查测试"},
+    )
+    inflight = {
+        "status": "running",
+        "turn_id": "t1",
+        "assistant_text": "",
+        # 与 `_build_execution_context_snapshot` 同一口径：明细原样进快照。
+        "inflight_tools": [dict(detail) for detail in agent._pending_tool_call_details.values()],
+    }
+    session = SimpleNamespace(
+        _frontdoor_turns=[],
+        inflight_turn_snapshot=lambda: inflight,
+    )
+
+    payload = websocket_ceo._build_live_turn_payload(session, "web:test", None)
+
+    tools = payload["inflight_turn"]["turns"][-1]["tools"]
+    assert [(tool["tool_name"], tool.get("arguments_path"), tool.get("tool_purpose")) for tool in tools] == [
+        ("filesystem_write", "C:/x/a.py", None),
+        ("exec", None, "检查测试"),
+    ]
 
 
 def test_snapshot_projects_paused_tools_of_an_archived_pause_row() -> None:

@@ -1792,11 +1792,19 @@ class WebSessionHeartbeatService:
             "output_text": str(data.get("output_text") or "").strip(),
             "output_preview_text": str(data.get("output_preview_text") or "").strip(),
             "arguments_text": str(data.get("arguments_text") or "").strip(),
+            # 标题数据与 web 出口同口径：路径可以带空串，purpose 只在非空时带
+            # （前端按 truthy 判）。漏掉这两格，心跳内部轮的工具行就永远只有泛称标题。
+            "arguments_path": str(data.get("arguments_path") or "").strip(),
             "timestamp": event.timestamp,
             "tool_call_id": str(payload.get("tool_call_id") or data.get("tool_call_id") or ""),
             "is_error": is_error,
             "source": "heartbeat",
             **({"turn_seq": turn_seq} if turn_seq else {}),
+            **(
+                {"tool_purpose": str(data.get("tool_purpose") or "").strip()}
+                if str(data.get("tool_purpose") or "").strip()
+                else {}
+            ),
             **(
                 {"contract_delivery": str(data.get("contract_delivery") or "").strip()}
                 if str(data.get("contract_delivery") or "").strip()
