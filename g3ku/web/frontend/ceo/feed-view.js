@@ -465,6 +465,15 @@ function restoreCeoFeedScrollSnapshot(snapshot = null) {
         updateCeoScrollToLatestButton();
         return;
     }
+    // 用户正在动：手势窗口内且已脱离跟随，这一帧不写、也不挂。流式期间每 16ms 都会走
+    // 一次 restore，若每次都把「用户动手前那一帧」的位置挂上去，hold 的每帧 apply 会把
+    // 用户刚滚出来的位移抹掉——滚一点弹一点，就是原地抽搐。
+    if (!snapshot.atBottom
+        && Date.now() - ceoFeedUserScrollIntentAt < 1500
+        && S.ceoFeedFollowLatest === false) {
+        updateCeoScrollToLatestButton();
+        return;
+    }
     // 跟随最新：直接钉底（不走 scrollCeoFeedToBottom 的异步 re-pin:流式期间每次
     // mutation 都会重新判定,而挂起的 rAF 会在用户上滚离开后把视口拽回底部）。
     // 其余按锚点还原；目标当前不可达就挂起，等高度回涨再落位。
