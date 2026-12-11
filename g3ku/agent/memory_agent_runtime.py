@@ -14,13 +14,14 @@ import string
 import threading
 import time
 import uuid
+from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, get_type_hints
 
 from loguru import logger
-from pydantic import BaseModel, create_model
+from pydantic import BaseModel, ConfigDict, create_model
 
 from g3ku.agent.file_locks import _release_file_lock, _try_acquire_file_lock
 from g3ku.agent.markdown_memory import (
@@ -95,6 +96,94 @@ _PROSE_NOTE_TOKEN_RE = re.compile(r"\bnote_[a-z0-9_]+\b")
 # 整块，而这里能确定它抄的是哪一段。
 _RENDERED_LINE_NUMBER_RE = re.compile(r"^\s*\d{1,4}\s*[|｜]\s*")
 _RENDERED_DATE_PREFIX_RE = re.compile(r"^\s*\d{6}\s*[:：]\s*")
+
+
+# 容量与 dream 节奏的运行时兜底。schema 默认值、`tools/memory_runtime/resource.yaml` 与这三处
+# 读取必须同数：缺字段或程序化构造的配置对象只能落回这里，不能落回另一套旧数字。
+_DEFAULT_DOCUMENT_MAX_CHARS = 96000
+_DEFAULT_COMPRESS_TRIGGER_CHARS = 80000
+_DEFAULT_COMPRESS_TARGET_CHARS = 56000
+_DEFAULT_DREAM_TRIGGER_CHANGES = 100
+_DEFAULT_DREAM_MIN_INTERVAL_SECONDS = 43200
+_DEFAULT_DREAM_MAX_INTERVAL_SECONDS = 86400
+
+
+def _config_int(source: Any, name: str, default: int) -> int:
+    """One integer setting; a missing or unusable attribute reads as `default`.
+
+    An explicit `0` is a value, not a gap: the dream interval fields use it to switch a
+    rung off, so only a missing/`None` attribute may fall back.
+    """
+
+    raw = getattr(source, name, None)
+    if raw is None:
+        return int(default)
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def _document_max_chars(document: Any) -> int:
+    return max(_config_int(document, "document_max_chars", _DEFAULT_DOCUMENT_MAX_CHARS) or _DEFAULT_DOCUMENT_MAX_CHARS, 1)
+
+
+def _compress_trigger_chars(document: Any) -> int:
+    return _config_int(document, "compress_trigger_chars", _DEFAULT_COMPRESS_TRIGGER_CHARS) or _DEFAULT_COMPRESS_TRIGGER_CHARS
+
+
+def _compress_target_chars(document: Any) -> int:
+    return _config_int(document, "compress_target_chars", _DEFAULT_COMPRESS_TARGET_CHARS) or _DEFAULT_COMPRESS_TARGET_CHARS
+
+
+def _dream_trigger_changes(dream_cfg: Any) -> int:
+    return max(_config_int(dream_cfg, "trigger_changes", _DEFAULT_DREAM_TRIGGER_CHANGES) or _DEFAULT_DREAM_TRIGGER_CHANGES, 1)
+
+
+def _dream_min_interval_seconds(dream_cfg: Any) -> int:
+    return max(_config_int(dream_cfg, "min_interval_seconds", _DEFAULT_DREAM_MIN_INTERVAL_SECONDS), 0)
+
+
+def _dream_max_interval_seconds(dream_cfg: Any) -> int:
+    # `max_interval_seconds=0` is the operator switch for "no time-only fallback" and must
+    # survive an explicit zero.
+    return max(_config_int(dream_cfg, "max_interval_seconds", _DEFAULT_DREAM_MAX_INTERVAL_SECONDS), 0)
+
+
+def _revision_json_list(revision: Any, field_name: str) -> list[str]:
+    try:
+        values = json.loads(str((revision or {}).get(field_name) or "[]"))
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(values, list):
+        return []
+    return [str(item or "").strip() for item in values if str(item or "").strip()]
+
+
+def _classify_dream_revision(revision: Any) -> tuple[list[str], list[str]]:
+    """What one `memory_revisions` row contributes to the dream pending sets.
+
+    Returns `(memory_ids, note_only_refs)`. A revision that touches any memory row
+    contributes only those ids; its `changed_note_refs` are deliberately dropped, because
+    counting both would charge one commit twice (the row and the note it owns are the same
+    change). Only a revision with no memory-row change at all contributes note refs.
+
+    Current ownership (`rows_by_id[...].note_ref`) is not consulted: it cannot explain a
+    historical revision, and it is the other half of the double count.
+    """
+
+    memory_ids: list[str] = []
+    for field_name in ("added_ids", "changed_ids", "retired_ids"):
+        for memory_id in _revision_json_list(revision, field_name):
+            if memory_id not in memory_ids:
+                memory_ids.append(memory_id)
+    if memory_ids:
+        return memory_ids, []
+    note_refs: list[str] = []
+    for note_ref in _revision_json_list(revision, "changed_note_refs"):
+        if note_ref not in note_refs:
+            note_refs.append(note_ref)
+    return [], note_refs
 
 
 def _strip_note_ref_markers(text: str) -> str:
@@ -452,7 +541,7 @@ class MemoryStrategyV2:
     def __init__(self, config: Any):
         self.config = config
         self._review_interval_turns = max(int(getattr(config.queue, "review_interval_turns", 10) or 10), 1)
-        self._document_max_chars = max(int(getattr(config.document, "document_max_chars", 42000) or 42000), 1)
+        self._document_max_chars = _document_max_chars(config.document)
 
     def classify_memory_payload(
         self,
@@ -1468,6 +1557,394 @@ class _MemoryToolSession:
         return result
 
 
+class _ConsolidationEditOp(BaseModel):
+    """One `old_text` -> `new_text` patch inside a category note write."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    old_text: str
+    new_text: str = ""
+
+
+class _ConsolidationNewEntry(BaseModel):
+    """A line this batch adds to a category note, plus the candidates it came from."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str
+    source_lines: list[int]
+
+
+class _ConsolidationNoteWrite(BaseModel):
+    """One category note this batch writes: whole body, local edits, or both."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    note_ref: str
+    body: str | None = None
+    edits: list[_ConsolidationEditOp] | None = None
+    new_entries: list[_ConsolidationNewEntry] | None = None
+
+
+class _ConsolidationRetirement(BaseModel):
+    """One offered candidate leaving the resident block, and where its content lives."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    line: int
+    note_ref: str
+    existing_entry: str | None = None
+
+
+_CONSOLIDATION_ENTRY_BULLET_RE = re.compile(r"^[-*+]\s+")
+_CONSOLIDATION_ENTRY_DATE_RE = re.compile(r"^\d{6}\s*[:：]\s*")
+_CONSOLIDATION_LINE_HEAD_RE = re.compile(r"^(\s*(?:[-*+]\s+)?)(.*)$")
+
+
+def _normalize_consolidation_entry(line: str) -> str:
+    """The identity of one note line for matching and duplicate detection.
+
+    Newlines are unified, surrounding whitespace is dropped and inner runs collapse; one
+    optional leading Markdown bullet and one optional `YYMMDD:` prefix are removed. Case,
+    punctuation and the words themselves survive - this is a de-emphasis of shape, never a
+    semantic judgement.
+    """
+
+    value = str(line or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    value = re.sub(r"\s+", " ", value)
+    value = _CONSOLIDATION_ENTRY_BULLET_RE.sub("", value, count=1)
+    value = _CONSOLIDATION_ENTRY_DATE_RE.sub("", value, count=1)
+    return value.strip()
+
+
+def _existing_entry_carries_candidate(entry: str, candidate: dict[str, Any]) -> bool:
+    """Whether an unchanged note line demonstrably carries one retired candidate.
+
+    This is a structural identity check, not semantic similarity: the line must contain
+    the candidate's stored body or summary verbatim after normalization, or point at the
+    candidate's own note with the required `ref:<name>` form.
+    """
+
+    normalized_entry = _normalize_consolidation_entry(entry)
+    if not normalized_entry:
+        return False
+    for field_name in ("memory_body", "minimal_memory"):
+        candidate_text = _normalize_consolidation_entry(str(candidate.get(field_name) or ""))
+        if candidate_text and candidate_text in normalized_entry:
+            return True
+    note_ref = str(candidate.get("note_ref") or "").strip()
+    return bool(note_ref and f"ref:{note_ref}" in normalized_entry)
+
+
+def _consolidation_entry_lines(text: str) -> list[tuple[int, str]]:
+    """`(line index, normalized entry)` for every candidate entry line of a note.
+
+    The first non-empty line is the scope line and every Markdown heading is structure;
+    both are skipped, so a scope rewrite or a section rename never reads as an added entry.
+    """
+
+    normalized = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    entries: list[tuple[int, str]] = []
+    scope_seen = False
+    for index, raw in enumerate(normalized.split("\n")):
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        if not scope_seen:
+            scope_seen = True
+            continue
+        if stripped.startswith("#"):
+            continue
+        entry = _normalize_consolidation_entry(stripped)
+        if entry:
+            entries.append((index, entry))
+    return entries
+
+
+def _stamp_consolidation_entry_line(line: str, date_prefix: str) -> str:
+    """Put the controlled `YYMMDD:` prefix on one entry line, never a second one."""
+
+    match = _CONSOLIDATION_LINE_HEAD_RE.match(str(line or ""))
+    head = match.group(1) if match else ""
+    rest = match.group(2) if match else str(line or "")
+    rest = _CONSOLIDATION_ENTRY_DATE_RE.sub("", rest, count=1)
+    return f"{head}{date_prefix}:{rest}"
+
+
+def _materialize_consolidation_note(
+    *,
+    note_ref: str,
+    before_text: str,
+    body: str | None,
+    edits: list[dict[str, Any]],
+) -> tuple[str, dict[str, str]]:
+    """The one final note text a write produces, or the field errors that refuse it.
+
+    `body` is the baseline when present, otherwise the file as it stands; every edit is then
+    applied in order. Unlike the ordinary note lane, a zero-hit or multi-hit `old_text`
+    refuses the whole consolidation submission: a partially applied patch would leave the
+    note disagreeing with the entries the batch declares.
+    """
+
+    errors: dict[str, str] = {}
+    baseline = str(body) if body is not None else str(before_text or "")
+    current = baseline
+    for op_index, op in enumerate(list(edits or [])):
+        old_text = str((op or {}).get("old_text") or "")
+        new_text = str((op or {}).get("new_text") or "")
+        if not old_text.strip():
+            errors[f"note_writes[{note_ref}].edits[{op_index}]"] = "old_text must not be empty"
+            continue
+        occurrences = current.count(old_text)
+        if occurrences == 0:
+            errors[f"note_writes[{note_ref}].edits[{op_index}]"] = (
+                f"old_text matches 0 places in note {note_ref}; the note must end up exactly as declared"
+            )
+        elif occurrences > 1:
+            errors[f"note_writes[{note_ref}].edits[{op_index}]"] = (
+                f"old_text matches {occurrences} places in note {note_ref}; provide a longer old_text that matches exactly once"
+            )
+        else:
+            current = current.replace(old_text, new_text, 1)
+    return current, errors
+
+
+def _validate_consolidation_sources(
+    *,
+    note_writes: list[dict[str, Any]],
+    retirements: list[dict[str, Any]],
+    before_texts: dict[str, str],
+    offered_lines: set[int] | None,
+    candidate_rows: dict[int, dict[str, Any]] | None = None,
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """The one source contract shared by the staging session and the final builder.
+
+    Returns `(errors, materialized)`. `errors` is empty only when every added note line
+    traces back to an offered candidate that actually retires into that same note, and
+    every retirement is carried by exactly one declared new entry or by an existing entry.
+    """
+
+    errors: dict[str, str] = {}
+    materialized_writes: list[dict[str, Any]] = []
+
+    # --- retirement shape: no silent dedupe, no out-of-range lines -------------------
+    retire_by_line: dict[int, dict[str, Any]] = {}
+    for item in list(retirements or []):
+        line = int(item.get("line") or 0)
+        note_ref = str(item.get("note_ref") or "").strip()
+        existing_entry = str(item.get("existing_entry") or "").strip()
+        if offered_lines is not None and line not in offered_lines:
+            errors[f"retirements.line{line}"] = (
+                f"line {line} is outside the candidate list ({len(offered_lines)} entries)"
+            )
+            continue
+        if line in retire_by_line:
+            errors[f"retirements.line{line}"] = f"line {line} is retired twice; one retirement per candidate"
+            continue
+        retire_by_line[line] = {"line": line, "note_ref": note_ref, "existing_entry": existing_entry}
+
+    # --- per note: materialize, then compare declared entries with the real diff -----
+    source_usage: dict[int, str] = {}
+    covered_lines: dict[int, str] = {}
+    for index, write in enumerate(list(note_writes or [])):
+        ref = str(write.get("note_ref") or "").strip()
+        body = write.get("body")
+        edits = list(write.get("edits") or [])
+        declared = list(write.get("new_entries") or [])
+        before_text = str(before_texts.get(ref) or "")
+        if body is None and not str(before_text or ""):
+            errors[f"note_writes[{index}]"] = (
+                f"category note {ref} does not exist yet; an edits-only write needs an existing note"
+            )
+            continue
+        after_text, edit_errors = _materialize_consolidation_note(
+            note_ref=ref,
+            before_text=before_text,
+            body=str(body) if body is not None else None,
+            edits=edits,
+        )
+        for key, text in edit_errors.items():
+            errors[key.replace(f"[{ref}]", f"[{index}]")] = text
+        scope_line = consolidation_scope_line(after_text)
+        if len(scope_line) > CONSOLIDATION_SCOPE_LINE_MAX_CHARS:
+            errors[f"note_writes[{index}]"] = (
+                f"first line of note {ref} is {len(scope_line)} chars; the resident "
+                f"row allows {CONSOLIDATION_SCOPE_LINE_MAX_CHARS}. Keep the category "
+                "and its trigger words on this line, move the rest below it"
+            )
+
+        before_entries = [entry for _line, entry in _consolidation_entry_lines(before_text)]
+        after_entry_lines = _consolidation_entry_lines(after_text)
+        before_counter = Counter(before_entries)
+        after_counter = Counter(entry for _line, entry in after_entry_lines)
+        added = after_counter - before_counter
+
+        declared_normals: list[str] = []
+        for entry_index, item in enumerate(declared):
+            if not isinstance(item, dict):
+                errors[f"note_writes[{index}].new_entries[{entry_index}]"] = (
+                    "each new entry must be an object with text and source_lines"
+                )
+                continue
+            raw_text = str(item.get("text") or "")
+            normalized_text = _normalize_consolidation_entry(raw_text)
+            if not normalized_text:
+                errors[f"note_writes[{index}].new_entries[{entry_index}].text"] = (
+                    "text must not be empty"
+                )
+                continue
+            if "\n" in raw_text or "\r" in raw_text:
+                errors[f"note_writes[{index}].new_entries[{entry_index}].text"] = (
+                    "text must be a single line"
+                )
+                continue
+            declared_normals.append(normalized_text)
+            raw_sources = list(item.get("source_lines") or [])
+            source_lines: list[int] = []
+            for raw_line in raw_sources:
+                try:
+                    number = int(raw_line)
+                except (TypeError, ValueError):
+                    errors[f"note_writes[{index}].new_entries[{entry_index}].source_lines"] = (
+                        f"source line {raw_line!r} is not a whole number"
+                    )
+                    continue
+                if number < 1:
+                    errors[f"note_writes[{index}].new_entries[{entry_index}].source_lines"] = (
+                        f"source line {number} must be 1 or greater"
+                    )
+                    continue
+                if number in source_lines:
+                    errors[f"note_writes[{index}].new_entries[{entry_index}].source_lines"] = (
+                        f"source line {number} is listed twice in the same entry"
+                    )
+                    continue
+                source_lines.append(number)
+            if not source_lines:
+                errors[f"note_writes[{index}].new_entries[{entry_index}].source_lines"] = (
+                    "source_lines must name at least one retired candidate"
+                )
+                continue
+            for number in source_lines:
+                if offered_lines is not None and number not in offered_lines:
+                    errors[f"note_writes[{index}].new_entries[{entry_index}].source_lines"] = (
+                        f"source line {number} is outside the candidate list ({len(offered_lines)} entries)"
+                    )
+                    continue
+                retired = retire_by_line.get(number)
+                if retired is None:
+                    errors[f"note_writes[{index}].new_entries[{entry_index}].source_lines"] = (
+                        f"source line {number} is not retired in this batch"
+                    )
+                    continue
+                if str(retired.get("note_ref") or "") != ref:
+                    errors[f"note_writes[{index}].new_entries[{entry_index}].source_lines"] = (
+                        f"source line {number} retires into {retired.get('note_ref')}, not into {ref}"
+                    )
+                    continue
+                if retired.get("existing_entry"):
+                    errors[f"note_writes[{index}].new_entries[{entry_index}].source_lines"] = (
+                        f"source line {number} is already carried by an existing_entry; one retirement, one carrier"
+                    )
+                    continue
+                if number in source_usage:
+                    errors[f"note_writes[{index}].new_entries[{entry_index}].source_lines"] = (
+                        f"source line {number} is already used by {source_usage[number]}"
+                    )
+                    continue
+                source_usage[number] = f"note_writes[{index}].new_entries[{entry_index}]"
+                covered_lines[number] = f"note_writes[{index}].new_entries[{entry_index}]"
+
+        declared_counter = Counter(declared_normals)
+        undeclared = added - declared_counter
+        if undeclared:
+            errors[f"note_writes[{index}].new_entries.undeclared"] = (
+                f"{sum(undeclared.values())} added line(s) in {ref} are not declared in new_entries"
+            )
+        missing = declared_counter - added
+        if missing:
+            errors[f"note_writes[{index}].new_entries.missing"] = (
+                f"{sum(missing.values())} declared new_entries text is not present in the final {ref} text"
+            )
+        duplicated = [text for text, count in declared_counter.items() if count > 1]
+        if duplicated:
+            errors[f"note_writes[{index}].new_entries.duplicate"] = (
+                f"new_entries in {ref} repeat the same normalized entry: {'; '.join(sorted(duplicated))}"
+            )
+        for text in sorted(set(declared_normals)):
+            if before_counter.get(text, 0) > 0:
+                errors[f"note_writes[{index}].new_entries.existing_duplicate"] = (
+                    f"new entry duplicates an existing {ref} entry after normalization: {text}"
+                )
+                break
+
+        materialized_writes.append(
+            {
+                "note_ref": ref,
+                "body": after_text,
+                "edits": [dict(op or {}) for op in edits],
+                "new_entries": [
+                    {
+                        "text": str((item or {}).get("text") or ""),
+                        "normalized": _normalize_consolidation_entry(str((item or {}).get("text") or "")),
+                        "source_lines": [int(value) for value in list((item or {}).get("source_lines") or [])],
+                    }
+                    for item in declared
+                    if isinstance(item, dict)
+                ],
+                "entries_before": before_entries,
+                "entry_lines_after": after_entry_lines,
+            }
+        )
+
+    retired_refs = {str(item.get("note_ref") or "") for item in retire_by_line.values()}
+    for write_index, write in enumerate(materialized_writes):
+        ref = str(write.get("note_ref") or "")
+        if ref not in retired_refs:
+            errors[f"note_writes[{write_index}]"] = (
+                f"category note {ref} is written but no retirement lands in it"
+            )
+
+    # --- retirement coverage ---------------------------------------------------------
+    before_counters: dict[str, Counter] = {}
+    after_counters: dict[str, Counter] = {}
+    for write in materialized_writes:
+        ref = str(write.get("note_ref") or "")
+        before_counters[ref] = Counter(write.get("entries_before") or [])
+        after_counters[ref] = Counter(entry for _line, entry in write.get("entry_lines_after") or [])
+
+    for line, retired in sorted(retire_by_line.items()):
+        ref = str(retired.get("note_ref") or "").strip()
+        existing_entry = str(retired.get("existing_entry") or "").strip()
+        if existing_entry:
+            normalized_existing = _normalize_consolidation_entry(existing_entry)
+            before_counter = before_counters.get(ref)
+            if before_counter is None:
+                before_counter = Counter(entry for _line, entry in _consolidation_entry_lines(str(before_texts.get(ref) or "")))
+            after_counter = after_counters.get(ref)
+            if after_counter is None:
+                after_counter = Counter(entry for _line, entry in _consolidation_entry_lines(str(before_texts.get(ref) or "")))
+            if before_counter.get(normalized_existing, 0) <= 0 or after_counter.get(normalized_existing, 0) <= 0:
+                errors[f"retirements.line{line}"] = (
+                    f"existing_entry is not present in {ref} both before and after this batch"
+                )
+                continue
+            candidate = (candidate_rows or {}).get(line)
+            if candidate_rows is not None and (
+                not isinstance(candidate, dict) or not _existing_entry_carries_candidate(existing_entry, candidate)
+            ):
+                errors[f"retirements.line{line}"] = (
+                    "existing_entry does not carry this candidate's stored body, summary or ref:<note>"
+                )
+            continue
+        if line not in covered_lines:
+            errors[f"retirements.line{line}"] = (
+                f"line {line} retires into {ref} but no new_entries entry carries it and no existing_entry is given"
+            )
+
+    return errors, {"writes": materialized_writes, "retirements": list(retire_by_line.values())}
+
+
 @dataclass(slots=True)
 class _ConsolidationToolSession:
     """Staging surface of the consolidation lane.
@@ -1481,6 +1958,13 @@ class _ConsolidationToolSession:
     category_names: list[str] = field(default_factory=list)
     applied_batch: dict[str, Any] | None = None
     apply_count: int = 0
+    # Candidate numbers this batch was offered (1-based, the numbering the payload printed).
+    # Production passes them so an out-of-range source or retirement is refused here, before
+    # the model spends another round; the final builder re-checks against the queue row.
+    offered_lines: set[int] | None = None
+    # Candidate rows keyed by the same 1-based numbering, so an `existing_entry` carrier
+    # must demonstrably contain that candidate's body, summary or own-note reference.
+    offered_candidates: dict[int, dict[str, Any]] | None = None
 
     def read_note(self, ref: str) -> str:
         normalized = str(ref or "").strip()
@@ -1497,6 +1981,13 @@ class _ConsolidationToolSession:
             if path.exists():
                 return path.read_text(encoding="utf-8")
         raise FileNotFoundError(f"memory note not found: {normalized}")
+
+    def _category_note_text(self, ref: str) -> str:
+        path = self.index_dir / note_file_name(ref)
+        try:
+            return path.read_text(encoding="utf-8")
+        except OSError:
+            return ""
 
     def apply_batch(
         self,
@@ -1516,6 +2007,10 @@ class _ConsolidationToolSession:
             for index, raw in enumerate(raw_writes):
                 if not isinstance(raw, dict):
                     errors[f"note_writes[{index}]"] = "note write must be an object with note_ref and body or edits"
+                    continue
+                unknown_keys = sorted(set(raw) - {"note_ref", "body", "edits", "new_entries"})
+                if unknown_keys:
+                    errors[f"note_writes[{index}]"] = f"unknown field(s): {', '.join(unknown_keys)}"
                     continue
                 ref = str(raw.get("note_ref") or "").strip()
                 try:
@@ -1562,52 +2057,88 @@ class _ConsolidationToolSession:
                         if not isinstance(raw_op, dict):
                             errors[f"note_writes[{index}].edits[{op_index}]"] = "each edit must be an object"
                             continue
+                        unknown_op_keys = sorted(set(raw_op) - {"old_text", "new_text"})
+                        if unknown_op_keys:
+                            errors[f"note_writes[{index}].edits[{op_index}]"] = (
+                                f"unknown field(s): {', '.join(unknown_op_keys)}"
+                            )
+                            continue
                         old_text = str(raw_op.get("old_text") or "")
                         new_text = str(raw_op.get("new_text") or "")
                         if not old_text.strip():
                             errors[f"note_writes[{index}].edits[{op_index}]"] = "old_text must not be empty"
                             continue
                         normalized_edits.append({"old_text": old_text, "new_text": new_text})
-                if body is not None:
-                    scope_line = consolidation_scope_line(str(body))
-                    if len(scope_line) > CONSOLIDATION_SCOPE_LINE_MAX_CHARS:
-                        errors[f"note_writes[{index}]"] = (
-                            f"first line of note {ref} is {len(scope_line)} chars; the resident "
-                            f"row allows {CONSOLIDATION_SCOPE_LINE_MAX_CHARS}. Keep the category "
-                            "and its trigger words on this line, move the rest below it"
+                normalized_new_entries: list[dict[str, Any]] = []
+                raw_entries = raw.get("new_entries")
+                if raw_entries is not None:
+                    if not isinstance(raw_entries, list):
+                        errors[f"note_writes[{index}].new_entries"] = (
+                            "new_entries must be a list of {text, source_lines}"
                         )
                         continue
+                    for entry_index, raw_entry in enumerate(raw_entries):
+                        if not isinstance(raw_entry, dict):
+                            errors[f"note_writes[{index}].new_entries[{entry_index}]"] = (
+                                "each new entry must be an object with text and source_lines"
+                            )
+                            continue
+                        unknown_entry_keys = sorted(set(raw_entry) - {"text", "source_lines"})
+                        if unknown_entry_keys:
+                            errors[f"note_writes[{index}].new_entries[{entry_index}]"] = (
+                                f"unknown field(s): {', '.join(unknown_entry_keys)}"
+                            )
+                            continue
+                        raw_sources = raw_entry.get("source_lines")
+                        if not isinstance(raw_sources, list):
+                            errors[f"note_writes[{index}].new_entries[{entry_index}].source_lines"] = (
+                                "source_lines must be a list of candidate numbers"
+                            )
+                            continue
+                        normalized_new_entries.append(
+                            {
+                                "text": str(raw_entry.get("text") or ""),
+                                "source_lines": list(raw_sources),
+                            }
+                        )
                 seen_refs.add(ref)
                 normalized_writes.append(
                     {
                         "note_ref": ref,
                         "body": str(body) if body is not None else None,
                         "edits": normalized_edits,
+                        "new_entries": normalized_new_entries,
                     }
                 )
 
-        normalized_retire: list[dict[str, str]] = []
+        normalized_retire: list[dict[str, Any]] = []
         raw_retire = list(retirements or [])
         if not isinstance(raw_retire, list):
             errors["retirements"] = "retirements must be a list"
         else:
-            seen_retire_ids: set[int] = set()
             for index, raw in enumerate(raw_retire):
                 if not isinstance(raw, dict):
                     errors[f"retirements[{index}]"] = "retirement must be an object with line and note_ref"
+                    continue
+                unknown_retire_keys = sorted(set(raw) - {"line", "note_ref", "existing_entry"})
+                if unknown_retire_keys:
+                    errors[f"retirements[{index}]"] = f"unknown field(s): {', '.join(unknown_retire_keys)}"
                     continue
                 line, line_error = coerce_memory_line(raw.get("line"))
                 category = str(raw.get("note_ref") or "").strip()
                 if line_error:
                     errors[f"retirements[{index}].line"] = line_error
                     continue
-                if line in seen_retire_ids:
-                    continue
                 if not category:
                     errors[f"retirements[{index}]"] = "each retired memory must name the category note it lands in"
                     continue
-                seen_retire_ids.add(line)
-                normalized_retire.append({"line": line, "note_ref": category})
+                normalized_retire.append(
+                    {
+                        "line": line,
+                        "note_ref": category,
+                        "existing_entry": str(raw.get("existing_entry") or ""),
+                    }
+                )
 
         normalized_reason = str(no_consolidation_reason or "").strip()
         has_mutation = bool(normalized_writes or normalized_retire)
@@ -1621,8 +2152,10 @@ class _ConsolidationToolSession:
         # something, and everything retired must name a category this batch wrote or an
         # existing one. One-directional checks let a batch create an empty category whose
         # index line then describes nothing.
-        if normalized_retire and not normalized_writes:
-            errors["retirements"] = "retiring memories requires a category note write"
+        # A batch whose retirements are all carried by `existing_entry` needs no note
+        # write. The source contract below is the authority for the remaining shape:
+        # a retirement without an existing carrier must be covered by a declared new
+        # entry, and a written category must receive at least one retirement.
         written_refs = {str(item.get("note_ref") or "") for item in normalized_writes}
         for item in normalized_retire:
             if item["note_ref"] in written_refs:
@@ -1639,6 +2172,25 @@ class _ConsolidationToolSession:
                 errors[f"note_writes.{write.get('note_ref')}"] = (
                     "a category note write needs a retired memory to land in it"
                 )
+
+        if not errors and has_mutation:
+            # The same contract the final builder runs, so an added note line without a
+            # retired source is refused while the model can still fix it in this round.
+            source_errors, _materialized = _validate_consolidation_sources(
+                note_writes=normalized_writes,
+                retirements=normalized_retire,
+                before_texts={
+                    ref: self._category_note_text(ref)
+                    for ref in {
+                        *(str(item.get("note_ref") or "") for item in normalized_writes),
+                        *(str(item.get("note_ref") or "") for item in normalized_retire),
+                    }
+                    if ref
+                },
+                offered_lines=self.offered_lines,
+                candidate_rows=self.offered_candidates,
+            )
+            errors.update(source_errors)
 
         if errors:
             return {"ok": False, "errors": errors}
@@ -3710,7 +4262,7 @@ class MemoryManager:
         validate_memory_document(
             entries_text,
             summary_max_chars=int(getattr(self.config.document, "summary_max_chars", 300) or 300),
-            document_max_chars=max(int(getattr(self.config.document, "document_max_chars", 42000) or 42000), 1),
+            document_max_chars=_document_max_chars(self.config.document),
             enforce_line_cap=False,
         )
 
@@ -3892,8 +4444,8 @@ class MemoryManager:
                     "memory_id": target_id,
                     "changed": False,
                     "resident_chars_after": self._resident_memory_chars(),
-                    "compress_trigger_chars": int(getattr(self.config.document, "compress_trigger_chars", 39000) or 39000),
-                    "document_max_chars": int(getattr(self.config.document, "document_max_chars", 42000) or 42000),
+                    "compress_trigger_chars": _compress_trigger_chars(self.config.document),
+                    "document_max_chars": _document_max_chars(self.config.document),
                 }
             rows_before = repo.list_memories()
             if not repo.mark_uncompressed(target_id):
@@ -3911,8 +4463,8 @@ class MemoryManager:
             "memory_id": target_id,
             "changed": True,
             "resident_chars_after": self._resident_memory_chars(),
-            "compress_trigger_chars": int(getattr(self.config.document, "compress_trigger_chars", 39000) or 39000),
-            "document_max_chars": int(getattr(self.config.document, "document_max_chars", 42000) or 42000),
+            "compress_trigger_chars": _compress_trigger_chars(self.config.document),
+            "document_max_chars": _document_max_chars(self.config.document),
         }
 
     async def update_note(self, ref: str, *, body: str) -> dict[str, Any]:
@@ -4083,7 +4635,7 @@ class MemoryManager:
         snapshot_text = self.snapshot_text()
         entries_text, consolidation_text = split_consolidation_block(snapshot_text)
         summary_limit = int(getattr(self.config.document, "summary_max_chars", 300) or 300)
-        document_limit = int(getattr(self.config.document, "document_max_chars", 42000) or 42000)
+        document_limit = _document_max_chars(self.config.document)
         document_error = ""
         document_valid = True
         # The migration list for a lowered cap: resident lines still over the write contract.
@@ -4897,7 +5449,7 @@ class MemoryManager:
         validate_memory_document(
             document_text,
             summary_max_chars=int(getattr(self.config.document, "summary_max_chars", 300) or 300),
-            document_max_chars=int(getattr(self.config.document, "document_max_chars", 42000) or 42000),
+            document_max_chars=_document_max_chars(self.config.document),
         )
         note_refs = self._legacy_note_refs_from_text(document_text)
         missing_refs = sorted(ref for ref in note_refs if ref not in note_writes and ref not in self._note_file_refs())
@@ -5079,10 +5631,26 @@ class MemoryManager:
     ) -> _MemoryAttemptResult:
         consolidation = lane == "consolidate"
         if consolidation:
+            offered_ids = [
+                str(memory_id or "").strip()
+                for item in list(batch.items or [])
+                for memory_id in list(getattr(item, "consolidation_memory_ids", []) or [])
+            ]
+            rows_by_id = {
+                str(row.get("memory_id") or "").strip(): dict(row)
+                for row in self._memory_repo.list_memories()
+            }
             session: Any = _ConsolidationToolSession(
                 notes_dir=self.notes_dir,
                 index_dir=self.index_dir,
                 category_names=sorted(path.stem for path in self.index_dir.glob("*.md")),
+                # The candidate numbering the payload printed: a source or retirement line
+                # outside it is refused at staging instead of one repair round later.
+                offered_lines={index + 1 for index, _memory_id in enumerate(offered_ids)},
+                offered_candidates={
+                    index + 1: rows_by_id.get(memory_id, {})
+                    for index, memory_id in enumerate(offered_ids)
+                },
             )
             tools = self._consolidation_agent_tools(session)
             system_prompt = self._consolidation_agent_system_prompt()
@@ -5284,15 +5852,29 @@ class MemoryManager:
             return session.read_note(ref)
 
         def memory_consolidation_apply(
-            note_writes: list[dict[str, Any]] | None = None,
-            retirements: list[dict[str, Any]] | None = None,
+            note_writes: list[_ConsolidationNoteWrite] | None = None,
+            retirements: list[_ConsolidationRetirement] | None = None,
             no_consolidation_reason: str | None = None,
         ) -> dict[str, Any]:
-            """Stage one complete consolidation batch."""
+            """Stage one complete consolidation batch.
+
+            Every line a category note gains must be declared in that write's `new_entries`
+            as `{text, source_lines}`: `text` is the added line exactly as the final note
+            text carries it, `source_lines` names the offered candidates it came from. Each
+            source line must be offered in this batch, must actually retire, and must retire
+            into the same note; one candidate is used by at most one entry, and several
+            candidates may share one entry. A retirement whose content the note already
+            carries needs no new line: give its `existing_entry` (a full line that exists
+            before and after this batch and contains that candidate's stored body, summary
+            or `ref:<note>` verbatim after normalization) instead. Undeclared added lines,
+            final text does not contain, normalized duplicates and borrowed provenance are
+            refused as a whole - nothing is written.
+            """
 
             return session.apply_batch(
-                note_writes=note_writes,
-                retirements=retirements,
+                # The tool validator already turned the nested models into plain dicts.
+                note_writes=[item if isinstance(item, dict) else item.model_dump() for item in list(note_writes or [])],
+                retirements=[item if isinstance(item, dict) else item.model_dump() for item in list(retirements or [])],
                 no_consolidation_reason=no_consolidation_reason,
             )
 
@@ -5325,7 +5907,19 @@ class MemoryManager:
             f"待归并请求：\n{json.dumps(requests, ensure_ascii=False, indent=2)}\n"
             "提交要求：\n"
             "- 只允许使用一次 memory_consolidation_apply 完成所有归并。\n"
-            "- note_writes 每条必须给 note_ref，并按整体新建（body）或局部改（edits）二选一。\n"
+            "- note_writes 每条必须给 note_ref，并按整体新建（body）或局部改（edits）二选一；"
+            "全部 retirements 都由 existing_entry 承接时可以省略 note_writes。\n"
+            "- 本轮写过的每个分类 note 至少要有一条 retirement 落进它；不接收退场的分类不要提交。\n"
+            "- 分类 note 里每一条新增行都要在同一条 note_writes 的 new_entries 里声明 "
+            "{text, source_lines}：text 是 body/edits 物化后那一条新增行的完整单行内容，"
+            "source_lines 是它来自哪几条「待归并记忆」。来源必须是本批交来、确实退场、"
+            "并且退进同一份分类 note 的候选；多条候选可以共用一条新增条目，同一条候选只能被用一次。\n"
+            "- 已有内容已经完整承载这条候选时不要复制新行：给这条 retirement 的 existing_entry "
+            "（before 与 after 里都存在，并且规范化后原样包含该候选的正文、最小摘要或它自己的 "
+            "ref:<note 名>），同一 retirement 不得同时由 existing_entry "
+            "和 new_entries.source_lines 承接。\n"
+            "- 改写既有条目同样按新增条目校验；未声明的新增行、声明了却不在最终文本里的行、"
+            "规范化后重复的新增条目，整批都会被拒绝且不写任何东西。\n"
             "- retirements 每条必须给出 line（这条记忆在「待归并记忆」里的编号）和落进的 note_ref，"
             "编号只能取上面列出的那些。\n"
             "- 找不到分类的记忆不要退场；全都没有去处时单独提交 no_consolidation_reason。\n"
@@ -5538,6 +6132,25 @@ class MemoryManager:
                     "note_ref": normalized_ref,
                     "content": str(item.get("body") or ""),
                     "edits": [dict(op) for op in list(item.get("edits") or [])],
+                    # Where every added line came from: the operator answer to "which retired
+                    # candidates does this line carry". Rows written before the source
+                    # contract simply have no such keys.
+                    "new_entries": [
+                        {
+                            "text": str(entry.get("text") or ""),
+                            "source_lines": [int(value) for value in list(entry.get("source_lines") or [])],
+                            "memory_ids": [str(value) for value in list(entry.get("memory_ids") or [])],
+                        }
+                        for entry in list(item.get("new_entries") or [])
+                    ],
+                    "existing_entries": [
+                        {
+                            "entry": str(entry.get("entry") or ""),
+                            "lines": [int(value) for value in list(entry.get("lines") or [])],
+                            "memory_ids": [str(value) for value in list(entry.get("memory_ids") or [])],
+                        }
+                        for entry in list(item.get("existing_entries") or [])
+                    ],
                 }
             )
         for item in list(validated.retirements or []):
@@ -5780,54 +6393,6 @@ class MemoryManager:
         enriched["changes_reconstructed"] = True
         return enriched
 
-    def stamp_retired_note_lines(self, retirements: list[dict[str, str]]) -> dict[str, int]:
-        """Prefix each retired memory's line inside its category note with that row's date.
-
-        Same shape as the resident block (`YYMMDD:text`), and the date comes from the
-        column - retiring no longer rewrites `updated_at`, so the note line keeps telling
-        when the rule was last actually changed. A memory the consolidator reworded beyond
-        recognition is counted, never guessed at.
-        """
-
-        rows = {str(row.get("memory_id") or "").strip(): row for row in self._memory_repo.list_memories()}
-        by_note: dict[str, list[dict[str, str]]] = {}
-        for item in list(retirements or []):
-            ref = str(item.get("note_ref") or "").strip()
-            memory_id = str(item.get("memory_id") or "").strip()
-            if not ref or memory_id not in rows:
-                continue
-            by_note.setdefault(ref, []).append(rows[memory_id] | {"memory_id": memory_id})
-        stamped = 0
-        unmatched = 0
-        for ref, note_rows in by_note.items():
-            path = self.index_dir / note_file_name(ref)
-            if not path.exists():
-                unmatched += len(note_rows)
-                continue
-            text = path.read_text(encoding="utf-8")
-            lines = text.splitlines(keepends=True)
-            for row in note_rows:
-                date_prefix = compact_date(self._memory_date_text(str(row.get("updated_at") or "")))
-                candidates = [
-                    value
-                    for value in (str(row.get("memory_body") or "").strip(), str(row.get("minimal_memory") or "").strip())
-                    if value
-                ]
-                hit = False
-                for index, line in enumerate(lines):
-                    needle = next((value for value in candidates if value in line), "")
-                    if not needle or f"{date_prefix}:{needle}" in line:
-                        continue
-                    lines[index] = line.replace(needle, f"{date_prefix}:{needle}", 1)
-                    hit = True
-                    break
-                if hit:
-                    stamped += 1
-                else:
-                    unmatched += 1
-            self._atomic_write_text(path, "".join(lines))
-        return {"stamped": stamped, "unmatched": unmatched}
-
     def _commit_consolidation_locked(self, validated: _MemoryValidatedWrite, *, now_iso: str) -> None:
         """Write category notes, then point the retired rows at them.
 
@@ -5852,24 +6417,13 @@ class MemoryManager:
         for write in writes:
             ref = str(write.get("note_ref") or "").strip()
             body = write.get("body")
-            if not ref or body is None:
+            if not ref or body is None or bool(write.get("audit_only")):
                 continue
             path = self.index_dir / note_file_name(ref)
+            # The body is already materialized, validated and date-stamped by the builder:
+            # this lane neither re-applies `edits` nor hunts for a stamping position by
+            # substring, because both would be a second, unvalidated transformation.
             self._write_note_text(path, self._normalize_note_text(str(body or "")), now_iso=now_iso)
-        edits_by_ref = {
-            str(write.get("note_ref") or "").strip(): list(write.get("edits") or [])
-            for write in writes
-            if str(write.get("note_ref") or "").strip() and list(write.get("edits") or [])
-        }
-        validated.note_edit_results = self._apply_note_edits_locked(
-            edits_by_ref, directory=self.index_dir, now_iso=now_iso
-        )
-        validated.note_line_stamps = self.stamp_retired_note_lines(
-            [
-                {"memory_id": str(item.get("memory_id") or "").strip(), "note_ref": str(item.get("note_ref") or "").strip()}
-                for item in list(validated.retirements or [])
-            ]
-        )
         changed_note_refs: list[str] = []
         for ref, path in touched_paths.items():
             self._sync_note_meta_from_file(path, now_iso=now_iso)
@@ -5911,6 +6465,36 @@ class MemoryManager:
             # queued again.
             validated.capacity_action = "consolidation_noop"
 
+    def _consolidation_note_text(self, ref: str) -> str:
+        path = self.index_dir / note_file_name(ref)
+        try:
+            return path.read_text(encoding="utf-8")
+        except OSError:
+            return ""
+
+    def _retirement_date_prefix(self, rows: list[dict[str, Any]]) -> str:
+        """`YYMMDD` for one declared entry: the newest source time that actually exists.
+
+        A single source takes that row's own modification date; several sources share the
+        entry, so the newest of them is what the merged line can honestly claim. A source
+        with no parseable modification or creation time yields no date and the builder
+        refuses the batch instead of stamping the current day.
+        """
+
+        newest: datetime | None = None
+        newest_text = ""
+        for row in list(rows or []):
+            for field_name in ("updated_at", "created_at"):
+                text = str(row.get(field_name) or "").strip()
+                parsed = self._parse_optional_iso(text)
+                if parsed is None:
+                    continue
+                if newest is None or parsed > newest:
+                    newest = parsed
+                    newest_text = text
+                break
+        return compact_date(self._memory_date_text(newest_text)) if newest_text else ""
+
     def _build_consolidation_write_from_apply_batch(
         self,
         *,
@@ -5923,7 +6507,7 @@ class MemoryManager:
             )
         payload = dict(session.applied_batch)
         writes = [dict(item) for item in list(payload.get("note_writes") or [])]
-        retirements = [dict(item) for item in list(payload.get("retirements") or [])]
+        raw_retirements = [dict(item) for item in list(payload.get("retirements") or [])]
         noop_reason = str(payload.get("no_consolidation_reason") or "").strip()
 
         # Retirement scope is the candidate set stored on this batch's queue row, in the
@@ -5936,14 +6520,20 @@ class MemoryManager:
         ]
         by_line = {index + 1: memory_id for index, memory_id in enumerate(offered)}
         resolved: list[dict[str, str]] = []
-        for index, item in enumerate(retirements):
+        for index, item in enumerate(raw_retirements):
             number = int(item.get("line") or 0)
             memory_id = by_line.get(number)
             if not memory_id:
                 raise _MemoryAgentValidationError(
                     f"retirements[{index}]: line {number} is outside the candidate list ({len(offered)} entries)"
                 )
-            resolved.append({"memory_id": memory_id, "note_ref": str(item.get("note_ref") or "").strip()})
+            resolved.append(
+                {
+                    "memory_id": memory_id,
+                    "note_ref": str(item.get("note_ref") or "").strip(),
+                    "existing_entry": str(item.get("existing_entry") or "").strip(),
+                }
+            )
         retirements = resolved
 
         rows = {str(row.get("memory_id") or "").strip(): row for row in self._memory_repo.list_memories()}
@@ -5962,6 +6552,117 @@ class MemoryManager:
         if already_retired:
             raise _MemoryAgentValidationError(f"memories already consolidated: {', '.join(already_retired)}")
 
+        # The staging session already refused a bad batch, but `applied_batch` is a plain
+        # dict: re-running the whole contract here is what makes a forged payload unable to
+        # bypass it.
+        source_errors, materialized = _validate_consolidation_sources(
+            note_writes=writes,
+            retirements=raw_retirements,
+            before_texts={
+                ref: self._consolidation_note_text(ref)
+                for ref in {
+                    *(str(item.get("note_ref") or "").strip() for item in writes),
+                    *(str(item.get("note_ref") or "").strip() for item in raw_retirements),
+                }
+                if ref
+            },
+            offered_lines=set(by_line),
+            candidate_rows={number: dict(rows.get(memory_id) or {}) for number, memory_id in by_line.items()},
+        )
+        if source_errors:
+            raise _MemoryAgentValidationError(
+                "; ".join(f"{key}: {text}" for key, text in sorted(source_errors.items()))
+            )
+
+        stamped_count = 0
+        final_writes: list[dict[str, Any]] = []
+        carried_by_ref: dict[str, dict[str, dict[str, Any]]] = {}
+        for item in raw_retirements:
+            entry_text = str(item.get("existing_entry") or "").strip()
+            ref = str(item.get("note_ref") or "").strip()
+            if not entry_text or not ref:
+                continue
+            key = _normalize_consolidation_entry(entry_text)
+            record = carried_by_ref.setdefault(ref, {}).setdefault(
+                key, {"entry": entry_text, "lines": [], "memory_ids": []}
+            )
+            number = int(item.get("line") or 0)
+            record["lines"].append(number)
+            if number in by_line:
+                record["memory_ids"].append(by_line[number])
+
+        materialized_refs: set[str] = set()
+        for write in materialized["writes"]:
+            ref = str(write.get("note_ref") or "")
+            materialized_refs.add(ref)
+            after_text = str(write.get("body") or "")
+            declared = list(write.get("new_entries") or [])
+            if declared:
+                after_text, stamped_count = self._stamp_declared_consolidation_entries(
+                    after_text=after_text,
+                    before_entries=list(write.get("entries_before") or []),
+                    entry_lines_after=list(write.get("entry_lines_after") or []),
+                    declared=declared,
+                    by_line=by_line,
+                    rows=rows,
+                    stamped_count=stamped_count,
+                )
+            final_writes.append(
+                {
+                    "note_ref": ref,
+                    "body": after_text,
+                    "edits": [dict(op or {}) for op in list(write.get("edits") or [])],
+                    "entries_before": list(write.get("entries_before") or []),
+                    "entries_after": [entry for _line, entry in list(write.get("entry_lines_after") or [])],
+                    "new_entries": [
+                        {
+                            "text": str(entry.get("text") or ""),
+                            "source_lines": [int(value) for value in list(entry.get("source_lines") or [])],
+                            "memory_ids": [
+                                by_line[int(value)]
+                                for value in list(entry.get("source_lines") or [])
+                                if int(value) in by_line
+                            ],
+                        }
+                        for entry in declared
+                    ],
+                    "existing_entries": list(carried_by_ref.get(ref, {}).values()),
+                }
+            )
+
+        # Existing-entry-only categories carry no bytes to write. Keep an audit record so
+        # the terminal row still explains which unchanged line carries each retirement;
+        # `audit_only` makes the commit leave the file untouched.
+        for ref in sorted(set(carried_by_ref) - materialized_refs):
+            before_text = self._consolidation_note_text(ref)
+            entry_lines = _consolidation_entry_lines(before_text)
+            final_writes.append(
+                {
+                    "note_ref": ref,
+                    "body": before_text,
+                    "edits": [],
+                    "entries_before": [entry for _line, entry in entry_lines],
+                    "entries_after": [entry for _line, entry in entry_lines],
+                    "new_entries": [],
+                    "existing_entries": list(carried_by_ref[ref].values()),
+                    "audit_only": True,
+                }
+            )
+
+        note_edit_results = [
+            {
+                "note_ref": str(write.get("note_ref") or ""),
+                "op_index": op_index,
+                "old_text": str(op.get("old_text") or ""),
+                "new_text": str(op.get("new_text") or ""),
+                "applied": True,
+                "error": "",
+            }
+            for write in final_writes
+            if not bool(write.get("audit_only"))
+            for op_index, op in enumerate(list(write.get("edits") or []))
+        ]
+
         entries_text = self._document_text_from_sqlite_rows(self._memory_repo.list_memories())
         block_text = self._consolidation_block_text()
         document_text = self._normalize_document_text(f"{entries_text}\n{block_text}" if block_text else entries_text)
@@ -5974,13 +6675,69 @@ class MemoryManager:
             memory_chars_after=self._resident_memory_chars(),
             document_preview=self._document_preview(self.snapshot_text()),
             is_consolidation=True,
-            consolidation_writes=writes,
+            consolidation_writes=final_writes,
             retirements=retirements,
             original_bodies=self._memory_repo.fetch_bodies(
                 [str(item.get("memory_id") or "").strip() for item in retirements]
             ),
+            note_edit_results=note_edit_results,
+            note_line_stamps={"stamped": stamped_count, "unmatched": 0},
             noop_reason=noop_reason,
         )
+
+    def _stamp_declared_consolidation_entries(
+        self,
+        *,
+        after_text: str,
+        before_entries: list[str],
+        entry_lines_after: list[tuple[int, str]],
+        declared: list[dict[str, Any]],
+        by_line: dict[int, str],
+        rows: dict[str, dict[str, Any]],
+        stamped_count: int,
+    ) -> tuple[str, int]:
+        """Prefix every declared added line with the date its verified sources carry.
+
+        Only the added lines are touched; the validated body is otherwise written byte for
+        byte, and an existing entry keeps whatever date it already had.
+        """
+
+        remaining_before = Counter(before_entries)
+        added_line_indexes: list[tuple[int, str]] = []
+        for line_index, entry in entry_lines_after:
+            if remaining_before.get(entry, 0) > 0:
+                remaining_before[entry] -= 1
+                continue
+            added_line_indexes.append((line_index, entry))
+
+        lines = after_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        used: set[int] = set()
+        for item in declared:
+            normalized = str(item.get("normalized") or "")
+            target = next(
+                (
+                    line_index
+                    for line_index, entry in added_line_indexes
+                    if entry == normalized and line_index not in used
+                ),
+                None,
+            )
+            if target is None:
+                continue
+            used.add(target)
+            source_rows = [
+                rows.get(str(by_line.get(int(value)) or "")) or {}
+                for value in list(item.get("source_lines") or [])
+                if int(value) in by_line
+            ]
+            date_prefix = self._retirement_date_prefix(source_rows)
+            if not date_prefix:
+                raise _MemoryAgentValidationError(
+                    "new_entries sources have no parseable updated_at or created_at"
+                )
+            lines[target] = _stamp_consolidation_entry_line(lines[target], date_prefix)
+            stamped_count += 1
+        return "\n".join(lines), stamped_count
 
     def _commit_validated_write(self, validated: _MemoryValidatedWrite) -> None:
         now_iso = self._now_iso()
@@ -6377,8 +7134,8 @@ class MemoryManager:
         that follows the write would hide the full body before any reader ever saw it.
         """
         effective_now = str(now_iso or self._now_iso()).strip()
-        trigger = int(getattr(self.config.document, "compress_trigger_chars", 39000) or 39000)
-        target = int(getattr(self.config.document, "compress_target_chars", 27000) or 27000)
+        trigger = _compress_trigger_chars(self.config.document)
+        target = _compress_target_chars(self.config.document)
         result: dict[str, Any] = {
             "compression_triggered": False,
             "compressed_memory_ids": [],
@@ -6555,8 +7312,8 @@ class MemoryManager:
         Closing is what arms the cooldown: every candidate has been judged, so asking the
         model again without new candidates would only re-spend the same tokens.
         """
-        trigger = int(getattr(self.config.document, "compress_trigger_chars", 39000) or 39000)
-        target = int(getattr(self.config.document, "compress_target_chars", 27000) or 27000)
+        trigger = _compress_trigger_chars(self.config.document)
+        target = _compress_target_chars(self.config.document)
         if self._resident_memory_chars() <= target:
             self._finish_consolidation_pass(now_iso=now_iso)
             return {"queued": False, "reason": "at_target", "memory_ids": []}
@@ -7819,31 +8576,17 @@ class MemoryManager:
                     state["last_seen_revision"] = max(int(item.get("rev", 0) or 0) for item in all_revisions)
                     self._write_dream_state(state)
                 return None
-            rows_by_id = {str(row.get("memory_id") or ""): row for row in self._memory_repo.list_memories()}
             pending_ids = set(state.get("pending_memory_ids") or [])
             pending_refs = set(state.get("pending_note_refs") or [])
             first_pending_at = ""
             state_changed = False
             for revision in revisions:
+                revision_ids, revision_refs = _classify_dream_revision(revision)
+                if not revision_ids and not revision_refs:
+                    continue
                 first_pending_at = first_pending_at or str(revision.get("created_at") or "")
-                for field_name in ("added_ids", "changed_ids", "retired_ids"):
-                    try:
-                        values = json.loads(str(revision.get(field_name) or "[]"))
-                    except (TypeError, ValueError):
-                        values = []
-                    for raw_id in list(values or []):
-                        memory_id = str(raw_id or "").strip()
-                        if not memory_id:
-                            continue
-                        pending_ids.add(memory_id)
-                        note_ref = str((rows_by_id.get(memory_id) or {}).get("note_ref") or "").strip()
-                        if note_ref:
-                            pending_refs.add(note_ref)
-                try:
-                    changed_refs = json.loads(str(revision.get("changed_note_refs") or "[]"))
-                except (TypeError, ValueError):
-                    changed_refs = []
-                pending_refs.update(str(item or "").strip() for item in list(changed_refs or []) if str(item or "").strip())
+                pending_ids.update(revision_ids)
+                pending_refs.update(revision_refs)
             if all_revisions:
                 state["last_seen_revision"] = max(int(item.get("rev", 0) or 0) for item in all_revisions)
                 state_changed = True
@@ -7856,9 +8599,9 @@ class MemoryManager:
                 state["pending_since"] = ""
                 state_changed = True
 
-            trigger_changes = max(int(getattr(dream_cfg, "trigger_changes", 20) or 20), 1)
-            min_interval = max(int(getattr(dream_cfg, "min_interval_seconds", 60) or 0), 0)
-            max_interval = max(int(getattr(dream_cfg, "max_interval_seconds", 0) or 0), 0)
+            trigger_changes = _dream_trigger_changes(dream_cfg)
+            min_interval = _dream_min_interval_seconds(dream_cfg)
+            max_interval = _dream_max_interval_seconds(dream_cfg)
             last_attempt = self._parse_optional_iso(state.get("last_attempted_at"))
             interval_ok = last_attempt is None or self._seconds_since(state["last_attempted_at"], now_iso) >= min_interval
             count_trigger = len(pending_ids) + len(pending_refs) >= trigger_changes
@@ -8115,29 +8858,15 @@ class MemoryManager:
                 pending_ids: set[str] = set()
                 pending_refs: set[str] = set()
                 first_pending_at = ""
-                rows_by_id = {str(row.get("memory_id") or ""): row for row in self._memory_repo.list_memories()}
                 for revision in self._memory_repo.revisions_after(base_revision):
                     if str(revision.get("op") or "").strip().lower() == "dream":
                         continue
+                    revision_ids, revision_refs = _classify_dream_revision(revision)
+                    if not revision_ids and not revision_refs:
+                        continue
                     first_pending_at = first_pending_at or str(revision.get("created_at") or "")
-                    for field_name in ("added_ids", "changed_ids", "retired_ids"):
-                        try:
-                            values = json.loads(str(revision.get(field_name) or "[]"))
-                        except (TypeError, ValueError):
-                            values = []
-                        for raw_id in list(values or []):
-                            memory_id = str(raw_id or "").strip()
-                            if not memory_id:
-                                continue
-                            pending_ids.add(memory_id)
-                            note_ref = str((rows_by_id.get(memory_id) or {}).get("note_ref") or "").strip()
-                            if note_ref:
-                                pending_refs.add(note_ref)
-                    try:
-                        changed_refs = json.loads(str(revision.get("changed_note_refs") or "[]"))
-                    except (TypeError, ValueError):
-                        changed_refs = []
-                    pending_refs.update(str(entry or "").strip() for entry in list(changed_refs or []) if str(entry or "").strip())
+                    pending_ids.update(revision_ids)
+                    pending_refs.update(revision_refs)
                 state["pending_memory_ids"] = sorted(pending_ids)
                 state["pending_note_refs"] = sorted(pending_refs)
                 state["pending_since"] = first_pending_at if (pending_ids or pending_refs) else ""
@@ -10165,7 +10894,7 @@ class MemoryManager:
             )
 
         document_text = "".join(format_memory_entry(entry) for entry in after_entries)
-        document_limit = max(int(getattr(self.config.document, "document_max_chars", 42000) or 42000), 1)
+        document_limit = _document_max_chars(self.config.document)
         try:
             validate_memory_document(
                 document_text,
@@ -10312,7 +11041,7 @@ class MemoryManager:
             # model's output did not change, the library made room for it. The compression
             # stands even if this batch later fails for another reason; it is the same move
             # the post-commit lane would have made on its own.
-            target = int(getattr(self.config.document, "compress_target_chars", 27000) or 27000)
+            target = _compress_target_chars(self.config.document)
             compressed = self._compress_pool_to_target(now_iso=self._now_iso(), target=target)
             if not compressed:
                 raise
@@ -11439,8 +12168,8 @@ class MemoryManager:
         and an uncapped retry loop would spin this batch against it forever - which is exactly
         how the provider-error requeue lane behaved before it got a bound.
         """
-        trigger = int(getattr(self.config.document, "compress_trigger_chars", 39000) or 39000)
-        target = int(getattr(self.config.document, "compress_target_chars", 27000) or 27000)
+        trigger = _compress_trigger_chars(self.config.document)
+        target = _compress_target_chars(self.config.document)
         counts = self._reset_queue_requests_for_replay([item.request_id for item in batch.items])
         replays = max(counts) if counts else CAPACITY_REPLAY_LIMIT
         error_text = str(result.get("error") or "").strip()
@@ -11633,7 +12362,7 @@ class MemoryManager:
             with self._io_lock:
                 degraded = self._compress_pool_to_target(
                     now_iso=now,
-                    target=int(getattr(self.config.document, "compress_target_chars", 27000) or 27000),
+                    target=_compress_target_chars(self.config.document),
                 )
             if degraded:
                 record["compression_fallback_ids"] = [str(item.get("memory_id") or "") for item in degraded]

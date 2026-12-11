@@ -108,3 +108,80 @@ def test_memory_tools_config_no_longer_exposes_legacy_transition_fields() -> Non
     assert "retrieval" not in payload
     assert "embedding" not in payload
     assert "catalog_summary" not in payload
+
+
+def test_capacity_and_dream_defaults_agree_in_schema_and_resource() -> None:
+    """The shipped resource is the live anchor; the schema is only the missing-field default."""
+
+    from g3ku.config.schema import MemoryToolsConfig
+
+    cfg = MemoryToolsConfig()
+    manifest = yaml.safe_load((Path("tools") / "memory_runtime" / "resource.yaml").read_text(encoding="utf-8")) or {}
+    settings = dict(manifest.get("settings") or {})
+    document = dict(settings.get("document") or {})
+    dream = dict(settings.get("dream") or {})
+
+    assert cfg.document.document_max_chars == 96000
+    assert cfg.document.compress_trigger_chars == 80000
+    assert cfg.document.compress_target_chars == 56000
+    assert document["document_max_chars"] == 96000
+    assert document["compress_trigger_chars"] == 80000
+    assert document["compress_target_chars"] == 56000
+
+    assert cfg.dream.trigger_changes == 100
+    assert cfg.dream.min_interval_seconds == 43200
+    assert cfg.dream.max_interval_seconds == 86400
+    assert dream["trigger_changes"] == 100
+    assert dream["min_interval_seconds"] == 43200
+    assert dream["max_interval_seconds"] == 86400
+
+    # The ladder and the dream cadence must stay ordered.
+    assert 56000 < 80000 < 96000
+    assert 43200 < 86400
+
+    # Two-layer switch stays as it is: schema off, shipped resource on.
+    assert cfg.dream.enabled is False
+    assert dream["enabled"] is True
+
+
+def test_runtime_fallbacks_no_longer_return_the_old_numbers() -> None:
+    """A config object without the numeric fields must not fall back to the old capacity."""
+
+    from g3ku.agent import memory_agent_runtime as module
+
+    bare_document = SimpleNamespace()
+    assert module._document_max_chars(bare_document) == 96000
+    assert module._compress_trigger_chars(bare_document) == 80000
+    assert module._compress_target_chars(bare_document) == 56000
+
+    bare_dream = SimpleNamespace()
+    assert module._dream_trigger_changes(bare_dream) == 100
+    assert module._dream_min_interval_seconds(bare_dream) == 43200
+    assert module._dream_max_interval_seconds(bare_dream) == 86400
+
+    strategy = module.MemoryStrategyV2(
+        SimpleNamespace(
+            document=SimpleNamespace(),
+            queue=SimpleNamespace(review_interval_turns=5),
+        )
+    )
+    assert strategy._document_max_chars == 96000
+
+
+def test_explicit_resource_values_win_over_the_defaults() -> None:
+    from g3ku.agent import memory_agent_runtime as module
+
+    document = SimpleNamespace(
+        document_max_chars=20000,
+        compress_trigger_chars=16000,
+        compress_target_chars=13000,
+    )
+    assert module._document_max_chars(document) == 20000
+    assert module._compress_trigger_chars(document) == 16000
+    assert module._compress_target_chars(document) == 13000
+
+    dream = SimpleNamespace(trigger_changes=2, min_interval_seconds=0, max_interval_seconds=0)
+    assert module._dream_trigger_changes(dream) == 2
+    assert module._dream_min_interval_seconds(dream) == 0
+    # An explicit zero keeps the time-only fallback switched off.
+    assert module._dream_max_interval_seconds(dream) == 0

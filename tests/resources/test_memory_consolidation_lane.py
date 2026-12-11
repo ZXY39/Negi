@@ -313,7 +313,13 @@ def test_consolidation_staging_refuses_both_directions_of_orphaned_work(tmp_path
             index_dir=manager.index_dir,
         )
         unknown.apply_batch(
-            note_writes=[{"note_ref": "note_x", "body": "x\n"}],
+            note_writes=[
+                {
+                    "note_ref": "note_x",
+                    "body": "x\n新增一行\n",
+                    "new_entries": [{"text": "新增一行", "source_lines": [2]}],
+                }
+            ],
             retirements=[{"line": 2, "note_ref": "note_x"}],
         )
         with pytest.raises(module._MemoryAgentValidationError, match=r"line 2 is outside the candidate list"):
@@ -596,6 +602,9 @@ async def test_a_consolidate_batch_runs_through_the_consolidator_lane(tmp_path: 
                                     {
                                         "note_ref": "note_local_env",
                                         "body": "本机运行环境\n\n## 端口\n网页 18790，反代 8799。\n",
+                                        "new_entries": [
+                                            {"text": "网页 18790，反代 8799。", "source_lines": [1]}
+                                        ],
                                     }
                                 ],
                                 "retirements": [{"line": 1, "note_ref": "note_local_env"}],
@@ -674,7 +683,14 @@ def test_a_batch_may_only_retire_the_memories_it_was_offered(tmp_path: Path) -> 
             )
             # 载荷把候选按 1)、2) 编号端给它，它回的也是这个编号；这里的两条对应交来的顺序。
             session.apply_batch(
-                note_writes=[{"note_ref": "note_env", "body": "本机运行环境 端口 18790", "edits": []}],
+                note_writes=[
+                    {
+                        "note_ref": "note_env",
+                        "body": "本机运行环境\n- 端口 18790\n",
+                        "edits": [],
+                        "new_entries": [{"text": "端口 18790", "source_lines": [1, 2]}],
+                    }
+                ],
                 retirements=[
                     {"line": 1, "note_ref": "note_env"},
                     {"line": 2, "note_ref": "note_env"},
@@ -742,14 +758,22 @@ def test_a_category_note_may_not_reuse_an_ordinary_note_name(tmp_path: Path) -> 
 
         # 但"这个名字本来就是我要改的分类 note"必须放行：拦它等于逼 agent 另开一个同类，
         # 归并区就会出现两行一模一样的导航文字（压力测试实测过）
-        _write_category(manager, "note_ports", "端口分类\n")
+        _write_category(manager, "note_ports", "端口分类\n- 已有条目\n")
         rewrite = module._ConsolidationToolSession(
             notes_dir=manager.notes_dir,
             index_dir=manager.index_dir,
         )
         second = rewrite.apply_batch(
-            note_writes=[{"note_ref": "note_ports", "edits": [{"old_text": "端口分类", "new_text": "端口分类与重启"}]}],
-            retirements=[{"line": _candidate_line(manager, memory_id), "note_ref": "note_ports"}],
+            note_writes=[
+                {"note_ref": "note_ports", "edits": [{"old_text": "端口分类", "new_text": "端口分类与重启"}]}
+            ],
+            retirements=[
+                {
+                    "line": _candidate_line(manager, memory_id),
+                    "note_ref": "note_ports",
+                    "existing_entry": "已有条目",
+                }
+            ],
         )
         assert second["ok"] is True, second
         staged = [w for w in (rewrite.applied_batch or {}).get("note_writes") or [] if w.get("note_ref") == "note_ports"]
@@ -878,17 +902,24 @@ def test_an_over_long_category_scope_line_is_refused_at_staging(tmp_path: Path) 
             notes_dir=manager.notes_dir,
             index_dir=manager.index_dir,
         )
+        line = _candidate_line(manager, memory_id)
         result = session.apply_batch(
             note_writes=[{"note_ref": "note_scope", "body": long_line + nl + "正文" + nl}],
-            retirements=[{"line": _candidate_line(manager, memory_id), "note_ref": "note_scope"}],
+            retirements=[{"line": line, "note_ref": "note_scope"}],
         )
         assert result["ok"] is False
         assert "the resident row allows" in json.dumps(result["errors"], ensure_ascii=False)
         assert not (manager.index_dir / "note_scope.md").exists()
 
         second = session.apply_batch(
-            note_writes=[{"note_ref": "note_scope", "body": "大类:端口" + nl + "正文" + nl}],
-            retirements=[{"line": _candidate_line(manager, memory_id), "note_ref": "note_scope"}],
+            note_writes=[
+                {
+                    "note_ref": "note_scope",
+                    "body": "大类:端口" + nl + "正文" + nl,
+                    "new_entries": [{"text": "正文", "source_lines": [line]}],
+                }
+            ],
+            retirements=[{"line": line, "note_ref": "note_scope"}],
         )
         assert second["ok"] is True, second
     finally:
@@ -1158,11 +1189,818 @@ def test_category_note_edits_with_a_retirement_are_accepted(tmp_path: Path) -> N
                 {
                     "note_ref": "note_home",
                     "edits": [{"old_text": "- 触发词", "new_text": "- 触发词（改）"}],
+                    "new_entries": [{"text": "触发词（改）", "source_lines": [line]}],
                 }
             ],
             retirements=[{"line": line, "note_ref": "note_home"}],
         )
 
         assert result["ok"] is True, result
+
+        validated = manager._build_consolidation_write_from_apply_batch(
+            batch=_source_batch(module, [memory_id]), session=session
+        )
+        manager._commit_validated_write(validated)
+        note_edit = next(
+            item for item in manager._build_structured_changes(validated) if item["type"] == "note_edit"
+        )
+        assert note_edit["old_text"] == "- 触发词"
+        assert note_edit["new_text"] == "- 触发词（改）"
+        assert note_edit["applied"] is True
+    finally:
+        manager.close()
+
+
+def _source_session(manager, module, offered_count: int | None = None, memory_ids: list[str] | None = None):
+    rows_by_id = {
+        str(row.get("memory_id") or ""): dict(row)
+        for row in manager._memory_repo.list_memories()
+    }
+    offered_candidates = None
+    if offered_count is not None:
+        ids = list(memory_ids or list(rows_by_id)[: int(offered_count)])
+        offered_candidates = {
+            index + 1: rows_by_id.get(str(memory_id), {})
+            for index, memory_id in enumerate(ids)
+        }
+    return module._ConsolidationToolSession(
+        notes_dir=manager.notes_dir,
+        index_dir=manager.index_dir,
+        offered_lines=None if offered_count is None else set(range(1, int(offered_count) + 1)),
+        offered_candidates=offered_candidates,
+    )
+
+
+def _source_batch(module, memory_ids: list[str], request_id: str = "consolidate_src"):
+    return module.MemoryBatch(
+        op="consolidate",
+        items=[
+            module.MemoryQueueRequest(
+                op="consolidate",
+                decision_source="self",
+                payload_text="## 待归并记忆\n",
+                created_at="2026-04-25T00:00:30+08:00",
+                request_id=request_id,
+                consolidation_memory_ids=list(memory_ids),
+            )
+        ],
+    )
+
+
+def _retired_rows(manager) -> dict[str, str]:
+    return {
+        str(row["memory_id"]): str(row.get("consolidated_into") or "")
+        for row in manager._memory_repo.list_memories()
+    }
+
+
+def test_one_retirement_with_seven_new_lines_is_rejected_atomically(tmp_path: Path) -> None:
+    """The live shape: one retired source, seven added lines, one declared.
+
+    Both carriers (whole `body` and local `edits`) must refuse the whole batch and leave
+    the note file and the retirement column exactly as they were.
+    """
+
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        memory_id = _add(manager, body="要退场的记忆", minimal="退场->记忆")
+        manager._memory_repo.mark_compressed(memory_id)
+        _write_category(manager, "note_src", "来源分类\n")
+        seven = "来源分类\n" + "".join(f"- 新增第{index}行\n" for index in range(1, 8))
+
+        body_session = _source_session(manager, module, offered_count=1)
+        body_result = body_session.apply_batch(
+            note_writes=[
+                {
+                    "note_ref": "note_src",
+                    "body": seven,
+                    "new_entries": [{"text": "新增第1行", "source_lines": [1]}],
+                }
+            ],
+            retirements=[{"line": 1, "note_ref": "note_src"}],
+        )
+        assert body_result["ok"] is False, body_result
+        assert "6 added line(s)" in json.dumps(body_result["errors"], ensure_ascii=False)
+        assert body_session.applied_batch is None
+        assert body_session.apply_count == 0
+
+        edits_session = _source_session(manager, module, offered_count=1)
+        edits_result = edits_session.apply_batch(
+            note_writes=[
+                {
+                    "note_ref": "note_src",
+                    "edits": [{"old_text": "来源分类\n", "new_text": seven}],
+                    "new_entries": [{"text": "新增第1行", "source_lines": [1]}],
+                }
+            ],
+            retirements=[{"line": 1, "note_ref": "note_src"}],
+        )
+        assert edits_result["ok"] is False, edits_result
+        assert "6 added line(s)" in json.dumps(edits_result["errors"], ensure_ascii=False)
+
+        assert (manager.index_dir / "note_src.md").read_text(encoding="utf-8") == "来源分类\n"
+        assert _retired_rows(manager)[memory_id] == ""
+    finally:
+        manager.close()
+
+
+def test_every_missing_or_borrowed_source_shape_is_refused(tmp_path: Path) -> None:
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        first = _add(manager, body="甲记忆", minimal="甲->记忆")
+        second = _add(manager, body="乙记忆", minimal="乙->记忆")
+        for memory_id in (first, second):
+            manager._memory_repo.mark_compressed(memory_id)
+        _write_category(manager, "note_src", "来源分类\n")
+        _write_category(manager, "note_other", "另一分类\n")
+
+        def _errors(note_writes, retirements, *, offered: int = 2):
+            session = _source_session(manager, module, offered_count=offered)
+            result = session.apply_batch(note_writes=note_writes, retirements=retirements)
+            assert result["ok"] is False, result
+            return json.dumps(result["errors"], ensure_ascii=False)
+
+        # No declaration at all while the note gains a line.
+        assert "not declared in new_entries" in _errors(
+            [{"note_ref": "note_src", "body": "来源分类\n- 甲行\n"}],
+            [{"line": 1, "note_ref": "note_src"}],
+        )
+        # Declared text the final note text does not carry.
+        assert "not present in the final" in _errors(
+            [
+                {
+                    "note_ref": "note_src",
+                    "body": "来源分类\n- 甲行\n",
+                    "new_entries": [{"text": "另一行", "source_lines": [1]}],
+                }
+            ],
+            [{"line": 1, "note_ref": "note_src"}],
+        )
+        # Empty source list.
+        assert "source_lines" in _errors(
+            [
+                {
+                    "note_ref": "note_src",
+                    "body": "来源分类\n- 甲行\n",
+                    "new_entries": [{"text": "甲行", "source_lines": []}],
+                }
+            ],
+            [{"line": 1, "note_ref": "note_src"}],
+        )
+        # A source outside the offered candidate list.
+        assert "outside the candidate list" in _errors(
+            [
+                {
+                    "note_ref": "note_src",
+                    "body": "来源分类\n- 甲行\n",
+                    "new_entries": [{"text": "甲行", "source_lines": [7]}],
+                }
+            ],
+            [{"line": 1, "note_ref": "note_src"}],
+        )
+        # An offered candidate that never retires.
+        assert "not retired in this batch" in _errors(
+            [
+                {
+                    "note_ref": "note_src",
+                    "body": "来源分类\n- 甲行\n",
+                    "new_entries": [{"text": "甲行", "source_lines": [2]}],
+                }
+            ],
+            [{"line": 1, "note_ref": "note_src"}],
+        )
+        # A candidate that retires into another category.
+        assert "retires into note_other" in _errors(
+            [
+                {
+                    "note_ref": "note_src",
+                    "body": "来源分类\n- 甲行\n",
+                    "new_entries": [{"text": "甲行", "source_lines": [1]}],
+                }
+            ],
+            [{"line": 1, "note_ref": "note_other"}],
+        )
+        # A retirement nothing carries.
+        assert "no new_entries entry carries it" in _errors(
+            [
+                {
+                    "note_ref": "note_src",
+                    "body": "来源分类\n- 甲行\n",
+                    "new_entries": [{"text": "甲行", "source_lines": [1]}],
+                }
+            ],
+            [
+                {"line": 1, "note_ref": "note_src"},
+                {"line": 2, "note_ref": "note_src"},
+            ],
+        )
+        assert (manager.index_dir / "note_src.md").read_text(encoding="utf-8") == "来源分类\n"
+        assert _retired_rows(manager) == {first: "", second: ""}
+    finally:
+        manager.close()
+
+
+def test_one_candidate_may_not_feed_two_entries_or_two_categories(tmp_path: Path) -> None:
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        first = _add(manager, body="甲记忆", minimal="甲->记忆")
+        manager._memory_repo.mark_compressed(first)
+        _write_category(manager, "note_src", "来源分类\n")
+        _write_category(manager, "note_other", "另一分类\n")
+
+        same_note = _source_session(manager, module, offered_count=1)
+        result = same_note.apply_batch(
+            note_writes=[
+                {
+                    "note_ref": "note_src",
+                    "body": "来源分类\n- 甲行\n- 乙行\n",
+                    "new_entries": [
+                        {"text": "甲行", "source_lines": [1]},
+                        {"text": "乙行", "source_lines": [1]},
+                    ],
+                }
+            ],
+            retirements=[{"line": 1, "note_ref": "note_src"}],
+        )
+        assert result["ok"] is False, result
+        assert "already used by" in json.dumps(result["errors"], ensure_ascii=False)
+
+        two_notes = _source_session(manager, module, offered_count=1)
+        result = two_notes.apply_batch(
+            note_writes=[
+                {
+                    "note_ref": "note_src",
+                    "body": "来源分类\n- 甲行\n",
+                    "new_entries": [{"text": "甲行", "source_lines": [1]}],
+                },
+                {
+                    "note_ref": "note_other",
+                    "body": "另一分类\n- 甲行另一处\n",
+                    "new_entries": [{"text": "甲行另一处", "source_lines": [1]}],
+                },
+            ],
+            retirements=[{"line": 1, "note_ref": "note_src"}],
+        )
+        assert result["ok"] is False, result
+        assert "not into note_other" in json.dumps(result["errors"], ensure_ascii=False)
+    finally:
+        manager.close()
+
+
+def test_two_candidates_may_share_one_declared_entry(tmp_path: Path) -> None:
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        first = _add(manager, body="甲记忆", minimal="甲->记忆", now_iso="2026-04-20T00:00:00+08:00")
+        second = _add(manager, body="乙记忆", minimal="乙->记忆", now_iso="2026-04-25T00:00:00+08:00")
+        for memory_id in (first, second):
+            manager._memory_repo.mark_compressed(memory_id)
+        _write_category(manager, "note_src", "来源分类\n")
+
+        session = _source_session(manager, module, offered_count=2)
+        staged = session.apply_batch(
+            note_writes=[
+                {
+                    "note_ref": "note_src",
+                    "body": "来源分类\n- 合并后的一行\n",
+                    "new_entries": [{"text": "合并后的一行", "source_lines": [1, 2]}],
+                }
+            ],
+            retirements=[
+                {"line": 1, "note_ref": "note_src"},
+                {"line": 2, "note_ref": "note_src"},
+            ],
+        )
+        assert staged["ok"] is True, staged
+
+        validated = manager._build_consolidation_write_from_apply_batch(
+            batch=_source_batch(module, [first, second]), session=session
+        )
+        manager._commit_validated_write(validated)
+
+        body = (manager.index_dir / "note_src.md").read_text(encoding="utf-8")
+        assert body.count("合并后的一行") == 1
+        retired = _retired_rows(manager)
+        assert retired[first] == "note_src" and retired[second] == "note_src"
+        # Multi-source takes the newest source date and keeps exactly one prefix.
+        assert "- 260425:合并后的一行" in body, body
+        change = next(
+            item for item in manager._build_structured_changes(validated) if item["type"] == "category_note"
+        )
+        assert change["new_entries"][0]["source_lines"] == [1, 2]
+        assert change["new_entries"][0]["memory_ids"] == [first, second]
+    finally:
+        manager.close()
+
+
+def test_two_candidates_may_share_one_existing_entry(tmp_path: Path) -> None:
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        first = _add(manager, body="甲记忆", minimal="甲->记忆")
+        second = _add(manager, body="乙记忆", minimal="乙->记忆")
+        for memory_id in (first, second):
+            manager._memory_repo.mark_compressed(memory_id)
+        _write_category(manager, "note_src", "来源分类\n- 合并：甲记忆；乙记忆\n")
+
+        session = _source_session(manager, module, offered_count=2)
+        staged = session.apply_batch(
+            note_writes=[{"note_ref": "note_src", "body": "来源分类\n- 合并：甲记忆；乙记忆\n"}],
+            retirements=[
+                {"line": 1, "note_ref": "note_src", "existing_entry": "合并：甲记忆；乙记忆"},
+                {"line": 2, "note_ref": "note_src", "existing_entry": "合并：甲记忆；乙记忆"},
+            ],
+        )
+        assert staged["ok"] is True, staged
+
+        validated = manager._build_consolidation_write_from_apply_batch(
+            batch=_source_batch(module, [first, second]), session=session
+        )
+        manager._commit_validated_write(validated)
+
+        body = (manager.index_dir / "note_src.md").read_text(encoding="utf-8")
+        assert body.count("合并：甲记忆；乙记忆") == 1, "an existing entry is never duplicated"
+        assert "260425" not in body, "an existing entry keeps its own date"
+        change = next(
+            item for item in manager._build_structured_changes(validated) if item["type"] == "category_note"
+        )
+        assert change["existing_entries"][0]["lines"] == [1, 2]
+    finally:
+        manager.close()
+
+
+def test_all_retirements_may_use_existing_entries_without_note_write(tmp_path: Path) -> None:
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        first = _add(manager, body="甲记忆", minimal="甲->记忆")
+        second = _add(manager, body="乙记忆", minimal="乙->记忆")
+        for memory_id in (first, second):
+            manager._memory_repo.mark_compressed(memory_id)
+        _write_category(manager, "note_src", "来源分类\n- 合并：甲记忆；乙记忆\n")
+        before_text = (manager.index_dir / "note_src.md").read_text(encoding="utf-8")
+
+        session = _source_session(manager, module, offered_count=2)
+        staged = session.apply_batch(
+            note_writes=None,
+            retirements=[
+                {"line": 1, "note_ref": "note_src", "existing_entry": "合并：甲记忆；乙记忆"},
+                {"line": 2, "note_ref": "note_src", "existing_entry": "合并：甲记忆；乙记忆"},
+            ],
+        )
+        assert staged["ok"] is True, staged
+
+        validated = manager._build_consolidation_write_from_apply_batch(
+            batch=_source_batch(module, [first, second]), session=session
+        )
+        manager._commit_validated_write(validated)
+
+        assert (manager.index_dir / "note_src.md").read_text(encoding="utf-8") == before_text
+        retired = _retired_rows(manager)
+        assert retired[first] == "note_src" and retired[second] == "note_src"
+        change = next(
+            item for item in manager._build_structured_changes(validated) if item["type"] == "category_note"
+        )
+        assert change["content"] == before_text
+        assert change["new_entries"] == []
+        assert change["existing_entries"][0]["lines"] == [1, 2]
+    finally:
+        manager.close()
+
+
+def test_written_category_without_a_retirement_is_refused(tmp_path: Path) -> None:
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        memory_id = _add(manager, body="甲记忆", minimal="甲->记忆")
+        manager._memory_repo.mark_compressed(memory_id)
+        _write_category(manager, "note_src", "来源分类\n- 合并：甲记忆；乙记忆\n")
+
+        session = _source_session(manager, module, offered_count=1)
+        result = session.apply_batch(
+            note_writes=[{"note_ref": "note_other", "body": "其他分类\n"}],
+            retirements=[{"line": 1, "note_ref": "note_src", "existing_entry": "合并：甲记忆；乙记忆"}],
+        )
+
+        assert result["ok"] is False, result
+        assert "no retirement lands in it" in result["errors"]["note_writes[0]"]
+        assert not (manager.index_dir / "note_other.md").exists()
+        assert _retired_rows(manager)[memory_id] == ""
+    finally:
+        manager.close()
+
+
+def test_existing_entry_must_carry_the_retired_candidate(tmp_path: Path) -> None:
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        memory_id = _add(manager, body="甲记忆", minimal="甲->记忆")
+        manager._memory_repo.mark_compressed(memory_id)
+        _write_category(manager, "note_src", "来源分类\n- 一条无关的既有内容\n")
+
+        session = _source_session(manager, module, offered_count=1, memory_ids=[memory_id])
+        result = session.apply_batch(
+            note_writes=None,
+            retirements=[{"line": 1, "note_ref": "note_src", "existing_entry": "一条无关的既有内容"}],
+        )
+
+        assert result["ok"] is False, result
+        assert "does not carry this candidate" in result["errors"]["retirements.line1"]
+        assert _retired_rows(manager)[memory_id] == ""
+    finally:
+        manager.close()
+
+
+def test_existing_entry_must_exist_before_the_batch(tmp_path: Path) -> None:
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        memory_id = _add(manager, body="甲记忆", minimal="甲->记忆")
+        manager._memory_repo.mark_compressed(memory_id)
+        _write_category(manager, "note_src", "来源分类\n")
+
+        session = _source_session(manager, module, offered_count=1, memory_ids=[memory_id])
+        result = session.apply_batch(
+            note_writes=[{"note_ref": "note_src", "body": "来源分类\n- 甲记忆\n"}],
+            retirements=[{"line": 1, "note_ref": "note_src", "existing_entry": "甲记忆"}],
+        )
+
+        assert result["ok"] is False, result
+        assert "both before and after" in result["errors"]["retirements.line1"]
+        assert _retired_rows(manager)[memory_id] == ""
+    finally:
+        manager.close()
+
+
+def test_one_retirement_may_not_use_existing_and_new_carriers(tmp_path: Path) -> None:
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        memory_id = _add(manager, body="甲记忆", minimal="甲->记忆")
+        manager._memory_repo.mark_compressed(memory_id)
+        _write_category(manager, "note_src", "来源分类\n- 甲记忆\n")
+
+        session = _source_session(manager, module, offered_count=1, memory_ids=[memory_id])
+        result = session.apply_batch(
+            note_writes=[
+                {
+                    "note_ref": "note_src",
+                    "body": "来源分类\n- 甲记忆\n- 甲记忆补充\n",
+                    "new_entries": [{"text": "甲记忆补充", "source_lines": [1]}],
+                }
+            ],
+            retirements=[{"line": 1, "note_ref": "note_src", "existing_entry": "甲记忆"}],
+        )
+
+        assert result["ok"] is False, result
+        assert "already carried by an existing_entry" in result["errors"][
+            "note_writes[0].new_entries[0].source_lines"
+        ]
+        assert _retired_rows(manager)[memory_id] == ""
+    finally:
+        manager.close()
+
+
+def test_mixed_batch_keeps_an_audit_only_existing_category(tmp_path: Path) -> None:
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        first = _add(manager, body="甲记忆", minimal="甲->记忆")
+        second = _add(manager, body="乙记忆", minimal="乙->记忆")
+        for memory_id in (first, second):
+            manager._memory_repo.mark_compressed(memory_id)
+        _write_category(manager, "note_existing", "已有分类\n- 乙记忆\n")
+        _write_category(manager, "note_new", "新增分类\n")
+
+        session = _source_session(manager, module, offered_count=2, memory_ids=[first, second])
+        staged = session.apply_batch(
+            note_writes=[
+                {
+                    "note_ref": "note_new",
+                    "body": "新增分类\n- 甲记忆\n",
+                    "new_entries": [{"text": "甲记忆", "source_lines": [1]}],
+                }
+            ],
+            retirements=[
+                {"line": 1, "note_ref": "note_new"},
+                {"line": 2, "note_ref": "note_existing", "existing_entry": "乙记忆"},
+            ],
+        )
+        assert staged["ok"] is True, staged
+
+        validated = manager._build_consolidation_write_from_apply_batch(
+            batch=_source_batch(module, [first, second]), session=session
+        )
+        manager._commit_validated_write(validated)
+
+        retired = _retired_rows(manager)
+        assert retired[first] == "note_new" and retired[second] == "note_existing"
+        changes = [item for item in manager._build_structured_changes(validated) if item["type"] == "category_note"]
+        by_ref = {item["note_ref"]: item for item in changes}
+        assert by_ref["note_new"]["new_entries"][0]["source_lines"] == [1]
+        assert by_ref["note_existing"]["new_entries"] == []
+        assert by_ref["note_existing"]["existing_entries"][0]["lines"] == [2]
+    finally:
+        manager.close()
+
+
+def test_normalized_duplicates_are_refused(tmp_path: Path) -> None:
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        first = _add(manager, body="甲记忆", minimal="甲->记忆")
+        second = _add(manager, body="乙记忆", minimal="乙->记忆")
+        for memory_id in (first, second):
+            manager._memory_repo.mark_compressed(memory_id)
+        _write_category(manager, "note_src", "来源分类\n- 既有条目\n")
+
+        # Two declared entries that normalize to the same text.
+        repeated = _source_session(manager, module, offered_count=2)
+        result = repeated.apply_batch(
+            note_writes=[
+                {
+                    "note_ref": "note_src",
+                    "body": "来源分类\n- 既有条目\n- 新增一条\n- 新增一条\n",
+                    "new_entries": [
+                        {"text": "新增一条", "source_lines": [1]},
+                        {"text": "  新增一条  ", "source_lines": [2]},
+                    ],
+                }
+            ],
+            retirements=[
+                {"line": 1, "note_ref": "note_src"},
+                {"line": 2, "note_ref": "note_src"},
+            ],
+        )
+        assert result["ok"] is False, result
+        assert "repeat the same normalized entry" in json.dumps(result["errors"], ensure_ascii=False)
+
+        # A declared entry that normalizes onto an existing one (bullet + date prefix).
+        existing = _source_session(manager, module, offered_count=1)
+        result = existing.apply_batch(
+            note_writes=[
+                {
+                    "note_ref": "note_src",
+                    "body": "来源分类\n- 既有条目\n- 260101:既有条目\n",
+                    "new_entries": [{"text": "既有条目", "source_lines": [1]}],
+                }
+            ],
+            retirements=[{"line": 1, "note_ref": "note_src"}],
+        )
+        assert result["ok"] is False, result
+        assert "duplicates an existing" in json.dumps(result["errors"], ensure_ascii=False)
+    finally:
+        manager.close()
+
+
+def test_pure_maintenance_still_lands_when_retirements_are_carried(tmp_path: Path) -> None:
+    """Scope rewrites, heading renames, reordering and deletions need no source."""
+
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        memory_id = _add(manager, body="保留条目", minimal="保留->条目")
+        manager._memory_repo.mark_compressed(memory_id)
+        _write_category(
+            manager,
+            "note_src",
+            "旧说明行\n\n## 旧小节\n- 保留条目\n- 要删掉的条目\n",
+        )
+
+        session = _source_session(manager, module, offered_count=1)
+        staged = session.apply_batch(
+            note_writes=[
+                {
+                    "note_ref": "note_src",
+                    "body": "新说明行\n\n## 新小节\n- 保留条目\n",
+                    "new_entries": [],
+                }
+            ],
+            retirements=[{"line": 1, "note_ref": "note_src", "existing_entry": "保留条目"}],
+        )
+        assert staged["ok"] is True, staged
+
+        validated = manager._build_consolidation_write_from_apply_batch(
+            batch=_source_batch(module, [memory_id]), session=session
+        )
+        manager._commit_validated_write(validated)
+
+        body = (manager.index_dir / "note_src.md").read_text(encoding="utf-8")
+        assert body.startswith("新说明行")
+        assert "## 新小节" in body
+        assert "保留条目" in body and "要删掉的条目" not in body
+        assert _retired_rows(manager)[memory_id] == "note_src"
+    finally:
+        manager.close()
+
+
+def test_edits_must_hit_exactly_once_and_may_not_create_a_note(tmp_path: Path) -> None:
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        memory_id = _add(manager, body="甲记忆", minimal="甲->记忆")
+        manager._memory_repo.mark_compressed(memory_id)
+        _write_category(manager, "note_src", "来源分类\n- 重复行\n- 重复行\n")
+
+        zero_hit = _source_session(manager, module, offered_count=1)
+        result = zero_hit.apply_batch(
+            note_writes=[
+                {
+                    "note_ref": "note_src",
+                    "edits": [{"old_text": "不存在的片段", "new_text": "新片段"}],
+                    "new_entries": [{"text": "新片段", "source_lines": [1]}],
+                }
+            ],
+            retirements=[{"line": 1, "note_ref": "note_src"}],
+        )
+        assert result["ok"] is False, result
+        assert "matches 0 places" in json.dumps(result["errors"], ensure_ascii=False)
+
+        multi_hit = _source_session(manager, module, offered_count=1)
+        result = multi_hit.apply_batch(
+            note_writes=[
+                {
+                    "note_ref": "note_src",
+                    "edits": [{"old_text": "重复行", "new_text": "唯一行"}],
+                    "new_entries": [{"text": "唯一行", "source_lines": [1]}],
+                }
+            ],
+            retirements=[{"line": 1, "note_ref": "note_src"}],
+        )
+        assert result["ok"] is False, result
+        assert "matches 2 places" in json.dumps(result["errors"], ensure_ascii=False)
+
+        new_note = _source_session(manager, module, offered_count=1)
+        result = new_note.apply_batch(
+            note_writes=[
+                {
+                    "note_ref": "note_brand_new",
+                    "edits": [{"old_text": "什么都还没有", "new_text": "新行"}],
+                    "new_entries": [{"text": "新行", "source_lines": [1]}],
+                }
+            ],
+            retirements=[{"line": 1, "note_ref": "note_brand_new"}],
+        )
+        assert result["ok"] is False, result
+        assert "does not exist yet" in json.dumps(result["errors"], ensure_ascii=False)
+
+        assert (manager.index_dir / "note_src.md").read_text(encoding="utf-8") == "来源分类\n- 重复行\n- 重复行\n"
+        assert not (manager.index_dir / "note_brand_new.md").exists()
+        assert _retired_rows(manager)[memory_id] == ""
+    finally:
+        manager.close()
+
+
+def test_a_staging_error_keeps_the_apply_budget_and_a_forged_batch_still_fails(tmp_path: Path) -> None:
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        memory_id = _add(manager, body="甲记忆", minimal="甲->记忆")
+        manager._memory_repo.mark_compressed(memory_id)
+        _write_category(manager, "note_src", "来源分类\n")
+
+        session = _source_session(manager, module, offered_count=1)
+        refused = session.apply_batch(
+            note_writes=[{"note_ref": "note_src", "body": "来源分类\n- 没有来源的行\n"}],
+            retirements=[{"line": 1, "note_ref": "note_src"}],
+        )
+        assert refused["ok"] is False
+        assert session.apply_count == 0
+
+        corrected = session.apply_batch(
+            note_writes=[
+                {
+                    "note_ref": "note_src",
+                    "body": "来源分类\n- 有来源的行\n",
+                    "new_entries": [{"text": "有来源的行", "source_lines": [1]}],
+                }
+            ],
+            retirements=[{"line": 1, "note_ref": "note_src"}],
+        )
+        assert corrected["ok"] is True, corrected
+        assert session.apply_count == 1
+
+        # A payload written straight into `applied_batch` cannot skip the contract.
+        forged = _source_session(manager, module, offered_count=1)
+        forged.apply_count = 1
+        forged.applied_batch = {
+            "note_writes": [
+                {"note_ref": "note_src", "body": "来源分类\n- 伪造的行\n", "edits": [], "new_entries": []}
+            ],
+            "retirements": [{"line": 1, "note_ref": "note_src", "existing_entry": ""}],
+            "no_consolidation_reason": "",
+        }
+        with pytest.raises(module._MemoryAgentValidationError, match="not declared in new_entries"):
+            manager._build_consolidation_write_from_apply_batch(
+                batch=_source_batch(module, [memory_id]), session=forged
+            )
+        assert (manager.index_dir / "note_src.md").read_text(encoding="utf-8") == "来源分类\n"
+    finally:
+        manager.close()
+
+
+def test_the_consolidation_tool_schema_exposes_the_nested_source_fields(tmp_path: Path) -> None:
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        session = _source_session(manager, module, offered_count=1)
+        tools = {tool.name: tool for tool in manager._consolidation_agent_tools(session)}
+        parameters = tools["memory_consolidation_apply"].openai_schema()["function"]["parameters"]
+
+        def _resolve(node):
+            if isinstance(node, dict) and "$ref" in node:
+                name = str(node["$ref"]).rsplit("/", 1)[-1]
+                return dict((parameters.get("$defs") or {}).get(name) or {})
+            if isinstance(node, dict) and "anyOf" in node:
+                for option in list(node.get("anyOf") or []):
+                    if isinstance(option, dict) and option.get("type") != "null":
+                        return _resolve(option)
+            return node if isinstance(node, dict) else {}
+
+        properties = dict(parameters.get("properties") or {})
+        write_item = _resolve(dict(properties["note_writes"])).get("items") or {}
+        write_item = _resolve(dict(write_item))
+        new_entries_schema = _resolve(dict((write_item.get("properties") or {})["new_entries"]))
+        new_entry_item = _resolve(dict(new_entries_schema.get("items") or {}))
+        retire_item = _resolve(dict(_resolve(dict(properties["retirements"])).get("items") or {}))
+
+        assert {"text", "source_lines"} <= set((new_entry_item.get("properties") or {}))
+        assert "existing_entry" in (retire_item.get("properties") or {})
+        assert new_entry_item.get("additionalProperties") is False
+        assert retire_item.get("additionalProperties") is False
+
+        with pytest.raises(Exception):
+            tools["memory_consolidation_apply"].invoke(
+                {
+                    "note_writes": [
+                        {
+                            "note_ref": "note_src",
+                            "body": "来源分类\n- 一行\n",
+                            "new_entries": [{"text": "一行", "source_lines": [1], "surprise": 1}],
+                        }
+                    ],
+                    "retirements": [{"line": 1, "note_ref": "note_src"}],
+                }
+            )
+    finally:
+        manager.close()
+
+
+def test_the_date_comes_from_the_binding_not_from_a_body_substring(tmp_path: Path) -> None:
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        first = _add(manager, body="甲记忆正文", minimal="甲->记忆", now_iso="2026-04-21T00:00:00+08:00")
+        manager._memory_repo.mark_compressed(first)
+        _write_category(manager, "note_src", "来源分类\n")
+
+        session = _source_session(manager, module, offered_count=1)
+        staged = session.apply_batch(
+            note_writes=[
+                {
+                    "note_ref": "note_src",
+                    "body": "来源分类\n- 261001:改写过的一行\n",
+                    "new_entries": [{"text": "改写过的一行", "source_lines": [1]}],
+                }
+            ],
+            retirements=[{"line": 1, "note_ref": "note_src"}],
+        )
+        assert staged["ok"] is True, staged
+
+        validated = manager._build_consolidation_write_from_apply_batch(
+            batch=_source_batch(module, [first]), session=session
+        )
+        manager._commit_validated_write(validated)
+
+        body = (manager.index_dir / "note_src.md").read_text(encoding="utf-8")
+        assert "- 260421:改写过的一行" in body, body
+        assert "261001" not in body, "the model's own date never survives as a second prefix"
+        assert validated.note_line_stamps == {"stamped": 1, "unmatched": 0}
+    finally:
+        manager.close()
+
+
+def test_both_prompt_carriers_state_the_source_contract(tmp_path: Path) -> None:
+    playbook = importlib.import_module("main.prompts").load_prompt("memory_consolidator.md")
+    assert "new_entries" in playbook
+    assert "source_lines" in playbook
+    assert "existing_entry" in playbook
+    assert "规范化" in playbook
+
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        prompt = manager._consolidation_agent_user_prompt(
+            batch=_source_batch(module, []),
+            snapshot_text=manager.snapshot_text(),
+            repair_reason="",
+        )
+        assert "new_entries" in prompt
+        assert "source_lines" in prompt
+        assert "existing_entry" in prompt
+        assert "规范化" in prompt
     finally:
         manager.close()

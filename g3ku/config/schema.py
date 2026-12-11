@@ -789,9 +789,9 @@ class MemoryDocumentConfig(Base):
     """Markdown memory document limits and paths."""
 
     summary_max_chars: int = Field(default=200, ge=1)
-    document_max_chars: int = Field(default=42000, ge=1)
-    compress_trigger_chars: int = Field(default=39000, ge=1)
-    compress_target_chars: int = Field(default=27000, ge=1)
+    document_max_chars: int = Field(default=96000, ge=1)
+    compress_trigger_chars: int = Field(default=80000, ge=1)
+    compress_target_chars: int = Field(default=56000, ge=1)
     memory_file: str = "memory/MEMORY.md"
     notes_dir: str = "memory/notes"
 
@@ -853,9 +853,9 @@ class MemoryDreamConfig(Base):
     """Full-library memory-organization mode controls."""
 
     enabled: bool = False
-    trigger_changes: int = Field(default=20, ge=1)
-    min_interval_seconds: int = Field(default=60, ge=0)
-    max_interval_seconds: int = Field(default=0, ge=0)
+    trigger_changes: int = Field(default=100, ge=1)
+    min_interval_seconds: int = Field(default=43200, ge=0)
+    max_interval_seconds: int = Field(default=86400, ge=0)
     state_file: str = "memory/dream_state.json"
 
 

@@ -29,9 +29,9 @@ settings:
   arch_version: v2
   document:
     summary_max_chars: 200
-    document_max_chars: 42000
-    compress_trigger_chars: 39000
-    compress_target_chars: 27000
+    document_max_chars: 96000
+    compress_trigger_chars: 80000
+    compress_target_chars: 56000
     memory_file: memory/MEMORY.md
     notes_dir: memory/notes
   queue:
@@ -45,9 +45,9 @@ settings:
     repair_attempt_limit: 2
   dream:
     enabled: true
-    trigger_changes: 20
-    min_interval_seconds: 60
-    max_interval_seconds: 0
+    trigger_changes: 100
+    min_interval_seconds: 43200
+    max_interval_seconds: 86400
     state_file: memory/dream_state.json
   features:
     unified_context: true

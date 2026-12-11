@@ -23,19 +23,34 @@
 
 唯一提交工具，只调用一次。
 
-- `note_writes: Array<{ note_ref, body, edits? }>`
+- `note_writes: Array<{ note_ref, body, edits?, new_entries? }>`
   新建或整体改写分类 note 用 `body`；改已有分类 note 的局部用 `edits`
-  （`[{old_text, new_text}]`，`old_text` 必须唯一命中一次，`new_text` 留空即删掉这段）。
+  （`[{old_text, new_text}]`，`old_text` 必须唯一命中一次，零命中或多命中整批打回，`new_text` 留空即删掉这段）。
   `note_ref` 必须 `note_` 开头。分类 note 与普通 note 共用一套名字：若某个名字已被普通 note 占用，这一条会被当场打回，换一个名字重交即可。
   `body` 的第一行会原样出现在长期记忆块末尾的归并区里，写成 `大类:关键词、关键词、…`。
   大类沿用范围说明的写法；关键词只能取这份 note 正文里确实出现的词，不得拿 note 名、路径或 id 当关键词。
-  第一行整行不超过 500 字，写不下的内容放到正文里去。
+  第一行整行不超过 500 字，写不下的内容放到正文里去；`edits` 改出来的第一行同样受这条限制。
   整体改写前先 `memory_read_note` 读全文，交回的 `body` 要包含必须留下的内容。
   分类 note 里指向另一份 note 的指针必须写成 `ref:<note 名>`（例如 `ref:note_local_agents_src`），不许只留裸名字。
-- `retirements: Array<{ line, note_ref }>`
+  `new_entries: Array<{ text, source_lines }>` 声明这份 note **新增**的每一行：`text` 是 `body`/`edits` 物化后那条新增行的完整单行内容，`source_lines` 是它来自哪几条「待归并记忆」。
+- `retirements: Array<{ line, note_ref, existing_entry? }>`
   本轮从长期记忆块退场的记忆，以及它落进哪个分类 note。`line` 是「待归并记忆」里那条的**序号**，只能取列出来的那些。
+  `existing_entry` 是这份 note 里**已经完整承载**这条候选的那一条完整条目：给了它就不必再新增一行。它必须原样包含该候选的正文或最小摘要（规范化后比较），或包含候选自己的 `ref:<note 名>`；一条与候选无关的既有内容不能拿来承接。
 - `no_consolidation_reason?: string`
   交来的记忆全都不属于任何分类时单独提交，不得与其他字段混用。
+
+## 新增行的来源合同
+
+分类 note 里每一条新增行都必须能追溯到本批真正退场的候选，整批同时满足下面几条才收：
+
+- `new_entries[].source_lines` 里的每个编号都必须是本批「待归并记忆」里列出的候选，必须真的退场，并且退进**同一份**分类 note；跨分类借来历一律打回。
+- 一条候选最多被一个新增条目使用；多条候选**可以共用**一条新增条目（`source_lines: [1, 2]`）。
+- 没有 `existing_entry` 的每条 retirement 必须恰好被一个新增条目承接；给了 `existing_entry` 的那条不得再被 `new_entries.source_lines` 承接。
+- `existing_entry` 必须在同一份 note 的写入前与写入后都存在，规范化后还必须原样包含该候选的正文或最小摘要，或包含候选自己的 `ref:<note 名>`；多条 retirement 可以指向同一个 `existing_entry`，但每一条都要分别通过这项核对。
+- `new_entries[].text` 必须与 `body`/`edits` 物化后的新增行逐条对上：最终文本里多出来的行没声明、声明了却不在最终文本里，都会被拒绝。
+- 改写一个既有条目表现为"删除 + 新增"，新增那一侧同样要声明来源。
+- 新增条目与同 note 既有条目规范化后重复，或本批新增条目彼此重复，都会被拒绝（规范化＝统一换行、去首尾空白并折叠连续空白、去掉一个可选的行首 bullet 与一个可选的 `YYMMDD:` 前缀；大小写、标点与用词原样保留）。
+- 校验失败时整批什么都不写：note 文件、SQLite 与退休状态都不动，按返回的字段错误改正后同轮重交即可（失败不消耗"只调用一次"的额度）。
 
 ## 分类
 
@@ -72,10 +87,10 @@
 
 ## 提交纪律
 
-`retirements` 里每一条都必须在 `note_writes` 里找到去处（新建的分类，或本轮改写过的已有分类）。
+每条 retirement 都必须找到承接：要么由 `note_writes[].new_entries` 里恰好一个条目按 `source_lines` 承接，要么由同一份 note 里的 `existing_entry` 承接。全部 retirement 都由已有条目承接时，`note_writes` 可以省略。
 
-本轮写过的每个分类 note，至少要有一条 `retirements` 指向它。
+本轮写过的每个分类 note，至少要有一条 `retirements` 指向它；只改 scope、标题、顺序或删除而不接收任何退场的分类不要提交。
 
 找不到去处的记忆不得退场。
 
-参数校验失败按返回的字段错误改正后重试；校验失败不消耗"只调用一次"的额度。
+参数校验失败按返回的字段错误改正后重试；校验失败不消耗"只调用一次"的额度，且失败时 note、库与退休状态一律不动。

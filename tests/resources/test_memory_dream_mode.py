@@ -12,20 +12,23 @@ def _module():
     return importlib.import_module("g3ku.agent.memory_agent_runtime")
 
 
-def _cfg(*, trigger_changes: int = 20, min_interval: int = 0):
+def _cfg(*, trigger_changes: int = 20, min_interval: int = 0, max_interval: int = 0):
     schema = importlib.import_module("g3ku.config.schema")
     cfg = schema.MemoryToolsConfig()
     cfg.dream.enabled = True
     cfg.dream.trigger_changes = trigger_changes
     cfg.dream.min_interval_seconds = min_interval
-    cfg.dream.max_interval_seconds = 0
+    cfg.dream.max_interval_seconds = max_interval
     cfg.document.compress_trigger_chars = 1_000_000
     cfg.document.compress_target_chars = 900_000
     return cfg
 
 
-def _manager(tmp_path: Path, *, trigger_changes: int = 20, min_interval: int = 0):
-    return _module().MemoryManager(tmp_path, _cfg(trigger_changes=trigger_changes, min_interval=min_interval))
+def _manager(tmp_path: Path, *, trigger_changes: int = 20, min_interval: int = 0, max_interval: int = 0):
+    return _module().MemoryManager(
+        tmp_path,
+        _cfg(trigger_changes=trigger_changes, min_interval=min_interval, max_interval=max_interval),
+    )
 
 
 def _add(manager, body: str, *, note_ref: str = "", now_iso: str = "2026-04-25T00:00:00+08:00") -> str:
@@ -49,15 +52,17 @@ def _revision(
     rev: int,
     *,
     changed_ids: list[str] | None = None,
+    added_ids: list[str] | None = None,
+    retired_ids: list[str] | None = None,
     note_refs: list[str] | None = None,
     op: str = "write",
 ):
     return manager._memory_repo.append_revision(
         created_at=f"2026-04-25T00:00:{rev:02d}+08:00",
         op=op,
-        added_ids=[],
+        added_ids=list(added_ids or []),
         changed_ids=list(changed_ids or []),
-        retired_ids=[],
+        retired_ids=list(retired_ids or []),
         changed_note_refs=list(note_refs or []),
         rendered="",
     )
@@ -205,8 +210,9 @@ def test_dream_lane_is_single_row() -> None:
 def test_dream_config_defaults_are_disabled_and_change_thresholded() -> None:
     cfg = importlib.import_module("g3ku.config.schema").MemoryToolsConfig()
     assert cfg.dream.enabled is False
-    assert cfg.dream.trigger_changes == 20
-    assert cfg.dream.max_interval_seconds == 0
+    assert cfg.dream.trigger_changes == 100
+    assert cfg.dream.min_interval_seconds == 43200
+    assert cfg.dream.max_interval_seconds == 86400
     assert not hasattr(cfg.dream, "cluster_window_ratio")
 
 
@@ -1214,17 +1220,205 @@ async def test_full_success_replaces_pending_with_in_flight_external_changes(tmp
         queued = await manager._maybe_enqueue_dream_locked("2026-04-25T00:00:02+08:00")
         assert queued is not None
         base_revision = int(json.loads(queued.payload_text)["base_revision"])
-        _revision(manager, 2, changed_ids=[memory_id], note_refs=["note_live"])
+        # In flight: one mixed revision (row + the note that row owns) and one note-only
+        # revision. The mixed one keeps only its memory id; the note-only one keeps its ref.
+        second = _add(manager, "规则二", now_iso="2026-04-25T00:00:02+08:00")
+        _revision(manager, 2, changed_ids=[second], note_refs=["note_live"])
+        _revision(manager, 3, note_refs=["note_other"])
 
         manager._settle_dream_batch(queued, status="applied", now_iso="2026-04-25T00:00:03+08:00")
 
         state = manager._read_dream_state()
-        assert state["pending_memory_ids"] == [memory_id]
-        assert state["pending_note_refs"] == ["note_live"]
+        assert state["pending_memory_ids"] == [second]
+        assert state["pending_note_refs"] == ["note_other"]
         assert state["pending_since"] == "2026-04-25T00:00:02+08:00"
         assert state["last_error"] == ""
         assert state["last_succeeded_at"] == "2026-04-25T00:00:03+08:00"
         assert int(state["last_seen_revision"]) == base_revision
+    finally:
+        manager.close()
+
+
+@pytest.mark.asyncio
+async def test_a_mixed_revision_contributes_its_memory_ids_only(tmp_path: Path) -> None:
+    """A row and the note it owns are one change: counting both arms charges it twice."""
+
+    manager = _manager(tmp_path, trigger_changes=2)
+    try:
+        memory_id = _add(manager, "规则一", note_ref="note_live")
+        (manager.notes_dir / "note_live.md").write_text("note live\n", encoding="utf-8")
+        _paint(manager)
+        _revision(manager, 1, changed_ids=[memory_id], note_refs=["note_live"])
+
+        assert await manager._maybe_enqueue_dream_locked("2026-04-25T00:00:02+08:00") is None
+        state = manager._read_dream_state()
+        assert state["pending_memory_ids"] == [memory_id]
+        assert state["pending_note_refs"] == []
+    finally:
+        manager.close()
+
+
+@pytest.mark.asyncio
+async def test_the_same_memory_id_across_revisions_counts_once(tmp_path: Path) -> None:
+    manager = _manager(tmp_path, trigger_changes=2)
+    try:
+        memory_id = _add(manager, "规则一")
+        _paint(manager)
+        _revision(manager, 1, changed_ids=[memory_id])
+        _revision(manager, 2, changed_ids=[memory_id])
+
+        assert await manager._maybe_enqueue_dream_locked("2026-04-25T00:00:03+08:00") is None
+        assert manager._read_dream_state()["pending_memory_ids"] == [memory_id]
+    finally:
+        manager.close()
+
+
+@pytest.mark.asyncio
+async def test_note_only_revisions_dedupe_by_ref_and_reach_the_threshold(tmp_path: Path) -> None:
+    manager = _manager(tmp_path, trigger_changes=2)
+    try:
+        _add(manager, "规则一")
+        _paint(manager)
+        _revision(manager, 1, note_refs=["note_a", "note_a"])
+
+        assert await manager._maybe_enqueue_dream_locked("2026-04-25T00:00:02+08:00") is None
+        state = manager._read_dream_state()
+        assert state["pending_memory_ids"] == []
+        assert state["pending_note_refs"] == ["note_a"]
+
+        _revision(manager, 2, note_refs=["note_b"])
+        queued = await manager._maybe_enqueue_dream_locked("2026-04-25T00:00:05+08:00")
+        assert queued is not None
+        assert json.loads(queued.payload_text)["reason"] == "change_threshold"
+    finally:
+        manager.close()
+
+
+@pytest.mark.asyncio
+async def test_a_mixed_revision_with_several_rows_counts_every_id(tmp_path: Path) -> None:
+    manager = _manager(tmp_path, trigger_changes=2)
+    try:
+        first = _add(manager, "规则一", note_ref="note_live")
+        second = _add(manager, "规则二", note_ref="note_other")
+        _paint(manager)
+        _revision(manager, 1, changed_ids=[first, second], note_refs=["note_live", "note_other"])
+
+        queued = await manager._maybe_enqueue_dream_locked("2026-04-25T00:00:02+08:00")
+
+        assert queued is not None
+        state = manager._read_dream_state()
+        assert state["pending_memory_ids"] == sorted([first, second])
+        assert state["pending_note_refs"] == []
+    finally:
+        manager.close()
+
+
+@pytest.mark.asyncio
+async def test_added_and_retired_ids_follow_the_same_mixed_rule(tmp_path: Path) -> None:
+    manager = _manager(tmp_path, trigger_changes=3)
+    try:
+        first = _add(manager, "规则一", note_ref="note_live")
+        second = _add(manager, "规则二")
+        _paint(manager)
+        _revision(manager, 1, added_ids=[first], retired_ids=[second], note_refs=["note_live"])
+
+        queued = await manager._maybe_enqueue_dream_locked("2026-04-25T00:00:02+08:00")
+
+        assert queued is None
+        state = manager._read_dream_state()
+        assert state["pending_memory_ids"] == sorted([first, second])
+        assert state["pending_note_refs"] == []
+    finally:
+        manager.close()
+
+
+@pytest.mark.asyncio
+async def test_pending_since_ignores_revisions_that_contribute_nothing(tmp_path: Path) -> None:
+    manager = _manager(tmp_path, trigger_changes=100, max_interval=3600)
+    try:
+        memory_id = _add(manager, "规则一")
+        _paint(manager)
+        _revision(manager, 1)
+        _revision(manager, 2, changed_ids=[memory_id])
+
+        assert await manager._maybe_enqueue_dream_locked("2026-04-25T00:00:03+08:00") is None
+        state = manager._read_dream_state()
+        assert state["pending_memory_ids"] == [memory_id]
+        assert state["pending_since"] == "2026-04-25T00:00:02+08:00"
+    finally:
+        manager.close()
+
+
+@pytest.mark.asyncio
+async def test_default_min_interval_gates_the_change_threshold(tmp_path: Path) -> None:
+    module = _module()
+    schema = importlib.import_module("g3ku.config.schema")
+    cfg = schema.MemoryToolsConfig()
+    cfg.dream.enabled = True
+    cfg.dream.trigger_changes = 1
+    manager = module.MemoryManager(tmp_path, cfg)
+    try:
+        first = _add(manager, "规则一")
+        second = _add(manager, "规则二")
+        _paint(manager)
+        _revision(manager, 1, changed_ids=[first])
+        first_queued = await manager._maybe_enqueue_dream_locked("2026-04-25T00:00:02+08:00")
+        assert first_queued is not None
+        manager._drop_request_ids({first_queued.request_id})
+        _revision(manager, 2, changed_ids=[second])
+
+        assert cfg.dream.min_interval_seconds == 43200
+        assert await manager._maybe_enqueue_dream_locked("2026-04-25T00:01:00+08:00") is None
+        queued = await manager._maybe_enqueue_dream_locked("2026-04-25T12:00:03+08:00")
+        assert queued is not None
+        assert json.loads(queued.payload_text)["reason"] == "change_threshold"
+    finally:
+        manager.close()
+
+
+@pytest.mark.asyncio
+async def test_max_interval_expiry_enqueues_the_time_fallback(tmp_path: Path) -> None:
+    manager = _manager(tmp_path, trigger_changes=100, max_interval=3600)
+    try:
+        memory_id = _add(manager, "规则一")
+        _paint(manager)
+        _revision(manager, 1, changed_ids=[memory_id])
+        assert await manager._maybe_enqueue_dream_locked("2026-04-25T00:00:02+08:00") is None
+
+        queued = await manager._maybe_enqueue_dream_locked("2026-04-25T02:00:01+08:00")
+
+        assert queued is not None
+        assert json.loads(queued.payload_text)["reason"] == "time_fallback"
+    finally:
+        manager.close()
+
+
+@pytest.mark.asyncio
+async def test_legacy_pending_and_last_error_survive_without_new_revisions(tmp_path: Path) -> None:
+    """Upgrading never clears a stored pending set, and an old `last_error` still suppresses."""
+
+    manager = _manager(tmp_path, trigger_changes=1)
+    try:
+        manager.dream_state_file.parent.mkdir(parents=True, exist_ok=True)
+        manager.dream_state_file.write_text(
+            json.dumps({
+                "last_seen_revision": 5,
+                "pending_memory_ids": ["mem1"],
+                "pending_note_refs": ["note_a"],
+                "pending_since": "2026-04-25T00:00:00+08:00",
+                "round_robin_cursor": 3,
+                "last_cluster_key": "note:old",
+                "last_error": "protocol: old failure",
+            }),
+            encoding="utf-8",
+        )
+
+        assert await manager._maybe_enqueue_dream_locked("2026-04-25T00:00:10+08:00") is None
+
+        state = manager._read_dream_state()
+        assert state["pending_memory_ids"] == ["mem1"]
+        assert state["pending_note_refs"] == ["note_a"]
+        assert state["last_error"] == "protocol: old failure"
     finally:
         manager.close()
 
