@@ -298,7 +298,7 @@ test("interject send hands the follow-up over as an interrupt, not after-turn", 
     assert.equal(local.after_turn, false);
     assert.ok(String(local.runtime_sent_at || ""));
     // 已转出也不能再把插话写成「本轮结束后发送」：那会把它说成本轮自然收尾后才发。
-    assert.match(U.ceoFollowUpQueue.innerHTML, /插话已发出/);
+    assert.match(U.ceoFollowUpQueue.innerHTML, /插话即将发送/);
     assert.doesNotMatch(U.ceoFollowUpQueue.innerHTML, /本轮结束后发送/);
 });
 
@@ -324,7 +324,7 @@ test("server mirror keeps an after-turn entry labeled as next-round, an interrup
 
     assert.match(U.ceoFollowUpQueue.innerHTML, /等这轮完再发/);
     assert.match(U.ceoFollowUpQueue.innerHTML, /本轮结束后发送/);
-    assert.match(U.ceoFollowUpQueue.innerHTML, /插话已发出/);
+    assert.match(U.ceoFollowUpQueue.innerHTML, /插话即将发送/);
 });
 
 test("sending while a turn is active hands the follow-up to the runtime for after-turn dispatch", () => {

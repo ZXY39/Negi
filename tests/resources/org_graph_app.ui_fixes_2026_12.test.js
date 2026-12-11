@@ -279,6 +279,18 @@ test("CSS 合同：滚动条默认隐形，鼠标进入可滚动区域才显形"
     assert.match(cssRule("*::-webkit-scrollbar-thumb:hover"), /var\(--scrollbar-thumb-hover\)/);
 });
 
+test("CSS 合同：插话与发送按钮的图标同尺寸、与文字同一行居中", () => {
+    // 插话按钮不是 .btn-primary，如果不自己声明图标尺寸，lucide 默认 24px 会让
+    // 图标比 13px 文字大一圈，和发送按钮的 16px 图标也不一致。
+    assert.match(cssRule("#ceo-interject-btn svg"), /width:\s*16px/);
+    assert.match(cssRule("#ceo-interject-btn svg"), /height:\s*16px/);
+    assert.match(cssRule(":root .btn-primary svg"), /width:\s*16px/);
+    // 两个按钮都用 flex 行内居中，图标与文字才不会一上一下。
+    assert.match(cssRule("#ceo-interject-btn"), /display:\s*inline-flex/);
+    assert.match(cssRule("#ceo-interject-btn"), /align-items:\s*center/);
+    assert.match(cssRule("#ceo-interject-btn"), /font-size:\s*13px/);
+});
+
 test("CSS 合同：滚动条、工具栏高度、文件窗口宽度与模型字号", () => {
     // 在飞条带与账本条带共用这一组滚动条规则（合并选择器）：默认不画，悬停/聚焦才显形。
     assert.match(CSS, /\.task-trace-round-strip,\n\.task-trace-live-strip \{\n\s*scrollbar-width: none;/);

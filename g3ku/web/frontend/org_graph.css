@@ -5856,6 +5856,14 @@ textarea {
     display: none;
 }
 
+/* 与 .btn-primary 的图标同尺寸：lucide 默认 24px 会让图标比 13px 文字大一圈，
+   和发送按钮的 16px 图标也不一致。 */
+#ceo-interject-btn svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+}
+
 /* 脑图标既是入口也是用量表：悬停只负责露出长按提示，不提亮、不上浮；
    抬起与光晕抬升都留给面板真正打开的那一刻。 */
 .ceo-context-usage-brain.is-panel-open {

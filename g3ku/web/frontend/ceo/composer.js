@@ -1117,7 +1117,7 @@ function renderQueuedCeoFollowUps(sessionId = activeSessionId()) {
                     // 下一个工具批次结束时收尾。状态提示要跟着真实时机走，不能把插话
                     // 说成「本轮结束后发送」。
                     if (item.after_turn === false) {
-                        actions.push(`<span class="ceo-follow-up-pending" title="插话已交给运行时，当前这轮跑完手上的工具就收尾，这条接着发">插话已发出</span>`);
+                        actions.push(`<span class="ceo-follow-up-pending" title="插话已交给运行时，当前这轮跑完手上的工具就收尾，这条即将发出">插话即将发送</span>`);
                     } else {
                         actions.push(`<span class="ceo-follow-up-pending" title="已交给运行时，当前这轮跑完手上的工具就收尾，这条作为下一轮的第一句发出">本轮结束后发送</span>`);
                     }
