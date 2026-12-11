@@ -483,7 +483,7 @@ test("点 chip 就走同一条开合车道", () => {
     });
 
     assert.equal(chip.livePanelEl.hidden, true);
-    chip.fire("click");
+    turn.listEl.fire("click", { target: chip });
     assert.equal(chip.livePanelEl.hidden, false);
 });
 

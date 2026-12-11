@@ -1601,6 +1601,10 @@ async function loadMoreTraceOutputBlock(button) {
     }
 }
 
+function traceHydrationIsCurrent(element, generation) {
+    return element?.isConnected !== false && Number(element?.__ceoHydrationGeneration || 0) === generation;
+}
+
 async function ensureTraceOutputCodeBlockContent(
     element,
     {
@@ -1610,6 +1614,7 @@ async function ensureTraceOutputCodeBlockContent(
     } = {},
 ) {
     if (!(element instanceof HTMLElement)) return "";
+    const hydrationGeneration = Number(element.__ceoHydrationGeneration || 0);
     const outputRef = normalizeTraceOutputRef(element.dataset.outputRef || "");
     if (!outputRef) return String(element.textContent || "");
     if (element.dataset.outputHydrated === "true") {
@@ -1622,6 +1627,9 @@ async function ensureTraceOutputCodeBlockContent(
     setTextContentPreservingScroll(element, loadingText);
     try {
         const chunk = await getTraceOutputWindowByRef(outputRef, { view });
+        if (!traceHydrationIsCurrent(element, hydrationGeneration)) {
+            return String(element.textContent || "");
+        }
         const nextText = String(chunk?.text || previewText || emptyText).trim() || emptyText;
         setTextContentPreservingScroll(element, nextText);
         element.dataset.outputHydrated = "true";
@@ -1631,6 +1639,7 @@ async function ensureTraceOutputCodeBlockContent(
         setTraceOutputMoreState(element, chunk);
         return nextText;
     } catch (error) {
+        if (!traceHydrationIsCurrent(element, hydrationGeneration)) return String(element.textContent || "");
         const fallbackText = String(previewText || emptyText).trim();
         if (isTraceOutputMissingError(error)) {
             setTextContentPreservingScroll(
@@ -1652,7 +1661,7 @@ async function ensureTraceOutputCodeBlockContent(
         element.dataset.outputHydrated = "error";
         return fallbackText;
     } finally {
-        delete element.dataset.outputHydrating;
+        if (traceHydrationIsCurrent(element, hydrationGeneration)) delete element.dataset.outputHydrating;
     }
 }
 
@@ -1702,6 +1711,7 @@ async function getTraceArgumentsContentByCallId(toolCallId = "") {
 
 async function ensureTraceArgumentsCodeBlockContent(element) {
     if (!(element instanceof HTMLElement)) return "";
+    const hydrationGeneration = Number(element.__ceoHydrationGeneration || 0);
     const lookupId = String(element.dataset.argumentsLookup || "").trim();
     if (!lookupId) return String(element.textContent || "");
     if (element.dataset.outputHydrated === "true") return String(element.textContent || "");
@@ -1711,12 +1721,14 @@ async function ensureTraceArgumentsCodeBlockContent(element) {
     setTextContentPreservingScroll(element, "正在加载完整参数...");
     try {
         const fullText = await getTraceArgumentsContentByCallId(lookupId);
+        if (!traceHydrationIsCurrent(element, hydrationGeneration)) return String(element.textContent || "");
         const nextText = String(fullText || previewText).trim() || previewText;
         // 入参没有 ref 可以再取一次，只能就地封顶显示；复制仍拿全文。
         setTextContentPreservingScroll(element, capTraceDisplayText(nextText));
         element.dataset.outputHydrated = "true";
         return nextText;
     } catch (error) {
+        if (!traceHydrationIsCurrent(element, hydrationGeneration)) return String(element.textContent || "");
         if (isTraceOutputMissingError(error)) {
             setTextContentPreservingScroll(element, `${previewText}\n\n${TRACE_ARGUMENTS_MISSING_TEXT}`);
             element.dataset.outputHydrated = "cleaned";
@@ -1729,11 +1741,13 @@ async function ensureTraceArgumentsCodeBlockContent(element) {
         element.dataset.outputHydrated = "error";
         return previewText;
     } finally {
-        delete element.dataset.outputHydrating;
+        if (traceHydrationIsCurrent(element, hydrationGeneration)) delete element.dataset.outputHydrating;
     }
 }
 
-async function ensureCeoToolStepFullOutput(item, { view = "canonical" } = {}) {    if (!(item instanceof HTMLElement)) return "";
+async function ensureCeoToolStepFullOutput(item, { view = "canonical" } = {}) {
+    if (!(item instanceof HTMLElement)) return "";
+    const hydrationGeneration = Number(item.__ceoHydrationGeneration || 0);
     const outputRef = normalizeTraceOutputRef(item.dataset.outputRef || "");
     if (!outputRef) return normalizeInteractionDetailText(item.dataset.detailText || "");
     if (item.dataset.outputHydrated === "true") {
@@ -1745,11 +1759,13 @@ async function ensureCeoToolStepFullOutput(item, { view = "canonical" } = {}) { 
     setCeoToolStepOutput(item, "正在加载完整输出...");
     try {
         const fullText = await getTraceOutputContentByRef(outputRef, { view });
+        if (!traceHydrationIsCurrent(item, hydrationGeneration)) return normalizeInteractionDetailText(item.dataset.detailText || "");
         const nextText = normalizeInteractionDetailText(fullText) || previewText;
         setCeoToolStepOutput(item, nextText);
         item.dataset.outputHydrated = "true";
         return nextText;
     } catch (error) {
+        if (!traceHydrationIsCurrent(item, hydrationGeneration)) return normalizeInteractionDetailText(item.dataset.detailText || "");
         if (isTraceOutputMissingError(error)) {
             setCeoToolStepOutput(
                 item,
@@ -1768,7 +1784,7 @@ async function ensureCeoToolStepFullOutput(item, { view = "canonical" } = {}) { 
         item.dataset.outputHydrated = "error";
         return previewText;
     } finally {
-        delete item.dataset.outputHydrating;
+        if (traceHydrationIsCurrent(item, hydrationGeneration)) delete item.dataset.outputHydrating;
     }
 }
 
@@ -6674,24 +6690,6 @@ function syncCeoLedgerToolShadows(turn) {
     });
 }
 
-function syncCeoLiveToolExpansionToLedger(turn) {
-    if (!turn?.listEl) return;
-    const ledgerChips = Array.from(turn.listEl.querySelectorAll?.(".task-trace-round-chip") || []);
-    ceoLiveToolChips(turn).forEach((item) => {
-        const callKey = ceoToolCallKey(item?.dataset?.toolCallId || "");
-        if (!callKey) return;
-        const chip = ledgerChips.find((candidate) => ceoToolCallKey(candidate?.dataset?.toolCallId || "") === callKey);
-        const host = chip?.closest?.(".task-trace-round-tools");
-        const toolKey = String(chip?.dataset?.toolKey || "").trim();
-        if (!(host instanceof HTMLElement) || !toolKey) return;
-        if (item.dataset.outputExpanded === "true") {
-            setTraceRoundActiveTool(host, toolKey, { reason: "restore" });
-        } else if (String(host.dataset.activeToolKey || "") === toolKey) {
-            setTraceRoundActiveTool(host, "", { reason: "restore" });
-        }
-    });
-}
-
 function applyCeoExpansionIntentToCreated(turn, createdGroups = [], createdTools = []) {
     const intent = getTurnExpansion(turn);
     createdGroups.forEach((group) => {
@@ -7250,7 +7248,7 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false, m
     // 按轨道实际吸收的正文剪一遍，避免同一段在轨道与气泡各显示一次。
     pruneCeoStickerSheetStreamTexts(turn, descriptors);
     syncCeoTurnLoadingOnlyState(turn, false);
-    if (mode === "keyed" && turn.toolRailKeyed === true && typeof reconcileCeoToolRail === "function") {
+    if (mode === "keyed" && typeof reconcileCeoToolRail === "function") {
         const reconciled = reconcileCeoToolRail(turn.listEl, descriptors, {
             interruptedMarker,
             protectedNode: turn.liveToolStepsEl || null,
@@ -7258,8 +7256,6 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false, m
         if (reconciled) {
             if (turn.el) turn.el.__ceoTurn = turn;
             turn.el?.classList?.add?.("ceo-timeline");
-            if (reconciled.iconsChanged && typeof icons === "function") icons();
-            syncCeoLedgerToolShadows(turn);
             if (typeof bindTraceRoundToolStrips === "function") bindTraceRoundToolStrips(turn.listEl);
             if (typeof bindTraceFieldCopyActions === "function") bindTraceFieldCopyActions(turn.listEl);
             if (typeof bindTaskTraceListInteractions === "function") bindTaskTraceListInteractions(turn.listEl);
@@ -7271,14 +7267,36 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false, m
             turn.listEl.dataset.noteSessionKey = traceNoteSessionKey();
             refreshCeoFlowUsage(turn);
             syncCeoFlowDotGeometry();
-            syncCeoLiveToolExpansionToLedger(turn);
-            pruneCeoLiveToolSteps(turn, turn.lastExecutionTraceSummary);
+            turn.adoptedCeoToolPanels = [];
+            const adopted = pruneCeoLiveToolSteps(turn, turn.lastExecutionTraceSummary);
+            if (adopted) {
+                const adoptedPatch = reconcileCeoToolRail(turn.listEl, descriptors, {
+                    interruptedMarker,
+                    protectedNode: turn.liveToolStepsEl || null,
+                });
+                if (adoptedPatch) {
+                    reconciled.changed = reconciled.changed || adoptedPatch.changed;
+                    reconciled.iconsChanged = reconciled.iconsChanged || adoptedPatch.iconsChanged;
+                }
+            }
+            if (typeof hydrateTraceOutputBlocks === "function") {
+                turn.adoptedCeoToolPanels.forEach((panel) => {
+                    if (!ceoPanelHasSelection(panel)) hydrateTraceOutputBlocks(panel);
+                });
+            }
+            turn.adoptedCeoToolPanels = [];
+            if (reconciled.iconsChanged && typeof icons === "function") icons();
+            syncCeoLedgerToolShadows(turn);
             if (turn?.liveToolStepsEl?.children?.length) ceoLiveToolHostAttach(turn);
-            applyCeoExpansionIntentToCreated(turn, reconciled.createdGroups, reconciled.createdTools);
+            applyCeoExpansionIntentToCreated(
+                turn,
+                reconciled.createdGroups,
+                reconciled.createdTools.filter(({ chip }) => chip?.isConnected !== false),
+            );
             updateCeoTurnMeta(turn, turn.railMetaLabel);
             if (typeof bindTraceOutputAutoLoad === "function") bindTraceOutputAutoLoad(turn.listEl);
             if (typeof hydrateTraceOutputBlocks === "function") {
-                reconciled.createdPanels.forEach((panel) => {
+                reconciled.createdPanels.filter((panel) => panel?.isConnected !== false).forEach((panel) => {
                     const step = typeof panel.closest === "function" ? panel.closest(".task-trace-step") : null;
                     if (step?.open) hydrateTraceOutputBlocks(panel);
                 });
@@ -9789,6 +9807,22 @@ function ceoLiveToolStepHost(turn, { turnSeq = 0 } = {}) {
 // renderCeoTurnTrace 里被隐藏，两边不会同时出现，工具也就不会中途消失/跳位。
 // 面板引用建行时直接挂在 chip 上（livePanelEl）：展开时不从条带上再查一遍，
 // chip 退场时也能把它的面板一起带走。
+function bindCeoLiveToolInteractions(turn) {
+    const list = turn?.listEl;
+    if (!list || turn.liveToolInteractionsBound || typeof list.addEventListener !== "function") return;
+    turn.liveToolInteractionsBound = true;
+    if (typeof bindTraceFieldCopyActions === "function") bindTraceFieldCopyActions(list);
+    list.addEventListener("click", (event) => {
+        const origin = event?.target instanceof Element ? event.target : null;
+        const chip = origin?.closest?.(".task-trace-round-chip");
+        if (!(chip instanceof HTMLElement) || chip.dataset.ceoOwner !== "live" || !list.contains(chip)) return;
+        event.preventDefault();
+        mutateCeoFeed(() => {
+            toggleCeoToolStepOutput(chip);
+        }, { scrollMode: "preserve" });
+    });
+}
+
 function ceoLiveToolPanelFor(item) {
     if (!item || typeof item !== "object") return null;
     const direct = item.livePanelEl;
@@ -9798,10 +9832,128 @@ function ceoLiveToolPanelFor(item) {
     return inner || null;
 }
 
+function ceoLedgerToolTarget(turn, callKey) {
+    if (!turn?.listEl || !callKey) return null;
+    const chips = Array.from(turn.listEl.querySelectorAll?.(".task-trace-round-tools .task-trace-round-chip") || [])
+        .filter((chip) => chip.dataset.ceoOwner !== "live" && ceoToolCallKey(chip.dataset.toolCallId || "") === callKey);
+    if (chips.length !== 1) return null;
+    const chip = chips[0];
+    const host = chip.closest?.(".task-trace-round-tools");
+    const toolKey = String(chip.dataset.toolKey || "").trim();
+    const panels = Array.from(host?.querySelectorAll?.(".task-trace-round-panel") || [])
+        .filter((panel) => String(panel.dataset.toolKey || "") === toolKey);
+    if (!(host instanceof HTMLElement) || !toolKey || panels.length !== 1) return null;
+    const roundEl = host.closest?.(".task-trace-round-group");
+    if (!(roundEl instanceof HTMLElement)) return null;
+    return { chip, host, panel: panels[0], roundEl, toolKey };
+}
+
+function setCeoLedgerRoundToolState(host, toolKey) {
+    if (!(host instanceof HTMLElement)) return;
+    host.dataset.activeToolKey = String(toolKey || "");
+    Array.from(host.querySelectorAll?.(".task-trace-round-chip") || []).forEach((chip) => {
+        const active = !!toolKey && String(chip.dataset.toolKey || "") === toolKey;
+        chip.classList.toggle("is-active", active);
+        chip.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    Array.from(host.querySelectorAll?.(".task-trace-round-panel") || []).forEach((panel) => {
+        const active = !!toolKey && String(panel.dataset.toolKey || "") === toolKey;
+        panel.hidden = !active;
+        panel.classList.toggle("is-active", active);
+    });
+}
+
+function ceoPanelHasSelection(panel) {
+    const selection = typeof window.getSelection === "function" ? window.getSelection() : null;
+    if (!selection || selection.isCollapsed) return false;
+    return panel.contains?.(selection.anchorNode) || panel.contains?.(selection.focusNode);
+}
+
+function adoptCeoLiveToolItem(turn, item, committed) {
+    const liveRound = ceoLiveToolRoundOfChip(item);
+    if (!(liveRound instanceof HTMLElement)) return 0;
+    if (liveRound.dataset.ceoAdopted === "true") return 0;
+    const liveStrip = ceoLiveToolStripOf(liveRound);
+    const livePanels = ceoLiveToolPanelsOf(liveRound);
+    if (!(liveStrip instanceof HTMLElement) || !(livePanels instanceof HTMLElement)) return 0;
+    const items = Array.from(liveStrip.children || []);
+    if (!items.length) return 0;
+    const adoptions = [];
+    for (const liveItem of items) {
+        const callKey = ceoToolCallKey(liveItem?.dataset?.toolCallId || "");
+        const target = committed.has(callKey) ? ceoLedgerToolTarget(turn, callKey) : null;
+        const livePanel = ceoLiveToolPanelFor(liveItem);
+        if (!target || !(livePanel instanceof HTMLElement) || !(liveItem instanceof HTMLElement)) return 0;
+        const liveFields = Array.from(livePanel.querySelectorAll?.(".task-trace-field") || []);
+        const ledgerFields = Array.from(target.panel.querySelectorAll?.(".task-trace-field") || []);
+        if (!liveFields.length || liveFields.length !== ledgerFields.length) return 0;
+        adoptions.push({ liveItem, livePanel, target });
+    }
+    const placeholderRounds = new Set(adoptions.map(({ target }) => target.roundEl));
+    placeholderRounds.forEach((roundEl) => roundEl.remove());
+    liveRound.classList.remove("task-trace-live-round");
+    liveRound.classList.add("task-trace-round-group", "task-trace-round-tools");
+    liveRound.dataset.roundKey = String(adoptions[0].target.roundEl.dataset.roundKey || "");
+    delete liveRound.dataset.turnSeq;
+    liveRound.dataset.ceoAdopted = "true";
+    liveStrip.classList.remove("task-trace-live-strip");
+    liveStrip.classList.add("task-trace-round-strip");
+    livePanels.classList.remove("task-trace-live-panels");
+    let activeToolKey = "";
+    let focusedItem = null;
+    adoptions.forEach(({ liveItem, livePanel, target }) => {
+        if (document.activeElement === liveItem) focusedItem = liveItem;
+        Array.from(livePanel.querySelectorAll?.(".task-trace-code") || []).forEach((code) => {
+            code.__ceoPreserveAdoptedText = true;
+        });
+        const outputCode = livePanel.querySelector?.(".live-tool-field-output .task-trace-code");
+        if (outputCode instanceof HTMLElement) {
+            if (liveItem.dataset.outputRef) outputCode.dataset.outputRef = liveItem.dataset.outputRef;
+            if (liveItem.dataset.outputHydrated && liveItem.dataset.outputHydrated !== "false") {
+                outputCode.dataset.outputHydrated = liveItem.dataset.outputHydrated;
+            }
+        }
+        const targetOutputCode = target.panel.querySelector?.(".task-trace-output-value");
+        const targetOutputRef = String(targetOutputCode?.dataset?.outputRef || "");
+        liveItem.__ceoHydrationGeneration = Number(liveItem.__ceoHydrationGeneration || 0) + 1;
+        liveItem.dataset.outputRef = targetOutputRef;
+        liveItem.dataset.ceoOwner = "ledger";
+        liveItem.dataset.toolKey = target.toolKey;
+        liveItem.dataset.toolCallId = String(target.chip.dataset.toolCallId || "");
+        liveItem.dataset.toolName = String(target.chip.dataset.toolName || "");
+        livePanel.dataset.toolKey = target.toolKey;
+        if (liveItem.dataset.outputExpanded === "true") activeToolKey = target.toolKey;
+    });
+    Array.from(turn.listEl.querySelectorAll?.(".task-trace-round-tools") || []).forEach((host) => {
+        if (host !== liveRound) setCeoLedgerRoundToolState(host, "");
+    });
+    setCeoLedgerRoundToolState(liveRound, activeToolKey);
+    focusedItem?.focus?.({ preventScroll: true });
+    if (!Array.isArray(turn.adoptedCeoToolPanels)) turn.adoptedCeoToolPanels = [];
+    adoptions.forEach(({ liveItem, livePanel }) => {
+        if (liveItem.dataset.outputExpanded === "true") {
+            turn.adoptedCeoToolPanels.push(livePanel);
+        }
+    });
+    return adoptions.length;
+}
+
+function syncCeoLiveToolItemExpansionToLedger(turn, item) {
+    const callKey = ceoToolCallKey(item?.dataset?.toolCallId || "");
+    const target = ceoLedgerToolTarget(turn, callKey);
+    if (!target) return;
+    if (item.dataset.outputExpanded === "true") {
+        setTraceRoundActiveTool(target.host, target.toolKey, { reason: "restore" });
+    } else if (String(target.host.dataset.activeToolKey || "") === target.toolKey) {
+        setTraceRoundActiveTool(target.host, "", { reason: "restore" });
+    }
+}
+
 function pruneCeoLiveToolSteps(turn, summary = null) {
     const host = turn?.liveToolStepsEl;
-    if (!host || typeof host.children === "undefined") return;
-    if (turn.liveToolBatchOpen) return;
+    if (!host || typeof host.children === "undefined") return 0;
+    if (turn.liveToolBatchOpen) return 0;
+    let adopted = 0;
     const committed = ceoCommittedToolCallKeys(summary || turn?.lastExecutionTraceSummary);
     ceoLiveToolRounds(turn).forEach((roundEl) => {
         const stripEl = ceoLiveToolStripOf(roundEl);
@@ -9809,27 +9961,43 @@ function pruneCeoLiveToolSteps(turn, summary = null) {
             if (typeof item.remove !== "function") return;
             const key = ceoToolCallKey(item?.dataset?.toolCallId);
             if (!key || !committed.has(key)) return;
-            // 批次结束只移除账本已经接手的行；账本帧晚到的继续留着，等它到齐再退场。
+            const adoptedItems = adoptCeoLiveToolItem(turn, item, committed);
+            if (adoptedItems) {
+                adopted += adoptedItems;
+                return;
+            }
+            syncCeoLiveToolItemExpansionToLedger(turn, item);
             const panel = ceoLiveToolPanelFor(item);
             if (panel && typeof panel.remove === "function") panel.remove();
             item.remove();
         });
-        // 这一轮的 chip 都退场了：整轮（含它的面板容器）也摘掉，别留一格空行距。
         if (stripEl && !stripEl.children.length) roundEl.remove?.();
     });
-    // 空容器留在 grid 里会占一格行距，行都退场后顺手摘掉（下一条工具帧再挂回来）
-    if (!host.children.length && host.parentElement && typeof host.remove === "function") host.remove();
+    if (adopted && !ceoLiveToolRounds(turn).length) {
+        host.classList.remove("task-trace-live-steps");
+        host.dataset.ceoRailRoundHost = "true";
+        turn.liveToolStepsEl = null;
+    } else if (!host.children.length && host.parentElement && typeof host.remove === "function") {
+        host.remove();
+    }
+    return adopted;
 }
 
 function clearCeoLiveToolSteps(turn) {
     turn.liveToolBatchOpen = false;
     turn.liveToolBatchGroupIndex = null;
     const host = turn?.liveToolStepsEl;
-    // 逐轮摘：面板挂在自己那一轮里，跟着轮走，不需要单独的清理路径。
-    Array.from(host?.children || []).forEach((roundEl) => {
-        if (typeof roundEl?.remove === "function") roundEl.remove();
-    });
-    if (host?.parentElement && typeof host.remove === "function") host.remove();
+    ceoLiveToolRounds(turn).forEach((roundEl) => roundEl.remove?.());
+    if (host instanceof HTMLElement) {
+        const hasLedgerRounds = Array.from(host.children || []).some((child) => child?.classList?.contains?.("task-trace-round-group"));
+        if (hasLedgerRounds) {
+            host.classList.remove("task-trace-live-steps");
+            host.dataset.ceoRailRoundHost = "true";
+        } else if (host.parentElement && typeof host.remove === "function") {
+            host.remove();
+        }
+    }
+    turn.liveToolStepsEl = null;
 }
 
 // 面板里的一个字段（「参数」或「工具输出」）：标签行 + 复制钮 + 代码框。
@@ -9873,16 +10041,6 @@ function createCeoLiveToolPanel(turn, chip) {
     const outputField = buildCeoLiveToolField({ fieldClass: "live-tool-field-output", labelText: "工具输出" });
     panel.appendChild(argumentsField.field);
     panel.appendChild(outputField.field);
-    // 面板里的复制钮与账本工具卡同一条车道：复制各自字段的代码框正文。
-    [argumentsField.copy, outputField.copy].forEach((button) => {
-        button.addEventListener("click", (interactionEvent) => {
-            interactionEvent.preventDefault();
-            interactionEvent.stopPropagation();
-            const field = button.closest?.(".task-trace-field");
-            const label = String(field?.querySelector?.(".task-trace-label")?.textContent || "").trim() || "内容";
-            if (typeof copyTraceFieldValue === "function") void copyTraceFieldValue(button, label);
-        });
-    });
     chip.livePanelEl = panel;
     panels.appendChild(panel);
     return panel;
@@ -9890,6 +10048,7 @@ function createCeoLiveToolPanel(turn, chip) {
 
 function applyCeoToolEventToTurn(turn, event = {}) {
     if (!turn?.listEl || !turn?.flowEl) return null;
+    bindCeoLiveToolInteractions(turn);
     const status = resolveCeoToolEventStatus(event);
     const toolName = String(event.tool_name || "tool").trim() || "tool";
     const rawText = String(event.text || "").trim();
@@ -9985,21 +10144,12 @@ function applyCeoToolEventToTurn(turn, event = {}) {
         item.className = "task-trace-round-chip running";
         // chip 出生就认自己的回合：用户点开时写意图不依赖 DOM 祖先链（整帧重建期间会断）。
         item.__ceoTurn = turn;
+        item.dataset.ceoOwner = "live";
         if (callKey) item.dataset.toolKey = `live:${callKey}`;
         item.dataset.outputExpanded = "false";
         item.setAttribute("aria-pressed", "false");
         item.setAttribute("title", "展开输出");
         buildCeoLiveToolChip(item);
-        const toggleFromChip = () => {
-            // button 自带回车/空格的 click：这里只挂 click，别再加 keydown（会翻两次）。
-            mutateCeoFeed(() => {
-                toggleCeoToolStepOutput(item);
-            }, { scrollMode: "preserve" });
-        };
-        item.addEventListener("click", (interactionEvent) => {
-            interactionEvent.preventDefault();
-            toggleFromChip();
-        });
         if (stripEl && typeof stripEl.appendChild === "function") stripEl.appendChild(item);
         createCeoLiveToolPanel(turn, item);
     }
@@ -10201,10 +10351,11 @@ function finalizeCeoTurn(text, meta = {}) {
                 }
             }
             if (finalTurns.length) {
-                // 收尾帧先摘掉实时行：正式工具这时已经在这组里，留着一份就是同一件事画两遍。
-                // 用户点开的面板已经在回合展开意图里，账本 chip 落地后按 tool_call_id 激活。
+                // 先让账本轨道就位并收养同一 live chip/panel，再清掉没有账本接手的残留。
+                turn.liveToolBatchOpen = false;
+                turn.liveToolBatchGroupIndex = null;
+                renderCeoTurnsIntoTurn(turn, finalTurns, { mode: "keyed" });
                 clearCeoLiveToolSteps(turn);
-                renderCeoTurnsIntoTurn(turn, finalTurns);
             }
             if (turn.steps > 0) {
                 const hasRunningStep = hasRunningCeoToolStep(turn);
@@ -10290,10 +10441,11 @@ function finalizeCeoTurn(text, meta = {}) {
                 }
             }
             if (finalTurns.length) {
-                // 收尾帧先摘掉实时行：正式工具这时已经在这组里，留着一份就是同一件事画两遍。
-                // 用户点开的面板已经在回合展开意图里，账本 chip 落地后按 tool_call_id 激活。
+                // 先让账本轨道就位并收养同一 live chip/panel，再清掉没有账本接手的残留。
+                turn.liveToolBatchOpen = false;
+                turn.liveToolBatchGroupIndex = null;
+                renderCeoTurnsIntoTurn(turn, finalTurns, { mode: "keyed" });
                 clearCeoLiveToolSteps(turn);
-                renderCeoTurnsIntoTurn(turn, finalTurns);
             }
             if (turn.steps > 0) {
                 const hasRunningStep = hasRunningCeoToolStep(turn);

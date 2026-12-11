@@ -23,6 +23,19 @@ function ceoToolRailDirectChild(parent, className) {
     return ceoToolRailDirectChildren(parent, className)[0] || null;
 }
 
+function ceoToolRailRoundChildren(parent) {
+    const rounds = [];
+    Array.from(parent?.children || []).forEach((child) => {
+        if (child?.classList?.contains?.("task-trace-round-group")) {
+            rounds.push(child);
+            return;
+        }
+        if (!child?.classList?.contains?.("task-trace-live-steps") && child?.dataset?.ceoRailRoundHost !== "true") return;
+        rounds.push(...ceoToolRailDirectChildren(child, "task-trace-round-group"));
+    });
+    return rounds;
+}
+
 function ceoToolRailRoundParent(group) {
     if (group?.classList?.contains?.("task-trace-step--bare")) return group;
     return ceoToolRailDirectChild(group, "task-trace-body");
@@ -129,14 +142,19 @@ function ceoToolRailPatchCode(existing, fresh) {
         if (CEO_TOOL_RAIL_HYDRATION_KEYS.includes(key)) return;
         existing.dataset[key] = value;
     });
-    if (identityChanged) CEO_TOOL_RAIL_HYDRATION_KEYS.forEach((key) => delete existing.dataset[key]);
+    if (identityChanged) {
+        CEO_TOOL_RAIL_HYDRATION_KEYS.forEach((key) => delete existing.dataset[key]);
+        existing.__ceoHydrationGeneration = Number(existing.__ceoHydrationGeneration || 0) + 1;
+    }
+    const preserveAdoptedText = existing.__ceoPreserveAdoptedText === true;
     const preserveHydration = !identityChanged
         && (Boolean(existing.dataset.outputHydrated) || existing.dataset.outputHydrating === "true");
     let changed = identityChanged;
-    if (!preserveHydration && String(existing.textContent || "") !== String(fresh.textContent || "")) {
+    if (!preserveAdoptedText && !preserveHydration && String(existing.textContent || "") !== String(fresh.textContent || "")) {
         existing.innerHTML = fresh.innerHTML;
         changed = true;
     }
+    delete existing.__ceoPreserveAdoptedText;
     if (changed && String(existing.dataset.tracePath || "").trim() && typeof decorateTraceCodePathButton === "function") {
         decorateTraceCodePathButton(existing);
     }
@@ -153,6 +171,10 @@ function ceoToolRailPatchField(existing, fresh) {
         || !(existingCode instanceof HTMLElement) || !(freshCode instanceof HTMLElement)) return null;
     let changed = false;
     let iconsChanged = false;
+    if (String(existing.className || "") !== String(fresh.className || "")) {
+        existing.className = String(fresh.className || "");
+        changed = true;
+    }
     const existingLabel = existingRow.querySelector(".task-trace-label");
     const freshLabel = freshRow.querySelector(".task-trace-label");
     if (existingLabel && freshLabel && String(existingLabel.textContent || "") !== String(freshLabel.textContent || "")) {
@@ -234,6 +256,10 @@ function ceoToolRailPatchChip(chip, tool, toolKey) {
     const nextToolName = String(tool?.tool_name || "");
     if (String(chip.dataset.toolName || "") !== nextToolName) {
         chip.dataset.toolName = nextToolName;
+        changed = true;
+    }
+    if (String(chip.dataset.ceoOwner || "") !== "ledger") {
+        chip.dataset.ceoOwner = "ledger";
         changed = true;
     }
     if (String(chip.dataset.toolKey || "") !== toolKey) {
@@ -349,7 +375,9 @@ function ceoToolRailChipIdentity(chip, roundKey, occurrence = 0) {
 }
 
 function ceoToolRailIndexRound(roundEl) {
-    const host = ceoToolRailDirectChild(roundEl, "task-trace-round-tools");
+    const host = roundEl?.classList?.contains?.("task-trace-round-tools")
+        ? roundEl
+        : ceoToolRailDirectChild(roundEl, "task-trace-round-tools");
     const strip = ceoToolRailDirectChild(host, "task-trace-round-strip");
     const panelsHost = ceoToolRailDirectChild(host, "task-trace-round-panels");
     if (!(host instanceof HTMLElement) || !(strip instanceof HTMLElement) || !(panelsHost instanceof HTMLElement)) return null;
@@ -388,6 +416,29 @@ function ceoToolRailOrder(parent, desired, className) {
         if (modelChildren[index] === node) return;
         const reference = modelChildren[index]
             || Array.from(parent.children || []).find((child) => !child.classList?.contains?.(className))
+            || null;
+        parent.insertBefore(node, reference);
+        changed = true;
+    });
+    return changed;
+}
+
+function ceoToolRailOrderRounds(parent, desired) {
+    let changed = false;
+    desired.forEach((node, index) => {
+        const current = ceoToolRailRoundChildren(parent);
+        if (current[index] === node) return;
+        const currentAtIndex = current[index];
+        if (currentAtIndex && currentAtIndex.parentElement !== parent) {
+            desired.forEach((desiredNode) => parent.appendChild(desiredNode));
+            changed = true;
+            return;
+        }
+        const modelNodes = new Set(current);
+        const reference = currentAtIndex
+            || Array.from(parent.children || []).find((child) => (
+                !modelNodes.has(child) && !ceoToolRailDirectChildren(child, "task-trace-round-group").length
+            ))
             || null;
         parent.insertBefore(node, reference);
         changed = true;
@@ -446,7 +497,7 @@ function reconcileCeoToolRail(listEl, descriptors = [], { interruptedMarker = fa
         result.changed = result.changed || groupPatch.changed;
         const roundParent = groupPatch.body;
         const existingRounds = new Map();
-        for (const roundEl of ceoToolRailDirectChildren(roundParent, "task-trace-round-group")) {
+        for (const roundEl of ceoToolRailRoundChildren(roundParent)) {
             const key = String(roundEl.dataset.roundKey || "");
             if (!key || existingRounds.has(key)) return null;
             existingRounds.set(key, roundEl);
@@ -529,7 +580,7 @@ function reconcileCeoToolRail(listEl, descriptors = [], { interruptedMarker = fa
             if (ceoToolRailOrder(indexed.panelsHost, desiredPanels, "task-trace-round-panel")) result.changed = true;
             desiredRounds.push(roundEl);
         }
-        if (ceoToolRailOrder(roundParent, desiredRounds, "task-trace-round-group")) result.changed = true;
+        if (ceoToolRailOrderRounds(roundParent, desiredRounds)) result.changed = true;
         desiredGroups.push(group);
     }
     if (!desiredGroups.length && model.length) return null;

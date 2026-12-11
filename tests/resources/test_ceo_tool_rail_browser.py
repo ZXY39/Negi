@@ -4,7 +4,7 @@ import json
 import mimetypes
 import os
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import pytest
 from playwright.sync_api import Route, sync_playwright
@@ -315,7 +315,7 @@ def test_keyed_rail_keeps_explicit_group_and_panel_choices(browser_page):
     }
 
 
-def test_keyed_rail_transfers_live_panel_choice_to_existing_ledger_chip(browser_page):
+def test_keyed_rail_adopts_the_same_live_chip_and_panel(browser_page):
     result = browser_page.evaluate(
         """async () => {
             document.getElementById('boot-shell').hidden = true;
@@ -330,44 +330,267 @@ def test_keyed_rail_transfers_live_panel_choice_to_existing_ledger_chip(browser_
                 turn_id: 'turn-1',
                 text: '',
                 status: 'completed',
-                tools: [{ tool_call_id: 'call-a|fc-a', tool_name: 'exec', status: 'success', arguments_text: '{}', output_text: 'ok' }],
+                tools: [{
+                    tool_call_id: 'call-a|fc-a',
+                    tool_name: 'exec',
+                    status: 'success',
+                    arguments_text: JSON.stringify({ command: 'echo ledger', purpose: 'ledger' }),
+                    output_text: Array.from({ length: 80 }, (_, index) => `ledger output ${index}`).join('\\n'),
+                }],
             }];
             renderCeoTurnsIntoTurn(turn, turns);
-            const ledgerChip = turn.listEl.querySelector('[data-tool-call-id="call-a|fc-a"]');
-            const ledgerPanel = turn.listEl.querySelector('.task-trace-round-panel');
+            const placeholderChip = turn.listEl.querySelector('[data-tool-call-id="call-a|fc-a"]');
+            const placeholderPanel = turn.listEl.querySelector('.task-trace-round-panel');
             applyCeoToolEventToTurn(turn, {
                 kind: 'tool_start',
                 tool_name: 'exec',
                 status: 'running',
                 tool_call_id: 'call-a',
                 turn_seq: 1,
-                arguments_text: 'exec (purpose=A)',
+                arguments_text: 'exec (purpose=live)',
                 timestamp: '2026-12-11T09:00:02Z',
                 source: 'user',
             });
+            applyCeoToolEventToTurn(turn, {
+                kind: 'tool_end',
+                tool_name: 'exec',
+                status: 'success',
+                tool_call_id: 'call-a',
+                turn_seq: 1,
+                text: Array.from({ length: 80 }, (_, index) => `live output ${index}`).join('\\n'),
+                timestamp: '2026-12-11T09:00:03Z',
+                source: 'user',
+            });
             const liveChip = turn.liveToolStepsEl.querySelector('[data-tool-call-id="call-a"]');
+            const livePanel = liveChip.livePanelEl;
             liveChip.click();
+            turn.flowEl.open = true;
+            const argsCode = livePanel.querySelector('.live-tool-field-arguments .task-trace-code');
+            const outputCode = livePanel.querySelector('.live-tool-field-output .task-trace-code');
+            outputCode.style.maxHeight = '40px';
+            outputCode.style.overflow = 'auto';
+            outputCode.scrollTop = 60;
+            const textNode = argsCode.firstChild;
+            const range = document.createRange();
+            range.selectNodeContents(textNode);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            liveChip.focus();
+            const selectedText = selection.toString();
             turn.liveToolBatchOpen = false;
             turn.liveToolBatchGroupIndex = null;
             renderCeoTurnsIntoTurn(turn, turns, { mode: 'keyed' });
             await whenTraceHydrationSettled();
-            return {
-                liveRemoved: !liveChip.isConnected,
-                ledgerSame: turn.listEl.querySelector('[data-tool-call-id="call-a|fc-a"]') === ledgerChip,
-                ledgerVisible: ledgerChip.hidden === false,
-                panelExpanded: ledgerPanel.hidden === false,
-                activeToolKey: ledgerChip.closest('.task-trace-round-tools').dataset.activeToolKey,
+            const host = liveChip.closest('.task-trace-round-tools');
+            const adopted = {
+                chipSame: turn.listEl.querySelector('[data-tool-call-id="call-a|fc-a"]') === liveChip,
+                panelSame: turn.listEl.querySelector('.task-trace-round-panel[data-tool-key="turn:1:tool:call-a|fc-a"]') === livePanel,
+                placeholderRemoved: !placeholderChip.isConnected && !placeholderPanel.isConnected,
+                owner: liveChip.dataset.ceoOwner,
+                selectionPreserved: selection.anchorNode === textNode && selection.toString() === selectedText,
+                focusPreserved: document.activeElement === liveChip,
+                scrollPreserved: outputCode.scrollTop === 60,
+                panelExpanded: livePanel.hidden === false,
+                activeToolKey: host.dataset.activeToolKey,
+                liveHostReleased: turn.liveToolStepsEl === null,
             };
+            liveChip.click();
+            adopted.singleToggleClosed = host.dataset.activeToolKey === '' && livePanel.hidden === true;
+            return adopted;
         }"""
     )
 
     assert result == {
-        "liveRemoved": True,
-        "ledgerSame": True,
-        "ledgerVisible": True,
+        "chipSame": True,
+        "panelSame": True,
+        "placeholderRemoved": True,
+        "owner": "ledger",
+        "selectionPreserved": True,
+        "focusPreserved": True,
+        "scrollPreserved": True,
         "panelExpanded": True,
         "activeToolKey": "turn:1:tool:call-a|fc-a",
+        "liveHostReleased": True,
+        "singleToggleClosed": True,
     }
+
+
+def test_finalize_branches_adopt_live_nodes(browser_page):
+    result = browser_page.evaluate(
+        """async () => {
+            document.getElementById('boot-shell').hidden = true;
+            document.getElementById('app-layout').classList.remove('boot-hidden');
+            S.activeSessionId = 'browser-finalize';
+            S.ceoFeedRenderSessionId = 'browser-finalize';
+            S.ceoFeedFollowLatest = false;
+            const ledgerTurns = [{
+                seq: 1,
+                turn_id: 'turn-1',
+                text: '',
+                status: 'completed',
+                tools: [{ tool_call_id: 'call-a|fc-a', tool_name: 'exec', status: 'success', arguments_text: '{}', output_text: 'ledger output' }],
+            }];
+            const prepare = (turnId, withMessages) => {
+                U.ceoFeed.replaceChildren();
+                S.ceoPendingTurns = [];
+                S.ceoExpansion = {};
+                S.ceoSnapshotCache['browser-finalize'] = {
+                    session_id: 'browser-finalize',
+                    messages: withMessages
+                        ? [{ role: 'user', content: 'q1' }, { role: 'assistant', content: 'a1', turn_id: 't0' }]
+                        : [],
+                    inflight_turn: { source: 'user', status: 'running', turn_id: turnId },
+                };
+                S.ceoFeedRenderedMessageKeys = withMessages ? ['m:-:user:0', 'm:t0:assistant:0'] : [];
+                if (withMessages) {
+                    ['m:-:user:0', 'm:t0:assistant:0'].forEach((key) => {
+                        const message = document.createElement('div');
+                        message.dataset.ceoKey = key;
+                        U.ceoFeed.appendChild(message);
+                    });
+                }
+                const turn = createPendingCeoTurn('user', { scrollMode: 'preserve' });
+                turn.turnId = turnId;
+                turn.el.dataset.ceoKey = `turn:${turnId}`;
+                S.ceoPendingTurns.push(turn);
+                renderCeoTurnsIntoTurn(turn, ledgerTurns);
+                applyCeoToolEventToTurn(turn, {
+                    kind: 'tool_start', tool_name: 'exec', status: 'running', tool_call_id: 'call-a', turn_seq: 1,
+                    arguments_text: 'exec (purpose=live)', timestamp: '2026-12-11T09:00:02Z', source: 'user',
+                });
+                const liveChip = turn.liveToolStepsEl.querySelector('[data-tool-call-id="call-a"]');
+                const livePanel = liveChip.livePanelEl;
+                liveChip.click();
+                turn.flowEl.open = true;
+                const argsCode = livePanel.querySelector('.live-tool-field-arguments .task-trace-code');
+                const textNode = argsCode.firstChild;
+                const range = document.createRange();
+                range.selectNodeContents(textNode);
+                const selection = window.getSelection();
+                selection.removeAllRanges();
+                selection.addRange(range);
+                liveChip.focus();
+                return { turn, liveChip, livePanel, textNode, selection, selectedText: selection.toString() };
+            };
+            const report = (probe) => ({
+                chipSame: probe.turn.listEl.querySelector('[data-tool-call-id="call-a|fc-a"]') === probe.liveChip,
+                panelSame: probe.turn.listEl.querySelector('.task-trace-round-panel[data-tool-key="turn:1:tool:call-a|fc-a"]') === probe.livePanel,
+                selectionPreserved: probe.selection.anchorNode === probe.textNode && probe.selection.toString() === probe.selectedText,
+                focusPreserved: document.activeElement === probe.liveChip,
+                finalized: probe.turn.finalized,
+                liveHostReleased: probe.turn.liveToolStepsEl === null,
+            });
+            const direct = prepare('t-direct', false);
+            finalizeCeoTurn('done', { source: 'user', turn_id: 't-direct', turns: ledgerTurns, timestamp: '2026-12-11T09:01:00Z' });
+            const directResult = report(direct);
+            window.getSelection().removeAllRanges();
+            const incremental = prepare('t-incremental', true);
+            finalizeCeoTurn('done', {
+                source: 'user',
+                turn_id: 't-incremental',
+                turns: ledgerTurns,
+                user_messages: [{ role: 'user', content: 'q2' }],
+                timestamp: '2026-12-11T09:02:00Z',
+            });
+            const incrementalResult = report(incremental);
+            await whenTraceHydrationSettled();
+            return { direct: directResult, incremental: incrementalResult };
+        }"""
+    )
+
+    expected = {
+        "chipSame": True,
+        "panelSame": True,
+        "selectionPreserved": True,
+        "focusPreserved": True,
+        "finalized": True,
+        "liveHostReleased": True,
+    }
+    assert result == {"direct": expected, "incremental": expected}
+
+
+def test_adopted_hydration_ignores_the_stale_live_ref(browser_page):
+    pending: dict[str, list[Route]] = {}
+
+    def hold(route: Route) -> None:
+        ref = parse_qs(urlparse(route.request.url).query).get("ref", [""])[0]
+        pending.setdefault(ref, []).append(route)
+
+    browser_page.route("**/api/content/open*", hold)
+    browser_page.evaluate(
+        """() => {
+            document.getElementById('boot-shell').hidden = true;
+            document.getElementById('app-layout').classList.remove('boot-hidden');
+            U.ceoFeed.replaceChildren();
+            S.activeSessionId = 'browser-hydration';
+            S.ceoFeedRenderSessionId = 'browser-hydration';
+            S.ceoFeedFollowLatest = false;
+            const turn = createPendingCeoTurn('user', { scrollMode: 'preserve' });
+            const oldTurns = [{
+                seq: 1, turn_id: 'turn-1', text: '', status: 'completed',
+                tools: [{ tool_call_id: 'call-a|fc-a', tool_name: 'exec', status: 'success', arguments_text: '{}', output_text: 'old preview', output_ref: 'artifact:old' }],
+            }];
+            renderCeoTurnsIntoTurn(turn, oldTurns);
+            applyCeoToolEventToTurn(turn, {
+                kind: 'tool_start', tool_name: 'exec', status: 'running', tool_call_id: 'call-a', turn_seq: 1,
+                arguments_text: 'exec (purpose=live)', output_ref: 'artifact:old', timestamp: '2026-12-11T09:00:02Z', source: 'user',
+            });
+            const liveChip = turn.liveToolStepsEl.querySelector('[data-tool-call-id="call-a"]');
+            liveChip.click();
+            window.__hydrationProbe = {
+                turn,
+                liveChip,
+                livePanel: liveChip.livePanelEl,
+                outputCode: liveChip.livePanelEl.querySelector('.live-tool-field-output .task-trace-code'),
+                newTurns: [{
+                    seq: 1, turn_id: 'turn-1', text: '', status: 'completed',
+                    tools: [{ tool_call_id: 'call-a|fc-a', tool_name: 'exec', status: 'success', arguments_text: '{}', output_text: 'new preview', output_ref: 'artifact:new' }],
+                }],
+            };
+        }"""
+    )
+
+    def wait_for_ref(ref: str) -> None:
+        for _ in range(200):
+            if pending.get(ref):
+                return
+            browser_page.wait_for_timeout(10)
+        pytest.fail(f"hydration request for {ref!r} was not observed")
+
+    wait_for_ref("artifact:old")
+    browser_page.evaluate(
+        """() => {
+            const probe = window.__hydrationProbe;
+            probe.turn.liveToolBatchOpen = false;
+            probe.turn.liveToolBatchGroupIndex = null;
+            renderCeoTurnsIntoTurn(probe.turn, probe.newTurns, { mode: 'keyed' });
+        }"""
+    )
+    wait_for_ref("artifact:new")
+    pending["artifact:old"][0].fulfill(
+        status=200,
+        content_type="application/json",
+        body=json.dumps({"ok": True, "content": "OLD FULL OUTPUT", "start_line": 1, "end_line": 1, "line_count": 1}),
+    )
+    pending["artifact:new"][0].fulfill(
+        status=200,
+        content_type="application/json",
+        body=json.dumps({"ok": True, "content": "NEW FULL OUTPUT", "start_line": 1, "end_line": 1, "line_count": 1}),
+    )
+    browser_page.wait_for_function("window.__hydrationProbe.outputCode.dataset.outputHydrated === 'true'")
+    result = browser_page.evaluate(
+        """() => ({
+            text: window.__hydrationProbe.outputCode.textContent,
+            owner: window.__hydrationProbe.liveChip.dataset.ceoOwner,
+            ref: window.__hydrationProbe.outputCode.dataset.outputRef,
+        })"""
+    )
+
+    assert result == {"text": "NEW FULL OUTPUT", "owner": "ledger", "ref": "artifact:new"}
+    assert sorted(pending) == ["artifact:new", "artifact:old"]
+    assert len(pending["artifact:old"]) == 1
+    assert len(pending["artifact:new"]) == 1
 
 
 def test_keyed_rail_reorders_removes_and_falls_back_on_duplicate_identity(browser_page):
