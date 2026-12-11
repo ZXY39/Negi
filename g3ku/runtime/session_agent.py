@@ -6217,12 +6217,36 @@ class RuntimeAgentSession:
             self._active_turn_id = None
         else:
             self._last_stop_reason = ""
+        # 暂停先把 `is_running` 置 false：紧随其后的残留闸门可能把在飞快照整条掐掉，前端
+        # 手里那条 inflight 也会被清空。这一轮的用户行于是没有任何地方可补——所以随确认帧
+        # 带上它（只留前端认的字段），前端据它把本轮补回缓存，而不是整条条目被删。
+        paused_user_messages = [
+            {
+                "role": "user",
+                **{
+                    key: item[key]
+                    for key in (
+                        "content",
+                        "attachments",
+                        "timestamp",
+                        "turn_id",
+                        "sender_label",
+                        "sender_id",
+                    )
+                    if item.get(key) not in (None, "", [])
+                },
+            }
+            for item in list((paused_snapshot or {}).get("user_messages") or [])
+            if isinstance(item, dict) and str(item.get("role") or "").strip().lower() == "user"
+        ]
         await self._emit(
             "control_ack",
             action="pause",
             accepted=True,
             source=self._internal_prompt_source() or "user",
             **({"turn_id": paused_turn_id} if paused_turn_id else {}),
+            # 前端即使已经按残留闸门清掉在飞快照，也能凭这一行把本轮的用户气泡补回来。
+            **({"user_messages": paused_user_messages} if paused_user_messages else {}),
             # 被掐掉的工具永远进不了账本，而暂停后前端会按缓存重建轨道：随确认帧把这几条
             # 送过去，暂停态的工具行才不会在收尾那一帧消失。
             **(

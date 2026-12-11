@@ -707,10 +707,12 @@ def _turn_snapshot_is_live(session: Any, snapshot: dict[str, Any] | None) -> boo
 
 
 def _settle_stale_inflight_turn(session: Any, snapshot: dict[str, Any] | None) -> dict[str, Any] | None:
-    """残留在飞快照的出站闸门：回合已结束就只留账本轨迹，不留纯工具尾巴。
+    """残留在飞快照的出站闸门：回合已结束就把在飞工具收成终态，不留 `running` 尾巴。
 
     账本行在收尾时已经被落成终态（见 `session_agent` 的收尾兜底），所以在飞尾巴到了这
-    一步没有任何新信息：留着它只会让同一批工具在每轮末尾重画成 `running`。
+    一步要改成 `interrupted` 的 settled 轨迹：原样留着只会让同一批工具在每轮末尾重画成
+    `running`，而连工具一起整条丢掉，会把「只有工具在飞」的那一轮（手动暂停、错误收尾）
+    连同用户行从热态里抹掉。
     """
     if not isinstance(snapshot, dict):
         return None
@@ -738,9 +740,16 @@ def _settle_stale_inflight_turn(session: Any, snapshot: dict[str, Any] | None) -
         else [],
     }
     snapshot_turns = list(settled.get("turns") or [])
-    if not snapshot_turns and not str(settled.get("assistant_text") or "").strip():
-        # 除了那批残留在飞工具之外什么都没有：整条不下发，否则前端照样会铺出一组空壳。
+    settled_tools = list(settled.get("settled_inflight_tools") or [])
+    if not snapshot_turns and not str(settled.get("assistant_text") or "").strip() and not settled_tools:
+        # 连账本、正文和这批残留工具都没有：整条不下发，否则前端照样会铺出一组空壳。
+        # 残留工具本身就是展示物（收进 settled 之后画成 interrupted，不是转圈行）：只按
+        # 「工具都没了」判空会把「暂停/收尾时只有工具在飞」的一轮整条丢掉，前端随即清掉
+        # 缓存 inflight，本轮的用户行、暂停气泡与工具轨道一起从热态消失。
         return None
+    if str(snapshot.get("status") or "").strip().lower() == "paused":
+        # 被暂停掐掉的那一轮还没真正收尾：状态跟着快照走，别被抹成「正常完成」。
+        settled["status"] = "paused"
     return settled
 
 

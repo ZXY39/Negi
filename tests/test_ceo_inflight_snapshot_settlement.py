@@ -2,7 +2,11 @@
 
 第 1 层把收尾兜底补上了，但快照是另一条出站口：只要会话状态里还留着一条
 `running` 的在飞快照，刷新三次就会拿到三次"还在跑"的工具行——前端没有别的判据，
-只能照它画转圈。这一层是出站闸门：回合没活着就只留账本轨迹，别留纯工具尾巴。
+只能照它画转圈。这一层是出站闸门：回合没活着就把在飞工具收成 settled 终态。
+
+闸门的判空口径后来放宽过一次（暂停吞气泡那条根因）：只有工具在飞的一轮不再整条丢掉，
+否则前端会清掉缓存 inflight，把这一轮的用户行、暂停气泡与工具轨道一起抹掉。不许重画
+转圈这件事改由 settled 状态承担——工具一律 `interrupted`，账本与用户行因此留得住。
 """
 
 from __future__ import annotations
@@ -50,12 +54,17 @@ def _all_tool_statuses(payload: dict[str, Any]) -> list[str]:
     return statuses
 
 
-def test_finished_turn_with_only_inflight_tools_is_not_sent() -> None:
+def test_finished_turn_keeps_its_settled_tool_rows_instead_of_dropping_the_turn() -> None:
     session = _session(is_running=False)
 
     payload = websocket_ceo._build_live_turn_payload(session, "web:test", None)
 
-    assert payload["inflight_turn"] is None, "回合已结束、又没有账本内容时整条不下发"
+    inflight = payload["inflight_turn"]
+    assert inflight is not None, "只有工具在飞也是展示物，整条丢掉会把这一轮的用户行一起抹掉"
+    assert inflight["status"] == "completed", "收尾就是 completed，不许回到 running"
+    assert inflight["inflight_tools"] == [], "在飞尾巴要转进 settled"
+    assert "running" not in _all_tool_statuses(payload), "已结束回合里不许出现 running 工具行"
+    assert inflight["settled_inflight_tools"][0]["status"] == "interrupted"
 
 
 def test_finished_turn_keeps_its_ledger_but_drops_the_open_tool_tail() -> None:
