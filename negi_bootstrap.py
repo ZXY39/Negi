@@ -490,8 +490,53 @@ def _managed_runtime_processes() -> list[int]:
     return list(dict.fromkeys(pids))
 
 
+def _runtime_status_item(port: int, *, timeout: float = 3.0) -> dict[str, object]:
+    """`GET /api/bootstrap/status` 的 item：端口没人应答、或对面不是 Negi 时给空字典。"""
+    try:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{int(port)}/api/bootstrap/status", timeout=timeout
+        ) as resp:
+            payload = json.loads(resp.read().decode("utf-8") or "{}")
+    except Exception:
+        return {}
+    item = payload.get("item") if isinstance(payload, dict) else None
+    return item if isinstance(item, dict) else {}
+
+
+def _runtime_workspace_on_port(port: int) -> str:
+    """端口上那台运行时自报的 workspace；读不到就是空串。"""
+    identity = _runtime_status_item(port).get("runtime_identity")
+    if not isinstance(identity, dict):
+        return ""
+    return str(identity.get("workspace") or "").strip()
+
+
+def _workspace_is_this_checkout(workspace: object) -> bool:
+    text = str(workspace or "").strip()
+    if not text:
+        return False
+
+    def _normalized(value: object) -> str:
+        return os.path.normcase(os.path.abspath(str(value))).rstrip("\\/")
+
+    try:
+        return _normalized(text) == _normalized(PROJECT_ROOT)
+    except (OSError, ValueError):
+        return False
+
+
 def _request_runtime_exit(port: int, *, timeout: float = 20.0) -> bool:
-    """`POST /api/bootstrap/exit`：让运行时自己停车并退出（与启动器旧实现同一入口）。"""
+    """`POST /api/bootstrap/exit`：让运行时自己停车并退出（与启动器旧实现同一入口）。
+
+    发请求前先问对方是谁：一台机器上可以并存两份 checkout（`C:\\Negi` 与 G3KU-Agent 共用
+    一个 remote），候选端口里的 `DEFAULT_WEB_PORT` 可能正听着别人家的实例——不看身份就发，
+    重启自己会把别人关掉（2026-12-11 实测：Negi 重启把 18790 的 G3KU 实例静默优雅退出了）。
+    对方自报的 workspace 不是本 checkout 就不发；对方不报身份（老版本、或根本不是 Negi）
+    时保持旧行为，照发。
+    """
+    workspace = _runtime_workspace_on_port(port)
+    if workspace and not _workspace_is_this_checkout(workspace):
+        return False
     body = json.dumps({"pause_running_work": True}).encode("utf-8")
     request = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/bootstrap/exit",

@@ -672,3 +672,80 @@ def test_uv_sync_keeps_dev_extras_when_present(monkeypatch, tmp_path):
     monkeypatch.setattr(negi_bootstrap, '_python_has_module', lambda python, module: False)
     negi_bootstrap._ensure_project_installed()
     assert calls == [['uv', 'sync', '--frozen']]
+
+
+def test_exit_request_skips_a_port_owned_by_another_checkout(monkeypatch) -> None:
+    """默认端口回退不能打到同机另一份 checkout 上。
+
+    2026-12-11 实测：C:\\Negi 重启时自己那台 18791 回了 409，回收按候选端口继续试，
+    最后回退到 DEFAULT_WEB_PORT=18790，把同机 G3KU-Agent 的实例优雅关掉了。
+    对方 `/api/bootstrap/status` 报的 workspace 不是本 checkout 时，绝不能发退出请求。
+    """
+    monkeypatch.setattr(
+        negi_bootstrap, '_runtime_workspace_on_port', lambda _port: r'C:\other\G3KU-Agent'
+    )
+
+    def _forbidden(*_args, **_kwargs):
+        raise AssertionError("must not ask another checkout's runtime to exit")
+
+    monkeypatch.setattr(negi_bootstrap.urllib.request, 'urlopen', _forbidden)
+
+    assert negi_bootstrap._request_runtime_exit(18790) is False
+
+
+def test_exit_request_still_asks_this_checkout(monkeypatch) -> None:
+    """本 checkout 的实例照旧发退出请求；`C:\\Negi` 与 `C:/Negi` 这种写法差异不算别人家。"""
+    seen = {}
+
+    class _Response:
+        status = 200
+
+        def read(self) -> bytes:
+            return b'{"ok": true}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    def _fake_urlopen(request, timeout=None):  # noqa: ARG001 - 只关心请求地址
+        seen['url'] = getattr(request, 'full_url', str(request))
+        return _Response()
+
+    monkeypatch.setattr(
+        negi_bootstrap,
+        '_runtime_workspace_on_port',
+        lambda _port: str(negi_bootstrap.PROJECT_ROOT).replace('\\', '/'),
+    )
+    monkeypatch.setattr(negi_bootstrap.urllib.request, 'urlopen', _fake_urlopen)
+
+    assert negi_bootstrap._request_runtime_exit(18791) is True
+    assert seen['url'].endswith('/api/bootstrap/exit')
+
+
+def test_exit_request_keeps_old_behavior_when_identity_is_unknown(monkeypatch) -> None:
+    """对方不报身份（老版本、或根本不是 Negi）时照发：否则老实例只能退化成强杀。"""
+    called = []
+
+    class _Response:
+        status = 200
+
+        def read(self) -> bytes:
+            return b'{"ok": true}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    def _fake_urlopen(request, timeout=None):  # noqa: ARG001
+        called.append(getattr(request, 'full_url', str(request)))
+        return _Response()
+
+    monkeypatch.setattr(negi_bootstrap, '_runtime_workspace_on_port', lambda _port: '')
+    monkeypatch.setattr(negi_bootstrap.urllib.request, 'urlopen', _fake_urlopen)
+
+    assert negi_bootstrap._request_runtime_exit(18790) is True
+    assert called and called[0].endswith('/api/bootstrap/exit')
