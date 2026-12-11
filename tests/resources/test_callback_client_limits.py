@@ -59,6 +59,19 @@ class _RaisingClient:
         raise self._error
 
 
+class _FlakyClient:
+    def __init__(self, error: Exception, *, failures: int) -> None:
+        self._error = error
+        self._failures = failures
+        self.posts = 0
+
+    async def post(self, *args, **kwargs):
+        self.posts += 1
+        if self.posts <= self._failures:
+            raise self._error
+        return SimpleNamespace(status_code=200)
+
+
 class _Stub:
     """只借真方法的壳：回调车道的计数与抛错必须按真实调用形状验，不能只测纯函数。"""
 
@@ -193,6 +206,46 @@ def test_a_dropped_event_delivery_is_counted_by_type_and_rate_limited(monkeypatc
     assert 'latest=task.node.patch' in drop_lines[0]
     assert "by_type={'task.node.patch': 1}" in drop_lines[0]
     assert 'pool=' in drop_lines[0]
+
+
+def test_terminal_node_patch_retries_until_delivery(monkeypatch) -> None:
+    import main.service.runtime_service as module
+
+    async def _no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(module.asyncio, 'sleep', _no_sleep)
+    client = _FlakyClient(httpx.ConnectTimeout('loop stalled'), failures=2)
+    service = _Stub(client)
+
+    asyncio.run(service._deliver_task_event_callback({
+        'event_type': 'task.node.patch',
+        'data': {'node': {'node_id': 'node:done', 'status': 'success'}},
+    }))
+
+    assert client.posts == 3
+    assert service._task_event_delivery_dropped_by_type == {}
+    assert service._task_event_stats['task_event_delivery_dropped_count'] == 0.0
+
+
+def test_terminal_node_patch_retry_is_bounded(monkeypatch) -> None:
+    import main.service.runtime_service as module
+
+    async def _no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(module.asyncio, 'sleep', _no_sleep)
+    client = _FlakyClient(httpx.ConnectTimeout('loop stalled'), failures=10)
+    service = _Stub(client)
+
+    asyncio.run(service._deliver_task_event_callback({
+        'event_type': 'task.node.patch',
+        'data': {'node': {'node_id': 'node:done', 'status': 'failed'}},
+    }))
+
+    assert client.posts == 3
+    assert service._task_event_delivery_dropped_by_type == {'task.node.patch': 1}
+    assert service._task_event_stats['task_event_delivery_dropped_count'] == 1.0
 
 
 def test_referrer_labels_name_the_pending_proactor_operation() -> None:

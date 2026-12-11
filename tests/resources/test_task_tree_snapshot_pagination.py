@@ -157,6 +157,34 @@ def test_tree_snapshot_subtree_scope_keeps_full_subtree_semantics(tmp_path: Path
     assert root.node_id in subtree.nodes_by_id
 
 
+def test_tree_reconciliation_uses_only_light_projection(tmp_path: Path, monkeypatch):
+    service = _build_service(tmp_path)
+    task, root = _create_tree_with_children(service, child_count=2)
+    child_id = sorted(service.query_service.get_tree_snapshot(task.task_id).nodes_by_id[root.node_id].auxiliary_child_ids)[0]
+    service.log_service.update_node_status(task.task_id, child_id, status='success')
+
+    def _forbidden(*_args, **_kwargs):
+        raise AssertionError('light reconciliation must not read notification, runtime-node, or pause detail lanes')
+
+    monkeypatch.setattr(service.store, 'list_task_delivered_notifications', _forbidden)
+    monkeypatch.setattr(service.store, 'iter_nodes', _forbidden)
+    monkeypatch.setattr(service.store, 'get_task_node_pause', _forbidden)
+    recorder = RuntimeDebugRecorder()
+    recorder._threshold_ms = 0.0
+    service.query_service._debug_recorder = recorder
+
+    payload = service.get_task_tree_reconciliation_payload(task.task_id)
+
+    assert payload is not None and payload['ok'] is True
+    assert payload['root_node_id'] == root.node_id
+    assert payload['nodes_by_id'][root.node_id]['auxiliary_child_ids']
+    assert payload['nodes_by_id'][child_id]['status'] == 'success'
+    assert 'title' not in payload['nodes_by_id'][child_id]
+    assert 'pending_notice_count' not in payload['nodes_by_id'][child_id]
+    sections = {str(item.get('section') or '') for item in recorder.snapshot()}
+    assert 'query_service.get_tree_reconciliation' in sections
+
+
 def test_tree_snapshot_build_lands_on_the_long_block_board(tmp_path: Path):
     """树快照的构建三段必须在长块榜上有名字。
 

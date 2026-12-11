@@ -5156,6 +5156,7 @@ def test_load_task_detail_announces_tree_load_only_for_real_opens() -> None:
             snapshotCalls.push({ taskId, announceLoad: options?.announceLoad });
             return null;
           },
+          startTaskTreeReconciliation: () => {},
           S: { currentTaskId: "", treeFitOnNextRender: false },
         };
         const loadTaskDetail = vm.runInNewContext(`(${tail.slice(0, end)})`, context);
@@ -6198,6 +6199,112 @@ def test_tree_node_pause_chip_sits_inside_top_left_and_title_yields() -> None:
     ]
     assert len(yield_rules) == 1, yield_rules
     assert re.search(r"\btext-indent\s*:", yield_rules[0]), yield_rules[0]
+
+
+def test_tree_reconciliation_repairs_missed_terminal_patch_without_full_reload() -> None:
+    result = _run_node_script(
+        """
+        const fs = require("fs");
+        const vm = require("vm");
+        global.window = global;
+        const T0 = "2026-12-11T10:00:00+00:00";
+        const T1 = "2026-12-11T10:00:01+00:00";
+        const T2 = "2026-12-11T10:00:02+00:00";
+        global.S = {
+          currentTaskId: "task:test",
+          currentTask: { status: "in_progress", updated_at: T0, is_paused: false, pause_requested: false },
+          taskSummary: { status: "in_progress", updated_at: T0 },
+          treeRootNodeId: "", treeNodesById: {}, treeSnapshotVersion: "", treeView: null,
+          treeLargeMode: false, treeDirtyParentsById: {}, treeBranchSyncInFlightById: {},
+          treeBranchSyncQueuedById: {}, treeBranchSyncTokenById: {}, treeSelectedRoundByNodeId: {},
+          taskNodeDetails: {}, liveFrameMap: {}, treeExpandedNodeIds: new Set(), treeFoldedNodeIds: new Set(),
+        };
+        global.U = {};
+        global.ApiClient = {};
+        global.showToast = () => {};
+        global.isAbortLike = () => false;
+        global.renderTree = () => {};
+        global.loadTaskTreeSnapshot = async () => {};
+        global.refreshTaskTreeSearchResultsIfVisible = () => {};
+        const code = ["g3ku/web/frontend/tasks/tree-store.js", "g3ku/web/frontend/tasks/tree-view.js", "g3ku/web/frontend/tasks/node-detail-store.js", "g3ku/web/frontend/tasks/node-detail.js", "g3ku/web/frontend/org_graph_task_view.js"].map((name) => fs.readFileSync(name, "utf8")).join("\\n");
+        vm.runInThisContext(code);
+        let refreshCount = 0;
+        let headerCount = 0;
+        const branchSyncIds = [];
+        global.refreshRenderedTreeNodeStatus = () => { refreshCount += 1; };
+        global.refreshTaskTreeSearchResultsIfVisible = () => {};
+        global.scheduleTaskTreeBranchSync = (nodeId) => { branchSyncIds.push(nodeId); };
+        global.renderTaskDetailHeader = () => { headerCount += 1; };
+        const root = (updatedAt, childIds, fingerprint) => ({
+          node_id: "root", title: "root", status: "in_progress", node_kind: "execution",
+          updated_at: updatedAt, auxiliary_child_ids: childIds, children_fingerprint: fingerprint,
+        });
+        const child = (status, updatedAt) => ({
+          node_id: "child", parent_node_id: "root", title: "child", status,
+          node_kind: "execution", updated_at: updatedAt, auxiliary_child_ids: [], children_fingerprint: "",
+        });
+        applyTaskTreeSnapshotPayload({
+          task_id: "task:test", root_node_id: "root", snapshot_version: "1",
+          nodes_by_id: { root: root(T0, ["child"], "fp0"), child: child("in_progress", T0) },
+        });
+        const visibleIds = () => {
+          const ids = [];
+          const walk = (node) => {
+            if (!node) return;
+            ids.push(node.node_id);
+            treeViewChildren(node).forEach(walk);
+          };
+          walk(buildCurrentTaskTreeView());
+          return ids.sort();
+        };
+        const changed = applyTaskTreeReconciliationPayload({
+          task_id: "task:test", root_node_id: "root", task_status: "in_progress", task_updated_at: T1,
+          snapshot_version: "2",
+          nodes_by_id: {
+            root: root(T1, ["child", "new-child"], "fp1"),
+            child: child("success", T1),
+            "new-child": { node_id: "new-child", parent_node_id: "root", status: "in_progress", updated_at: T1, auxiliary_child_ids: [] },
+          },
+        });
+        const afterTerminal = {
+          changed,
+          status: S.treeNodesById.child.status,
+          visibleIds: visibleIds(),
+          branchSyncIds: [...branchSyncIds],
+          refreshCount,
+          headerCount,
+          unknownNodeAdopted: !!S.treeNodesById["new-child"],
+        };
+        const staleChanged = applyTaskTreeReconciliationPayload({
+          task_id: "task:test", root_node_id: "root", task_status: "in_progress", task_updated_at: T0,
+          snapshot_version: "3",
+          nodes_by_id: { root: root(T0, ["child"], "fp0"), child: child("in_progress", T0) },
+        });
+        const afterStale = { changed: staleChanged, status: S.treeNodesById.child.status, refreshCount };
+        applyTaskTreeReconciliationPayload({
+          task_id: "task:test", root_node_id: "root", task_status: "in_progress", task_updated_at: T2,
+          snapshot_version: "4",
+          nodes_by_id: {
+            root: root(T2, ["child", "new-child"], "fp1"),
+            child: child("in_progress", T2),
+            "new-child": { node_id: "new-child", parent_node_id: "root", status: "in_progress", updated_at: T2, auxiliary_child_ids: [] },
+          },
+        });
+        console.log(JSON.stringify({ afterTerminal, afterStale, reopenedIds: visibleIds() }));
+        """
+    )
+
+    assert result["afterTerminal"] == {
+        "changed": True,
+        "status": "success",
+        "visibleIds": ["root"],
+        "branchSyncIds": ["root"],
+        "refreshCount": 1,
+        "headerCount": 0,
+        "unknownNodeAdopted": False,
+    }
+    assert result["afterStale"] == {"changed": False, "status": "success", "refreshCount": 1}
+    assert result["reopenedIds"] == ["child", "root"]
 
 
 def test_stale_subtree_refetch_cannot_regress_terminal_node() -> None:

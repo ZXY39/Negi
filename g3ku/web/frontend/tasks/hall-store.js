@@ -371,6 +371,7 @@ function handleTaskEvent(payload) {
         return;
     }
     if (payload.type === "task.terminal" && payload.data?.task) {
+        if (typeof stopTaskTreeReconciliation === "function") stopTaskTreeReconciliation();
         S.currentTask = { ...(S.currentTask || {}), ...payload.data.task };
         S.taskSummary = { ...(S.taskSummary || {}), ...payload.data.task };
         renderTaskTokenStats();

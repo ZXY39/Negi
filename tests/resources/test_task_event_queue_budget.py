@@ -100,6 +100,30 @@ def test_terminal_event_buys_a_slot_instead_of_being_dropped() -> None:
     assert service._task_event_stats['task_event_dropped_count'] == 1.0
 
 
+def test_terminal_node_patch_buys_a_slot_instead_of_being_dropped() -> None:
+    service = _Queue()
+    for index in range(_TASK_EVENT_QUEUE_MAX_ITEMS):
+        service._task_event_pending.append({
+            'event_type': 'task.node.patch',
+            'task_id': f'task:{index}',
+            'data': {'node': {'node_id': f'node:{index}', 'status': 'in_progress'}},
+        })
+
+    service.enqueue({
+        'event_type': 'task.node.patch',
+        'task_id': 'task:a',
+        'data': {'node': {'node_id': 'node:done', 'status': 'success'}},
+    })
+
+    queued_ids = {
+        str(((item.get('data') or {}).get('node') or {}).get('node_id') or '')
+        for item in service._task_event_pending
+    }
+    assert 'node:done' in queued_ids
+    assert len(service._task_event_pending) == _TASK_EVENT_QUEUE_MAX_ITEMS
+    assert service._task_event_stats['task_event_dropped_count'] == 1.0
+
+
 def test_pressure_scan_reports_composition_and_estimate() -> None:
     service = _Queue()
     service._task_event_avg_item_bytes = {'task.live.patch': 5000}

@@ -6,6 +6,7 @@ function setTaskSelectionEmptyVisible(visible) {
 }
 
 function resetTaskTreeSnapshotState({ clearDirty = true } = {}) {
+    stopTaskTreeReconciliation();
     Object.values(S.treeBranchSyncTokenById || {}).forEach((token) => {
         if (token) window.clearTimeout(token);
     });
@@ -74,6 +75,81 @@ function applyTaskTreeSnapshotPayload(payload = {}) {
     // applyTaskTreeSnapshotChunkPayload + loadTaskTreeSnapshot。
     applyTaskTreeSnapshotChunkPayload(payload, { isFirstChunk: true });
     refreshTaskTreeSearchResultsIfVisible();
+}
+
+function applyTaskTreeReconciliationPayload(payload = {}) {
+    const taskId = String(payload?.task_id || "").trim();
+    if (!taskId || taskId !== String(S.currentTaskId || "").trim()) return false;
+    const sourceNodes = payload?.nodes_by_id && typeof payload.nodes_by_id === "object" ? payload.nodes_by_id : {};
+    const nextNodesById = { ...(S.treeNodesById || {}) };
+    const branchSyncIds = new Set();
+    let changed = false;
+    Object.entries(sourceNodes).forEach(([nodeId, node]) => {
+        const normalizedNodeId = String(nodeId || node?.node_id || "").trim();
+        if (!normalizedNodeId) return;
+        const existing = nextNodesById[normalizedNodeId] || null;
+        const parentNodeId = String(node?.parent_node_id || "").trim();
+        if (!existing) {
+            if (parentNodeId) branchSyncIds.add(parentNodeId);
+            return;
+        }
+        const priorUpdatedAt = String(existing?.updated_at || "").trim();
+        const incomingUpdatedAt = String(node?.updated_at || "").trim();
+        if (priorUpdatedAt && incomingUpdatedAt && incomingUpdatedAt < priorUpdatedAt) return;
+        const priorChildIds = snapshotNodeVisibleChildIds(existing);
+        const incomingChildIds = Array.isArray(node?.auxiliary_child_ids)
+            ? node.auxiliary_child_ids.map((item) => String(item || "").trim()).filter(Boolean)
+            : priorChildIds;
+        const structureChanged = priorChildIds.join("\n") !== incomingChildIds.join("\n")
+            || String(existing?.children_fingerprint || "") !== String(node?.children_fingerprint || "")
+            || String(existing?.parent_node_id || "") !== parentNodeId;
+        if (structureChanged) branchSyncIds.add(normalizedNodeId);
+        const merged = normalizeTaskTreeSnapshotNode({
+            ...existing,
+            ...node,
+            auxiliary_child_ids: incomingChildIds,
+        }, existing);
+        nextNodesById[normalizedNodeId] = merged;
+        const scalarChanged = [
+            "status", "updated_at", "children_fingerprint", "parent_node_id",
+            "is_paused", "pause_requested", "pause_reason",
+        ].some((key) => merged?.[key] !== existing?.[key]);
+        if (scalarChanged || structureChanged) {
+            changed = true;
+            if (String(S.rootNode?.node_id || "").trim() === normalizedNodeId) {
+                S.rootNode = { ...(S.rootNode || {}), ...merged };
+            }
+            if (S.taskNodeDetails?.[normalizedNodeId]) {
+                S.taskNodeDetails[normalizedNodeId] = { ...S.taskNodeDetails[normalizedNodeId], ...merged };
+            }
+            if (String(S.currentNodeDetail?.node_id || "").trim() === normalizedNodeId) {
+                S.currentNodeDetail = { ...(S.currentNodeDetail || {}), ...merged };
+            }
+        }
+    });
+    const currentTaskUpdatedAt = String(S.currentTask?.updated_at || "").trim();
+    const incomingTaskUpdatedAt = String(payload?.task_updated_at || "").trim();
+    const incomingTaskStatus = String(payload?.task_status || "").trim();
+    const taskIsFresh = !currentTaskUpdatedAt || !incomingTaskUpdatedAt || incomingTaskUpdatedAt >= currentTaskUpdatedAt;
+    const taskChanged = taskIsFresh && !!incomingTaskStatus && incomingTaskStatus !== String(S.currentTask?.status || "").trim();
+    if (taskChanged) {
+        S.currentTask = { ...(S.currentTask || {}), status: incomingTaskStatus, updated_at: incomingTaskUpdatedAt || currentTaskUpdatedAt };
+        S.taskSummary = { ...(S.taskSummary || {}), status: incomingTaskStatus, updated_at: incomingTaskUpdatedAt || currentTaskUpdatedAt };
+        changed = true;
+    }
+    if (String(payload?.snapshot_version || "").trim()) {
+        S.treeSnapshotVersion = String(payload.snapshot_version || "").trim();
+    }
+    if (changed) {
+        S.treeNodesById = nextNodesById;
+        S.treeView = null;
+        if (typeof refreshRenderedTreeNodeStatus === "function") refreshRenderedTreeNodeStatus();
+        if (typeof refreshTaskTreeSearchResultsIfVisible === "function") refreshTaskTreeSearchResultsIfVisible();
+    }
+    if (taskChanged && typeof renderTaskDetailHeader === "function") renderTaskDetailHeader();
+    if (taskChanged && treeTaskIsTerminal()) stopTaskTreeReconciliation();
+    branchSyncIds.forEach((nodeId) => scheduleTaskTreeBranchSync(nodeId));
+    return changed || branchSyncIds.size > 0;
 }
 
 // 渲染时发现根节点已不在快照缓存中（增量合并把树搞成了残缺态）：展示空态的
@@ -323,11 +399,48 @@ function treeDetailViewActive() {
     return typeof isTaskDetailsViewActive !== "function" || isTaskDetailsViewActive();
 }
 
+const TASK_TREE_RECONCILE_MS = 5000;
+
+function stopTaskTreeReconciliation() {
+    if (S.treeReconcileTimer) window.clearInterval(S.treeReconcileTimer);
+    S.treeReconcileTimer = null;
+    S.treeReconcileTaskId = "";
+}
+
+function startTaskTreeReconciliation(taskId = S.currentTaskId) {
+    const normalizedTaskId = String(taskId || "").trim();
+    stopTaskTreeReconciliation();
+    if (!normalizedTaskId || !String(S.treeRootNodeId || "").trim() || treeTaskIsTerminal()) return;
+    S.treeReconcileTaskId = normalizedTaskId;
+    S.treeReconcileTimer = window.setInterval(() => {
+        void reconcileTaskTreeProjection(normalizedTaskId);
+    }, TASK_TREE_RECONCILE_MS);
+}
+
+async function reconcileTaskTreeProjection(taskId = S.currentTaskId) {
+    const normalizedTaskId = String(taskId || "").trim();
+    if (!normalizedTaskId || normalizedTaskId !== String(S.currentTaskId || "").trim()) return;
+    if (!String(S.treeRootNodeId || "").trim() || !treeDetailViewActive() || treeTaskIsTerminal()) return;
+    if (S.treeReconcileInFlightTaskId) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    S.treeReconcileInFlightTaskId = normalizedTaskId;
+    try {
+        const payload = await ApiClient.getTaskTreeReconciliation(normalizedTaskId);
+        if (normalizedTaskId !== String(S.currentTaskId || "").trim() || !treeDetailViewActive()) return;
+        applyTaskTreeReconciliationPayload(payload || {});
+    } catch {
+        // 对账只是丢帧兜底，失败留给下一拍，不打断实时事件车道。
+    } finally {
+        if (S.treeReconcileInFlightTaskId === normalizedTaskId) S.treeReconcileInFlightTaskId = "";
+    }
+}
+
 // 离开任务详情视图的"掐尾"：分块整树加载循环、懒加载分支重同步及其定时器、
 // 快照自愈定时器全部失效，在途树请求回来后不再应用快照/重建树 DOM（否则会在
 // 任务大厅视图里继续阻塞主线程）。返回大厅后重新打开任何任务都会完整重载，
 // 这里丢弃的只是纯浪费的尾巴，不损失任何可见状态。
 function cancelTaskTreeLoading() {
+    stopTaskTreeReconciliation();
     const taskId = String(S.currentTaskId || "").trim();
     S.treeBulkLoadToken = Number(S.treeBulkLoadToken || 0) + 1;
     S.treeDetailGeneration = Number(S.treeDetailGeneration || 0) + 1;

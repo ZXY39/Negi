@@ -2045,6 +2045,38 @@ class TaskQueryService:
             root_round_id=str(round_id or '').strip(),
         )
 
+    def get_tree_reconciliation(self, task_id: str) -> dict[str, Any] | None:
+        task = self._store.get_task(task_id)
+        if task is None:
+            return None
+        with self._debug_track('query_service.get_tree_reconciliation'):
+            node_map, _rounds_by_parent, direct_children = self._projection_maps(task.task_id)
+        nodes_by_id = {}
+        for node_id, record in node_map.items():
+            payload = dict(getattr(record, 'payload', {}) or {})
+            is_paused = bool(getattr(record, 'is_paused', False) or payload.get('is_paused'))
+            nodes_by_id[node_id] = {
+                'node_id': node_id,
+                'parent_node_id': str(getattr(record, 'parent_node_id', '') or '').strip() or None,
+                'node_kind': str(getattr(record, 'node_kind', '') or 'execution').strip() or 'execution',
+                'status': str(getattr(record, 'status', '') or 'in_progress').strip() or 'in_progress',
+                'updated_at': str(getattr(record, 'updated_at', '') or '').strip(),
+                'children_fingerprint': str(getattr(record, 'children_fingerprint', '') or '').strip(),
+                'auxiliary_child_ids': list(direct_children.get(node_id) or []),
+                'is_paused': is_paused,
+                'pause_requested': bool(payload.get('pause_requested')) or is_paused,
+                'pause_reason': str(getattr(record, 'pause_reason', '') or payload.get('pause_reason') or '').strip(),
+            }
+        projection_meta = self._store.get_task_projection_meta(task.task_id)
+        return {
+            'task_id': task.task_id,
+            'root_node_id': str(task.root_node_id or '').strip(),
+            'task_status': str(task.status or '').strip(),
+            'task_updated_at': str(task.updated_at or '').strip(),
+            'snapshot_version': str(getattr(projection_meta, 'version', '') or '').strip() or str(max(0, len(node_map))),
+            'nodes_by_id': nodes_by_id,
+        }
+
     def _projection_maps(self, task_id: str) -> tuple[dict[str, Any], dict[str, list[Any]], dict[str, list[str]]]:
         projection_nodes = list(self._store.list_task_nodes(task_id) or [])
         node_map = {

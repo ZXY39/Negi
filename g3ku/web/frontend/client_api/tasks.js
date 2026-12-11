@@ -200,6 +200,13 @@
         });
     },
 
+    async getTaskTreeReconciliation(taskId) {
+        return this._request("GET", `/api/tasks/${taskId}/tree-reconciliation`, {
+            requestKey: `tasks:tree-reconciliation:${taskId}`,
+            timeoutMs: 15000,
+        });
+    },
+
     async getTaskNodeTreeSubtree(taskId, nodeId, { roundId = "" } = {}) {
         return this._request("GET", `/api/tasks/${taskId}/nodes/${nodeId}/tree-subtree`, {
             params: {

@@ -2018,6 +2018,7 @@ async function loadTaskDetail(taskId, { preserveView = false, reopenSocket = tru
     }
     // 打开任务：整树分块加载期间显示"正在打开任务"进度提示条（原地刷新不显示）。
     await loadTaskTreeSnapshot(taskId, { announceLoad });
+    startTaskTreeReconciliation(taskId);
     return payload;
 }
 

@@ -393,6 +393,21 @@ _TASK_EVENT_HEAVY_ITEM_BYTES = 1024 * 1024
 # 载荷本身就是"该任务当前全量状态"的事件类型：队列里同任务的旧一份可以直接被新的覆盖。
 # 只列 live.patch——node.patch/terminal/model.call 的载荷是增量或事实行，覆盖会丢账。
 _TASK_EVENT_COALESCED_EVENT_TYPES = frozenset({'task.live.patch'})
+_TASK_EVENT_TERMINAL_DELIVERY_ATTEMPTS = 3
+_TASK_EVENT_TERMINAL_RETRY_SECONDS = 0.25
+
+
+def _task_event_is_terminal(payload: dict[str, Any]) -> bool:
+    event_type = str(payload.get('event_type') or '').strip()
+    if event_type == 'task.terminal':
+        return True
+    if event_type != 'task.node.patch':
+        return False
+    data = payload.get('data') if isinstance(payload.get('data'), dict) else {}
+    node = data.get('node') if isinstance(data.get('node'), dict) else {}
+    return str(node.get('status') or '').strip().lower() in {'success', 'failed'}
+
+
 # 共享回调客户端的连接池档位。`keepalive_expiry` 必须**小于** uvicorn 的
 # `timeout_keep_alive`（默认 5s）：谁先关空闲连接是可定的，反之连接被对端悄悄 FIN 掉、
 # 池里还留着一条"可用"的 socket，下一次复用才撞上，表现是偶发一次失败的 POST。
@@ -5723,17 +5738,17 @@ class MainRuntimeService:
                     evicted_type=str(evicted.get('event_type') or '').strip(),
                     estimated_bytes=estimated_bytes,
                 )
-            elif event_type != 'task.terminal':
+            elif not _task_event_is_terminal(payload):
                 # 满了丢最新一条非终态事件（维持原语义），但要能点名丢的是哪一类。
                 self._note_task_event_drop(
                     pending, counts, event_type=event_type, evicted_type='', estimated_bytes=estimated_bytes,
                 )
                 return
             else:
-                # 终态事件必须挤出一个位置，丢了任务就永不收口。
+                # 任务终态与节点终态都必须挤出位置；节点终态丢失会让已完成分支一直挂在树上。
                 dropped = next(
                     (index for index, item in enumerate(pending)
-                     if str(item.get('event_type') or '').strip() != 'task.terminal'),
+                     if not _task_event_is_terminal(item)),
                     None,
                 )
                 if dropped is not None:
@@ -5900,29 +5915,33 @@ class MainRuntimeService:
         return batch
 
     async def _deliver_task_event_callback(self, payload: dict[str, Any]) -> None:
-        callback_targets = self._internal_callback_targets(workspace=Path.cwd(), callback_kind='event')
-        if not callback_targets:
-            return
-        for index, (callback_url, callback_token) in enumerate(callback_targets):
-            headers = self._callback_headers(token=callback_token)
-            try:
-                response = await self._post_internal_callback(
-                    callback_url,
-                    payload=payload,
-                    headers=headers,
-                    timeout=1.5,
-                )
-                if 200 <= int(response.status_code or 0) < 300:
-                    return
-                if int(response.status_code or 0) in {401, 403, 404} and index + 1 < len(callback_targets):
+        attempt_count = _TASK_EVENT_TERMINAL_DELIVERY_ATTEMPTS if _task_event_is_terminal(payload) else 1
+        for attempt in range(attempt_count):
+            callback_targets = self._internal_callback_targets(workspace=Path.cwd(), callback_kind='event')
+            if not callback_targets:
+                return
+            for index, (callback_url, callback_token) in enumerate(callback_targets):
+                headers = self._callback_headers(token=callback_token)
+                try:
+                    response = await self._post_internal_callback(
+                        callback_url,
+                        payload=payload,
+                        headers=headers,
+                        timeout=1.5,
+                    )
+                    if 200 <= int(response.status_code or 0) < 300:
+                        return
+                    if int(response.status_code or 0) in {401, 403, 404} and index + 1 < len(callback_targets):
+                        continue
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    if index + 1 < len(callback_targets):
+                        continue
                     continue
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                if index + 1 < len(callback_targets):
-                    continue
-                continue
-            break
+                break
+            if attempt + 1 < attempt_count:
+                await asyncio.sleep(_TASK_EVENT_TERMINAL_RETRY_SECONDS * (attempt + 1))
         self._note_task_event_delivery_drop(payload)
 
     def publish_worker_status_event(
@@ -14807,6 +14826,13 @@ class MainRuntimeService:
         if snapshot is None:
             return None
         return {'ok': True, **snapshot.model_dump(mode='json')}
+
+    def get_task_tree_reconciliation_payload(self, task_id: str) -> dict[str, Any] | None:
+        normalized_task_id = self.normalize_task_id(task_id)
+        payload = self.query_service.get_tree_reconciliation(normalized_task_id)
+        if payload is None:
+            return None
+        return {'ok': True, **payload}
 
     def get_task_tree_subtree_payload(
         self,

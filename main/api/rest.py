@@ -266,6 +266,18 @@ async def get_task_tree_snapshot(
     return payload
 
 
+@router.get('/tasks/{task_id}/tree-reconciliation')
+async def get_task_tree_reconciliation(task_id: str):
+    task_id = _ensure_task_route_id(task_id)
+    service = _service()
+    await service.startup()
+    task_id = service.normalize_task_id(task_id)
+    payload = await asyncio.to_thread(service.get_task_tree_reconciliation_payload, task_id)
+    if payload is None:
+        raise HTTPException(status_code=404, detail='task_not_found')
+    return payload
+
+
 @router.get('/tasks/{task_id}/nodes/{node_id}')
 async def get_task_node_detail(
     task_id: str,
