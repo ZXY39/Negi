@@ -593,6 +593,226 @@ def test_adopted_hydration_ignores_the_stale_live_ref(browser_page):
     assert len(pending["artifact:new"]) == 1
 
 
+def test_pause_closeout_adopts_live_nodes(browser_page):
+    result = browser_page.evaluate(
+        """async () => {
+            document.getElementById('boot-shell').hidden = true;
+            document.getElementById('app-layout').classList.remove('boot-hidden');
+            U.ceoFeed.replaceChildren();
+            S.activeSessionId = 'browser-pause';
+            S.ceoFeedRenderSessionId = 'browser-pause';
+            S.ceoFeedFollowLatest = false;
+            S.ceoPendingTurns = [];
+            const turn = createPendingCeoTurn('user', { scrollMode: 'preserve' });
+            turn.turnId = 't-pause';
+            turn.turns = [{
+                seq: 1, turn_id: 'turn-1', text: '', status: 'completed',
+                tools: [{ tool_call_id: 'call-a|fc-a', tool_name: 'exec', status: 'success', arguments_text: '{}', output_text: 'ledger output' }],
+            }];
+            S.ceoPendingTurns.push(turn);
+            renderCeoTurnsIntoTurn(turn, turn.turns);
+            applyCeoToolEventToTurn(turn, {
+                kind: 'tool_start', tool_name: 'exec', status: 'running', tool_call_id: 'call-a', turn_seq: 1,
+                arguments_text: 'exec (purpose=live)', timestamp: '2026-12-11T09:00:02Z', source: 'user',
+            });
+            const liveChip = turn.liveToolStepsEl.querySelector('[data-tool-call-id="call-a"]');
+            const livePanel = liveChip.livePanelEl;
+            liveChip.click();
+            finalizePausedCeoTurn('已暂停', { source: 'user', turnId: 't-pause', pausedTools: [] });
+            await whenTraceHydrationSettled();
+            return {
+                chipSame: turn.listEl.querySelector('[data-tool-call-id="call-a|fc-a"]') === liveChip,
+                panelSame: turn.listEl.querySelector('.task-trace-round-panel[data-tool-key="turn:1:tool:call-a|fc-a"]') === livePanel,
+                owner: liveChip.dataset.ceoOwner,
+                panelExpanded: livePanel.hidden === false,
+                finalized: turn.finalized,
+                liveHostReleased: turn.liveToolStepsEl === null,
+            };
+        }"""
+    )
+
+    assert result == {
+        "chipSame": True,
+        "panelSame": True,
+        "owner": "ledger",
+        "panelExpanded": True,
+        "finalized": True,
+        "liveHostReleased": True,
+    }
+
+
+def test_compression_split_moves_the_live_host_to_the_continuation(browser_page):
+    result = browser_page.evaluate(
+        """async () => {
+            document.getElementById('boot-shell').hidden = true;
+            document.getElementById('app-layout').classList.remove('boot-hidden');
+            U.ceoFeed.replaceChildren();
+            S.activeSessionId = 'browser-compression';
+            S.ceoFeedRenderSessionId = 'browser-compression';
+            S.ceoFeedFollowLatest = false;
+            S.ceoPendingTurns = [];
+            const turn = createPendingCeoTurn('user', { scrollMode: 'preserve' });
+            turn.turnId = 't-compression';
+            turn.turns = [
+                { seq: 1, turn_id: 'turn-1', text: '', status: 'completed', tools: [{ tool_call_id: 'call-a|fc-a', tool_name: 'exec', status: 'success', arguments_text: '{}', output_text: 'a' }] },
+                { seq: 2, turn_id: 'turn-2', text: '', status: 'completed', tools: [{ tool_call_id: 'call-b|fc-b', tool_name: 'exec', status: 'success', arguments_text: '{}', output_text: 'b' }] },
+            ];
+            S.ceoPendingTurns.push(turn);
+            renderCeoTurnsIntoTurn(turn, turn.turns);
+            const headChip = turn.listEl.querySelector('[data-tool-call-id="call-a|fc-a"]');
+            applyCeoToolEventToTurn(turn, {
+                kind: 'tool_start', tool_name: 'exec', status: 'running', tool_call_id: 'call-b', turn_seq: 2,
+                arguments_text: 'exec (purpose=live)', timestamp: '2026-12-11T09:00:02Z', source: 'user',
+            });
+            const liveChip = turn.liveToolStepsEl.querySelector('[data-tool-call-id="call-b"]');
+            const split = splitCeoTurnAtCompression(turn, 1, 'completed');
+            const continuation = S.ceoPendingTurns.find((candidate) => candidate !== turn && candidate.turnId === turn.turnId);
+            await whenTraceHydrationSettled();
+            return {
+                split,
+                headChipSame: turn.listEl.querySelector('[data-tool-call-id="call-a|fc-a"]') === headChip,
+                headHasSecond: turn.listEl.querySelector('[data-tool-call-id="call-b|fc-b"]') !== null,
+                continuationHasSecond: continuation.listEl.querySelector('[data-tool-call-id="call-b|fc-b"]') !== null,
+                liveChipSame: continuation.liveToolStepsEl.querySelector('[data-tool-call-id="call-b"]') === liveChip,
+                liveInContinuation: liveChip.closest('.ceo-turn-message') === continuation.el,
+                headReleased: turn.liveToolStepsEl === null,
+            };
+        }"""
+    )
+
+    assert result == {
+        "split": True,
+        "headChipSame": True,
+        "headHasSecond": False,
+        "continuationHasSecond": True,
+        "liveChipSame": True,
+        "liveInContinuation": True,
+        "headReleased": True,
+    }
+
+
+def test_multi_tool_live_round_is_adopted_as_one_unit(browser_page):
+    result = browser_page.evaluate(
+        """async () => {
+            document.getElementById('boot-shell').hidden = true;
+            document.getElementById('app-layout').classList.remove('boot-hidden');
+            U.ceoFeed.replaceChildren();
+            S.activeSessionId = 'browser-multi';
+            S.ceoFeedRenderSessionId = 'browser-multi';
+            S.ceoFeedFollowLatest = false;
+            const turn = createPendingCeoTurn('user', { scrollMode: 'preserve' });
+            const turns = [{
+                seq: 1, turn_id: 'turn-1', text: '', status: 'completed',
+                tools: [
+                    { tool_call_id: 'call-a|fc-a', tool_name: 'exec', status: 'success', arguments_text: '{}', output_text: 'a' },
+                    { tool_call_id: 'call-b|fc-b', tool_name: 'exec', status: 'success', arguments_text: '{}', output_text: 'b' },
+                ],
+            }];
+            renderCeoTurnsIntoTurn(turn, turns);
+            for (const callId of ['call-a', 'call-b']) {
+                applyCeoToolEventToTurn(turn, {
+                    kind: 'tool_start', tool_name: 'exec', status: 'running', tool_call_id: callId, turn_seq: 1,
+                    arguments_text: `exec (purpose=${callId})`, timestamp: '2026-12-11T09:00:02Z', source: 'user',
+                });
+            }
+            const liveA = turn.liveToolStepsEl.querySelector('[data-tool-call-id="call-a"]');
+            const liveB = turn.liveToolStepsEl.querySelector('[data-tool-call-id="call-b"]');
+            const panelA = liveA.livePanelEl;
+            const panelB = liveB.livePanelEl;
+            liveB.click();
+            turn.liveToolBatchOpen = false;
+            turn.liveToolBatchGroupIndex = null;
+            renderCeoTurnsIntoTurn(turn, turns, { mode: 'keyed' });
+            await whenTraceHydrationSettled();
+            return {
+                chipA: turn.listEl.querySelector('[data-tool-call-id="call-a|fc-a"]') === liveA,
+                chipB: turn.listEl.querySelector('[data-tool-call-id="call-b|fc-b"]') === liveB,
+                panelA: turn.listEl.querySelector('.task-trace-round-panel[data-tool-key="turn:1:tool:call-a|fc-a"]') === panelA,
+                panelB: turn.listEl.querySelector('.task-trace-round-panel[data-tool-key="turn:1:tool:call-b|fc-b"]') === panelB,
+                panelAHidden: panelA.hidden,
+                panelBExpanded: panelB.hidden === false,
+                activeToolKey: liveB.closest('.task-trace-round-tools').dataset.activeToolKey,
+                liveHostReleased: turn.liveToolStepsEl === null,
+            };
+        }"""
+    )
+
+    assert result == {
+        "chipA": True,
+        "chipB": True,
+        "panelA": True,
+        "panelB": True,
+        "panelAHidden": True,
+        "panelBExpanded": True,
+        "activeToolKey": "turn:1:tool:call-b|fc-b",
+        "liveHostReleased": True,
+    }
+
+
+def test_rebuild_fallback_and_cross_round_targets_never_adopt_detached_or_mixed_rounds(browser_page):
+    result = browser_page.evaluate(
+        """async () => {
+            document.getElementById('boot-shell').hidden = true;
+            document.getElementById('app-layout').classList.remove('boot-hidden');
+            S.activeSessionId = 'browser-fallback';
+            S.ceoFeedRenderSessionId = 'browser-fallback';
+            S.ceoFeedFollowLatest = false;
+            const tool = (callId, output) => ({ tool_call_id: callId, tool_name: 'exec', status: 'success', arguments_text: '{}', output_text: output });
+            const start = (turn, callId, turnSeq) => applyCeoToolEventToTurn(turn, {
+                kind: 'tool_start', tool_name: 'exec', status: 'running', tool_call_id: callId, turn_seq: turnSeq,
+                arguments_text: `exec (purpose=${callId})`, timestamp: '2026-12-11T09:00:02Z', source: 'user',
+            });
+            U.ceoFeed.replaceChildren();
+            const duplicateTurn = createPendingCeoTurn('user', { scrollMode: 'preserve' });
+            const duplicateTurns = [{ seq: 1, turn_id: 'turn-1', text: '', status: 'completed', tools: [tool('call-duplicate', 'a'), tool('call-duplicate', 'b')] }];
+            renderCeoTurnsIntoTurn(duplicateTurn, duplicateTurns);
+            const duplicateLive = start(duplicateTurn, 'call-duplicate', 1);
+            duplicateTurn.liveToolBatchOpen = false;
+            duplicateTurn.liveToolBatchGroupIndex = null;
+            renderCeoTurnsIntoTurn(duplicateTurn, duplicateTurns, { mode: 'keyed' });
+            const duplicate = {
+                ledgerChips: duplicateTurn.listEl.querySelectorAll('[data-tool-call-id="call-duplicate"]').length,
+                liveRemoved: !duplicateLive.isConnected,
+                liveHostReleased: duplicateTurn.liveToolStepsEl === null,
+            };
+            U.ceoFeed.replaceChildren();
+            const mixedTurn = createPendingCeoTurn('user', { scrollMode: 'preserve' });
+            const mixedTurns = [
+                { seq: 1, turn_id: 'turn-1', text: '', status: 'completed', tools: [tool('call-a|fc-a', 'a')] },
+                { seq: 2, turn_id: 'turn-2', text: '', status: 'completed', tools: [tool('call-b|fc-b', 'b')] },
+            ];
+            renderCeoTurnsIntoTurn(mixedTurn, mixedTurns);
+            const mixedA = start(mixedTurn, 'call-a', 1);
+            const mixedB = start(mixedTurn, 'call-b', 1);
+            mixedTurn.liveToolBatchOpen = false;
+            mixedTurn.liveToolBatchGroupIndex = null;
+            renderCeoTurnsIntoTurn(mixedTurn, mixedTurns, { mode: 'keyed' });
+            await whenTraceHydrationSettled();
+            return {
+                duplicate,
+                mixed: {
+                    ledgerA: mixedTurn.listEl.querySelectorAll('[data-tool-call-id="call-a|fc-a"]').length,
+                    ledgerB: mixedTurn.listEl.querySelectorAll('[data-tool-call-id="call-b|fc-b"]').length,
+                    liveARemoved: !mixedA.isConnected,
+                    liveBAdopted: mixedB.isConnected && mixedB.dataset.ceoOwner === 'ledger',
+                    liveHostReleased: mixedTurn.liveToolStepsEl === null,
+                },
+            };
+        }"""
+    )
+
+    assert result == {
+        "duplicate": {"ledgerChips": 2, "liveRemoved": True, "liveHostReleased": True},
+        "mixed": {
+            "ledgerA": 1,
+            "ledgerB": 1,
+            "liveARemoved": True,
+            "liveBAdopted": True,
+            "liveHostReleased": True,
+        },
+    }
+
+
 def test_keyed_rail_reorders_removes_and_falls_back_on_duplicate_identity(browser_page):
     result = browser_page.evaluate(
         """async () => {

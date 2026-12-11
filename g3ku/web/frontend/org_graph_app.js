@@ -4237,8 +4237,11 @@ function finalizePausedCeoTurn(text = "已暂停", { source = null, landTranscri
             turn.textEl.textContent = String(text || "已暂停");
             turn.textEl.classList.remove("pending");
             if (pausedRailTurns.length) {
-                // 按账本形状重画一遍：实时行（转圈）换成暂停图标与「已暂停」输出。
-                renderCeoTurnsIntoTurn(turn, pausedRailTurns);
+                // 暂停收尾与正常 finalize 同一条交接顺序：账本就位、收养同一节点、清残留。
+                turn.liveToolBatchOpen = false;
+                turn.liveToolBatchGroupIndex = null;
+                renderCeoTurnsIntoTurn(turn, pausedRailTurns, { mode: "keyed" });
+                clearCeoLiveToolSteps(turn);
                 turn.flowEl.hidden = false;
                 updateCeoTurnMeta(turn, "已暂停");
             } else if (turn.steps > 0) {
@@ -6710,7 +6713,6 @@ function applyCeoExpansionIntentToCreated(turn, createdGroups = [], createdTools
 
 function resetCeoToolFlow(turn) {
     if (!turn?.listEl || !turn?.flowEl) return;
-    turn.toolRailKeyed = false;
     // 先撑住旧高度再清空：清空那一刻外层会把 scrollTop 夹到新的 maxTop，
     // 展开的工具块动辄几干像素，夹一次就把阅读位置甩回顶部附近。
     holdCeoToolFlowHeight(turn);
@@ -6742,76 +6744,6 @@ function renderCeoToolEventsIntoTurn(turn, toolEvents = [], { source = "" } = {}
     // 这里的事件是同步整段重画的，没有异步 hydrate 要等：画完就让占位退场。
     releaseCeoToolFlowHeight(turn);
     return events.length;
-}
-
-function ceoTurnTraceRoundHostKey(host = null, hostIndex = 0) {
-    // 轮次工具条还原键:按所属组的 traceKey 分域(工具位置跨组会重复);
-    // round 缺 data-round-key 时用回合内 DOM 顺序兜底(与 feed 级 capture 一致)。
-    const stepEl = host && typeof host.closest === "function" ? host.closest(".task-trace-step") : null;
-    const scope = String(stepEl?.dataset?.traceKey || "").trim();
-    const roundKey = String(host?.dataset?.roundKey
-        || (host && typeof host.getAttribute === "function" ? host.getAttribute("data-round-key") : "")
-        || "").trim();
-    return `${scope}::${roundKey || `idx:${hostIndex}`}`;
-}
-
-function captureCeoTurnTraceViewState(turn = null) {
-    // 直播重建(renderCeoTurnsIntoTurn 整段 wipe listEl.innerHTML)前捕获回合内
-    // 展开态:Interaction Flow 开合、各组 <details> 开合(data-trace-key)、组内工具
-    // 条选中(data-active-tool-key)。全是纯 DOM 态,重建即丢,必须在 resetCeoToolFlow
-    // 之前捕获。仅对已渲染过轨道的回合生效:换新 turnId 时 patchCeoInflightTurn 会先
-    // 清空 lastExecutionTraceSummary,此时不能沿用上一轮的展开态(组 key 跨轮会重复)。
-    if (!turn?.listEl || typeof turn.listEl.querySelectorAll !== "function") return null;
-    if (!turn.lastExecutionTraceSummary) return null;
-    const state = {
-        flowOpen: !!(turn.flowEl && turn.flowEl.open),
-        steps: {},
-        roundTools: {},
-        scrolls: {},
-    };
-    Array.from(turn.listEl.querySelectorAll(".task-trace-step") || []).forEach((stepEl) => {
-        const traceKey = String(stepEl?.dataset?.traceKey || "").trim();
-        if (traceKey) state.steps[traceKey] = !!stepEl.open;
-        captureNestedScrollState(stepEl, traceKey, state.scrolls);
-    });
-    Array.from(turn.listEl.querySelectorAll(".task-trace-round-tools") || []).forEach((host, hostIndex) => {
-        const active = String(host?.dataset?.activeToolKey
-            || (host && typeof host.getAttribute === "function" ? host.getAttribute("data-active-tool-key") : "")
-            || "").trim();
-        if (active) state.roundTools[ceoTurnTraceRoundHostKey(host, hostIndex)] = active;
-    });
-    return state;
-}
-
-
-function applyCeoTurnTraceViewState(turn = null, viewState = null) {
-    // 重建后按稳定键还原;直接赋 open 不触发 toggle 事件,组输出的懒加载副作用由
-    // 调用方随后的 hydrateTraceOutputBlocks 遍历 + setTraceRoundActiveTool 内部的面板
-    // hydration 补齐(与 applyCeoFeedViewState 行为一致)。
-    if (!viewState || !turn?.listEl || typeof turn.listEl.querySelectorAll !== "function") return;
-    if (turn.flowEl) turn.flowEl.open = !!viewState.flowOpen;
-    Array.from(turn.listEl.querySelectorAll(".task-trace-step") || []).forEach((stepEl) => {
-        const traceKey = String(stepEl?.dataset?.traceKey || "").trim();
-        if (traceKey && typeof viewState.steps?.[traceKey] === "boolean") stepEl.open = viewState.steps[traceKey];
-        applyNestedScrollState(stepEl, traceKey, viewState.scrolls);
-    });
-    Array.from(turn.listEl.querySelectorAll(".task-trace-round-tools") || []).forEach((host, hostIndex) => {
-        if (!(host instanceof HTMLElement)) return;
-        const toolKey = viewState.roundTools?.[ceoTurnTraceRoundHostKey(host, hostIndex)] || "";
-        if (toolKey && typeof setTraceRoundActiveTool === "function") setTraceRoundActiveTool(host, toolKey);
-    });
-    // 输出框水合落地后内容变高，重建那一刻被预览夹住的偏移要再放一次。期间若又重建过
-    // 一帧（turn.appliedTraceViewState 已换），这一份旧偏移就不再补——否则会把用户刚滚到
-    // 的位置拽回去。
-    turn.appliedTraceViewState = viewState;
-    if (typeof whenTraceHydrationSettled === "function") {
-        whenTraceHydrationSettled().then(() => {
-            if (!turn?.listEl || turn.appliedTraceViewState !== viewState) return;
-            Array.from(turn.listEl.querySelectorAll(".task-trace-step") || []).forEach((stepEl) => {
-                applyNestedScrollState(stepEl, String(stepEl?.dataset?.traceKey || "").trim(), viewState.scrolls);
-            });
-        });
-    }
 }
 
 // 滚动位置仍按 DOM 捕获（它不是「意图」）：展开态换成意图层后，只有 scrollTop 还需要
@@ -7305,7 +7237,6 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false, m
             syncCeoFlowGuideLength(turn);
             if (reconciled.changed) scrollCeoLiveToolListToBottom(turn);
             bindCeoExpansionIntent(turn);
-            turn.toolRailKeyed = true;
             return turn.steps;
         }
     }
@@ -7340,7 +7271,7 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false, m
     if (turn.listEl) {
         turn.listEl.dataset.noteSessionKey = traceNoteSessionKey();
     }
-    // 框默认折叠；用户此前展开过的话由 applyCeoTurnTraceViewState 按 flowOpen 还原。
+    // 框默认折叠；用户此前展开过的话由 applyCeoExpansionIntent 按意图还原。
     refreshCeoFlowUsage(turn);
     syncCeoFlowDotGeometry();
     // 整帧重建换掉了 listEl，实时行先躲在容器里；这一帧账本已经画上的调用让它退场，
@@ -7364,7 +7295,6 @@ function renderCeoTurnsIntoTurn(turn, turns = [], { interruptedMarker = false, m
     // 整帧重建会换掉列表内容：跟随态下把视图送回底部。
     scrollCeoLiveToolListToBottom(turn);
     bindCeoExpansionIntent(turn);
-    turn.toolRailKeyed = true;
     return turn.steps;
 }
 
@@ -7420,7 +7350,6 @@ function patchCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = "i
     }
     if (turnId && turn.turnId && turnId !== turn.turnId) {
         turn.lastExecutionTraceSummary = null;
-        turn.toolRailKeyed = false;
         turn.turns = [];
         turn.liveStreamText = "";
         turn.stickerSheetStreamTexts = [];
@@ -7729,7 +7658,7 @@ function renderPersistedCeoAssistantTurn(item = {}, options = {}) {
         if (followUpInterrupt) renderCeoInterruptedTurn(turn, { text: content });
         else if (silentReply) renderCeoSilentTurn(turn, { text: content, timestamp: historyTimestamp });
         else renderCeoAssistantTextIntoTurn(turn, content || (status === "paused" ? "已暂停" : ""), { status });
-        renderCeoTurnsIntoTurn(turn, turns, { interruptedMarker: isFollowUpArchive });
+        renderCeoTurnsIntoTurn(turn, turns, { interruptedMarker: isFollowUpArchive, mode: "keyed" });
         // 轨道被显示过滤成空时（整轮只有 silent / 成功的表情分类调用）不留空流程框。
         turn.flowEl.hidden = !(turn.steps > 0);
         setCeoTurnUsage(turn, historyUsage, { completedAt: historyTimestamp });
@@ -7757,7 +7686,7 @@ function renderPersistedCeoAssistantTurn(item = {}, options = {}) {
                 // 半切头段与基础气泡是同一轮：总时长的两端跟着走，否则头段退回落不成整轮的读数。
                 if (turn.requestedAt) head.requestedAt = turn.requestedAt;
                 if (turn.completedAt) head.completedAt = turn.completedAt;
-                renderCeoTurnsIntoTurn(head, turns);
+                renderCeoTurnsIntoTurn(head, turns, { mode: "keyed" });
                 settleCeoCompressionHeadText(head);
                 parent.insertBefore(head.el, turn.el);
                 const divider = buildHistoryCompressionDivider(split.rule, historyTurnId);
@@ -9835,7 +9764,12 @@ function ceoLiveToolPanelFor(item) {
 function ceoLedgerToolTarget(turn, callKey) {
     if (!turn?.listEl || !callKey) return null;
     const chips = Array.from(turn.listEl.querySelectorAll?.(".task-trace-round-tools .task-trace-round-chip") || [])
-        .filter((chip) => chip.dataset.ceoOwner !== "live" && ceoToolCallKey(chip.dataset.toolCallId || "") === callKey);
+        .filter((chip) => {
+            const roundEl = chip.closest?.(".task-trace-round-group");
+            return chip.dataset.ceoOwner !== "live"
+                && roundEl?.dataset?.ceoAdopted !== "true"
+                && ceoToolCallKey(chip.dataset.toolCallId || "") === callKey;
+        });
     if (chips.length !== 1) return null;
     const chip = chips[0];
     const host = chip.closest?.(".task-trace-round-tools");
@@ -9873,6 +9807,8 @@ function adoptCeoLiveToolItem(turn, item, committed) {
     const liveRound = ceoLiveToolRoundOfChip(item);
     if (!(liveRound instanceof HTMLElement)) return 0;
     if (liveRound.dataset.ceoAdopted === "true") return 0;
+    const liveHost = turn?.liveToolStepsEl;
+    if (!(liveHost instanceof HTMLElement) || !turn.listEl?.contains?.(liveHost)) return 0;
     const liveStrip = ceoLiveToolStripOf(liveRound);
     const livePanels = ceoLiveToolPanelsOf(liveRound);
     if (!(liveStrip instanceof HTMLElement) || !(livePanels instanceof HTMLElement)) return 0;
@@ -9890,6 +9826,7 @@ function adoptCeoLiveToolItem(turn, item, committed) {
         adoptions.push({ liveItem, livePanel, target });
     }
     const placeholderRounds = new Set(adoptions.map(({ target }) => target.roundEl));
+    if (placeholderRounds.size !== 1) return 0;
     placeholderRounds.forEach((roundEl) => roundEl.remove());
     liveRound.classList.remove("task-trace-live-round");
     liveRound.classList.add("task-trace-round-group", "task-trace-round-tools");
@@ -9957,28 +9894,31 @@ function pruneCeoLiveToolSteps(turn, summary = null) {
     const committed = ceoCommittedToolCallKeys(summary || turn?.lastExecutionTraceSummary);
     ceoLiveToolRounds(turn).forEach((roundEl) => {
         const stripEl = ceoLiveToolStripOf(roundEl);
-        Array.from(stripEl?.children || []).forEach((item) => {
-            if (typeof item.remove !== "function") return;
+        let roundAdopted = false;
+        for (const item of Array.from(stripEl?.children || [])) {
+            if (typeof item.remove !== "function" || item.dataset.ceoOwner !== "live") continue;
             const key = ceoToolCallKey(item?.dataset?.toolCallId);
-            if (!key || !committed.has(key)) return;
+            if (!key || !committed.has(key)) continue;
             const adoptedItems = adoptCeoLiveToolItem(turn, item, committed);
             if (adoptedItems) {
                 adopted += adoptedItems;
-                return;
+                roundAdopted = true;
+                break;
             }
             syncCeoLiveToolItemExpansionToLedger(turn, item);
             const panel = ceoLiveToolPanelFor(item);
             if (panel && typeof panel.remove === "function") panel.remove();
             item.remove();
-        });
-        if (stripEl && !stripEl.children.length) roundEl.remove?.();
+        }
+        if (!roundAdopted && stripEl && !stripEl.children.length) roundEl.remove?.();
     });
     if (adopted && !ceoLiveToolRounds(turn).length) {
         host.classList.remove("task-trace-live-steps");
         host.dataset.ceoRailRoundHost = "true";
         turn.liveToolStepsEl = null;
-    } else if (!host.children.length && host.parentElement && typeof host.remove === "function") {
-        host.remove();
+    } else if (!host.children.length) {
+        if (host.parentElement && typeof host.remove === "function") host.remove();
+        turn.liveToolStepsEl = null;
     }
     return adopted;
 }

@@ -424,6 +424,8 @@ function ceoToolRailOrder(parent, desired, className) {
 }
 
 function ceoToolRailOrderRounds(parent, desired) {
+    const initial = ceoToolRailRoundChildren(parent);
+    if (initial.some((node) => node.dataset.ceoAdopted === "true" && node.parentElement !== parent)) return false;
     let changed = false;
     desired.forEach((node, index) => {
         const current = ceoToolRailRoundChildren(parent);

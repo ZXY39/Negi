@@ -432,7 +432,7 @@ test("批次关闭 + 账本接手：点开的面板按 tool_call_id 进入展开
         liveOrder,
     );
     // 容器连同它下面那一轮一起从 DOM 上摘掉，别留一格空行距。
-    assert.equal(turn.liveToolStepsEl.removed, true);
+    assert.equal(turn.liveToolStepsEl, null, "空容器释放后不再保留旧引用");
     assert.equal(liveRounds(turn).length, 0);
 });
 
@@ -747,7 +747,7 @@ test("交接后顺序一致：两轮在飞 chip 全被账本接手，条带按�
         liveOrder,
         "账本按轮画出来的顺序与在飞时逐轮一致",
     );
-    assert.equal(turn.liveToolStepsEl.removed, true, "空容器摘掉");
+    assert.equal(turn.liveToolStepsEl, null, "空容器释放后不再保留旧引用");
 });
 
 test("分组 descriptor 暴露纯 rounds 数据且不改变共享分组规则", () => {

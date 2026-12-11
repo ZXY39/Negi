@@ -463,6 +463,14 @@ function splitCeoTurnAtCompression(turn, boundary, state) {
     if (head.turnId && continuation.el?.setAttribute) {
         continuation.el.setAttribute("data-ceo-key", `turn:${head.turnId}`);
     }
+    if (head.liveToolStepsEl) {
+        continuation.liveToolStepsEl = head.liveToolStepsEl;
+        continuation.liveToolBatchOpen = head.liveToolBatchOpen;
+        continuation.liveToolPurposeByCallId = head.liveToolPurposeByCallId;
+        head.liveToolStepsEl = null;
+        head.liveToolBatchOpen = false;
+        head.liveToolBatchGroupIndex = null;
+    }
     S.ceoPendingTurns.push(continuation);
     mutateCeoFeed(() => {
         const parent = head.el.parentNode;
@@ -471,9 +479,9 @@ function splitCeoTurnAtCompression(turn, boundary, state) {
         parent.insertBefore(continuation.el, divider.nextSibling || null);
         icons();
     }, { scrollMode: "preserve" });
-    renderCeoTurnsIntoTurn(head, turns);
+    renderCeoTurnsIntoTurn(head, turns, { mode: "keyed" });
     settleCeoCompressionHeadText(head);
-    renderCeoTurnsIntoTurn(continuation, turns);
+    renderCeoTurnsIntoTurn(continuation, turns, { mode: "keyed" });
     syncCeoCompressionRetryAffordances();
     return true;
 }
@@ -509,9 +517,9 @@ function reconcileDeferredCeoCompressionSplit(turn) {
     turn.turnWindowFrom = boundary + 1;
     head.turns = turns;
     mutateCeoFeed(() => {
-        renderCeoTurnsIntoTurn(head, turns);
+        renderCeoTurnsIntoTurn(head, turns, { mode: "keyed" });
         settleCeoCompressionHeadText(head);
-        renderCeoTurnsIntoTurn(turn, turns);
+        renderCeoTurnsIntoTurn(turn, turns, { mode: "keyed" });
     }, { scrollMode: "preserve" });
     return true;
 }

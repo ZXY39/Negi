@@ -194,7 +194,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${APP_CODE}\nthis.__testExports = { setCeoToolStepOutput, setTextContentPreservingScroll, captureCeoTurnTraceViewState, applyCeoTurnTraceViewState };`,
+        `${APP_CODE}\nthis.__testExports = { setCeoToolStepOutput, setTextContentPreservingScroll, captureCeoTurnScrolls, applyCeoTurnScrolls };`,
         context
     );
     return context.__testExports;
@@ -264,17 +264,17 @@ test("整段重建按阶段键还原输出框与阶段代码块的滚动位置",
     oldTurn.listEl._qsAll[".task-trace-step"] = [oldStep];
     oldTurn.listEl._qsAll[".task-trace-round-tools"] = [];
 
-    const state = api.captureCeoTurnTraceViewState(oldTurn);
-    assert.equal(state.scrolls["ceo:stage:s1::detail::0"].top, 55);
-    assert.equal(state.scrolls["ceo:stage:s1::code::0"].top, 30);
-    assert.equal(state.scrolls["ceo:stage:s1::code::0"].left, 12);
+    const state = api.captureCeoTurnScrolls(oldTurn);
+    assert.equal(state["ceo:stage:s1::detail::0"].top, 55);
+    assert.equal(state["ceo:stage:s1::code::0"].top, 30);
+    assert.equal(state["ceo:stage:s1::code::0"].left, 12);
 
     const newStep = makeTraceStep({ traceKey: "ceo:stage:s1" });
     const newTurn = { listEl: new StubHTMLElement(), flowEl: { open: false } };
     newTurn.listEl._qsAll[".task-trace-step"] = [newStep];
     newTurn.listEl._qsAll[".task-trace-round-tools"] = [];
 
-    api.applyCeoTurnTraceViewState(newTurn, state);
+    api.applyCeoTurnScrolls(newTurn, state);
 
     const { detail, code } = newStep.__els;
     assert.equal(detail.scrollTop, 55);
@@ -293,7 +293,7 @@ test("没有滚动过的输出框不写入状态,避免污染重建快照", () =
     turn.listEl._qsAll[".task-trace-step"] = [step];
     turn.listEl._qsAll[".task-trace-round-tools"] = [];
 
-    const state = api.captureCeoTurnTraceViewState(turn);
+    const state = api.captureCeoTurnScrolls(turn);
 
-    assert.deepEqual(Object.keys(state.scrolls), []);
+    assert.deepEqual(Object.keys(state), []);
 });
