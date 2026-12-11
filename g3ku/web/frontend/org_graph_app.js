@@ -6210,7 +6210,15 @@ function ensureCeoThinkingLineEl(turn) {
     pane.hidden = true;
     pane.addEventListener("scroll", () => {
         // 用户手动上滑就停止自动跟随，滑回底部再恢复：滚动位置归用户，渲染层不抢。
-        turn.thinkingFollowTail = pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 4;
+        const nearTail = pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 4;
+        if (turn.thinkingFollowTail && !nearTail) {
+            // 这个窗是渲染层自己钉着尾巴的：用户把它滚开就是在说「别再替我滚」。
+            // 会话面同理——跟随位不摘的话，每一帧思考都会把整页拽回最下方，而这个窗
+            // 就在那一页里，用户在窗里读到的位置跟着一起跑，等于哪儿都读不成。
+            if (typeof stopCeoFeedViewportHold === "function") stopCeoFeedViewportHold();
+            if (typeof setCeoFeedFollowLatest === "function") setCeoFeedFollowLatest(false);
+        }
+        turn.thinkingFollowTail = nearTail;
     });
     if (turn.thinkingExpandable === false) {
         // 历史行不给展开能力：思考全文从不落盘，那一格只有读数。
