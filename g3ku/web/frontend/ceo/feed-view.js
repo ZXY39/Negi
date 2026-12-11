@@ -34,6 +34,7 @@ let ceoFeedMutationDepth = 0;
 // 程序上一次写进 scrollTop 的「落定值」（写完后读回，已含浏览器夹取），以及写入时
 // 渲染的是哪个会话。用户拖条/触摸把读数改走时，用这个基线判断「这一下是谁滚的」。
 let ceoFeedLastProgrammaticTop = -1;
+let ceoFeedLastProgrammaticHeight = 0;
 let ceoFeedLastProgrammaticSessionId = "";
 
 function loadOlderCeoFeedMessages({ upToKey = "", maxPages = 1 } = {}) {
@@ -144,23 +145,30 @@ function ceoFeedMaxScrollTop(feed = U?.ceoFeed) {
 }
 
 // 程序滚动只走这里：写完读回落定值（浏览器会把越界写入夹到 maxTop），供手势判定
-// 分辨「读数变化是程序钉的底，还是用户拖出来的」。记会话 id 防切会话后拿旧基线误判。
+// 分辨「读数变化是程序钉的底，还是用户拖出来的」。记会话 id 防切会话后拿旧基线误判；
+// 记下当时的内容高度，之后高度变矮导致的读数变小是浏览器夹取，不是用户在拖。
 function writeCeoFeedScrollTop(feed, value) {
     if (!feed) return;
     feed.scrollTop = value;
     ceoFeedLastProgrammaticTop = Math.max(0, Number(feed.scrollTop || 0));
+    ceoFeedLastProgrammaticHeight = Number(feed.scrollHeight || 0);
     ceoFeedLastProgrammaticSessionId = String(S.ceoFeedRenderSessionId || "");
 }
 
 // 方向不可判的手势（拖滚动条 / 触摸滑动）之后，读数跑到程序上次落定值上方，就是用户
-// 在往回看。只认 1.5s 手势窗口：窗口外的读数变化属于环境改写（重建塌陷、浏览器夹取）。
-// 只判「比基线更小」且「已经离开底部附近」：向下追最新、或只在底部阈值内微调，都不算离开。
+// 在往回看。原生滚动条的拖拽不派发 pointerdown，手势窗口可能根本没开：这时只要内容没有
+// 变矮，读数跑到基线之上就是用户在拖——不能只认手势窗口，否则流式期间拖滚动条永远被
+// 下一帧钉回底部，怎么拖都翻不上去。
 function ceoFeedUserMovedFromProgrammaticTop(feed = U?.ceoFeed) {
     if (!feed || ceoFeedLastProgrammaticTop < 0) return false;
     if (String(S.ceoFeedRenderSessionId || "") !== ceoFeedLastProgrammaticSessionId) return false;
-    if (Date.now() - ceoFeedUserScrollIntentAt >= 1500) return false;
     const top = Math.max(0, Number(feed.scrollTop || 0));
     const maxTop = Math.max(0, Number(feed.scrollHeight || 0) - Number(feed.clientHeight || 0));
+    if (Date.now() - ceoFeedUserScrollIntentAt >= 1500) {
+        // 没有手势可读：内容变矮（重建塌陷、合法变矮）造成的读数变小是夹取，不算离开。
+        if (Number(feed.scrollHeight || 0) < ceoFeedLastProgrammaticHeight - 1) return false;
+        return top < ceoFeedLastProgrammaticTop - 2;
+    }
     // 仍在底部阈值内：用户只是微调滚动条，跟随应继续（与 ceoFeedNearBottom 同口径）。
     if (maxTop - top <= 64) return false;
     // 1px 内是子像素与夹取的正常误差。
@@ -328,10 +336,29 @@ function holdCeoFeedViewportTarget(target = null) {
     let frames = 0;
     let lastHeight = -1;
     let stableFrames = 0;
+    let lastAppliedTop = null;
+    let lastAppliedHeight = 0;
     const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
     const tick = () => {
         if (seq !== ceoFeedViewportHoldSeq || !ceoFeedViewportTarget) return;
+        // 用户已经自己滚走了（原生滚动条拖拽没有手势窗口，只能靠读数偏离来认）：挂起的
+        // 还原目标已过时，逐帧 apply 会把用户刚拖到的位置压回旧目标——拖一点弹一点。
+        // 只认「hold 自己落位过、且内容没变矮」之后的偏离：目标还不可达时读数本来就对不上，
+        // 那时候撤掉 hold 反而会把还没救回来的阅读位置丢掉。
+        if (lastAppliedTop !== null) {
+            const top = Math.max(0, Number(feed.scrollTop || 0));
+            const heightNow = Number(feed.scrollHeight || 0);
+            if (heightNow >= lastAppliedHeight - 1 && Math.abs(top - lastAppliedTop) > 2) {
+                noteCeoFeedStablePosition(null);
+                stopCeoFeedViewportHold();
+                return;
+            }
+        }
         const applied = applyCeoFeedViewportTarget(target);
+        if (applied) {
+            lastAppliedTop = Math.max(0, Number(feed.scrollTop || 0));
+            lastAppliedHeight = Number(feed.scrollHeight || 0);
+        }
         const height = Number(feed.scrollHeight || 0);
         stableFrames = applied && height === lastHeight ? stableFrames + 1 : 0;
         lastHeight = height;
@@ -416,9 +443,13 @@ function handleCeoFeedScrollEvent() {
     // 方向不可判的拖动（拖滚动条 / 触摸滑动）只能靠读数本身判：当前读数跑到程序上次
     // 落定值上方，说明这一格是用户往回滚的。必须放在「补页补偿 / 程序滚动窗口 /
     // 突变静默期」之前——补页补偿会改写基线、后两条在流式期间永远为真。
-    if (S.ceoFeedFollowLatest !== false && ceoFeedUserMovedFromProgrammaticTop(U.ceoFeed)) {
-        setCeoFeedFollowLatest(false);
-        stopCeoFeedViewportHold();
+    // 已经脱离跟随后也要继续认：原生滚动条拖拽没有手势窗口，确认位置不跟着用户走的话，
+    // 下一次 capture 会把用户拖出的位置当成环境改写，按旧的确认位置拽回去。
+    if (ceoFeedUserMovedFromProgrammaticTop(U.ceoFeed)) {
+        if (S.ceoFeedFollowLatest !== false) {
+            setCeoFeedFollowLatest(false);
+            stopCeoFeedViewportHold();
+        }
         noteCeoFeedStablePosition(null);
     }
     // 接近顶部且还有未渲染的历史：从内存数组补一片（补偿滚动，视口不动）。
@@ -508,7 +539,11 @@ function captureCeoFeedScrollSnapshot({ anchor = true } = {}) {
     const shrunk = (collapsedSinceStable || !gestureRecent)
         && String(S.ceoFeedRenderSessionId || "") === ceoFeedStableSessionId
         && ceoFeedStableTop - domTop > 48;
-    const prevTop = shrunk ? ceoFeedStableTop : domTop;
+    // 原生滚动条拖拽不派发手势事件，scroll 事件又是异步派发的：突变可能抢在事件之前
+    // 捕获。读数已经跑到程序上次落定值上方、且内容没变矮时，这个读数就是用户拖出来的，
+    // 不能拿旧的确认位置顶替——否则每拖一格都被拽回去，永远翻不上去。
+    const userDraggedUp = ceoFeedUserMovedFromProgrammaticTop(feed);
+    const prevTop = (shrunk && !userDraggedUp) ? ceoFeedStableTop : domTop;
     // 用意图位而非瞬时几何：直播突变每几百毫秒一次，用户拖动滚动条的过程中
     // 几何判定会反复误判「还在底部」并把视口钉回去（“翻许多次才翻得动”的根因）。
     let atBottom = S.ceoFeedFollowLatest !== false;
@@ -733,17 +768,21 @@ function captureCeoFeedViewState(sessionId = "") {
     const shrunk = !gestureRecent
         && String(S.ceoFeedRenderSessionId || "") === ceoFeedStableSessionId
         && ceoFeedStableTop - domTop > 48;
+    // 与 captureCeoFeedScrollSnapshot 同一条：读数已是用户拖出来的（在程序基线之上、内容
+    // 没变矮）就采信它，整页重建也不能把用户拖到的位置换成旧确认位置。
+    const userDraggedUp = ceoFeedUserMovedFromProgrammaticTop(feed);
+    const trustedTop = (shrunk && !userDraggedUp) ? ceoFeedStableTop : domTop;
     const state = {
         sessionId: key,
         atBottom: S.ceoFeedFollowLatest !== false,
-        prevTop: shrunk ? ceoFeedStableTop : domTop,
+        prevTop: trustedTop,
         turnFlows: {},
         steps: {},
         roundTools: {},
         scrolls: {},
         anchor: null,
     };
-    state.anchor = (shrunk && ceoFeedStableAnchor) ? ceoFeedStableAnchor : ceoFeedNearScrollTop(feed, state.prevTop);
+    state.anchor = (shrunk && !userDraggedUp && ceoFeedStableAnchor) ? ceoFeedStableAnchor : ceoFeedNearScrollTop(feed, state.prevTop);
     const turns = Array.from(feed.querySelectorAll(".ceo-turn-message") || []);
     turns.forEach((turnEl, index) => {
         if (!turnEl) return;

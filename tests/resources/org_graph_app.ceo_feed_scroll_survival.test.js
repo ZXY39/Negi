@@ -333,6 +333,9 @@ test("整页重建的视图态不采信被夹小的读数：锚点仍落在原�
 
     // 环境把位置夹小（没有手势）。旧实现会把这个小值当成 prevTop，锚点落到第一条消息，
     // 收尾整页重建再补页精校过去 —— 用户看到的就是「跳到非常前面」。
+    // 夹取只会发生在内容变矮时（重建清空内容、maxTop 变小），所以这里连内容一起缩：
+    // 高度不变却把读数写小，在浏览器里只能是用户自己滚上去了。
+    feed.replaceChildren(new TestNode("k:1", 200));
     feed.scrollTop = 0;
     const viewState = api.captureCeoFeedViewState("s1");
 

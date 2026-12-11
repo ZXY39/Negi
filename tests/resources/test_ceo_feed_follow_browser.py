@@ -169,6 +169,39 @@ def test_returning_to_the_bottom_rearms_follow(browser_page):
     assert after_back["maxTop"] - after_back["top"] <= 2
 
 
+def test_native_scrollbar_scrolling_without_gesture_events_escapes_follow(browser_page):
+    _setup(browser_page)
+    browser_page.evaluate("window.__startReasoning()")
+    browser_page.wait_for_timeout(1200)
+    # 原生滚动条拖拽在页面上只表现为「没有 wheel/pointerdown 的 scroll 事件」。
+    for _ in range(6):
+        browser_page.evaluate("() => { const feed = U.ceoFeed; feed.scrollTop = Math.max(0, feed.scrollTop - 100); }")
+        browser_page.wait_for_timeout(70)
+    browser_page.wait_for_timeout(900)
+    after = browser_page.evaluate("window.__feedState()")
+    browser_page.evaluate("window.__stopReasoning()")
+
+    assert after["follow"] is False
+    assert after["maxTop"] - after["top"] >= 400
+
+
+def test_pending_viewport_hold_yields_to_native_scrolling(browser_page):
+    _setup(browser_page)
+    browser_page.evaluate("window.__startReasoning()")
+    browser_page.wait_for_timeout(1200)
+    browser_page.mouse.wheel(0, -300)
+    browser_page.wait_for_timeout(500)
+    before = browser_page.evaluate("window.__feedState()")
+    browser_page.evaluate("() => { const feed = U.ceoFeed; feed.scrollTop = Math.max(0, feed.scrollTop - 200); }")
+    browser_page.wait_for_timeout(900)
+    after = browser_page.evaluate("window.__feedState()")
+    browser_page.evaluate("window.__stopReasoning()")
+
+    assert before["follow"] is False
+    assert after["follow"] is False
+    assert after["top"] <= before["top"] - 150
+
+
 def test_dragging_up_from_the_bottom_disengages_and_is_not_rearmed(browser_page):
     _setup(browser_page)
     browser_page.evaluate("window.__startReasoning()")
