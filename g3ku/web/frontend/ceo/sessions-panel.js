@@ -713,6 +713,8 @@ function renderCeoSessions(options = {}) {
     syncCeoSessionActions();
     syncCeoCompressionDivider();
     icons();
+    // 快照帧会整段重建列表：拖动中的来源卡压暗与落点占位按状态补回来。
+    restoreCeoSessionDragState();
     // 图标水合会把占位 <i> 换成 <svg>，行高可能晚一步才定；放在它之后还原才不会被夹住。
     restoreListScroll();
 }
@@ -726,8 +728,8 @@ function ceoSessionDragEnabled() {
 function clearCeoSessionDragDecorations() {
     const list = U.ceoSessionList;
     if (!list) return;
-    // 只清落点指示，不碰 .is-dragging：来源卡在整段拖动期间都该保持压暗。
-    list.querySelectorAll(".is-drop-target").forEach((item) => item.classList.remove("is-drop-target"));
+    // 只清落点占位，不碰 .is-dragging：来源卡在整段拖动期间都该保持压暗。
+    list.querySelectorAll("[data-ceo-session-drop-placeholder]").forEach((item) => item.remove());
     list.classList.remove("is-drop-zone");
     U.ceoSessionPinZone?.classList.remove("is-over");
 }
@@ -749,6 +751,8 @@ function beginCeoSessionCardDrag(event) {
     const groupId = String(card.dataset.ceoChannelGroup || "").trim();
     const scope = groupId ? "channel" : "local";
     const from = Number(scope === "channel" ? card.dataset.ceoChannelIndex : card.dataset.ceoSessionIndex);
+    // 占位卡按被拖卡的实际高度开槽：展开/折叠两种栏宽下都能得到同尺寸的空卡。
+    const measured = Number(card.getBoundingClientRect?.().height || 0);
     S.ceoSessionDrag = {
         sessionId,
         scope,
@@ -756,7 +760,9 @@ function beginCeoSessionCardDrag(event) {
         from: Number.isInteger(from) ? from : -1,
         dropIndex: null,
         anchorExists: false,
+        anchorSessionId: "",
         anchorPinned: false,
+        placeholderHeight: measured > 0 ? Math.round(measured) : 64,
         pinZone: false,
     };
     card.classList.add("is-dragging");
@@ -801,19 +807,73 @@ function updateCeoSessionCardDropTarget(event) {
         ? Number(scope === "channel" ? anchor.dataset.ceoChannelIndex : anchor.dataset.ceoSessionIndex)
         : scopeCards.length;
     const anchorPinned = scope === "local" && anchor ? anchor.dataset.ceoSessionPinned === "1" : false;
-    // 目标没变就不重画指示，避免拖动时列表抖动。
-    if (!outOfGroup && drag.pinZone === false && drag.dropIndex === anchorIndex && drag.anchorPinned === anchorPinned) return;
+    // 目标没变且占位还在，就不重画；快照帧重建会把占位冲掉，这时要补插。
+    if (!outOfGroup && drag.pinZone === false && drag.dropIndex === anchorIndex && drag.anchorPinned === anchorPinned
+        && list.querySelector("[data-ceo-session-drop-placeholder]")) return;
     S.ceoSessionDrag = {
         ...drag,
         dropIndex: outOfGroup ? null : anchorIndex,
         anchorExists: !outOfGroup && !!anchor,
+        anchorSessionId: !outOfGroup && anchor ? String(anchor.dataset.ceoSessionDrag || "") : "",
         anchorPinned,
         pinZone: false,
     };
     clearCeoSessionDragDecorations();
     if (outOfGroup) return;
-    if (anchor) anchor.classList.add("is-drop-target");
+    ensureCeoSessionDropPlaceholder(anchor, drag.placeholderHeight);
     list.classList.add("is-drop-zone");
+}
+
+// 落点占位卡：模型链的落点用虚线占位，会话卡本身是实底卡，这里用实线品牌
+// 描边 + 淡底画一张同尺寸空卡，把「会落在这里」画在卡片之间的缝隙里。
+function ceoSessionDropHost(list, drag, anchor) {
+    if (anchor?.parentElement) return anchor.parentElement;
+    if (drag.scope !== "channel") return list;
+    // 组尾落点：分组列表里没有锚点时，占位要挂回本组列表末尾；
+    // 折叠组没有列表，就不画占位（放置仍按组内下标处理）。
+    for (const section of list.querySelectorAll("[data-channel-group]")) {
+        if (String(section.dataset.channelGroup || "") !== String(drag.groupId || "")) continue;
+        return section.querySelector(".ceo-session-group-list");
+    }
+    return null;
+}
+
+function ensureCeoSessionDropPlaceholder(anchor, height) {
+    const list = U.ceoSessionList;
+    const drag = S.ceoSessionDrag;
+    if (!list || !drag || !drag.sessionId) return null;
+    const host = ceoSessionDropHost(list, drag, anchor);
+    if (!host) return null;
+    let placeholder = list.querySelector("[data-ceo-session-drop-placeholder]");
+    if (!placeholder) {
+        placeholder = document.createElement("div");
+        placeholder.className = "ceo-session-drop-placeholder";
+        placeholder.dataset.ceoSessionDropPlaceholder = "1";
+    }
+    const px = Math.max(1, Math.round(Number(height) || 0) || 64);
+    placeholder.style.height = `${px}px`;
+    // 同一宿主内 insertBefore 会移动节点，跨宿主（本地列表 ↔ 渠道组列表）
+    // 也能正确换位置；先摘掉再挂，避免旧宿主里残留一张。
+    if (placeholder.parentNode) placeholder.remove();
+    host.insertBefore(placeholder, anchor && anchor.parentElement === host ? anchor : null);
+    return placeholder;
+}
+
+// 快照帧会整段重建列表：拖动中的来源卡压暗与落点占位按当前状态补回来，
+// 否则鼠标不动时它们会凭空消失。
+function restoreCeoSessionDragState() {
+    const list = U.ceoSessionList;
+    const drag = S.ceoSessionDrag;
+    if (!list || !drag || !drag.sessionId) return;
+    const cards = [...list.querySelectorAll("[data-ceo-session-drag]")];
+    const source = cards.find((card) => String(card.dataset.ceoSessionDrag || "") === drag.sessionId);
+    if (source) source.classList.add("is-dragging");
+    if (!Number.isInteger(drag.dropIndex)) return;
+    list.classList.add("is-drop-zone");
+    const anchor = drag.anchorExists
+        ? cards.find((card) => String(card.dataset.ceoSessionDrag || "") === String(drag.anchorSessionId || "")) || null
+        : null;
+    ensureCeoSessionDropPlaceholder(anchor, drag.placeholderHeight);
 }
 
 // 落点锚点＝指针下第一张「中点还在指针下方」的卡片；没有则是组/列表尾部。

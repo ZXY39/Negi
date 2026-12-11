@@ -70,7 +70,7 @@ function loadApp(seedStorage = {}) {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${APP_CODE}\nthis.__testExports = { S, U, sortCeoSessionsByTime, sortChannelGroupItems, renderCeoSessionCard, ceoSessionDragEnabled, setCeoSessionDragActive, beginCeoSessionCardDrag, ceoSessionDragSourceId, finishCeoSessionCardDrag, finishCeoChannelSessionDrag, cancelCeoSessionCardDrag, setCeoSessionOrder, readStoredCeoSessionOrder, readStoredCeoSessionPin, toggleCeoSessionPin, ceoSessionPinRank, setCeoChannelOrder, readStoredCeoChannelOrder, normalizeCeoChannelGroups };`,
+        `${APP_CODE}\nthis.__testExports = { S, U, sortCeoSessionsByTime, sortChannelGroupItems, renderCeoSessionCard, ceoSessionDragEnabled, setCeoSessionDragActive, beginCeoSessionCardDrag, ceoSessionDragSourceId, updateCeoSessionCardDropTarget, ensureCeoSessionDropPlaceholder, clearCeoSessionDragDecorations, restoreCeoSessionDragState, finishCeoSessionCardDrag, finishCeoChannelSessionDrag, cancelCeoSessionCardDrag, setCeoSessionOrder, readStoredCeoSessionOrder, readStoredCeoSessionPin, toggleCeoSessionPin, ceoSessionPinRank, setCeoChannelOrder, readStoredCeoChannelOrder, normalizeCeoChannelGroups };`,
         context
     );
     vm.runInContext(
@@ -422,4 +422,241 @@ test("拖动源可从拖动载荷回读：拖动状态被抢先清掉也认得�
     app.S.ceoSessionDrag = null;
     assert.equal(app.ceoSessionDragSourceId({ dataTransfer: { getData() { throw new Error("denied"); } } }), "");
     assert.equal(app.ceoSessionDragSourceId({}), "");
+});
+
+// ---- 落点占位卡：拖动时在卡片缝隙里空出一格，而不是给被覆盖卡描边 ----
+
+function eachDropNode(root, visit) {
+    for (const child of root.children || []) {
+        visit(child);
+        eachDropNode(child, visit);
+    }
+}
+
+function makeDropList(children = []) {
+    const list = new StubHTMLElement("DIV");
+    list.className = "ceo-session-list";
+    children.forEach((child) => list.appendChild(child));
+    const collect = (selector) => {
+        const found = [];
+        eachDropNode(list, (node) => {
+            const data = node.dataset || {};
+            if (selector === "[data-ceo-session-index]" && data.ceoSessionIndex !== undefined) found.push(node);
+            else if (selector === "[data-ceo-channel-index]" && data.ceoChannelIndex !== undefined) found.push(node);
+            else if (selector === "[data-ceo-session-drop-placeholder]" && data.ceoSessionDropPlaceholder) found.push(node);
+            else if (selector === "[data-ceo-session-drag]" && data.ceoSessionDrag) found.push(node);
+            else if (selector === "[data-channel-group]" && data.channelGroup !== undefined) found.push(node);
+        });
+        return found;
+    };
+    list.querySelectorAll = (selector) => collect(selector);
+    list.querySelector = (selector) => collect(selector)[0] || null;
+    return list;
+}
+
+function makeDropCard(id, index, { top = 0, height = 60, pinned = false, groupId = "" } = {}) {
+    const card = new StubHTMLElement("DIV");
+    card.className = "ceo-session-card";
+    card.dataset.ceoSessionDrag = id;
+    card.dataset.ceoSessionPinned = pinned ? "1" : "0";
+    if (groupId) {
+        card.dataset.ceoChannelGroup = groupId;
+        card.dataset.ceoChannelIndex = String(index);
+    } else {
+        card.dataset.ceoSessionIndex = String(index);
+    }
+    card.getBoundingClientRect = () => ({
+        top,
+        bottom: top + height,
+        left: 0,
+        right: 200,
+        width: 200,
+        height,
+    });
+    return card;
+}
+
+function makeDropGroup(groupId, cards) {
+    const section = new StubHTMLElement("SECTION");
+    section.dataset.channelGroup = groupId;
+    const groupList = new StubHTMLElement("DIV");
+    groupList.className = "ceo-session-group-list";
+    cards.forEach((card) => groupList.appendChild(card));
+    section.appendChild(groupList);
+    section.querySelector = (selector) => (selector === ".ceo-session-group-list" ? groupList : null);
+    return section;
+}
+
+const placeholderOf = (list) => list.children.find((node) => node.dataset?.ceoSessionDropPlaceholder) || null;
+
+test("拖动落点：占位卡插进缝隙，被覆盖卡不再描边", () => {
+    const app = loadApp();
+    const first = makeDropCard("web:first", 0, { top: 0 });
+    const second = makeDropCard("web:middle", 1, { top: 70 });
+    const list = makeDropList([first, second]);
+    app.U.ceoSessionList = list;
+    app.S.ceoSessionDrag = dragState({ sessionId: "web:newest", from: 2, dropIndex: null, placeholderHeight: 64 });
+
+    // 指针在第二张卡中点（100）上方、第一张中点（30）下方 → 落点在两张卡之间。
+    app.updateCeoSessionCardDropTarget({ clientY: 80, preventDefault() {}, dataTransfer: null });
+
+    const placeholder = placeholderOf(list);
+    assert.ok(placeholder, "应该在缝隙里插入占位卡");
+    assert.equal(placeholder.className, "ceo-session-drop-placeholder");
+    assert.equal(placeholder.style.height, "64px");
+    assert.equal(list.children[1], placeholder);
+    assert.equal(list.children[2], second);
+    assert.equal(first.classList.contains("is-drop-target"), false);
+    assert.equal(second.classList.contains("is-drop-target"), false);
+    assert.equal(app.S.ceoSessionDrag.dropIndex, 1);
+    assert.equal(app.S.ceoSessionDrag.anchorSessionId, "web:middle");
+});
+
+test("拖动落点：指针越过最后一张卡时占位卡落到列表尾", () => {
+    const app = loadApp();
+    const first = makeDropCard("web:first", 0, { top: 0 });
+    const second = makeDropCard("web:middle", 1, { top: 70 });
+    const list = makeDropList([first, second]);
+    app.U.ceoSessionList = list;
+    app.S.ceoSessionDrag = dragState({ sessionId: "web:newest", from: 2, dropIndex: null, placeholderHeight: 52 });
+
+    app.updateCeoSessionCardDropTarget({ clientY: 140, preventDefault() {}, dataTransfer: null });
+
+    const placeholder = placeholderOf(list);
+    assert.ok(placeholder);
+    assert.equal(placeholder.style.height, "52px");
+    assert.equal(list.children[list.children.length - 1], placeholder);
+    assert.equal(app.S.ceoSessionDrag.dropIndex, 2);
+});
+
+test("拖动落点：同一目标重复划过不会叠出第二张占位卡", () => {
+    const app = loadApp();
+    const first = makeDropCard("web:first", 0, { top: 0 });
+    const second = makeDropCard("web:middle", 1, { top: 70 });
+    const list = makeDropList([first, second]);
+    app.U.ceoSessionList = list;
+    app.S.ceoSessionDrag = dragState({ sessionId: "web:newest", from: 2, dropIndex: null, placeholderHeight: 64 });
+
+    const event = { clientY: 80, preventDefault() {}, dataTransfer: null };
+    app.updateCeoSessionCardDropTarget(event);
+    app.updateCeoSessionCardDropTarget(event);
+
+    assert.equal(list.querySelectorAll("[data-ceo-session-drop-placeholder]").length, 1);
+});
+
+test("快照重建列表后按拖动状态补回占位卡与来源卡压暗", () => {
+    const app = loadApp();
+    const first = makeDropCard("web:first", 0, { top: 0 });
+    const second = makeDropCard("web:middle", 1, { top: 70 });
+    const list = makeDropList([]);
+    app.U.ceoSessionList = list;
+    app.S.ceoSessionDrag = dragState({
+        sessionId: "web:newest",
+        from: 2,
+        dropIndex: 1,
+        anchorExists: true,
+        anchorSessionId: "web:middle",
+        placeholderHeight: 64,
+    });
+
+    // 模拟快照帧整段重建：拖动态与占位都不在 DOM 里。
+    list.appendChild(first);
+    list.appendChild(second);
+    app.restoreCeoSessionDragState();
+
+    assert.equal(placeholderOf(list).style.height, "64px");
+    assert.equal(list.children[1], placeholderOf(list));
+    // 来源卡不在当前列表里时只补占位，不凭空造卡。
+    assert.equal(list.querySelectorAll(".is-dragging").length, 0);
+});
+
+test("拖动落点：清装饰会移除占位卡", () => {
+    const app = loadApp();
+    const list = makeDropList([makeDropCard("web:first", 0, { top: 0 })]);
+    app.U.ceoSessionList = list;
+    app.S.ceoSessionDrag = { sessionId: "web:first" };
+    app.ensureCeoSessionDropPlaceholder(list.children[0], 64);
+    assert.ok(placeholderOf(list));
+
+    app.clearCeoSessionDragDecorations();
+
+    assert.equal(placeholderOf(list), null);
+    assert.equal(list.classList.contains("is-drop-zone"), false);
+});
+
+test("拖动落点：渠道页签的占位卡只落在本组列表里", () => {
+    const app = loadApp();
+    const first = makeDropCard("qq:a", 0, { top: 0, groupId: "g1" });
+    const second = makeDropCard("qq:b", 1, { top: 70, groupId: "g1" });
+    const other = makeDropCard("qq:c", 0, { top: 140, groupId: "g2" });
+    const groupOne = makeDropGroup("g1", [first, second]);
+    const groupTwo = makeDropGroup("g2", [other]);
+    const list = makeDropList([groupOne, groupTwo]);
+    app.U.ceoSessionList = list;
+    app.S.ceoSessionDrag = dragState({
+        sessionId: "qq:a",
+        scope: "channel",
+        groupId: "g1",
+        from: 0,
+        dropIndex: null,
+        placeholderHeight: 60,
+    });
+
+    app.updateCeoSessionCardDropTarget({ clientY: 80, preventDefault() {}, dataTransfer: null });
+
+    const groupList = groupOne.children[0];
+    assert.equal(groupList.children.length, 3);
+    assert.equal(groupList.children[1].className, "ceo-session-drop-placeholder");
+    assert.equal(groupList.children[2], second);
+    assert.equal(app.S.ceoSessionDrag.dropIndex, 1);
+});
+
+test("拖动落点：指针落到别的渠道分组上方时不画占位、也不接受放置", () => {
+    const app = loadApp();
+    const first = makeDropCard("qq:a", 0, { top: 0, groupId: "g1" });
+    const second = makeDropCard("qq:b", 1, { top: 70, groupId: "g1" });
+    const other = makeDropCard("qq:c", 0, { top: 140, groupId: "g2" });
+    const list = makeDropList([makeDropGroup("g1", [first, second]), makeDropGroup("g2", [other])]);
+    app.U.ceoSessionList = list;
+    const transfer = { dropEffect: "move" };
+    app.S.ceoSessionDrag = dragState({
+        sessionId: "qq:a",
+        scope: "channel",
+        groupId: "g1",
+        from: 0,
+        dropIndex: null,
+        placeholderHeight: 60,
+    });
+
+    app.updateCeoSessionCardDropTarget({ clientY: 150, preventDefault() {}, dataTransfer: transfer });
+
+    assert.equal(placeholderOf(list), null);
+    assert.equal(app.S.ceoSessionDrag.dropIndex, null);
+    assert.equal(transfer.dropEffect, "none");
+});
+
+test("拖动落点：本组最后一张卡下方时占位卡挂到本组列表末尾", () => {
+    const app = loadApp();
+    const first = makeDropCard("qq:a", 0, { top: 0, groupId: "g1" });
+    const second = makeDropCard("qq:b", 1, { top: 70, groupId: "g1" });
+    const other = makeDropCard("qq:c", 0, { top: 240, groupId: "g2" });
+    const groupOne = makeDropGroup("g1", [first, second]);
+    const list = makeDropList([groupOne, makeDropGroup("g2", [other])]);
+    app.U.ceoSessionList = list;
+    app.S.ceoSessionDrag = dragState({
+        sessionId: "qq:a",
+        scope: "channel",
+        groupId: "g1",
+        from: 0,
+        dropIndex: null,
+        placeholderHeight: 60,
+    });
+
+    // 150 在本组两张卡中点（30 / 100）之下，但还没进下一个分组（240 起）。
+    app.updateCeoSessionCardDropTarget({ clientY: 150, preventDefault() {}, dataTransfer: null });
+
+    const groupList = groupOne.children[0];
+    assert.equal(groupList.children.length, 3);
+    assert.equal(groupList.children[2].className, "ceo-session-drop-placeholder");
+    assert.equal(app.S.ceoSessionDrag.dropIndex, 2);
 });

@@ -315,3 +315,15 @@ test("CSS 合同：滚动条、工具栏高度、文件窗口宽度与模型字�
     assert.match(cssRule(".task-trace-round-panel .task-trace-code"), /overflow-x:\s*hidden/);
     assert.match(cssRule(".task-trace-round-panel .task-trace-code"), /overflow-wrap:\s*anywhere/);
 });
+
+test("CSS 合同：会话拖动落点是缝隙里的实线占位卡，不再给被覆盖卡描边", () => {
+    const placeholder = cssRule(".ceo-session-drop-placeholder");
+    assert.match(placeholder, /border:\s*1px solid/);
+    assert.doesNotMatch(placeholder, /dashed/);
+    assert.match(placeholder, /var\(--ui-brand\)/);
+    assert.match(placeholder, /pointer-events:\s*none/);
+    // 旧形态退役：锚点卡不再画品牌环，落点只由占位卡表达。
+    assert.doesNotMatch(CSS, /\.ceo-session-card\.is-drop-target\s*\{/);
+    // 占位卡会不停换槽，滚动锚定必须关掉，避免列表自己挪位置。
+    assert.match(cssRule(".ceo-session-list.is-drop-zone"), /overflow-anchor:\s*none/);
+});

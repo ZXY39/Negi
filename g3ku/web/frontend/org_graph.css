@@ -19597,7 +19597,8 @@ a.artifact-item-link:focus-visible {
     min-height: 42px;
 }
 
-/* 拖动中：来源卡压暗，落位卡亮一圈品牌环；拖动态关掉文字选择。 */
+/* 拖动中：来源卡压暗；落点画在卡片之间的缝隙里（见下方占位卡），
+   不再给被覆盖的卡描边。拖动态关掉文字选择。 */
 .ceo-session-card[draggable="true"] {
     cursor: grab;
 }
@@ -19607,12 +19608,23 @@ a.artifact-item-link:focus-visible {
     cursor: grabbing;
 }
 
-.ceo-session-card.is-drop-target {
-    box-shadow: 0 0 0 2px var(--ui-brand);
+/* 落点占位卡：模型链的落点用虚线占位，会话卡本身是实底卡，这里用实线
+   品牌描边 + 淡底画一张同尺寸空卡；高度由被拖卡实测值写在行内。 */
+.ceo-session-drop-placeholder {
+    flex: 0 0 auto;
+    width: 100%;
+    border-radius: var(--ui-radius-control);
+    border: 1px solid color-mix(in srgb, var(--ui-brand) 46%, var(--ui-border));
+    background: color-mix(in srgb, var(--ui-brand) 7%, var(--ui-bg-surface));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-brand) 10%, transparent);
+    pointer-events: none;
 }
 
 .ceo-session-list.is-drop-zone {
     user-select: none;
+    /* 拖动时占位卡在列表里来回移动：关掉滚动锚定，避免浏览器为保住内容位置
+       反向修正 scrollTop，把用户自己滚到的位置挪走。 */
+    overflow-anchor: none;
 }
 
 /* 置顶落点区：面板顶部的一条虚线区，只在拖动本地会话卡时出现，松手即置顶。
