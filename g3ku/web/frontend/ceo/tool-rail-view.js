@@ -452,6 +452,24 @@ function ceoToolRailContainsProtected(node, protectedNode) {
     return !!protectedNode && (node === protectedNode || node.contains?.(protectedNode));
 }
 
+function ceoToolRailReuseProtectedGroup(protectedNode, groupModel) {
+    if (!(protectedNode instanceof HTMLElement) || !groupModel?.step?.bare) return null;
+    if (protectedNode.classList.contains("task-trace-step")) return null;
+    const fresh = ceoToolRailElementFromHtml(renderTraceStep({
+        ...groupModel.step,
+        open: groupModel.open,
+        extraClass: groupModel.extraClass,
+    }));
+    if (!(fresh instanceof HTMLElement)) return null;
+    const createdTools = ceoToolRailCreatedTools(fresh);
+    protectedNode.classList.add("task-trace-step", "task-trace-step--bare");
+    protectedNode.dataset.traceKey = groupModel.key;
+    const reference = Array.from(protectedNode.children || [])
+        .find((child) => child?.classList?.contains?.("task-trace-live-round")) || null;
+    Array.from(fresh.children || []).forEach((child) => protectedNode.insertBefore(child, reference));
+    return { group: protectedNode, createdTools };
+}
+
 function reconcileCeoToolRail(listEl, descriptors = [], { interruptedMarker = false, protectedNode = null } = {}) {
     if (!(listEl instanceof HTMLElement)) return null;
     const model = ceoToolRailBuildModel(descriptors, { interruptedMarker });
@@ -481,18 +499,22 @@ function reconcileCeoToolRail(listEl, descriptors = [], { interruptedMarker = fa
     for (const groupModel of model) {
         let group = existingGroups.get(groupModel.key);
         if (!(group instanceof HTMLElement)) {
-            group = ceoToolRailElementFromHtml(renderTraceStep({
+            const reused = protectedNode?.parentElement === listEl
+                ? ceoToolRailReuseProtectedGroup(protectedNode, groupModel)
+                : null;
+            group = reused?.group || ceoToolRailElementFromHtml(renderTraceStep({
                 ...groupModel.step,
                 open: groupModel.open,
                 extraClass: groupModel.extraClass,
             }));
             if (!(group instanceof HTMLElement)) return null;
-            result.createdGroups.push(group);
             result.changed = true;
-            ceoToolRailCreatedTools(group).forEach((created) => {
+            const createdTools = reused?.createdTools || ceoToolRailCreatedTools(group);
+            createdTools.forEach((created) => {
                 result.createdTools.push(created);
                 if (created.panel) result.createdPanels.push(created.panel);
             });
+            if (!reused) result.createdGroups.push(group);
         }
         const groupPatch = ceoToolRailPatchGroup(group, groupModel);
         if (!groupPatch?.body) return null;

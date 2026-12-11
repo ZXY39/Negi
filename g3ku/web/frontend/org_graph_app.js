@@ -9734,6 +9734,7 @@ function ceoLiveToolHostAttach(turn) {
     const target = body instanceof HTMLElement
         ? body
         : (stepEl instanceof HTMLElement ? stepEl : turn.listEl);
+    if (host === target) return host;
     if (host.parentElement !== target) target.appendChild(host);
     return host;
 }

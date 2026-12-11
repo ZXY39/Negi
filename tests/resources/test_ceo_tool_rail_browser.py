@@ -315,6 +315,65 @@ def test_keyed_rail_keeps_explicit_group_and_panel_choices(browser_page):
     }
 
 
+def test_live_host_becomes_the_first_bare_group_without_moving_selected_nodes(browser_page):
+    result = browser_page.evaluate(
+        """async () => {
+            document.getElementById('boot-shell').hidden = true;
+            document.getElementById('app-layout').classList.remove('boot-hidden');
+            U.ceoFeed.replaceChildren();
+            S.activeSessionId = 'browser-live-first';
+            S.ceoFeedRenderSessionId = 'browser-live-first';
+            S.ceoFeedFollowLatest = false;
+            const turn = createPendingCeoTurn('user', { scrollMode: 'preserve' });
+            applyCeoToolEventToTurn(turn, {
+                kind: 'tool_start', tool_name: 'exec', status: 'running', tool_call_id: 'call-a', turn_seq: 1,
+                arguments_text: 'exec (purpose=live)', timestamp: '2026-12-11T09:00:02Z', source: 'user',
+            });
+            const liveHost = turn.liveToolStepsEl;
+            const liveChip = liveHost.querySelector('[data-tool-call-id="call-a"]');
+            const livePanel = liveChip.livePanelEl;
+            liveChip.click();
+            turn.flowEl.open = true;
+            const code = livePanel.querySelector('.live-tool-field-arguments .task-trace-code');
+            const textNode = code.firstChild;
+            const range = document.createRange();
+            range.selectNodeContents(textNode);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            liveChip.focus();
+            const selectedText = selection.toString();
+            const turns = [{
+                seq: 1, turn_id: 'turn-1', text: '', status: 'running',
+                tools: [{ tool_call_id: 'call-a|fc-a', tool_name: 'exec', status: 'running', arguments_text: '{}', output_text: '' }],
+            }];
+            renderCeoTurnsIntoTurn(turn, turns, { mode: 'keyed' });
+            await whenTraceHydrationSettled();
+            return {
+                hostSame: turn.liveToolStepsEl === liveHost,
+                hostIsGroup: liveHost.classList.contains('task-trace-step') && liveHost.classList.contains('task-trace-step--bare'),
+                hostStayedInList: liveHost.parentElement === turn.listEl,
+                chipSame: liveHost.querySelector('[data-tool-call-id="call-a"]') === liveChip,
+                ledgerChipCreated: liveHost.querySelector('[data-tool-call-id="call-a|fc-a"]') !== null,
+                selectionPreserved: selection.anchorNode === textNode && selection.toString() === selectedText,
+                focusPreserved: document.activeElement === liveChip,
+                panelExpanded: livePanel.hidden === false,
+            };
+        }"""
+    )
+
+    assert result == {
+        "hostSame": True,
+        "hostIsGroup": True,
+        "hostStayedInList": True,
+        "chipSame": True,
+        "ledgerChipCreated": True,
+        "selectionPreserved": True,
+        "focusPreserved": True,
+        "panelExpanded": True,
+    }
+
+
 def test_keyed_rail_adopts_the_same_live_chip_and_panel(browser_page):
     result = browser_page.evaluate(
         """async () => {
