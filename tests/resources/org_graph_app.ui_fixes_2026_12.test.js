@@ -29,7 +29,7 @@ function sliceBetween(source, startToken, endToken) {
 }
 
 function loadLiveToolPrune() {
-    const context = { console };
+    const context = { console, HTMLElement: class HTMLElement {} };
     vm.createContext(context);
     vm.runInContext([
         sliceBetween(APP_CODE, "function ceoToolCallKey(", "function ceoCommittedToolCallKeys("),
@@ -43,7 +43,7 @@ function loadLiveToolPrune() {
 test("批次开启时终态实时行不消失，批次结束且账本接手后才移除", () => {
     const { pruneCeoLiveToolSteps } = loadLiveToolPrune();
     const item = {
-        dataset: { toolCallId: "call-1|fc-1", stepState: "success" },
+        dataset: { toolCallId: "call-1|fc-1", stepState: "success", ceoOwner: "live" },
         removed: false,
         remove() {
             this.removed = true;
