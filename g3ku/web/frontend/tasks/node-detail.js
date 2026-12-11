@@ -2802,6 +2802,12 @@ function taskOutputVerdictStatus(verdict) {
 function buildTaskOutputSteps(entries, { tracePrefix = "output", statusFromVerdict = false } = {}) {
     return sortedTaskOutputEntries(entries).map((entry, index) => {
         const text = String(entry?.text || "");
+        // 展开正文用该次提交自己的完整交付正文（后端 `body`），摘要 `text` 只当折叠行标题。
+        // 旧数据、没配到正文的历史条目仍退回摘要，不让行变空。
+        const body = String(entry?.body || "").trim();
+        const bodyText = body
+            ? `${body}${entry?.body_truncated ? "\n\n……（提交正文超长，已截断显示）" : ""}`
+            : text;
         const timeText = taskOutputTimeText(entry);
         const leadHtml = [
             timeText ? `<span class="task-message-time">${esc(timeText)}</span>` : "",
@@ -2816,7 +2822,7 @@ function buildTaskOutputSteps(entries, { tracePrefix = "output", statusFromVerdi
             showStatus: false,
             open: index === 0,
             extraClass: "task-trace-step--message",
-            bodyHtml: renderTaskMessageBody(text),
+            bodyHtml: renderTaskMessageBody(bodyText),
         };
     });
 }

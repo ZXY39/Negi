@@ -48,6 +48,7 @@ def _node(
     depth: int = 0,
     node_kind: str = 'execution',
     final_output: str = '',
+    metadata: dict | None = None,
 ) -> NodeRecord:
     return NodeRecord(
         node_id=node_id,
@@ -62,6 +63,7 @@ def _node(
         created_at=STAMP,
         updated_at=STAMP,
         finished_at=STAMP if final_output else '',
+        metadata=dict(metadata or {}),
     )
 
 
@@ -312,3 +314,123 @@ def test_verdict_and_handoff_rows_stay_in_the_ledger(tmp_path):
     # 打回那一行进了「验收结果」，同时不再出现在消息列表里。
     assert [entry['label'] for entry in detail.verdict_history] == ['reject']
     assert detail.message_list == []
+
+
+def test_submission_rows_carry_the_full_body_of_their_own_submission(tmp_path):
+    """折叠行标题是摘要，展开正文必须是该次提交自己的完整交付正文。
+
+    正文来源：最新一次提交取节点终态 final_output；更早的提交取打回重审前
+    stash 进 metadata.rejection_history 的上一轮正文。两处都是既有写入路径，
+    这里不改写入、只按提交时间窗口配对。
+    """
+    service = _service(tmp_path)
+    _seed(service)
+
+    first_body = '## 第一版交付\n\n三条提交已推送。'
+    second_body = '## 第二版交付\n\n补齐可见时机与哈希口径。'
+    _notice(
+        service,
+        notification_id='notif:handoff-1',
+        kind='parent_notice',
+        source_node_id=CHILD,
+        target_node_id=ACCEPTANCE_CHILD,
+        message=_handoff_message('第一版交付摘要', ref='artifact:submission-1'),
+        minute=10,
+        payload={'acceptance_handoff': True},
+    )
+    _notice(
+        service,
+        notification_id='notif:verdict-1',
+        kind='acceptance_verdict',
+        source_node_id=ACCEPTANCE_CHILD,
+        target_node_id=CHILD,
+        message='读出口径不对，继续。',
+        minute=20,
+        verdict='reject',
+        submission_id='submission-1',
+    )
+    _notice(
+        service,
+        notification_id='notif:handoff-2',
+        kind='parent_notice',
+        source_node_id=CHILD,
+        target_node_id=ACCEPTANCE_CHILD,
+        message=_handoff_message('第二版交付摘要', ref='artifact:submission-2'),
+        minute=30,
+        payload={'acceptance_handoff': True},
+    )
+    service.store.update_node(
+        CHILD,
+        lambda record: record.model_copy(
+            update={
+                'final_output': second_body,
+                'metadata': {
+                    **dict(record.metadata or {}),
+                    'rejection_history': [
+                        {
+                            'at': _at(25),
+                            'status': 'in_progress',
+                            'final_output': first_body,
+                            'failure_reason': '',
+                        },
+                    ],
+                },
+            }
+        ),
+    )
+
+    detail = service.query_service.get_node_detail(TASK, CHILD)
+    assert detail is not None
+    submissions = detail.submission_history
+    assert submissions[0]['text'] == '第二版交付摘要'
+    assert submissions[0]['body'] == second_body
+    assert submissions[1]['text'] == '第一版交付摘要'
+    assert submissions[1]['body'] == first_body
+    assert not submissions[0].get('body_truncated')
+
+
+def test_submission_body_stays_empty_without_a_source_and_truncates_when_huge(tmp_path):
+    """拿不到正文的行不许把摘要冒充正文；超长正文截断并打标。"""
+    empty_path = tmp_path / 'empty'
+    empty_path.mkdir()
+    service = _service(empty_path)
+    _seed(service)
+    _notice(
+        service,
+        notification_id='notif:handoff-1',
+        kind='parent_notice',
+        source_node_id=CHILD,
+        target_node_id=ACCEPTANCE_CHILD,
+        message=_handoff_message('只有摘要', ref=''),
+        minute=10,
+        payload={'acceptance_handoff': True},
+    )
+    detail = service.query_service.get_node_detail(TASK, CHILD)
+    assert detail is not None
+    assert detail.submission_history[0]['text'] == '只有摘要'
+    # 节点还没有终态正文、也没有打回 stash：不凭空编造，body 留空。
+    assert detail.submission_history[0]['body'] == ''
+
+    huge_path = tmp_path / 'huge'
+    huge_path.mkdir()
+    service = _service(huge_path)
+    _seed(service)
+    _notice(
+        service,
+        notification_id='notif:handoff-1',
+        kind='parent_notice',
+        source_node_id=CHILD,
+        target_node_id=ACCEPTANCE_CHILD,
+        message=_handoff_message('超长正文', ref=''),
+        minute=10,
+        payload={'acceptance_handoff': True},
+    )
+    service.store.update_node(
+        CHILD,
+        lambda record: record.model_copy(update={'final_output': 'X' * 25000}),
+    )
+    detail = service.query_service.get_node_detail(TASK, CHILD)
+    assert detail is not None
+    row = detail.submission_history[0]
+    assert len(row['body']) == 20000
+    assert row['body_truncated'] is True

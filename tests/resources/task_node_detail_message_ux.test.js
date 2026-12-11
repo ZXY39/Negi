@@ -406,3 +406,53 @@ test("宿主不再是代码框，与消息列表一样只当列表容器", () =>
     // 复制按钮退役后不再需要那层只为定位按钮的包裹：宿主直接挂在分区下。
     assert.doesNotMatch(ORG_HTML, /task-output-shell/, "两区还包在复制按钮的定位层里");
 });
+
+// 提交行的展开正文：摘要只当折叠行标题，正文用该次提交自己的完整交付正文。
+test("提交行展开的是该次提交的完整正文，摘要只当折叠标题", () => {
+    const { buildTaskOutputSteps, renderTraceStep } = loadOutputRows();
+    const summary = "交付说明口径已修正（代码未动）：三条提交真实哈希为 c68575f9 / f176bf92 / b562284d";
+    const fullBody = "## 交付说明修正（本轮只改口径，代码未动）\n\n上一版说明有三处口径错误，已逐条改正。";
+    const steps = buildTaskOutputSteps([{
+        at: "2026-12-10T23:31:33+08:00",
+        label: "submit",
+        label_text: "提交",
+        text: summary,
+        body: fullBody,
+        submission_id: "sub-1",
+        target_kind: "node",
+        target_node_id: "node:acceptance-child",
+        target_title: "验收 child",
+    }], { tracePrefix: "output" });
+    const html = renderTraceStep(steps[0]);
+
+    // 折叠行标题仍是摘要首行预览。
+    assert.match(html, /交付说明口径已修正（代码未动）：三条提交真实哈希为 c68575f9/);
+    // 展开正文是该次提交的完整正文，不是摘要的第二次渲染。
+    assert.match(html, /上一版说明有三处口径错误/);
+    assert.equal(html.split("c68575f9").length - 1, 1, "摘要被当成正文重复渲染了");
+});
+
+test("没有正文来源的旧条目退回摘要，超长正文带截断提示", () => {
+    const { buildTaskOutputSteps, renderTraceStep } = loadOutputRows();
+    const fallback = buildTaskOutputSteps([{
+        at: "2026-12-08T00:10:00+08:00",
+        label: "submit",
+        label_text: "提交",
+        text: "旧数据只有摘要",
+        submission_id: "sub-old",
+    }], { tracePrefix: "output" });
+    assert.match(renderTraceStep(fallback[0]), /旧数据只有摘要/);
+
+    const truncated = buildTaskOutputSteps([{
+        at: "2026-12-08T00:10:00+08:00",
+        label: "submit",
+        label_text: "提交",
+        text: "超长正文摘要",
+        body: "正文开头",
+        body_truncated: true,
+        submission_id: "sub-huge",
+    }], { tracePrefix: "output" });
+    const truncatedHtml = renderTraceStep(truncated[0]);
+    assert.match(truncatedHtml, /正文开头/);
+    assert.match(truncatedHtml, /提交正文超长，已截断显示/);
+});

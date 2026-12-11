@@ -112,6 +112,15 @@ _NODE_DETAIL_MESSAGE_PAGE_MAX = 500
 # 只取最近这一段就够看当前状态与最近几轮来回，整表下发在多轮验收的节点上没有上限。
 NODE_DETAIL_ACCEPTANCE_HISTORY_LIMIT = 20
 
+# 提交输出区每条提交的展开正文：摘要只当折叠行标题，正文是该次提交自己的完整交付正文。
+# 正文来源是既有字段——最新一次提交取节点终态 `final_output`，更早的提交取打回重审前
+# `_stash_node_verdict_history` 记进 `metadata.rejection_history` 的上一轮正文（`at`
+# 是 stash 时刻）。单条超限截断并打 `body_truncated`，免得一个多轮验收节点把整份历史
+# 正文随详情一次下发；只为最近这几条配正文，更旧的条目保持摘要。
+_SUBMISSION_BODY_MAX_CHARS = 20000
+_SUBMISSION_BODY_ENTRY_LIMIT = 8
+_REJECTION_HISTORY_KEY = 'rejection_history'
+
 
 def _optional_int(value: Any) -> int | None:
     '''缺失/不可解析的口径保持 None（前端显示 "--"），不要塌成 0。'''
@@ -802,10 +811,68 @@ class TaskQueryService:
                 verdict_history.append(pass_entry)
         submission_history.sort(key=lambda entry: (str(entry.get('at') or ''),), reverse=True)
         verdict_history.sort(key=lambda entry: (str(entry.get('at') or ''),), reverse=True)
+        if node_kind != 'acceptance':
+            self._attach_submission_bodies(
+                entries=submission_history,
+                runtime_node=runtime_node,
+            )
         return (
             submission_history[:NODE_DETAIL_ACCEPTANCE_HISTORY_LIMIT],
             verdict_history[:NODE_DETAIL_ACCEPTANCE_HISTORY_LIMIT],
         )
+
+    def _attach_submission_bodies(
+        self,
+        *,
+        entries: list[dict[str, Any]],
+        runtime_node: NodeRecord | None,
+    ) -> None:
+        """给每条提交配它自己那一轮的完整正文（摘要只作折叠行标题）。
+
+        配对窗口是「这次提交之后、下一次提交之前」：执行节点被打回重审前
+        `_stash_node_verdict_history` 会把上一轮 `final_output` 记进
+        `metadata.rejection_history`（`at` 是 stash 时刻）；最新一次提交没有再被
+        打回，正文就在节点终态 `final_output` 上。两处都是既有写入路径，这里只读。
+        拿不到正文的条目留空串——不在展示层把摘要冒充成正文。
+        """
+        if not entries:
+            return
+        final_output = ''
+        metadata: dict[str, Any] = {}
+        if runtime_node is not None:
+            final_output = str(getattr(runtime_node, 'final_output', '') or '').strip()
+            metadata = dict(getattr(runtime_node, 'metadata', None) or {})
+        stashes: list[tuple[str, str]] = []
+        for item in list(metadata.get(_REJECTION_HISTORY_KEY) or []):
+            if not isinstance(item, dict):
+                continue
+            text = str(item.get('final_output') or '').strip()
+            if not text:
+                continue
+            stashes.append((str(item.get('at') or '').strip(), text))
+        stashes.sort(key=lambda pair: pair[0])
+
+        for index, entry in enumerate(entries[:_SUBMISSION_BODY_ENTRY_LIMIT]):
+            submitted_at = str(entry.get('at') or '').strip()
+            newer_at = str(entries[index - 1].get('at') or '').strip() if index > 0 else ''
+            body = ''
+            for stashed_at, stashed_text in stashes:
+                if submitted_at and stashed_at <= submitted_at:
+                    continue
+                if newer_at and stashed_at >= newer_at:
+                    continue
+                body = stashed_text
+                break
+            if not body and index == 0:
+                body = final_output
+            if not body:
+                entry['body'] = ''
+                continue
+            if len(body) > _SUBMISSION_BODY_MAX_CHARS:
+                entry['body'] = body[:_SUBMISSION_BODY_MAX_CHARS]
+                entry['body_truncated'] = True
+            else:
+                entry['body'] = body
 
     @staticmethod
     def _acceptance_history_node_kind(node_record: Any, runtime_node: NodeRecord | None) -> str:
