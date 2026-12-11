@@ -150,7 +150,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${APP_CODE}\nthis.__testExports = { handleCeoControlAck, patchCeoInflightTurn, finalizeCeoTurn, finalizePausedCeoTurn, renderPersistedCeoAssistantTurn, ensureActiveCeoTurn, renderCeoSnapshot, dedupeInflightUserMessageAgainstMessages, applyCeoState, maybeDispatchQueuedCeoFollowUps, setCeoQueuedFollowUps, getCeoQueuedFollowUps, getMergedCeoQueuedFollowUps, sendCeoMessage, S, U, WebSocket, setAddMsg(fn) { addMsg = fn; }, setCreatePendingCeoTurn(fn) { createPendingCeoTurn = fn; }, setSetCeoSessionSnapshotCache(fn) { setCeoSessionSnapshotCache = fn; }, setPatchCeoSessionSnapshotCache(fn) { patchCeoSessionSnapshotCache = fn; }, getPatchSnapshotCalls: () => globalThis.__patchSnapshotCalls || 0 };`,
+        `${APP_CODE}\nthis.__testExports = { handleCeoControlAck, patchCeoInflightTurn, finalizeCeoTurn, finalizePausedCeoTurn, renderPersistedCeoAssistantTurn, ensureActiveCeoTurn, applyCeoReasoningDelta, queueCeoReplyDelta, flushCeoReplyDeltaBuffers, ceoHistoryEditBusyReason, isCeoPausedTurnId, getActiveCeoTurn, renderCeoSnapshot, dedupeInflightUserMessageAgainstMessages, applyCeoState, maybeDispatchQueuedCeoFollowUps, setCeoQueuedFollowUps, getCeoQueuedFollowUps, getMergedCeoQueuedFollowUps, sendCeoMessage, S, U, WebSocket, setAddMsg(fn) { addMsg = fn; }, setCreatePendingCeoTurn(fn) { createPendingCeoTurn = fn; }, setSetCeoSessionSnapshotCache(fn) { setCeoSessionSnapshotCache = fn; }, setPatchCeoSessionSnapshotCache(fn) { patchCeoSessionSnapshotCache = fn; }, getPatchSnapshotCalls: () => globalThis.__patchSnapshotCalls || 0 };`,
         context
     );
     vm.runInContext(
@@ -1261,3 +1261,109 @@ test("在飞帧接走补充消息后，候选条不再画它", () => {
 
     assert.equal(getMergedCeoQueuedFollowUps("web:test").length, 0);
 });
+
+test("暂停确认后迟到的正文增量不得把回合复活", () => {
+    const api = loadApp();
+    const { S } = api;
+    S.activeSessionId = "web:test";
+    S.ceoTurnActive = true;
+    const turn = makeTurn({ text: PROCESSING_LABEL, source: "user", steps: 1 });
+    turn.turnId = "turn-pause";
+    S.ceoPendingTurns = [turn];
+
+    api.handleCeoControlAck({
+        action: "pause",
+        accepted: true,
+        source: "user",
+        turn_id: "turn-pause",
+    });
+    assert.equal(turn.finalized, true);
+    assert.equal(api.isCeoPausedTurnId("web:test", "turn-pause"), true);
+
+    // 暂停确认之后才到的正文增量：不许再建一个同 turn 的实时回合。
+    api.setCreatePendingCeoTurn(() => makeTurn({ text: PROCESSING_LABEL, source: "user", steps: 1 }));
+    api.queueCeoReplyDelta({ turn_id: "turn-pause", source: "user", seq: 1, text: "迟到的正文" });
+    api.flushCeoReplyDeltaBuffers();
+
+    assert.equal(S.ceoPendingTurns.length, 0);
+    assert.equal(api.ceoHistoryEditBusyReason(), "");
+});
+
+test("暂停确认后迟到的在飞快照不得写回运行态", () => {
+    const api = loadApp();
+    const { S } = api;
+    S.activeSessionId = "web:test";
+    S.ceoTurnActive = true;
+    const turn = makeTurn({ text: PROCESSING_LABEL, source: "user", steps: 1 });
+    turn.turnId = "turn-pause";
+    S.ceoPendingTurns = [turn];
+
+    api.handleCeoControlAck({
+        action: "pause",
+        accepted: true,
+        source: "user",
+        turn_id: "turn-pause",
+    });
+    api.setCreatePendingCeoTurn(() => makeTurn({ text: PROCESSING_LABEL, source: "user", steps: 1 }));
+
+    const patched = api.patchCeoInflightTurn({
+        source: "user",
+        turn_id: "turn-pause",
+        status: "running",
+        assistant_text: "迟到的快照",
+    }, { sessionId: "web:test", cacheField: "inflight_turn" });
+
+    assert.equal(patched, false);
+    assert.equal(S.ceoPendingTurns.length, 0);
+    assert.equal(api.ceoHistoryEditBusyReason(), "");
+});
+
+test("暂停确认后迟到的思维链帧不得重建实时回合", () => {
+    const api = loadApp();
+    const { S } = api;
+    S.activeSessionId = "web:test";
+    S.ceoTurnActive = true;
+    const turn = makeTurn({ text: PROCESSING_LABEL, source: "user", steps: 1 });
+    turn.turnId = "turn-pause";
+    S.ceoPendingTurns = [turn];
+
+    api.handleCeoControlAck({
+        action: "pause",
+        accepted: true,
+        source: "user",
+        turn_id: "turn-pause",
+    });
+    api.setCreatePendingCeoTurn(() => makeTurn({ text: PROCESSING_LABEL, source: "user", steps: 1 }));
+
+    const applied = api.applyCeoReasoningDelta({
+        turn_id: "turn-pause",
+        source: "user",
+        delta: "迟到的思维链",
+        seq: 1,
+    });
+
+    assert.equal(applied, false);
+    assert.equal(S.ceoPendingTurns.length, 0);
+});
+
+test("恢复确认清掉暂停账，同一回合的后续帧重新放行", () => {
+    const api = loadApp();
+    const { S } = api;
+    S.activeSessionId = "web:test";
+    S.ceoTurnActive = true;
+    const turn = makeTurn({ text: PROCESSING_LABEL, source: "user", steps: 1 });
+    turn.turnId = "turn-pause";
+    S.ceoPendingTurns = [turn];
+
+    api.handleCeoControlAck({
+        action: "pause",
+        accepted: true,
+        source: "user",
+        turn_id: "turn-pause",
+    });
+    assert.equal(api.isCeoPausedTurnId("web:test", "turn-pause"), true);
+
+    api.handleCeoControlAck({ action: "resume", accepted: true });
+    assert.equal(api.isCeoPausedTurnId("web:test", "turn-pause"), false);
+});
+

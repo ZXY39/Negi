@@ -96,6 +96,9 @@ const S = {
     ceoWsParseResyncs: 0,
     ceoPendingTurns: [],
     ceoPausedArchiveTurns: {},
+    // 手动暂停确认后仍在路上的流式帧要按 turn_id 丢掉，否则会把已收尾的回合
+    // 重新建回 live 回合、把清空的 inflight 写回 running（详见 noteCeoPausedTurnId）。
+    ceoPausedTurnIds: {},
     ceoTurnActive: false,
     ceoPauseBusy: false,
     ceoUploads: [],
@@ -4137,6 +4140,58 @@ function appendCeoPausedToolsTurn(turns = [], turnId = "", tools = []) {
     return list;
 }
 
+// 手动暂停确认后，同一 turn 的流式帧往往还在路上：取消任务不会立刻掐断已经发出的
+// 流，reasoning / reply delta 与 in-flight patch 会在 ack 之后才到。它们照常处理会把
+// 已收尾的回合重新建回 live 回合，并把 finalize 清掉的 inflight 写回 running，编辑门
+// 于是永远判「回合进行中」。这里按会话 + turn_id 记一份暂停账，三个流式入口见到账内
+// id 直接丢弃；服务端 resume 确认时清账，续跑的头几帧才不会被误丢。
+function ceoPausedTurnIdStore(sessionId, { create = false } = {}) {
+    const key = String(sessionId || "").trim();
+    if (!key) return null;
+    const store = S.ceoPausedTurnIds && typeof S.ceoPausedTurnIds === "object"
+        ? S.ceoPausedTurnIds
+        : (create ? (S.ceoPausedTurnIds = {}) : {});
+    const existing = store[key];
+    if (existing && typeof existing === "object") return existing;
+    if (!create) return null;
+    const next = {};
+    store[key] = next;
+    return next;
+}
+
+function noteCeoPausedTurnId(sessionId, turnId) {
+    const normalizedTurnId = normalizeCeoTurnId(turnId);
+    if (!normalizedTurnId) return false;
+    const bucket = ceoPausedTurnIdStore(sessionId, { create: true });
+    if (!bucket) return false;
+    bucket[normalizedTurnId] = true;
+    return true;
+}
+
+function isCeoPausedTurnId(sessionId, turnId) {
+    const normalizedTurnId = normalizeCeoTurnId(turnId);
+    if (!normalizedTurnId) return false;
+    const bucket = ceoPausedTurnIdStore(sessionId);
+    return !!bucket && bucket[normalizedTurnId] === true;
+}
+
+function clearCeoPausedTurnIds(sessionId, turnId = "") {
+    const key = String(sessionId || "").trim();
+    if (!key) return false;
+    const normalizedTurnId = normalizeCeoTurnId(turnId);
+    const bucket = ceoPausedTurnIdStore(key);
+    if (!bucket) return false;
+    if (normalizedTurnId) {
+        if (bucket[normalizedTurnId] !== true) return false;
+        delete bucket[normalizedTurnId];
+    } else {
+        delete S.ceoPausedTurnIds[key];
+        return true;
+    }
+    if (!Object.keys(bucket).length) delete S.ceoPausedTurnIds[key];
+    return true;
+}
+
 function finalizePausedCeoTurn(text = "已暂停", { source = null, landTranscriptRows = false, turnId = "", pausedTools = [], userMessages = [] } = {}) {
     const hasExplicitSource = source !== null && source !== undefined && String(source || "").trim();
     const normalizedSource = hasExplicitSource ? normalizeCeoTurnSource(source) : null;
@@ -4331,7 +4386,11 @@ function applyCeoState(state = {}, meta = {}) {
             ensureActiveCeoTurn({ source, turnId });
         }
     }
-    if (paused) finalizePausedCeoTurn("已暂停", { source, turnId });
+    if (paused) {
+        // 服务端明确这一轮已暂停：登记迟到帧账，ack 之后到达的 delta/patch 全部丢弃。
+        noteCeoPausedTurnId(activeSessionId(), turnId);
+        finalizePausedCeoTurn("已暂停", { source, turnId });
+    }
     scheduleSyncCeoComposerUsageOutline();
     syncCeoSessionActions();
     syncCeoPrimaryButton();
@@ -4343,6 +4402,11 @@ function applyCeoState(state = {}, meta = {}) {
 
 function handleCeoControlAck(payload = {}) {
     const action = String(payload?.action || "").trim().toLowerCase();
+    if (action === "resume") {
+        // 服务端确认续跑：把暂停账撤掉，否则续跑的头几帧会被当成迟到帧丢掉。
+        clearCeoPausedTurnIds(activeSessionId());
+        return;
+    }
     if (action !== "pause") return;
     const source = String(payload?.source || "").trim().toLowerCase();
     const turnId = String(payload?.turn_id || "").trim();
@@ -4353,6 +4417,7 @@ function handleCeoControlAck(payload = {}) {
         return;
     }
     S.ceoTurnActive = false;
+    noteCeoPausedTurnId(activeSessionId(), turnId);
     if (patchCeoSessionRuntimeState(activeSessionId(), false)) renderCeoSessions();
     finalizePausedCeoTurn("已暂停", {
         source,
@@ -6181,6 +6246,8 @@ function applyCeoReasoningDelta(payload = {}, { sessionId = activeSessionId() } 
     const attempt = Number(payload.attempt || 0);
     const seq = Number(payload.seq || 0);
     if (!delta) return false;
+    // 暂停确认之后才到的思维链尾巴：这一轮已经收尾，不能为一个已暂停的 turn 重建实时回合。
+    if (turnId && isCeoPausedTurnId(key, turnId)) return false;
     const turn = ensureActiveCeoTurn({
         source: String(payload.source || "user").trim().toLowerCase() || "user",
         turnId,
@@ -6284,6 +6351,8 @@ function flushCeoReplyDeltaBuffers() {
         const source = normalizeCeoTurnSource(payload?.source || "user");
         const turnId = normalizeCeoTurnId(payload?.turnId || "");
         const text = String(payload?.text || "");
+        // 暂停确认后仍在路上的正文增量：不建回合、也不把已清空的 inflight 写回 running。
+        if (turnId && isCeoPausedTurnId(normalizedSessionId, turnId)) return;
         if (normalizedSessionId === activeSessionId()) {
             const isNewTurnBubble = !getActiveCeoTurn(source, turnId);
             const turn = ensureActiveCeoTurn({ source, turnId });
@@ -7214,6 +7283,10 @@ function patchCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = "i
     const source = normalizeCeoTurnSource(snapshot?.source || "user");
     const turnId = normalizeCeoTurnId(snapshot?.turn_id || "");
     const targetSessionId = String(sessionId || activeSessionId()).trim();
+    // 暂停确认后迟到的 in-flight 快照：不写回缓存、不重建实时回合，编辑门才能立刻放行。
+    if (cacheField === "inflight_turn" && turnId && isCeoPausedTurnId(targetSessionId, turnId)) {
+        return false;
+    }
     if (
         cacheField === "preserved_turn"
         && turnId
