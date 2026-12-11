@@ -253,6 +253,7 @@ function loadApp() {
             applyCeoEditForkGates,
             getCeoSessionSnapshotCache,
             finalizePausedCeoTurn,
+            handleCeoControlAck,
         };`,
         context
     );
@@ -658,6 +659,58 @@ test("R9b 审批等待造成的暂停不落地转录行（回合还没结束）"
     const entry = api.getCeoSessionSnapshotCache("web:ceo-s1");
     assert.equal((entry.messages || []).length, 0, "未结束的回合不得伪装成转录行");
     assert.equal(entry.inflight_turn.status, "paused");
+});
+
+test("R9c 缓存里的在飞快照已被清空时，暂停收尾凭 ack 的用户行照样补出本轮", () => {
+    const api = setup();
+    api.U.ceoFeed = new FeedStub();
+    seedPausedTurn(api, "t2");
+    // 服务端残留闸门的 null patch 先到：缓存 inflight 已经没了，live 元素还在。
+    api.S.ceoSnapshotCache["web:ceo-s1"].inflight_turn = null;
+
+    assert.equal(
+        api.finalizePausedCeoTurn("已暂停", {
+            source: "user",
+            turnId: "t2",
+            landTranscriptRows: true,
+            userMessages: [{ content: "运行一个60s的exec测试", timestamp: "2026-09-14T10:00:00" }],
+        }),
+        true
+    );
+    const entry = api.getCeoSessionSnapshotCache("web:ceo-s1");
+    assert.ok(entry, "缓存条目被整条删掉了：这一轮连一行消息都没落下");
+    const messages = entry.messages;
+    const userRow = messages.find((item) => item.role === "user" && item.turn_id === "t2");
+    assert.ok(userRow, "inflight 已清空，补行只能靠停止帧带下来的用户行");
+    assert.equal(userRow.content, "运行一个60s的exec测试");
+    const pausedRow = messages.find((item) => item.role === "assistant" && item.turn_id === "t2");
+    assert.ok(pausedRow, "暂停的回复行要跟着补，否则本轮只剩半句");
+    assert.equal(pausedRow.status, "paused");
+});
+
+test("R9d 暂停确认帧的 user_messages 在 inflight 已清空时也补行", () => {
+    const api = setup();
+    api.U.ceoFeed = new FeedStub();
+    seedPausedTurn(api, "t4");
+    api.S.ceoSnapshotCache["web:ceo-s1"].inflight_turn = null;
+
+    api.handleCeoControlAck({
+        action: "pause",
+        accepted: true,
+        source: "user",
+        turn_id: "t4",
+        user_messages: [{ role: "user", content: "运行一个60s的exec测试", timestamp: "2026-09-14T10:00:00" }],
+    });
+
+    const entry = api.getCeoSessionSnapshotCache("web:ceo-s1");
+    assert.ok(entry, "确认帧这一跳把缓存条目整条清掉了：本轮凭空消失");
+    const messages = entry.messages;
+    const userRow = messages.find((item) => item.role === "user" && item.turn_id === "t4");
+    assert.ok(userRow, "确认帧带来的用户行必须传进暂停收尾，否则这一轮在缓存里一行都没有");
+    assert.equal(userRow.content, "运行一个60s的exec测试");
+    const pausedRow = messages.find((item) => item.role === "assistant" && item.turn_id === "t4");
+    assert.ok(pausedRow);
+    assert.equal(pausedRow.status, "paused");
 });
 
 test("R10 buildCeoAssistantForkMarkup 只出一颗裸 Fork、不吃编辑资格", () => {

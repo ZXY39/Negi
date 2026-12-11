@@ -4106,10 +4106,17 @@ function appendCeoPausedToolsTurn(turns = [], turnId = "", tools = []) {
     return list;
 }
 
-function finalizePausedCeoTurn(text = "已暂停", { source = null, landTranscriptRows = false, turnId = "", pausedTools = [] } = {}) {
+function finalizePausedCeoTurn(text = "已暂停", { source = null, landTranscriptRows = false, turnId = "", pausedTools = [], userMessages = [] } = {}) {
     const hasExplicitSource = source !== null && source !== undefined && String(source || "").trim();
     const normalizedSource = hasExplicitSource ? normalizeCeoTurnSource(source) : null;
     const normalizedTurnId = normalizeCeoTurnId(turnId);
+    // 确认帧带下来的用户行：残留闸门把缓存 inflight 清掉之后，补行只能靠这一份。
+    // 这一路只承载本轮的用户行，条目没带 role 时按 user 认。
+    const ackUserMessages = normalizeCeoSnapshotUserMessages(
+        (Array.isArray(userMessages) ? userMessages : [])
+            .filter((item) => item && typeof item === "object")
+            .map((item) => ({ role: "user", ...item }))
+    );
     const turn = pullActiveCeoTurn(normalizedSource, normalizedTurnId);
     const pausedRailTurns = appendCeoPausedToolsTurn(
         Array.isArray(turn?.turns) ? turn.turns : [],
@@ -4144,7 +4151,9 @@ function finalizePausedCeoTurn(text = "已暂停", { source = null, landTranscri
     const sessionId = activeSessionId();
     const landedRows = patchCeoSessionSnapshotCache(sessionId, (entry) => {
         const inflightTurn = normalizeCeoSnapshotInflight(entry?.inflight_turn);
-        if (!inflightTurn) return entry || {};
+        // 判空不能只看 inflight：暂停那一步之后残留闸门可能已经把它清掉，而这一帧自己
+        // 带下来的用户行同样是一条该落地的转录行。两样都没有才是真的没东西可补。
+        if (!inflightTurn && !ackUserMessages.length) return entry || {};
         const inflightSource = String(inflightTurn?.source || "").trim().toLowerCase();
         if (normalizedSource && inflightSource && normalizeCeoTurnSource(inflightSource) !== normalizedSource) {
             return entry || {};
@@ -4165,9 +4174,13 @@ function finalizePausedCeoTurn(text = "已暂停", { source = null, landTranscri
         // lane 的 user_message 不带 turn_id（normalizeCeoSnapshotInflight 只留 content/
         // timestamp），而门槛帧按 turn_id 匹配，所以行上的 turn_id 由本帧的回合 id 补上。
         const laneTurnId = normalizedTurnId || String(inflightTurn?.turn_id || "").trim();
-        const laneUserMessages = normalizeCeoSnapshotUserMessages(
-            inflightTurn?.user_messages,
-            inflightTurn?.user_message
+        const laneUserMessages = (
+            ackUserMessages.length
+                ? ackUserMessages
+                : normalizeCeoSnapshotUserMessages(
+                    inflightTurn?.user_messages,
+                    inflightTurn?.user_message
+                )
         ).map((item) => (item.turn_id || !laneTurnId ? item : { ...item, turn_id: laneTurnId }));
         // 回合轨道优先取 live 回合自己渲染出的那份；live 元素已经不在时回退到在飞快照
         // 携带的 turns。少了这一步，暂停后重建出来的回复行没有轨道，工具组整段消失。
@@ -4315,6 +4328,8 @@ function handleCeoControlAck(payload = {}) {
         turnId,
         landTranscriptRows: true,
         pausedTools: Array.isArray(payload?.paused_tools) ? payload.paused_tools : [],
+        // 暂停后前端可能已经按残留闸门清掉在飞快照：这一轮的用户行只能靠确认帧补回来。
+        userMessages: normalizeCeoSnapshotUserMessages(payload?.user_messages),
     });
     syncCeoSessionActions();
     syncCeoPrimaryButton();
