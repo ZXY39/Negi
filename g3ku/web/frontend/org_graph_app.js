@@ -602,6 +602,7 @@ const U = {
     ceoBgJobsPopover: document.getElementById("ceo-bg-jobs-popover"),
     ceoBgJobsList: document.getElementById("ceo-bg-jobs-list"),
     ceoSend: document.getElementById("ceo-send-btn"),
+    ceoInterject: document.getElementById("ceo-interject-btn"),
     ceoModelLiveBadge: document.getElementById("ceo-model-live-badge"),
     viewCeo: document.getElementById("view-ceo"),
     viewTasks: document.getElementById("view-tasks-list"),
@@ -4050,9 +4051,30 @@ function ceoSessionPauseAvailable() {
     return !!S.ceoTurnActive || activeCeoSessionIsNonStable();
 }
 
+// 中途输入的第二个发送档：插话。只在「这一轮确实还在跑 + 输入区有东西」时出现。
+// 它不替代主发送按钮的默认语义（本轮结束后发），只是把 after_turn 显式翻成 false：
+// 当前轮在下一个工具批次结束时收尾，这条作为下一轮的第一句发出。
+function syncCeoInterjectButton() {
+    if (!U.ceoInterject) return;
+    const text = String(U.ceoInput?.value || "").trim();
+    const hasPayload = !!text || normalizeUploadList(S.ceoUploads).length > 0;
+    const visible = !!activeSessionId()
+        && activeSessionCanMessage()
+        && hasPayload
+        && !S.ceoEditResend
+        && !S.ceoUploadBusy
+        && !S.ceoPauseBusy
+        && !S.ceoSessionBusy
+        && !S.ceoSessionCatalogBusy
+        && ceoSessionHasLiveTurn(activeSessionId());
+    U.ceoInterject.hidden = !visible;
+    U.ceoInterject.disabled = !visible;
+}
+
 function syncCeoPrimaryButton() {
     syncCeoFeedTurnActiveClass();
     syncCeoAttachButton();
+    syncCeoInterjectButton();
     if (!U.ceoSend) return;
     const pauseAvailable = ceoSessionPauseAvailable();
     if (!activeSessionCanMessage()) {
@@ -4526,6 +4548,15 @@ function handleCeoPrimaryAction() {
         return;
     }
     sendCeoMessage();
+}
+
+// 插话入口：有活跃回合时才出现，与主发送共用同一条车道，只把 after_turn 翻成 false。
+// 没有活跃回合时按钮本就隐藏，这里再兜一次，避免快捷键或残留点击把它当成插话。
+function handleCeoInterjectAction() {
+    if (S.ceoEditResend) return;
+    if (!activeSessionCanMessage()) return;
+    if (!ceoSessionHasLiveTurn(activeSessionId())) return;
+    sendCeoMessage({ interject: true });
 }
 
 // 文件选择、拖入与粘贴走同一条上传车道：只在这里改 S.ceoUploads 与忙碌位，
@@ -13132,7 +13163,7 @@ function initCeoWs() {
     };
 }
 
-function sendCeoMessage() {
+function sendCeoMessage({ interject = false } = {}) {
     if (!activeSessionCanMessage()) return;
     if (S.ceoSessionBusy || S.ceoSessionCatalogBusy || !activeSessionId()) return;
     const text = String(U.ceoInput.value || "");
@@ -13158,14 +13189,19 @@ function sendCeoMessage() {
         if (ceoSessionHasLiveTurn(activeSessionId())) {
             // 默认不打断这一轮，但**立刻交给 runtime 排队**：after_turn 让服务端在本轮
             // 自然结束时自己接棒。只留在浏览器队列的话，切到别的会话、刷新或关掉标签
-            // 页之后就没有人再发它了。要现在就并进正在跑的这一轮，点条目上的「插话」。
-            const queuedItems = enqueueCeoFollowUp(activeSessionId(), { text, uploads });
+            // 页之后就没有人再发它了。输入区那颗「插话」把 after_turn 翻成 false：
+            // 当前轮在下一个工具批次结束时收尾，这条接着发。
+            const queuedItems = enqueueCeoFollowUp(activeSessionId(), {
+                text,
+                uploads,
+                after_turn: !interject,
+            });
             const created = queuedItems[queuedItems.length - 1];
             if (created && String(created.id || "").trim()) {
                 sendActiveCeoFollowUpsToRuntime(
                     activeSessionId(),
                     [String(created.id || "").trim()],
-                    { afterTurn: true }
+                    { afterTurn: !interject }
                 );
             }
         } else {
@@ -15229,6 +15265,7 @@ function bindCeoSessionsPanel() {
 
 function bindCeoComposerAndFeedActions() {
     U.ceoSend?.addEventListener("click", handleCeoPrimaryAction);
+    U.ceoInterject?.addEventListener("click", handleCeoInterjectAction);
     // 「已关联会话」入口开的是独立窗口（只看/解除已在的关联），挑新的对端在那扇窗里再跳。
     U.ceoSessionLinkBtn?.addEventListener("click", () => {
         const target = String(activeSessionId() || "").trim();

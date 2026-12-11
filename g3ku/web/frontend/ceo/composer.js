@@ -545,6 +545,9 @@ function normalizeCeoQueuedFollowUpEntry(entry = {}) {
     };
     const runtimeSentAt = String(entry?.runtime_sent_at || entry?.runtimeSentAt || "").trim();
     if (runtimeSentAt) normalized.runtime_sent_at = runtimeSentAt;
+    // 缺省按「本轮结束后发送」：浏览器本地唯一的自动转出路径就是 after_turn，
+    // 插话由发送入口显式写 false。旧缓存没有这个字段，不能把它们当成插话。
+    normalized.after_turn = entry?.after_turn !== false;
     return normalized;
 }
 
@@ -597,6 +600,9 @@ function normalizeCeoServerQueuedFollowUpList(items = []) {
                 queued_at: "",
                 runtime_sent_at: "server",
                 accepted_by_runtime: true,
+                // 服务端缺省是插话（当前轮在工具批次边界收尾）；带
+                // `_queued_follow_up_after_turn` 的才是等本轮自然结束。
+                after_turn: item?.metadata?.["_queued_follow_up_after_turn"] === true,
             };
         })
         .filter(Boolean);
@@ -1107,7 +1113,14 @@ function renderQueuedCeoFollowUps(sessionId = activeSessionId()) {
                 // 清零、缓存恢复又不置回，只看它切回正在跑的会话就会丢掉这颗按钮。
                 const runtimeHeld = !!item.accepted_by_runtime || !!String(item.runtime_sent_at || "").trim();
                 if (runtimeHeld) {
-                    actions.push(`<span class="ceo-follow-up-pending" title="已交给运行时，当前这轮跑完手上的工具就收尾，这条作为下一轮的第一句发出">本轮结束后发送</span>`);
+                    // 已转出的条目分两档：after_turn 等本轮自然收尾，插话让当前轮在
+                    // 下一个工具批次结束时收尾。状态提示要跟着真实时机走，不能把插话
+                    // 说成「本轮结束后发送」。
+                    if (item.after_turn === false) {
+                        actions.push(`<span class="ceo-follow-up-pending" title="插话已交给运行时，当前这轮跑完手上的工具就收尾，这条接着发">插话已发出</span>`);
+                    } else {
+                        actions.push(`<span class="ceo-follow-up-pending" title="已交给运行时，当前这轮跑完手上的工具就收尾，这条作为下一轮的第一句发出">本轮结束后发送</span>`);
+                    }
                 } else if (ceoSessionHasLiveTurn(key)) {
                     actions.push(`<button type="button" class="ceo-follow-up-action ceo-follow-up-flush" data-follow-up-flush="${entryId}"
                             aria-label="插话" title="插话：当前这轮跑完手上的工具就停下，这条接着发">

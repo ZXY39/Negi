@@ -89,6 +89,7 @@ function loadApp() {
     const elements = {
         "ceo-input": new StubHTMLTextAreaElement("ceo-input"),
         "ceo-send-btn": new StubHTMLButtonElement("ceo-send-btn"),
+        "ceo-interject-btn": new StubHTMLButtonElement("ceo-interject-btn"),
         "ceo-attach-btn": new StubHTMLButtonElement("ceo-attach-btn"),
         "ceo-file-input": new StubHTMLInputElement("ceo-file-input"),
         "ceo-upload-list": new StubHTMLElement("ceo-upload-list"),
@@ -259,6 +260,71 @@ test("primary button shows send when there is input during an active turn", () =
 
     assert.equal(U.ceoSend.disabled, false);
     assert.match(U.ceoSend.innerHTML, /发送/);
+});
+
+test("interject button appears only while a turn runs and the composer has payload", () => {
+    const { S, U, syncCeoPrimaryButton } = loadApp();
+
+    // 没有活跃回合：中途发送不存在，插话档不出现。
+    syncCeoPrimaryButton();
+    assert.equal(U.ceoInterject.hidden, true);
+
+    // 有回合但没有输入：主按钮此时是暂停，插话也没有可发的正文。
+    S.ceoTurnActive = true;
+    syncCeoPrimaryButton();
+    assert.equal(U.ceoInterject.hidden, true);
+
+    // 有回合 + 有输入：插话入口出现，和主发送按钮并存。
+    U.ceoInput.value = "先停一下，看这个";
+    syncCeoPrimaryButton();
+    assert.equal(U.ceoInterject.hidden, false);
+    assert.equal(U.ceoInterject.disabled, false);
+});
+
+test("interject send hands the follow-up over as an interrupt, not after-turn", () => {
+    const { S, U, socket, sendCeoMessage } = loadApp();
+    S.ceoTurnActive = true;
+    U.ceoInput.value = "先停一下";
+
+    sendCeoMessage({ interject: true });
+
+    assert.equal(socket.sent.length, 1);
+    assert.equal(socket.sent[0].type, "client.user_message");
+    // 插话走的就是服务端现成的 after_turn=false：本轮在下一个工具批次结束时收尾。
+    assert.equal(socket.sent[0].after_turn, false);
+    assert.equal(socket.sent[0].messages.length, 1);
+    assert.equal(socket.sent[0].messages[0].text, "先停一下");
+    const local = S.ceoQueuedFollowUps["web:test"][0];
+    assert.equal(local.after_turn, false);
+    assert.ok(String(local.runtime_sent_at || ""));
+    // 已转出也不能再把插话写成「本轮结束后发送」：那会把它说成本轮自然收尾后才发。
+    assert.match(U.ceoFollowUpQueue.innerHTML, /插话已发出/);
+    assert.doesNotMatch(U.ceoFollowUpQueue.innerHTML, /本轮结束后发送/);
+});
+
+test("server mirror keeps an after-turn entry labeled as next-round, an interrupt as sent", () => {
+    const { U, applyCeoState } = loadApp();
+
+    applyCeoState({
+        status: "running",
+        is_running: true,
+        queued_follow_up_messages: [
+            {
+                content: "等这轮完再发",
+                attachments: [],
+                metadata: { _transcript_turn_id: "t-after", _queued_follow_up_after_turn: true },
+            },
+            {
+                content: "现在就停下",
+                attachments: [],
+                metadata: { _transcript_turn_id: "t-interrupt" },
+            },
+        ],
+    });
+
+    assert.match(U.ceoFollowUpQueue.innerHTML, /等这轮完再发/);
+    assert.match(U.ceoFollowUpQueue.innerHTML, /本轮结束后发送/);
+    assert.match(U.ceoFollowUpQueue.innerHTML, /插话已发出/);
 });
 
 test("sending while a turn is active hands the follow-up to the runtime for after-turn dispatch", () => {

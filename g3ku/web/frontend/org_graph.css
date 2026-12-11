@@ -5828,6 +5828,34 @@ textarea {
     font-weight: 600;
 }
 
+/* 中途输入的第二档：插话。只在有活跃回合且输入区有内容时出现，坐在主发送按钮左边，
+   视觉上比主按钮轻一档（透明底 + 描边），避免被当成默认发送。 */
+#ceo-interject-btn {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 40px;
+    padding: 0 var(--ui-space-3);
+    gap: var(--ui-space-2);
+    border: 1px solid var(--ui-border-strong);
+    border-radius: var(--ui-radius-control);
+    background: transparent;
+    color: var(--ui-text-secondary);
+    font-size: 13px;
+    font-weight: 600;
+    transition: color 0.18s ease, border-color 0.18s ease;
+}
+
+#ceo-interject-btn:hover:not(:disabled) {
+    color: var(--brand-primary);
+    border-color: var(--brand-primary);
+}
+
+#ceo-interject-btn[hidden] {
+    display: none;
+}
+
 /* 脑图标既是入口也是用量表：悬停只负责露出长按提示，不提亮、不上浮；
    抬起与光晕抬升都留给面板真正打开的那一刻。 */
 .ceo-context-usage-brain.is-panel-open {
