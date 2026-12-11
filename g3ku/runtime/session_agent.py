@@ -2226,6 +2226,9 @@ class RuntimeAgentSession:
             existing_index = self._find_archived_paused_assistant_index(persisted_session, turn_id=turn_id)
             if existing_index is None:
                 persisted_session.add_message("assistant", assistant_text, **assistant_payload)
+                # 暂停时排队补充的用户行已经先落盘：归档行要搬回本轮最后一行之后，
+                # 否则会被随后新轮收尾的竖插挤到转录最末（刷新后「已暂停」跑到下面）。
+                self._relocate_transcript_assistant_row(persisted_session, turn_id)
             else:
                 archived_message = dict(persisted_session.messages[existing_index])
                 archived_message["content"] = assistant_text
