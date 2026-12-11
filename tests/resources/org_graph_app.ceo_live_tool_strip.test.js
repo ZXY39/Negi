@@ -227,7 +227,7 @@ function loadApp() {
     context.window = context;
     vm.createContext(context);
     vm.runInContext(
-        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { applyCeoToolEventToTurn, toggleCeoToolStepOutput, pruneCeoLiveToolSteps, recordToolExpansion, getTurnExpansion, syncCeoLiveStripEdgeFade, ceoLiveStripScrollGap, ceoToolCallKey, renderExecutionRoundToolChip, renderExecutionRoundToolStrip, renderTurnRoundBlock, HTMLElement, S };`,
+        `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = { applyCeoToolEventToTurn, toggleCeoToolStepOutput, pruneCeoLiveToolSteps, recordToolExpansion, getTurnExpansion, syncCeoLiveStripEdgeFade, ceoLiveStripScrollGap, ceoToolCallKey, renderExecutionRoundToolChip, renderExecutionRoundToolStrip, renderTurnRoundBlock, traceTurnRoundKey, buildTurnGroupDescriptors, HTMLElement, S };`,
         context
     );
     return context.__testExports;
@@ -748,4 +748,40 @@ test("交接后顺序一致：两轮在飞 chip 全被账本接手，条带按�
         "账本按轮画出来的顺序与在飞时逐轮一致",
     );
     assert.equal(turn.liveToolStepsEl.removed, true, "空容器摘掉");
+});
+
+test("分组 descriptor 暴露纯 rounds 数据且不改变共享分组规则", () => {
+    const { buildTurnGroupDescriptors, traceTurnRoundKey, renderTurnRoundBlock } = loadApp();
+    const toolA = { tool_call_id: "call-a", tool_name: "exec", status: "success", output_text: "a" };
+    const toolB = { tool_call_id: "call-b", tool_name: "exec", status: "success", output_text: "b" };
+
+    const descriptors = buildTurnGroupDescriptors([
+        { seq: 1, text: "先检查", status: "completed", tools: [toolA] },
+        { seq: 2, text: "", status: "completed", tools: [toolB] },
+        { seq: 3, text: "完成", status: "completed", tools: [] },
+    ]);
+
+    assert.equal(JSON.stringify(descriptors.map((step) => step.traceKey)), JSON.stringify(["turn:1", "turn:3"]));
+    assert.equal(JSON.stringify(descriptors[0].rounds.map((round) => round.seq)), JSON.stringify([1, 2]));
+    assert.equal(descriptors[0].rounds[0].tools[0], toolA);
+    assert.equal(descriptors[0].rounds[1].tools[0], toolB);
+    assert.equal(descriptors[1].rounds.length, 0);
+    assert.equal(traceTurnRoundKey({ seq: 2 }), "turn:2");
+    assert.match(renderTurnRoundBlock(descriptors[0].rounds[1]), /data-round-key="turn:2"/);
+});
+
+test("叙述前的工具轮 descriptor 保留 preamble 身份与 rounds", () => {
+    const { buildTurnGroupDescriptors } = loadApp();
+    const tool = { tool_call_id: "call-preamble", tool_name: "exec", status: "success", output_text: "ok" };
+
+    const descriptors = buildTurnGroupDescriptors([
+        { seq: 1, text: "", status: "completed", tools: [tool] },
+        { seq: 2, text: "随后说明", status: "completed", tools: [] },
+    ]);
+
+    assert.equal(descriptors[0].traceKey, "turn:preamble");
+    assert.equal(descriptors[0].bare, true);
+    assert.equal(JSON.stringify(descriptors[0].rounds.map((round) => round.seq)), JSON.stringify([1]));
+    assert.equal(descriptors[0].rounds[0].tools[0], tool);
+    assert.equal(descriptors[1].rounds.length, 0);
 });

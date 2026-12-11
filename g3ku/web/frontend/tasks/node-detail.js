@@ -1298,6 +1298,10 @@ function settleTraceToolsForRender(tools, settled) {
     });
 }
 
+function traceTurnRoundKey(round = null) {
+    return `turn:${String(round?.seq ?? "").trim()}`;
+}
+
 function buildTurnGroupDescriptors(turns) {
     const entries = [];
     (Array.isArray(turns) ? turns : []).forEach((turn) => {
@@ -1344,6 +1348,7 @@ function buildTurnGroupDescriptors(turns) {
                 status: roundTraceStatus({ tools }),
                 open: false,
                 tools,
+                rounds: entry.rounds,
                 bodyHtml: entry.rounds.map(renderTurnRoundBlock).join(""),
             });
             return;
@@ -1358,6 +1363,7 @@ function buildTurnGroupDescriptors(turns) {
                 status: roundTraceStatus({ tools }),
                 open: false,
                 tools,
+                rounds: entry.rounds,
                 bodyHtml: entry.rounds.map(renderTurnRoundBlock).join(""),
             });
             return;
@@ -1370,6 +1376,7 @@ function buildTurnGroupDescriptors(turns) {
             status: "info",
             open: false,
             tools: [],
+            rounds: [],
             bodyHtml: "",
         });
     });
@@ -1393,7 +1400,7 @@ function taskRoundThinkingText(thinking) {
 // 不并成一条横向长条，否则"哪一轮调了什么"会被抹平成一行。
 // 时间不进外层：起止时刻在工具展开后的参数 / 输出两栏里，外层只留工具本身。
 function renderTurnRoundBlock(round) {
-    const roundKey = `turn:${String(round?.seq ?? "").trim()}`;
+    const roundKey = traceTurnRoundKey(round);
     const thinkingText = taskRoundThinkingText(round?.thinking);
     return `
         <section class="task-trace-round-group" data-round-key="${esc(roundKey)}">
