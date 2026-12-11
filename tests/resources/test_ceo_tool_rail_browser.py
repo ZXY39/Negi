@@ -132,7 +132,7 @@ def test_drag_to_bottom_rearms_follow_inside_programmatic_window(browser_page):
 
 def test_real_page_renders_tool_rail_from_ledger(browser_page):
     result = browser_page.evaluate(
-        """() => {
+        """async () => {
             document.getElementById('boot-shell').hidden = true;
             document.getElementById('app-layout').classList.remove('boot-hidden');
             U.ceoFeed.replaceChildren();
@@ -154,6 +154,7 @@ def test_real_page_renders_tool_rail_from_ledger(browser_page):
                 { seq: 1, turn_id: 'turn-1', text: '', status: 'completed', tools: [tool('call-a|fc-a', 'A')] },
                 { seq: 2, turn_id: 'turn-2', text: '', status: 'completed', tools: [tool('call-b|fc-b', 'B')] },
             ]);
+            await whenTraceHydrationSettled();
             return {
                 groups: turn.listEl.querySelectorAll('.task-trace-step').length,
                 rounds: turn.listEl.querySelectorAll('.task-trace-round-group').length,
