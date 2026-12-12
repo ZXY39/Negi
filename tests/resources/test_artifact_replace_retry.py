@@ -104,6 +104,40 @@ def _task_files(artifacts) -> list[Path]:
     return sorted(path.name for path in artifacts._task_dir('task:t1').iterdir())
 
 
+def test_identical_content_is_not_rewritten(tmp_path, policies_guard):
+    """正文一字未改就不重写：ref 与路径都不动，旧文件也不退场。"""
+    store, artifacts = _singleton_store(tmp_path)
+    try:
+        first = _write_singleton(artifacts, 'same')
+        second = _write_singleton(artifacts, 'same')
+
+        assert second.artifact_id == first.artifact_id
+        assert Path(second.path) == Path(first.path)
+        assert read_artifact_text(second) == 'same'
+        assert _task_files(artifacts) == [Path(first.path).name]
+
+        changed = _write_singleton(artifacts, 'other')
+        assert Path(changed.path) != Path(first.path)
+        assert read_artifact_text(changed) == 'other'
+    finally:
+        store.close()
+
+
+def test_legacy_row_without_a_hash_is_still_rewritten(tmp_path, policies_guard):
+    """存量行没有哈希时保守重写：不能凭"没哈希"就当成内容相同。"""
+    store, artifacts = _singleton_store(tmp_path)
+    try:
+        first = _write_singleton(artifacts, 'same')
+        store.upsert_artifact(first.model_copy(update={'content_hash': ''}))
+
+        second = _write_singleton(artifacts, 'same')
+
+        assert Path(second.path) != Path(first.path)
+        assert read_artifact_text(second) == 'same'
+    finally:
+        store.close()
+
+
 def test_rewrite_lands_on_a_new_file_and_retires_the_previous_one(tmp_path, policies_guard):
     """改名目标永远不是旧文件：读端正开着旧文件也拦不住这一笔。"""
     store, artifacts = _singleton_store(tmp_path)

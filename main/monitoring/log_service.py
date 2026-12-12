@@ -813,7 +813,7 @@ class TaskLogService:
                 if parent_node_id:
                     parent = self._store.get_node(parent_node_id)
                     if parent is not None and str(parent.task_id or '').strip() == str(task.task_id or '').strip():
-                        self._sync_node_read_models_locked(parent)
+                        self._sync_node_read_models_preserving_trace(parent)
                         self._publish_task_node_patch_locked(task=task, node=parent)
             self.refresh_task_view(task_id, mark_unread=True)
             return node
@@ -881,7 +881,7 @@ class TaskLogService:
 
             self._sync_node_read_models_locked(persisted_child)
             if persisted_parent is not None:
-                self._sync_node_read_models_locked(persisted_parent)
+                self._sync_node_read_models_preserving_trace(persisted_parent)
             self._publish_task_node_patch_locked(task=task, node=persisted_child)
             if persisted_parent is not None:
                 self._publish_task_node_patch_locked(task=task, node=persisted_parent)
@@ -3089,7 +3089,7 @@ class TaskLogService:
                 )
             else:
                 self.clear_node_pause(task_id, node_id)
-            self._sync_node_read_models_locked(updated)
+            self._sync_node_read_models_preserving_trace(updated)
             task = self._store.get_task(task_id)
             if task is not None:
                 self._publish_task_node_patch_locked(task=task, node=updated)
@@ -4095,6 +4095,20 @@ class TaskLogService:
                     preserved_execution_trace_ref=preserved_ref,
                 ),
             )
+
+    def _sync_node_read_models_preserving_trace(self, node: NodeRecord) -> None:
+        """轨迹输入没变的同步：沿用现有 `execution_trace_ref`，不重算也不重写整份轨迹。
+
+        轨迹只依赖 `node.output` / `node.status` / `final_output` / `check_result` /
+        tool_results / live_tool_calls（`build_execution_trace`）；暂停位与父节点新增
+        子节点都不在其中，整份重算 + 外置落盘在事件循环上是秒级的。
+        """
+        current = self._store.get_task_node_detail(node.node_id)
+        self._sync_node_read_models_locked(
+            node,
+            externalize_execution_trace=False,
+            preserved_execution_trace_ref=str(getattr(current, 'execution_trace_ref', '') or '').strip(),
+        )
 
     def _task_projection_node_children_fingerprint(self, node: NodeRecord) -> str:
         # 轮次投影已停写：指纹只由直接子节点集合构成（顺序按 sort_key 稳定），

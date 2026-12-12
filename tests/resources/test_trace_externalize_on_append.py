@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from main.models import NodeRecord
 from main.protocol import now_iso
 from main.service.runtime_service import MainRuntimeService
 
@@ -66,6 +67,13 @@ def _detail_ref(service: MainRuntimeService, task_id: str, node_id: str) -> str:
     record = service.store.get_task_node_detail(node_id)
     assert record is not None
     return str(record.execution_trace_ref or '').strip()
+
+
+def _trace_artifact(service: MainRuntimeService, task_id: str, node_id: str):
+    for artifact in service.store.list_artifacts_for_node(task_id, node_id):
+        if str(getattr(artifact, 'kind', '') or '').strip() == 'task_execution_trace':
+            return artifact
+    return None
 
 
 @pytest.mark.asyncio
@@ -146,6 +154,59 @@ async def test_later_in_flight_round_invalidates_a_ref_written_by_a_state_change
                   'tool_message': {'tool_call_id': 'call:batch', 'name': 'exec', 'content': '/tmp'}}],
     )
     assert _detail_ref(service, record.task_id, node_id) == ''
+
+
+@pytest.mark.asyncio
+async def test_pause_state_keeps_the_existing_trace_ref(tmp_path: Path):
+    """暂停位不在轨迹输入里：暂停不得重算、也不得重写整份轨迹。"""
+    service, record = await _boot(tmp_path)
+    node_id = record.root_node_id
+    service.log_service.append_node_output(record.task_id, node_id, content='一拍', tool_calls=[])
+    service.log_service.update_node_status(record.task_id, node_id, status='in_progress')
+    ref = _detail_ref(service, record.task_id, node_id)
+    assert ref.startswith('artifact:')
+    before = _trace_artifact(service, record.task_id, node_id)
+    assert before is not None
+
+    service.log_service.set_node_pause_state(record.task_id, node_id, is_paused=True, pause_reason='manual')
+
+    after = _trace_artifact(service, record.task_id, node_id)
+    assert _detail_ref(service, record.task_id, node_id) == ref
+    assert str(after.path) == str(before.path)
+    assert str(after.created_at) == str(before.created_at)
+
+
+@pytest.mark.asyncio
+async def test_child_creation_keeps_the_parent_trace_ref(tmp_path: Path):
+    """父节点新增子节点不改它的轨迹输入：父的 ref 与已落盘轨迹都不动。"""
+    service, record = await _boot(tmp_path)
+    parent_id = record.root_node_id
+    service.log_service.append_node_output(record.task_id, parent_id, content='一拍', tool_calls=[])
+    service.log_service.update_node_status(record.task_id, parent_id, status='in_progress')
+    ref = _detail_ref(service, record.task_id, parent_id)
+    assert ref.startswith('artifact:')
+    before = _trace_artifact(service, record.task_id, parent_id)
+    assert before is not None
+
+    service.log_service.create_node(
+        record.task_id,
+        NodeRecord(
+            node_id='node:child',
+            task_id=record.task_id,
+            parent_node_id=parent_id,
+            root_node_id=parent_id,
+            depth=1,
+            goal='child',
+            prompt='p',
+            created_at=now_iso(),
+            updated_at=now_iso(),
+        ),
+    )
+
+    after = _trace_artifact(service, record.task_id, parent_id)
+    assert _detail_ref(service, record.task_id, parent_id) == ref
+    assert str(after.path) == str(before.path)
+    assert str(after.created_at) == str(before.created_at)
 
 
 @pytest.mark.asyncio

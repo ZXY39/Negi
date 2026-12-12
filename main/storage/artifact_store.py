@@ -348,6 +348,12 @@ class TaskArtifactStore:
                 mime_type=mime_type,
             )
 
+        content_hash = hashlib.sha256(str(content or '').encode('utf-8')).hexdigest()
+        if str(getattr(existing, 'content_hash', '') or '').strip() == content_hash and Path(existing.path).exists():
+            # 正文一字未改就不重写：单份执行轨迹可达十几 MB，换名重写（gzip + 落盘 + 删旧文件）
+            # 在事件循环上是秒级的，而 ref 与路径都不变。存量行没有哈希时照旧重写。
+            return existing
+
         self._drain_pending_unlinks()
         previous_path = Path(existing.path)
         base_path = self._next_singleton_base_path(
@@ -357,7 +363,6 @@ class TaskArtifactStore:
             extension=extension,
         )
         final_path, size_bytes, content_encoding = self._write_artifact_content(base_path=base_path, text=content)
-        content_hash = hashlib.sha256(str(content or '').encode('utf-8')).hexdigest()
         updated = existing.model_copy(
             update={
                 'node_id': normalized_node_id,
