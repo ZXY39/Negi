@@ -19,10 +19,12 @@ class _Queue:
     )
     _task_event_queue_pressure = MainRuntimeService._task_event_queue_pressure
     _note_task_event_drop = MainRuntimeService._note_task_event_drop
+    _enqueue_task_token_callback = MainRuntimeService._enqueue_task_token_callback
 
     def __init__(self) -> None:
         self.worker_id = 'worker:test'
         self._task_event_pending: list[dict] = []
+        self._task_token_event_pending: list[dict] = []
         self._task_event_flush_task = None
         self._task_event_avg_item_bytes: dict[str, int] = {}
         self._task_event_dropped_by_type: dict[str, int] = {}
@@ -149,3 +151,28 @@ def test_drain_learns_the_average_payload_size() -> None:
 
     assert [item for item in batch] == [big]
     assert service._task_event_avg_item_bytes['task.live.patch'] > 200
+
+
+def test_token_patch_leaves_the_shared_queue_and_drains_first() -> None:
+    """token 补丁带的是任务级用量全量快照：同任务旧一份就地覆盖，并且不等 MB 级大帧
+    一拍一拍地投——排空口每批 64 KB 封顶，一份大帧独占一批。"""
+    service = _Queue()
+    heavy = {
+        'event_type': 'task.live.patch',
+        'task_id': 'task:a',
+        'data': {'runtime_summary': {'frames': [{'x': 'y' * (70 * 1024)}]}},
+    }
+    service.enqueue(heavy)
+    service.enqueue({'event_type': 'task.token.patch', 'task_id': 'task:a', 'data': {'token_usage': {'input_tokens': 1}}})
+    service.enqueue({'event_type': 'task.token.patch', 'task_id': 'task:a', 'data': {'token_usage': {'input_tokens': 2}}})
+
+    assert service._task_event_pending == [heavy]
+    assert len(service._task_token_event_pending) == 1
+    assert service._task_event_stats['task_event_coalesced_count'] == 1.0
+
+    batch = MainRuntimeService._drain_task_event_batch(service)
+
+    assert [item['event_type'] for item in batch] == ['task.token.patch']
+    assert batch[0]['data']['token_usage']['input_tokens'] == 2
+    assert service._task_event_pending == [heavy]
+    assert not service._task_token_event_pending

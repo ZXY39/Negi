@@ -1220,6 +1220,9 @@ class MainRuntimeService:
         self._task_worker_status_delivery_tasks: dict[str, asyncio.Task[Any]] = {}
         self._task_summary_delivery_task: asyncio.Task[Any] | None = None
         self._task_event_pending: list[dict[str, Any]] = []
+        # token 补丁走自己的待发队列：它带的是任务级用量全量快照，同任务旧一份就地覆盖，
+        # 不必排在 MB 级 task.live.patch 后面等排空口一拍一拍地投。
+        self._task_token_event_pending: list[dict[str, Any]] = []
         self._task_event_flush_task: asyncio.Task[Any] | None = None
         self._task_event_stats: dict[str, float] = {
             'task_event_queued_count': 0.0,
@@ -5704,6 +5707,9 @@ class MainRuntimeService:
         self._enqueue_task_event_callback(normalized, loop)
 
     def _enqueue_task_event_callback(self, payload: dict[str, Any], loop: asyncio.AbstractEventLoop) -> None:
+        if str(payload.get('event_type') or '').strip() == 'task.token.patch':
+            self._enqueue_task_token_callback(payload, loop)
+            return
         pending = self._task_event_pending
         event_type = str(payload.get('event_type') or '').strip()
         if event_type in _TASK_EVENT_COALESCED_EVENT_TYPES:
@@ -5760,7 +5766,30 @@ class MainRuntimeService:
                         estimated_bytes=estimated_bytes,
                     )
         pending.append(payload)
-        self._task_event_stats['task_event_queued_count'] = float(len(pending))
+        self._task_event_stats['task_event_queued_count'] = float(
+            len(pending) + len(self._task_token_event_pending)
+        )
+        self._ensure_task_event_flush_task(loop)
+
+    def _enqueue_task_token_callback(self, payload: dict[str, Any], loop: asyncio.AbstractEventLoop) -> None:
+        """token 补丁入自己的待发队列：同任务旧一份就地覆盖，排空时先于大帧出队。
+
+        载荷是任务级用量全量快照（`token_usage` 总量），覆盖旧份不丢账。留在共享队列里
+        时它要排在 MB 级 `task.live.patch` 后面——排空口每批 64 KB 封顶，一份大帧独占
+        一批，任务大厅的 token 读数因此比状态慢一拍以上。
+        """
+        pending = self._task_token_event_pending
+        task_id = str(payload.get('task_id') or '').strip()
+        for index, item in enumerate(pending):
+            if str(item.get('task_id') or '').strip() == task_id:
+                pending[index] = payload
+                self._task_event_stats['task_event_coalesced_count'] += 1.0
+                self._ensure_task_event_flush_task(loop)
+                return
+        pending.append(payload)
+        self._task_event_stats['task_event_queued_count'] = float(
+            len(pending) + len(self._task_event_pending)
+        )
         self._ensure_task_event_flush_task(loop)
 
     def _task_event_queue_pressure(self, pending: list[dict[str, Any]]) -> tuple[int, dict[str, int]]:
@@ -5860,7 +5889,7 @@ class MainRuntimeService:
         )
 
     async def _deliver_task_event_batches(self) -> None:
-        while self._task_event_pending:
+        while self._task_event_pending or self._task_token_event_pending:
             await asyncio.sleep(_TASK_EVENT_BATCH_WINDOW_SECONDS)
             batch = self._drain_task_event_batch()
             if not batch:
@@ -5891,17 +5920,20 @@ class MainRuntimeService:
                 self._task_event_stats['task_event_single_fallback_count'] += float(len(batch))
                 for item in batch:
                     await self._deliver_task_event_callback(item)
-            self._task_event_stats['task_event_queued_count'] = float(len(self._task_event_pending))
+            self._task_event_stats['task_event_queued_count'] = float(
+                len(self._task_event_pending) + len(self._task_token_event_pending)
+            )
 
     def _drain_task_event_batch(self) -> list[dict[str, Any]]:
         batch: list[dict[str, Any]] = []
         bytes_total = 0
-        while self._task_event_pending and len(batch) < _TASK_EVENT_BATCH_MAX_ITEMS:
-            payload = self._task_event_pending[0]
+        while (self._task_token_event_pending or self._task_event_pending) and len(batch) < _TASK_EVENT_BATCH_MAX_ITEMS:
+            queue = self._task_token_event_pending if self._task_token_event_pending else self._task_event_pending
+            payload = queue[0]
             encoded_size = len(json.dumps(payload, ensure_ascii=False, default=str).encode('utf-8'))
             if batch and bytes_total + encoded_size > _TASK_EVENT_BATCH_MAX_BYTES:
                 break
-            self._task_event_pending.pop(0)
+            queue.pop(0)
             batch.append(payload)
             bytes_total += encoded_size
             # 顺手学会"这一类平均多大"：入队侧的字节水位要靠它估，而这里是本来就算好的。
@@ -16827,6 +16859,7 @@ class MainRuntimeService:
         # 队列里没来得及投的实时补丁随进程一起丢掉，不跨重启补投：它们是"最新覆盖"的
         # 视图刷新，下一个补丁自然补齐；任务收口走持久车道 task_terminal_outbox。
         self._task_event_pending.clear()
+        self._task_token_event_pending.clear()
         callback_client = self._callback_client
         self._callback_client = None
         if callback_client is not None:
