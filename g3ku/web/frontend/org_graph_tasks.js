@@ -2000,24 +2000,31 @@ async function loadTaskDetail(taskId, { preserveView = false, reopenSocket = tru
     // 会让用户以为任务被重新打开了一次。
     const announceLoad = !preserveView;
     if (announceLoad) scheduleTaskTreeLoadNotice(taskId);
+    // 树快照与详情并行取数：树自己的分块只要几十毫秒，不该排在详情请求后面。
+    // 详情落位时 applyTaskPayload 按 S.treeSnapshotTaskId 判归属，不会抹掉在途或已画好的树。
+    const treeLoad = loadTaskTreeSnapshot(taskId, { announceLoad }).catch(() => null);
     let payload;
     try {
-        payload = await ApiClient.getTask(taskId, true);
+        // 开任务不带调用明细：Token 抽屉打开时自己走 /token-ledger 取，详情里那份
+        // 300 行（实盘 325 KB）纯属白带。
+        payload = await ApiClient.getTask(taskId, true, { modelCallLimit: 0 });
     } catch (error) {
         // 详情失败后进度提示没有继续存在的意义：清掉延迟提示条（含已显示的），
+        // 在途的整树加载也一并作废，否则它收尾时会把错误态盖掉。
         // 由外层 openTask / restoreTaskDetailSession 展示错误信息。
+        cancelTaskTreeLoading();
         cancelTaskTreeLoadNotice(taskId);
         throw error;
     }
     // 已离开详情视图（加载途中点了返回）：不再应用详情、不重开详情 WS、
-    // 也不再启动树快照分块加载——否则尾巴会在大厅视图里继续重建整树。
+    // 也不再等整树加载——否则尾巴会在大厅视图里继续重建整树。
     if (String(S.currentTaskId || "").trim() !== String(taskId || "").trim() || !taskDetailViewVisible()) return null;
     applyTaskPayload(payload);
     if (reopenSocket) {
         openTaskDetailWs(taskId);
     }
     // 打开任务：整树分块加载期间显示"正在打开任务"进度提示条（原地刷新不显示）。
-    await loadTaskTreeSnapshot(taskId, { announceLoad });
+    await treeLoad;
     startTaskTreeReconciliation(taskId);
     return payload;
 }

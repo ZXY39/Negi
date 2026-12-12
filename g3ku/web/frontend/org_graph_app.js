@@ -268,6 +268,9 @@ const S = {
     // org_graph_task_view.js loadTaskTreeSnapshot / renderTree）。
     treeBulkLoadingTaskId: "",
     treeBulkLoadToken: 0,
+    // 树状态归属的任务：树快照与任务详情并行取数时，详情落位要靠它判断能不能清树
+    // 状态（见 org_graph_task_view.js applyTaskPayload）。
+    treeSnapshotTaskId: "",
     // 任务详情视图代次：离开详情视图时 +1，作废在途树请求的落地（见
     // org_graph_task_view.js cancelTaskTreeLoading / ensureTaskTreeSubtree）。
     treeDetailGeneration: 0,

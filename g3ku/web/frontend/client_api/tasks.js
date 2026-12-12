@@ -29,11 +29,17 @@
         return data || {};
     },
 
-    async getTask(taskId, markRead = false) {
+    async getTask(taskId, markRead = false, { modelCallLimit = null } = {}) {
         // 大任务详情负载与节点数正相关（token 明细、调用记录、根节点详情等），
         // 10s 默认超时在大树上会误报 "Failed to open task: Request timeout"。
+        // modelCallLimit=0 让服务端不带调用明细（Token 抽屉自己走 /token-ledger）。
         return this._request("GET", `/api/tasks/${taskId}`, {
-            params: { mark_read: markRead },
+            params: {
+                mark_read: markRead,
+                model_call_limit: modelCallLimit === null || modelCallLimit === undefined
+                    ? undefined
+                    : Math.max(0, Number(modelCallLimit) || 0),
+            },
             requestKey: `tasks:detail:${taskId}`,
             timeoutMs: 120000,
         });

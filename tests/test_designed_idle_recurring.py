@@ -94,3 +94,47 @@ def test_terminal_node_alone_is_not_idle():
     node, phases = _node(status='success')
     store = _FakeStore([node], timers=[_recurring()])
     assert _idle(store, phases) is False
+
+
+class _NarrowStore(_FakeStore):
+    """窄读口：只回判据要的那几个键，形状与 SQL 侧 json_extract 投影一致。"""
+
+    def list_node_idle_projections(self, task_id):
+        return [
+            {
+                'node_id': node.node_id,
+                'status': node.status,
+                'node_kind': node.node_kind,
+                'is_paused': node.is_paused,
+                'pause_requested': node.pause_requested,
+                'wait_external': bool((node.metadata or {}).get(NODE_WAIT_EXTERNAL_KEY)),
+                'wait_tool': False,
+            }
+            for node in self._nodes
+        ]
+
+
+def test_narrow_projection_verdicts_match_full_node_read():
+    """窄读与整行读必须给出同一判据：待命判定换读口不改口径。"""
+    scenarios = [
+        (_node(), [_recurring()], True),
+        (_node(phase='waiting_tool_results'), [_recurring()], False),
+        (_node(paused=True), [_recurring()], False),
+        (_node(status='success'), [_recurring()], False),
+        (_node(metadata={NODE_WAIT_EXTERNAL_KEY: True}), [], True),
+    ]
+    for (node, phases), timers, expected in scenarios:
+        full = _idle(_FakeStore([node], timers=timers), phases)
+        narrow = _idle(_NarrowStore([node], timers=timers), phases)
+        assert narrow == full == expected
+
+
+def test_narrow_projection_falls_back_to_full_read_on_failure():
+    """窄读口抛错（json1 不可用）时回落整行读，判据不许因此变。"""
+
+    class _BrokenNarrowStore(_FakeStore):
+        def list_node_idle_projections(self, task_id):
+            raise RuntimeError('no such function: json_extract')
+
+    node, phases = _node(metadata={NODE_WAIT_EXTERNAL_KEY: True})
+    assert _idle(_BrokenNarrowStore([node]), phases) is True

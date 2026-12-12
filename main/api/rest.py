@@ -130,6 +130,7 @@ async def search_tasks(
 async def get_task(
     task_id: str,
     mark_read: bool = Query(False),
+    model_call_limit: int | None = Query(None),
 ):
     task_id = _ensure_task_route_id(task_id)
     service = _service()
@@ -139,7 +140,12 @@ async def get_task(
         # mark_read 会经 registry 推送 task.summary.patch（asyncio.Queue 只能
         # 由事件循环线程操作），必须留在循环内执行；纯读的快照构建造到线程池。
         service.log_service.mark_task_read(task_id)
-    payload = await asyncio.to_thread(service.get_task_detail_payload, task_id, mark_read=False)
+    payload = await asyncio.to_thread(
+        service.get_task_detail_payload,
+        task_id,
+        mark_read=False,
+        model_call_limit=model_call_limit,
+    )
     if payload is None:
         raise HTTPException(status_code=404, detail='task_not_found')
     return {'ok': True, **payload}

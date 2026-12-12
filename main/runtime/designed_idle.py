@@ -9,12 +9,43 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 from main.runtime.node_mailbox import notification_is_held
 from main.runtime.wait_graph import NODE_WAIT_EXTERNAL_KEY, NODE_WAIT_TOOL_KEY
 
 _PARKED_PHASES = frozenset({'waiting_explicit', 'waiting_children'})
+
+
+def _idle_node_view(row: Any) -> Any:
+    """窄读行 → 判据循环已经在用的属性形状（`metadata` 只带两个等待声明键）。"""
+    if not isinstance(row, dict):
+        return row
+    metadata: dict[str, Any] = {}
+    if row.get('wait_external'):
+        metadata[NODE_WAIT_EXTERNAL_KEY] = True
+    if row.get('wait_tool'):
+        metadata[NODE_WAIT_TOOL_KEY] = True
+    return SimpleNamespace(
+        node_id=str(row.get('node_id') or '').strip(),
+        node_kind=str(row.get('node_kind') or '').strip().lower(),
+        status=str(row.get('status') or '').strip().lower(),
+        is_paused=bool(row.get('is_paused')),
+        pause_requested=bool(row.get('pause_requested')),
+        metadata=metadata,
+    )
+
+
+def _load_idle_nodes(store: Any, task_id: str) -> list[Any]:
+    """优先走窄读口；缺席或读失败（json1 不可用）时回落整行读。"""
+    reader = getattr(store, 'list_node_idle_projections', None)
+    if callable(reader):
+        try:
+            return [_idle_node_view(row) for row in list(reader(task_id) or [])]
+        except Exception:
+            pass
+    return list(store.list_nodes(task_id) or [])
 
 
 def task_is_designed_idle(
@@ -33,7 +64,7 @@ def task_is_designed_idle(
         for key, value in dict(state.get('node_phases') or {}).items()
     }
     try:
-        records = list(store.list_nodes(task_id) or [])
+        records = _load_idle_nodes(store, task_id)
     except Exception:
         return False
     recurring_node_ids: set[str] = set()

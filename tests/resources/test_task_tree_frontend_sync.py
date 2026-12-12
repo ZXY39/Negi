@@ -6600,3 +6600,172 @@ def test_paused_parent_reports_still_running_descendants() -> None:
     assert result["kidDisplay"] == "运行中（工具在途）"
     assert result["pausedKidDisplay"] == "已暂停（agent）"
     assert result["parentStillPaused"] is True
+
+
+def test_load_task_detail_starts_tree_load_before_detail_resolves() -> None:
+    """树快照必须与详情并行起跑：树自己的取数只要几十毫秒，不该排在详情后面。"""
+    result = _run_node_script(
+        """
+        const fs = require("fs");
+        const vm = require("vm");
+        const source = ["g3ku/web/frontend/tasks/hall-store.js", "g3ku/web/frontend/tasks/hall-view.js", "g3ku/web/frontend/tasks/ws-router.js", "g3ku/web/frontend/org_graph_tasks.js"].map((name) => fs.readFileSync(name, "utf8")).join("\\n");
+        const start = source.indexOf("async function loadTaskDetail");
+        if (start < 0) throw new Error("loadTaskDetail not found");
+        const tail = source.slice(start);
+        const end = tail.search(/\\n(async function |function )/);
+        if (end < 0) throw new Error("loadTaskDetail end not found");
+        const order = [];
+        let releaseDetail = () => {};
+        const detailGate = new Promise((resolve) => { releaseDetail = resolve; });
+        const context = {
+          ApiClient: {
+            getTask: async (taskId, markRead, options) => {
+              order.push("detail:start");
+              await detailGate;
+              order.push("detail:resolve");
+              return { task: { task_id: taskId } };
+            },
+          },
+          switchView: () => {},
+          resetTaskView: () => {},
+          openTaskDetailWs: () => {},
+          taskDetailViewVisible: () => true,
+          applyTaskPayload: () => {},
+          scheduleTaskTreeLoadNotice: () => {},
+          cancelTaskTreeLoadNotice: () => {},
+          cancelTaskTreeLoading: () => { order.push("tree:cancel"); },
+          loadTaskTreeSnapshot: async () => { order.push("tree:start"); return null; },
+          startTaskTreeReconciliation: () => {},
+          S: { currentTaskId: "", treeFitOnNextRender: false },
+        };
+        const loadTaskDetail = vm.runInNewContext(`(${tail.slice(0, end)})`, context);
+        (async () => {
+          const pending = loadTaskDetail("task:test");
+          await new Promise((resolve) => { setTimeout(resolve, 20); });
+          const startedBeforeDetail = order.slice();
+          releaseDetail();
+          await pending;
+          console.log(JSON.stringify({ startedBeforeDetail, order }));
+        })();
+        """
+    )
+
+    # 详情还在途时树加载已经起跑。
+    assert result["startedBeforeDetail"] == ["tree:start", "detail:start"]
+
+
+def test_load_task_detail_cancels_tree_load_when_detail_fails() -> None:
+    """详情失败要作废在途整树加载，否则它收尾时会把错误态盖掉。"""
+    result = _run_node_script(
+        """
+        const fs = require("fs");
+        const vm = require("vm");
+        const source = ["g3ku/web/frontend/tasks/hall-store.js", "g3ku/web/frontend/tasks/hall-view.js", "g3ku/web/frontend/tasks/ws-router.js", "g3ku/web/frontend/org_graph_tasks.js"].map((name) => fs.readFileSync(name, "utf8")).join("\\n");
+        const start = source.indexOf("async function loadTaskDetail");
+        const tail = source.slice(start);
+        const end = tail.search(/\\n(async function |function )/);
+        const calls = [];
+        const context = {
+          ApiClient: { getTask: async () => { throw new Error("boom"); } },
+          switchView: () => {},
+          resetTaskView: () => {},
+          openTaskDetailWs: () => {},
+          taskDetailViewVisible: () => true,
+          applyTaskPayload: () => {},
+          scheduleTaskTreeLoadNotice: () => {},
+          cancelTaskTreeLoadNotice: (taskId) => { calls.push(`notice:${taskId}`); },
+          cancelTaskTreeLoading: () => { calls.push("tree:cancel"); },
+          loadTaskTreeSnapshot: async () => null,
+          startTaskTreeReconciliation: () => {},
+          S: { currentTaskId: "", treeFitOnNextRender: false },
+        };
+        const loadTaskDetail = vm.runInNewContext(`(${tail.slice(0, end)})`, context);
+        (async () => {
+          let message = "";
+          try { await loadTaskDetail("task:test"); } catch (error) { message = String(error.message || ""); }
+          console.log(JSON.stringify({ message, calls }));
+        })();
+        """
+    )
+
+    assert result["message"] == "boom"
+    assert "tree:cancel" in result["calls"]
+
+
+def test_apply_task_payload_keeps_tree_that_landed_before_detail() -> None:
+    """树先落位时，详情落位不许清树状态、不许盖「加载中」占位，并要重画一次。"""
+    result = _run_node_script(
+        """
+        const fs = require("fs");
+        const vm = require("vm");
+        const source = fs.readFileSync("g3ku/web/frontend/org_graph_task_view.js", "utf8");
+        const start = source.indexOf("function applyTaskPayload");
+        if (start < 0) throw new Error("applyTaskPayload not found");
+        const tail = source.slice(start);
+        const end = tail.search(/\\n(function |async function )/);
+        // applyTaskPayload 是该文件最后一个顶层函数：没有后继声明时取到文件尾。
+        const body = end < 0 ? tail : tail.slice(0, end);
+        const counters = { reset: 0, render: 0, headerSync: 0 };
+        const S = {
+          currentTask: null,
+          treeRootNodeId: "root",
+          treeSnapshotTaskId: "task:test",
+          treeNodesById: { root: { node_id: "root" } },
+          treeSelectedRoundByNodeId: { root: "round:1" },
+          treeDirtyParentsById: {},
+          liveFrameMap: {},
+          taskNodeDetails: {},
+        };
+        const U = { tree: { innerHTML: "<tree/>" }, taskTokenButton: { disabled: true } };
+        const context = {
+          S,
+          U,
+          TASK_MODEL_CALLS_PAGE_SIZE: 100,
+          resetTaskTreeSnapshotState: () => {
+            counters.reset += 1;
+            S.treeNodesById = {};
+            S.treeRootNodeId = "";
+            S.treeSnapshotTaskId = "";
+            S.treeSelectedRoundByNodeId = {};
+          },
+          indexTaskLiveFrames: () => ({}),
+          renderTaskDetailHeader: () => {},
+          renderTaskTokenStats: () => {},
+          syncTaskTreeHeaderState: () => { counters.headerSync += 1; },
+          setTaskSelectionEmptyVisible: () => {},
+          hideAgent: () => {},
+          renderTree: () => { counters.render += 1; },
+        };
+        const applyTaskPayload = vm.runInNewContext(`(${body})`, context);
+        applyTaskPayload({ task: { task_id: "task:test" }, summary: {}, runtime_summary: {}, frontier: [], recent_model_calls: [] });
+        const sameTask = {
+          reset: counters.reset,
+          render: counters.render,
+          nodes: Object.keys(S.treeNodesById).length,
+          rounds: Object.keys(S.treeSelectedRoundByNodeId).length,
+          placeholder: U.tree.innerHTML,
+        };
+        applyTaskPayload({ task: { task_id: "task:other" }, summary: {}, runtime_summary: {}, frontier: [], recent_model_calls: [] });
+        console.log(JSON.stringify({
+          sameTask,
+          otherTask: {
+            reset: counters.reset,
+            nodes: Object.keys(S.treeNodesById).length,
+            placeholder: U.tree.innerHTML,
+          },
+        }));
+        """
+    )
+
+    same = result["sameTask"]
+    # 同一任务：树状态原样保留、占位不盖、按详情重画一次。
+    assert same["reset"] == 0
+    assert same["render"] == 1
+    assert same["nodes"] == 1
+    assert same["rounds"] == 1
+    assert same["placeholder"] == "<tree/>"
+    # 换了任务：照旧清树并盖占位。
+    other = result["otherTask"]
+    assert other["reset"] == 1
+    assert other["nodes"] == 0
+    assert "Loading task tree" in other["placeholder"]

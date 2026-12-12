@@ -1936,6 +1936,10 @@ class TaskLogService:
     def mark_task_read(self, task_id: str) -> TaskRecord | None:
         with self._task_lock(task_id):
             previous = self._store.get_task(task_id)
+            if previous is not None and not bool(previous.is_unread):
+                # 已读任务再点开不写行、不重算待命发补丁：摘要指纹不含 updated_at，
+                # 这次写只会白付一遍待命判定（整任务节点读 + 摘要构建）与一次行写。
+                return previous
             updated = self._store.update_task(
                 task_id,
                 lambda task: task.model_copy(update={'is_unread': False, 'updated_at': now_iso()}),

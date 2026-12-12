@@ -1286,6 +1286,27 @@ class SQLiteTaskStore:
         rows = self._fetchall('SELECT payload_json FROM nodes WHERE task_id = ? ORDER BY created_at ASC, node_id ASC', (task_id,))
         return [self._parse(row['payload_json'], NodeRecord) for row in rows]
 
+    def list_node_idle_projections(self, task_id: str) -> list[dict[str, Any]]:
+        """待命判定专用的窄读：只取判据要的那几个键，不搬整行正文。
+
+        `list_nodes` 会把整任务的 NodeRecord 建出来（实盘单任务 270 行 / 46 MB，
+        取数 ~480 ms + 解析 ~650 ms），而待命判定只看 node_kind / status / 两个暂停位
+        与两个等待声明键。json_extract 让 SQLite 侧不再回传 46 MB 文本，Python 侧
+        也不再整行解析（实测 123 ms）。`status` 走平铺列：它与 payload 里的同名键
+        由 `upsert_node` 同一次写入，不存在分叉。
+        """
+        rows = self._fetchall(
+            'SELECT node_id, status, '
+            "json_extract(payload_json, '$.node_kind') AS node_kind, "
+            "json_extract(payload_json, '$.is_paused') AS is_paused, "
+            "json_extract(payload_json, '$.pause_requested') AS pause_requested, "
+            "json_extract(payload_json, '$.metadata.node_wait_external') AS wait_external, "
+            "json_extract(payload_json, '$.metadata.node_wait_tool') AS wait_tool "
+            'FROM nodes WHERE task_id = ? ORDER BY created_at ASC, node_id ASC',
+            (str(task_id or '').strip(),),
+        )
+        return [dict(row) for row in rows]
+
     def iter_nodes(self, task_id: str) -> Iterator[NodeRecord]:
         """逐条解析任务节点：`list_nodes` 会把整任务的 NodeRecord 一次性建出来。
 

@@ -18,6 +18,7 @@ function resetTaskTreeSnapshotState({ clearDirty = true } = {}) {
     S.treeRootNodeId = "";
     S.treeNodesById = {};
     S.treeSnapshotVersion = "";
+    S.treeSnapshotTaskId = "";
     S.treeView = null;
     S.treeLargeMode = false;
     S.treeSelectedRoundByNodeId = {};
@@ -468,6 +469,7 @@ async function loadTaskTreeSnapshot(taskId = S.currentTaskId, { announceLoad = f
     // loadToken 用于丢弃被重连/重开覆盖的旧加载循环（块合并按 id 幂等，但渲染
     // 与状态收尾只能由最新一次加载执行）。
     S.treeBulkLoadingTaskId = normalizedTaskId;
+    S.treeSnapshotTaskId = normalizedTaskId;
     S.treeBulkLoadToken = Number(S.treeBulkLoadToken || 0) + 1;
     const loadToken = S.treeBulkLoadToken;
     if (announceLoad) {
@@ -2326,14 +2328,22 @@ function applyTaskPayload(payload) {
     if (rootNode && String(rootNode?.node_id || "").trim()) {
         S.taskNodeDetails = { ...(S.taskNodeDetails || {}), [String(rootNode.node_id || "").trim()]: rootNode };
     }
-    resetTaskTreeSnapshotState();
-    S.treeSelectedRoundByNodeId = {};
+    // 详情与树快照并行取数：树若已归属本任务（在途或已落位），这里不能再清树状态、
+    // 也不能盖"加载中"占位——前者会让在途分块丢掉已并入的节点，后者会抹掉已画好的树。
+    const treeOwnedByTask = String(S.treeSnapshotTaskId || "").trim() === nextTaskId;
+    if (!treeOwnedByTask) {
+        resetTaskTreeSnapshotState();
+        S.treeSelectedRoundByNodeId = {};
+        if (U.tree) U.tree.innerHTML = '<div class="empty-state">Loading task tree...</div>';
+    }
     renderTaskDetailHeader({ resetPromptDisclosure: taskChanged });
     if (U.taskTokenButton) U.taskTokenButton.disabled = !S.currentTask;
     renderTaskTokenStats();
-    syncTaskTreeHeaderState(null);
-    if (U.tree) U.tree.innerHTML = '<div class="empty-state">Loading task tree...</div>';
+    if (!treeOwnedByTask) syncTaskTreeHeaderState(null);
     setTaskSelectionEmptyVisible(false);
     hideAgent();
+    // 树已先落位：按详情带来的任务级暂停位与摘要计数重画一次（分块加载中时
+    // renderTree 自己会让路，由 loadTaskTreeSnapshot 收尾时统一渲染）。
+    if (treeOwnedByTask) renderTree();
 }
 
