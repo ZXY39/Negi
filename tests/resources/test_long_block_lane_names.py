@@ -62,6 +62,7 @@ async def test_append_and_snapshot_lanes_are_named(tmp_path: Path):
         content='一拍',
         tool_calls=[{'id': 'call:1', 'name': 'exec', 'arguments': {'command': 'ls'}}],
     )
+    service.log_service.flush_execution_trace_externalize(30.0)
     service.query_service.get_task_snapshot(record.task_id, mark_read=False)
 
     sections = set(recorder.sections)
@@ -69,9 +70,10 @@ async def test_append_and_snapshot_lanes_are_named(tmp_path: Path):
     # 用 capture 记录器看 record() 有没有被拿正确的名字调用，不看榜上留没留。
     assert 'log_service.sync_node_read_models' in sections
     # 外置那一格带"是谁叫我"的车道名，没有它就只能再挂一次 py-spy 才能回答这个问题。
+    # 落盘已经移出调用线程，写它的只能是后台作业那条道。
     writer_names = [name for name in sections if name.startswith('log_service.externalize_execution_trace[from=')]
     assert writer_names, sorted(sections)
-    assert any('from=initialize_task' in name for name in writer_names), writer_names
+    assert any('from=_run_execution_trace_externalize_job' in name for name in writer_names), writer_names
     assert {
         'query_service.get_task_snapshot.live_state',
         'query_service.get_task_snapshot.root_node_detail',

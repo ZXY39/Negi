@@ -50,7 +50,12 @@ async def _boot(tmp_path: Path):
         payload={'execution_mode': 'worker', 'active_task_count': 0},
     )
     record = await service.create_task('轨迹外置', session_id='web:shared')
+    _drain(service)
     return service, record
+
+
+def _drain(service: MainRuntimeService) -> None:
+    assert service.log_service.flush_execution_trace_externalize(30.0), '后台轨迹作业没有排空'
 
 
 def _trace_rows(service: MainRuntimeService, node_id: str) -> list[tuple]:
@@ -96,16 +101,67 @@ async def test_append_invalidates_ref_and_writes_no_trace_artifact(tmp_path: Pat
 
 
 @pytest.mark.asyncio
-async def test_status_transition_still_produces_one_artifact(tmp_path: Path):
+async def test_status_transition_defers_the_trace_and_then_produces_one_artifact(tmp_path: Path):
+    """状态转换这一刀不再在调用线程上落盘：行内 ref 先作废，后台作业写回。"""
     service, record = await _boot(tmp_path)
     node_id = record.root_node_id
     service.log_service.append_node_output(record.task_id, node_id, content='一拍', tool_calls=[])
 
     service.log_service.update_node_status(record.task_id, node_id, status='success', final_output='干完了')
+    assert _detail_ref(service, record.task_id, node_id) == '', '外置落盘不得占住调用线程'
+
+    _drain(service)
+    ref = _detail_ref(service, record.task_id, node_id)
+    assert ref.startswith('artifact:'), '后台落盘完成后必须回写真快照'
+    assert len(_trace_rows(service, node_id)) == 1
+
+
+@pytest.mark.asyncio
+async def test_background_failure_leaves_the_ref_empty_and_full_detail_rebuilds(tmp_path: Path):
+    """后台落盘失败时 ref 保持空：`full` 详情按需重建，读到的仍是当前内容。"""
+    service, record = await _boot(tmp_path)
+    node_id = record.root_node_id
+    service.log_service.append_node_output(
+        record.task_id,
+        node_id,
+        content='一拍',
+        tool_calls=[{'id': 'call:fail', 'name': 'exec', 'arguments': {'command': 'echo fail'}}],
+    )
+    service.log_service._externalize_execution_trace_locked = lambda node, trace: ''  # noqa: SLF001
+
+    service.log_service.update_node_status(record.task_id, node_id, status='success', final_output='干完了')
+    _drain(service)
+
+    assert _detail_ref(service, record.task_id, node_id) == ''
+    payload = service.get_node_detail_payload(record.task_id, node_id, detail_level='full')
+    assert payload is not None
+    steps = list((payload['item'].get('execution_trace') or {}).get('tool_steps') or [])
+    assert [item.get('tool_call_id') for item in steps] == ['call:fail']
+
+
+@pytest.mark.asyncio
+async def test_input_change_during_the_job_never_lands_a_stale_ref(tmp_path: Path):
+    """作业在途时输入又变了：那一版轨迹必须被丢弃，回写的只能是最新输入的那一份。"""
+    service, record = await _boot(tmp_path)
+    node_id = record.root_node_id
+    service.log_service.append_node_output(record.task_id, node_id, content='第一拍', tool_calls=[])
+
+    original = service.log_service._externalize_execution_trace  # noqa: SLF001
+    calls = {'count': 0}
+
+    def _hooked(node, execution_trace):
+        calls['count'] += 1
+        if calls['count'] == 1:
+            service.log_service.append_node_output(record.task_id, node_id, content='作业在途新增的一拍', tool_calls=[])
+        return original(node, execution_trace)
+
+    service.log_service._externalize_execution_trace = _hooked  # noqa: SLF001
+    service.log_service.update_node_status(record.task_id, node_id, status='in_progress')
+    _drain(service)
 
     ref = _detail_ref(service, record.task_id, node_id)
-    assert ref.startswith('artifact:'), '状态转换是"最后一次不再变"，必须留下真快照'
-    assert len(_trace_rows(service, node_id)) == 1
+    assert ref.startswith('artifact:')
+    assert '作业在途新增的一拍' in service.log_service.resolve_content_ref(ref)
 
 
 @pytest.mark.asyncio
@@ -138,6 +194,7 @@ async def test_later_in_flight_round_invalidates_a_ref_written_by_a_state_change
     node_id = record.root_node_id
     service.log_service.append_node_output(record.task_id, node_id, content='第一拍', tool_calls=[])
     service.log_service.update_node_status(record.task_id, node_id, status='in_progress')
+    _drain(service)
     assert _detail_ref(service, record.task_id, node_id).startswith('artifact:')
 
     service.log_service.append_node_output(record.task_id, node_id, content='第二拍', tool_calls=[])
@@ -145,6 +202,7 @@ async def test_later_in_flight_round_invalidates_a_ref_written_by_a_state_change
 
     # 工具结果批量那条在飞车道同理（实盘就是它先把作废覆盖掉的）。
     service.log_service.update_node_status(record.task_id, node_id, status='in_progress')
+    _drain(service)
     assert _detail_ref(service, record.task_id, node_id).startswith('artifact:')
     service.log_service.record_tool_result_batch(
         task_id=record.task_id,
@@ -163,12 +221,14 @@ async def test_pause_state_keeps_the_existing_trace_ref(tmp_path: Path):
     node_id = record.root_node_id
     service.log_service.append_node_output(record.task_id, node_id, content='一拍', tool_calls=[])
     service.log_service.update_node_status(record.task_id, node_id, status='in_progress')
+    _drain(service)
     ref = _detail_ref(service, record.task_id, node_id)
     assert ref.startswith('artifact:')
     before = _trace_artifact(service, record.task_id, node_id)
     assert before is not None
 
     service.log_service.set_node_pause_state(record.task_id, node_id, is_paused=True, pause_reason='manual')
+    _drain(service)
 
     after = _trace_artifact(service, record.task_id, node_id)
     assert _detail_ref(service, record.task_id, node_id) == ref
@@ -183,6 +243,7 @@ async def test_child_creation_keeps_the_parent_trace_ref(tmp_path: Path):
     parent_id = record.root_node_id
     service.log_service.append_node_output(record.task_id, parent_id, content='一拍', tool_calls=[])
     service.log_service.update_node_status(record.task_id, parent_id, status='in_progress')
+    _drain(service)
     ref = _detail_ref(service, record.task_id, parent_id)
     assert ref.startswith('artifact:')
     before = _trace_artifact(service, record.task_id, parent_id)

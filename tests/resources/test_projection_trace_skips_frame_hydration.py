@@ -119,7 +119,7 @@ def _service(tmp_path: Path) -> tuple[TaskLogService, _ContentStore]:
 
 def _detail_payload(service: TaskLogService) -> dict:
     node = service._store.get_node(NODE_ID)
-    record = service._task_projection_node_detail_record(node, externalize_execution_trace=False)
+    record = service._task_projection_node_detail_record(node)
     return dict(record.payload or {})
 
 def test_the_lane_being_cut_really_reads_the_message_blob(tmp_path) -> None:
@@ -147,9 +147,8 @@ def test_projection_trace_takes_tool_calls_without_touching_history(tmp_path) ->
 def test_detail_record_is_identical_to_the_hydrated_one(tmp_path) -> None:
     """字段等价：换成只读正文之后 detail 的 payload 必须逐字不变。
 
-    顺带量出旧口径一次 detail 重建把同一帧水合了**两遍**——`_task_projection_node_detail_record`
-    自己读一次（只为几个 ref 标量），`_projection_execution_trace` 再读一次（只为
-    tool_calls），两遍都要把 `messages_ref` 指向的会话历史读盘、解码、解析。
+    这条道现在只读一帧一次：`_task_projection_node_detail_record` 自己读一次（只为几个
+    ref 标量），整份轨迹的构建搬去了后台作业，那第二遍水合跟着一起走了。
     """
     service, content_store = _service(tmp_path)
 
@@ -159,9 +158,7 @@ def test_detail_record_is_identical_to_the_hydrated_one(tmp_path) -> None:
     service.read_runtime_frame_payload = service.read_runtime_frame  # type: ignore[method-assign]
     hydrated = _detail_payload(service)
 
-    # 旧口径里同一帧被水合两遍：detail 自己读一次（只为几个 ref 标量），
-    # `_projection_execution_trace` 再读一次（只为 tool_calls）。
-    assert content_store.hits == 2
+    assert content_store.hits == 1
     assert hydrated == trimmed
     assert trimmed.get('actual_request_ref') == 'content:actual-request/node-a'
     assert trimmed.get('actual_request_message_count') == 7

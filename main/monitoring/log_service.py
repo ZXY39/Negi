@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import queue
 import sys
 import threading
 import time
@@ -231,6 +232,16 @@ class TaskLogService:
         # 不带正文的写帧（读-改-写轻读）累计次数，以及已报过的 (task|node|ref) 键。
         self._frame_bodyless_partial_writes = 0
         self._frame_bodyless_write_keys: dict[str, None] = {}
+        # 整份执行轨迹的构建与外置落盘不在调用线程上做（实盘单次 3.9 s / 84.7 MB gzip）：
+        # 同步段只把行内 ref 作废，串行后台作业重算、落盘并回写 ref。
+        self._trace_externalize_guard = threading.Lock()
+        self._trace_externalize_queue: queue.Queue[tuple[str, str] | None] = queue.Queue()
+        self._trace_externalize_pending: set[tuple[str, str]] = set()
+        self._trace_externalize_idle = threading.Event()
+        self._trace_externalize_idle.set()
+        self._trace_externalize_thread: threading.Thread | None = None
+        # 轨迹输入的版本号：同步段每作废一次 ref 就 +1，后台回写前比对，不匹配就丢弃。
+        self._trace_input_generations: dict[tuple[str, str], int] = {}
 
     def add_live_snapshot_publisher(self, publisher: Callable[[TaskRecord, dict[str, Any], bool], None]) -> None:
         if callable(publisher):
@@ -291,6 +302,14 @@ class TaskLogService:
                 continue
         for task_id in pending_task_ids:
             self.flush_live_patch_history(task_id)
+        self._stop_trace_externalize_worker()
+
+    def _stop_trace_externalize_worker(self) -> None:
+        thread = self._trace_externalize_thread
+        if thread is None:
+            return
+        self._trace_externalize_queue.put(None)
+        thread.join(timeout=5.0)
 
     def discard_task_caches(self, task_id: str) -> None:
         """任务全量清除（wipe S7）：清掉以 task_id 为键的进程内缓存，防陈旧命中/泄漏。"""
@@ -307,6 +326,10 @@ class TaskLogService:
                 pass
         with self._task_locks_guard:
             self._task_locks.pop(normalized, None)
+        # 在飞的后台轨迹作业不得把 ref 写回已清除的任务：版本号 +1 让它的回写校验落空。
+        with self._trace_externalize_guard:
+            for key in [key for key in self._trace_input_generations if key[0] == normalized]:
+                self._trace_input_generations[key] = int(self._trace_input_generations.get(key) or 0) + 1
 
     def _note_event_write_failure(self, exc: BaseException) -> None:
         """事件写失败：计数随心跳 debug 块入库，告警限流（默认 300s 一条）。
@@ -4086,13 +4109,21 @@ class TaskLogService:
         # 过期轨迹——空 ref 才会让读方走 `query_service` 的按需重建那条路。
         externalize = False if invalidate_execution_trace_ref else externalize_execution_trace
         preserved_ref = '' if invalidate_execution_trace_ref else preserved_execution_trace_ref
+        if externalize or invalidate_execution_trace_ref:
+            # 这一拍行内 ref 被作废：外置道先置空等后台回写，在飞道直接作废。版本号 +1
+            # 让任何在飞的后台作业回写落空，否则过期轨迹会被写回成一份"说谎"的 ref。
+            preserved_ref = ''
+            self._bump_trace_input_generation(node.task_id, node.node_id)
+        if externalize:
+            # 这条道是"轨迹输入变了，要一份新快照"。构建整份轨迹再外置落盘是秒级的
+            # （实盘 3.9 s / 84.7 MB gzip），不再占调用线程：后台串行作业重算、落盘并回写。
+            self._enqueue_execution_trace_externalize(node.task_id, node.node_id)
         with self._debug_track('log_service.sync_node_read_models'):
             with self._debug_track('log_service.sync_node_read_models.node_record'):
                 node_record = self._task_projection_node_record(node)
             with self._debug_track('log_service.sync_node_read_models.detail_record'):
                 detail_record = self._task_projection_node_detail_record(
                     node,
-                    externalize_execution_trace=externalize,
                     preserved_execution_trace_ref=preserved_ref,
                 )
             with self._debug_track('log_service.sync_node_read_models.projector_write'):
@@ -4188,15 +4219,12 @@ class TaskLogService:
         self,
         node: NodeRecord,
         *,
-        externalize_execution_trace: bool = True,
         preserved_execution_trace_ref: str = '',
     ) -> TaskProjectionNodeDetailRecord:
         prompt_summary = _single_line_text(node.prompt or node.goal or '', max_chars=400)
         tool_file_changes = normalize_tool_file_changes((node.metadata or {}).get('tool_file_changes'))
-        # 整份轨迹只在外置时才需要：在飞车道（`invalidate_execution_trace_ref=True`）与
-        # 启动重建（`externalize_execution_trace=False`）都只是把它算出来再丢掉。实盘
-        # 6,956 轮的节点算一次是 0.67 s，而那九条在飞车道每拍都来一趟。
-        execution_trace = self._projection_execution_trace(node) if externalize_execution_trace else {}
+        # 整份轨迹不在这里构建：它的家是后台作业落盘的外置 artifact，行内只留 ref。
+        # ref 为空就是在飞车道作废过、或后台还没写回的痕迹，读方按需现算。
         latest_spawn_round_id, direct_child_results = self._latest_direct_child_results_payload(node)
         spawn_review_rounds = self._spawn_review_rounds_payload(node)
         execution_trace_ref = str(preserved_execution_trace_ref or '').strip()
@@ -4229,8 +4257,6 @@ class TaskLogService:
             or node_metadata.get('latest_runtime_actual_tool_schema_hash')
             or ''
         ).strip()
-        if externalize_execution_trace:
-            execution_trace_ref = self._externalize_execution_trace(node, execution_trace)
         return TaskProjectionNodeDetailRecord(
             node_id=node.node_id,
             task_id=node.task_id,
@@ -4329,6 +4355,91 @@ class TaskLogService:
         if envelope is None:
             return ''
         return str(envelope.ref or '')
+
+    _TRACE_EXTERNALIZE_MAX_ATTEMPTS = 3
+
+    def _bump_trace_input_generation(self, task_id: str, node_id: str) -> None:
+        key = (str(task_id or '').strip(), str(node_id or '').strip())
+        with self._trace_externalize_guard:
+            self._trace_input_generations[key] = int(self._trace_input_generations.get(key) or 0) + 1
+
+    def _trace_input_generation(self, task_id: str, node_id: str) -> int:
+        key = (str(task_id or '').strip(), str(node_id or '').strip())
+        with self._trace_externalize_guard:
+            return int(self._trace_input_generations.get(key) or 0)
+
+    def _enqueue_execution_trace_externalize(self, task_id: str, node_id: str) -> None:
+        """排一个 (task, node) 的轨迹落盘作业；队里同一个节点最多出现一次。
+
+        后到的状态转换不重排队：作业开跑时按当时的节点行现读现算，回写前再比一次输入
+        版本号，中间又变了就丢掉重算。
+        """
+        key = (str(task_id or '').strip(), str(node_id or '').strip())
+        if not key[0] or not key[1]:
+            return
+        with self._trace_externalize_guard:
+            if key in self._trace_externalize_pending:
+                return
+            self._trace_externalize_pending.add(key)
+            self._trace_externalize_idle.clear()
+        thread = self._trace_externalize_thread
+        if thread is None or not thread.is_alive():
+            thread = threading.Thread(
+                target=self._execution_trace_externalize_loop,
+                name='execution-trace-externalize',
+                daemon=True,
+            )
+            self._trace_externalize_thread = thread
+            thread.start()
+        self._trace_externalize_queue.put(key)
+
+    def _execution_trace_externalize_loop(self) -> None:
+        while True:
+            key = self._trace_externalize_queue.get()
+            if key is None:
+                return
+            try:
+                with self._debug_track('log_service.execution_trace_externalize_job'):
+                    self._run_execution_trace_externalize_job(key[0], key[1])
+            except Exception:
+                logger.warning('execution trace externalize job failed: task={} node={}', key[0], key[1], exc_info=True)
+            finally:
+                with self._trace_externalize_guard:
+                    self._trace_externalize_pending.discard(key)
+                    if not self._trace_externalize_pending:
+                        self._trace_externalize_idle.set()
+
+    def _run_execution_trace_externalize_job(self, task_id: str, node_id: str) -> None:
+        """重算整份轨迹、外置落盘，再把 ref 回写进明细行。
+
+        回写前必须在任务锁内比一次输入版本号：作业读节点到落盘之间状态又变过，那份
+        artifact 就已经过期，留着旧 ref 等于让 `full` 详情读到过期轨迹。
+        """
+        for _attempt in range(self._TRACE_EXTERNALIZE_MAX_ATTEMPTS):
+            generation = self._trace_input_generation(task_id, node_id)
+            node = self._store.get_node(node_id)
+            if node is None or str(node.task_id or '').strip() != task_id:
+                return
+            execution_trace = self._projection_execution_trace(node)
+            ref = self._externalize_execution_trace(node, execution_trace)
+            if not ref:
+                # 落盘失败或磁盘低于应急线：ref 保持空，读方按需重建（既有契约）。
+                return
+            with self._task_lock(task_id):
+                if self._trace_input_generation(task_id, node_id) != generation:
+                    continue
+                self._store.set_task_node_detail_execution_trace_ref(node_id, ref)
+                return
+        logger.warning(
+            'execution trace externalize kept a stale ref off the row: task={} node={} attempts={}',
+            task_id,
+            node_id,
+            self._TRACE_EXTERNALIZE_MAX_ATTEMPTS,
+        )
+
+    def flush_execution_trace_externalize(self, timeout: float = 30.0) -> bool:
+        """等后台轨迹作业排空（关停与测试用）。返回是否在超时前排空。"""
+        return bool(self._trace_externalize_idle.wait(timeout=max(0.0, float(timeout or 0.0))))
 
     @staticmethod
     def _spawn_review_rounds_payload(node: NodeRecord) -> list[dict[str, Any]]:

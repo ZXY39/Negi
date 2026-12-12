@@ -5499,6 +5499,32 @@ class SQLiteTaskStore:
         row = self._fetchone('SELECT payload_json FROM task_node_details WHERE node_id = ?', (node_id,))
         return self._parse(row['payload_json'], TaskProjectionNodeDetailRecord) if row else None
 
+    def set_task_node_detail_execution_trace_ref(self, node_id: str, ref: str) -> bool:
+        """只换明细行的 `execution_trace_ref`（后台轨迹落盘完成后的回写口）。
+
+        明细行的正文只在 payload_json 里，整行读回再 upsert 等于把那一行再写一遍；
+        这里用 json_set 原地换那一个键，json1 不可用时才退回读改写。返回是否命中了行。
+        """
+        normalized_node_id = str(node_id or '').strip()
+        if not normalized_node_id:
+            return False
+        normalized_ref = str(ref or '').strip()
+        assignments = ["payload_json = json_set(payload_json, '$.execution_trace_ref', ?)"]
+        params: list[object] = [normalized_ref]
+        if 'execution_trace_ref' in tuple(getattr(self, '_node_detail_columns', ()) or ()):
+            assignments.append('execution_trace_ref = ?')
+            params.append(normalized_ref)
+        params.append(normalized_node_id)
+        sql = f'UPDATE task_node_details SET {", ".join(assignments)} WHERE node_id = ?'
+        try:
+            return int(self._run_write(lambda conn: conn.execute(sql, tuple(params)).rowcount) or 0) > 0
+        except sqlite3.OperationalError:
+            record = self.get_task_node_detail(normalized_node_id)
+            if record is None:
+                return False
+            self.upsert_task_node_detail(record.model_copy(update={'execution_trace_ref': normalized_ref}))
+            return True
+
     def list_task_node_details(self, task_id: str) -> list[TaskProjectionNodeDetailRecord]:
         rows = self._fetchall('SELECT payload_json FROM task_node_details WHERE task_id = ? ORDER BY node_id ASC', (task_id,))
         return [self._parse(row['payload_json'], TaskProjectionNodeDetailRecord) for row in rows]

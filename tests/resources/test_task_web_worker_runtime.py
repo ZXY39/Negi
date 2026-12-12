@@ -6377,6 +6377,8 @@ def test_get_node_detail_payload_summary_mode_rebuilds_flattened_execution_trace
         tool_calls=[{"id": "call:1", "name": "filesystem", "arguments": {"action": "list", "path": str(tmp_path)}}],
     )
     service.log_service.sync_node_read_model(record.task_id, record.root_node_id, externalize_execution_trace=True)
+    # 外置落盘在后台串行作业里（不再占调用线程）：排空之后行内 ref 才是真快照。
+    service.log_service.flush_execution_trace_externalize(30.0)
     detail_before = service.store.get_task_node_detail(record.root_node_id)
 
     assert detail_before is not None
