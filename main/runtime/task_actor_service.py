@@ -1562,16 +1562,21 @@ class TaskActorService:
             return False
         root_node_id = str(getattr(task, 'root_node_id', '') or '').strip()
         dispatched = False
-        records = list(self._store.list_nodes(task_id) or [])
-        for node in records:
-            node_id = str(getattr(node, 'node_id', '') or '').strip()
+        # 整任务全行读（`list_nodes`）在实盘是秒级的同步 IO，放在调度循环里每次迭代都
+        # 付一次；这里先窄读过滤键，活下来的候选才回表取整行。
+        projections = list(self._store.list_node_dispatch_projections(task_id) or [])
+        for projection in projections:
+            node_id = str(projection.get('node_id') or '').strip()
             if not node_id:
                 continue
-            if str(getattr(node, 'status', '') or '').strip().lower() in {'success', 'failed'}:
+            if str(projection.get('status') or '').strip().lower() in {'success', 'failed'}:
                 continue
-            if bool(getattr(node, 'is_paused', False)) or bool(getattr(node, 'pause_requested', False)):
+            if bool(projection.get('is_paused')) or bool(projection.get('pause_requested')):
                 continue
             if dispatcher.node_is_being_driven(node_id) is True:
+                continue
+            node = self._store.get_node(node_id)
+            if node is None:
                 continue
             unread_rows = self._unread_rows(task_id, node_id)
             unread = bool(unread_rows)
@@ -1582,7 +1587,7 @@ class TaskActorService:
                 if not unread:
                     continue
                 if not self._wake_policy_allows_dispatch(
-                    task_id=task_id, node=node, unread_rows=unread_rows, records=records
+                    task_id=task_id, node=node, unread_rows=unread_rows, records=projections
                 ):
                     continue
                 dispatcher.schedule_node(node_id)
@@ -1623,7 +1628,7 @@ class TaskActorService:
                 if frame is not None:
                     continue
             if unread and not self._wake_policy_allows_dispatch(
-                task_id=task_id, node=node, unread_rows=unread_rows, records=records
+                task_id=task_id, node=node, unread_rows=unread_rows, records=projections
             ):
                 continue
             dispatcher.schedule_node(node_id)

@@ -1307,6 +1307,24 @@ class SQLiteTaskStore:
         )
         return [dict(row) for row in rows]
 
+    def list_node_dispatch_projections(self, task_id: str) -> list[dict[str, Any]]:
+        """派发扫描专用的窄读：只取过滤要的那几个键，不搬整行正文。
+
+        `list_nodes` 会把整任务的 NodeRecord 建出来（实盘 task:93f215c1db72 273 行 /
+        46.8 MB：取数 379 ms + 解析 575 ms；task:1d9cddf9858e 1227 行 / 276 MB：取数
+        2133 ms + 解析 2886 ms，冷读更慢），而派发扫描自己只先判 status 与两个暂停位，
+        活下来的候选才回表取整行。`status` 走平铺列，与 `list_node_idle_projections`
+        同一口径。
+        """
+        rows = self._fetchall(
+            'SELECT node_id, status, '
+            "json_extract(payload_json, '$.is_paused') AS is_paused, "
+            "json_extract(payload_json, '$.pause_requested') AS pause_requested "
+            'FROM nodes WHERE task_id = ? ORDER BY created_at ASC, node_id ASC',
+            (str(task_id or '').strip(),),
+        )
+        return [dict(row) for row in rows]
+
     def iter_nodes(self, task_id: str) -> Iterator[NodeRecord]:
         """逐条解析任务节点：`list_nodes` 会把整任务的 NodeRecord 一次性建出来。
 
