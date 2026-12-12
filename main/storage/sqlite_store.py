@@ -1325,6 +1325,54 @@ class SQLiteTaskStore:
         )
         return [dict(row) for row in rows]
 
+    def list_acceptance_node_projections(self, task_id: str) -> list[dict[str, Any]]:
+        """验收裁决结算专用的窄读：只回验收节点，且只带判据要的那几个键。
+
+        `list_nodes` 会把整任务的 NodeRecord 建出来（实盘单任务 273 行 / 46.8 MB），
+        而裁决结算只关心验收节点的终态与是否已落裁决；两者都不是验收节点时整行都不必读。
+        `result_payload` 是 JSON 文本，由调用方解析回 dict 再过 `normalize_result_payload`。
+        """
+        rows = self._fetchall(
+            'SELECT node_id, status, '
+            "json_extract(payload_json, '$.metadata.result_payload') AS result_payload "
+            'FROM nodes WHERE task_id = ? '
+            "AND lower(trim(json_extract(payload_json, '$.node_kind'))) = 'acceptance' "
+            'ORDER BY created_at ASC, node_id ASC',
+            (str(task_id or '').strip(),),
+        )
+        return [dict(row) for row in rows]
+
+    def list_node_spawn_operation_projections(self, task_id: str) -> list[dict[str, Any]]:
+        """spawn 轮完成度对账专用的窄读：只回带 `spawn_operations` 的节点。
+
+        对账只看这一份 metadata 键，改写时才回表取整行；`spawn_operations` 是 JSON 文本，
+        由调用方解析回 dict。
+        """
+        rows = self._fetchall(
+            'SELECT node_id, spawn_operations FROM ('
+            "SELECT node_id, json_extract(payload_json, '$.metadata.spawn_operations') AS spawn_operations "
+            'FROM nodes WHERE task_id = ?'
+            ') WHERE spawn_operations IS NOT NULL ORDER BY node_id ASC',
+            (str(task_id or '').strip(),),
+        )
+        return [dict(row) for row in rows]
+
+    def list_node_scan_projections(self, task_id: str) -> list[dict[str, Any]]:
+        """看门狗扫描专用的窄读：只取过滤与判停要的那几个标量。
+
+        判停还要读运行帧与工具结果，但过滤阶段只需要 node_kind / status / 两个暂停位与
+        `updated_at`；活下来的候选才回表取整行。
+        """
+        rows = self._fetchall(
+            'SELECT node_id, status, updated_at, '
+            "json_extract(payload_json, '$.node_kind') AS node_kind, "
+            "json_extract(payload_json, '$.is_paused') AS is_paused, "
+            "json_extract(payload_json, '$.pause_requested') AS pause_requested "
+            'FROM nodes WHERE task_id = ? ORDER BY created_at ASC, node_id ASC',
+            (str(task_id or '').strip(),),
+        )
+        return [dict(row) for row in rows]
+
     def iter_nodes(self, task_id: str) -> Iterator[NodeRecord]:
         """逐条解析任务节点：`list_nodes` 会把整任务的 NodeRecord 一次性建出来。
 

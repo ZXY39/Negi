@@ -239,29 +239,31 @@ class NodeWatchdog:
         if bool(getattr(task, 'is_paused', False)) or bool(getattr(task, 'pause_requested', False)):
             return []
         paused: list[str] = []
-        for node in list(self._service.store.list_nodes(task_id) or []):
-            if str(getattr(node, 'node_kind', '') or '').strip().lower() != 'execution':
+        for projection in list(self._service.store.list_node_scan_projections(task_id) or []):
+            node_id = str(projection.get('node_id') or '').strip()
+            if not node_id:
                 continue
-            if str(getattr(node, 'status', '') or '').strip().lower() != 'in_progress':
+            if str(projection.get('node_kind') or '').strip().lower() != 'execution':
                 continue
-            if bool(getattr(node, 'is_paused', False)) or bool(getattr(node, 'pause_requested', False)):
+            if str(projection.get('status') or '').strip().lower() != 'in_progress':
                 continue
-            frame = self._service.log_service.read_runtime_frame(task_id, node.node_id) or {}
-            results = list(self._service.store.list_task_node_tool_results(task_id, node.node_id) or [])
+            if bool(projection.get('is_paused')) or bool(projection.get('pause_requested')):
+                continue
+            frame = self._service.log_service.read_runtime_frame(task_id, node_id) or {}
+            results = list(self._service.store.list_task_node_tool_results(task_id, node_id) or [])
             reason = watchdog_pause_reason(
                 frame=frame if isinstance(frame, dict) else {},
                 tool_results=results,
                 stall_seconds=self.stall_seconds,
-                last_event_at=str(getattr(node, 'updated_at', '') or ''),
+                last_event_at=str(projection.get('updated_at') or ''),
             )
             if not reason:
                 continue
-            self._pause_node(task_id=task_id, node=node, reason=reason)
-            paused.append(str(node.node_id or ''))
+            self._pause_node(task_id=task_id, node_id=node_id, reason=reason)
+            paused.append(node_id)
         return paused
 
-    def _pause_node(self, *, task_id: str, node: Any, reason: str) -> None:
-        node_id = str(getattr(node, 'node_id', '') or '').strip()
+    def _pause_node(self, *, task_id: str, node_id: str, reason: str) -> None:
         remark = {
             'repeated_identical_tool_call': '看门狗判停：同名工具携带完全相同的参数连续成功执行，没有新信息进入上下文。',
             'tool_error_streak': '看门狗判停：同名工具以相同参数连续失败，既未改参数也未换工具。',

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -34,6 +35,17 @@ from main.runtime.node_runner import (
 from main.runtime.node_wake import PARKED_PHASES
 from main.runtime.wait_graph import build_wait_nodes, find_all_parked_waits, find_wait_cycles
 from main.types import KIND_ACCEPTANCE, KIND_EXECUTION
+
+
+def _decode_json_column(value: Any) -> Any:
+    """窄读口对对象/数组回的是 JSON 文本，解析回 Python 值；解析失败按原值处理。"""
+    if not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value)
+    except Exception:
+        return value
+
 
 _DEFAULT_NODE_DISPATCH_LIMITS = {
     'execution': 8,
@@ -1277,12 +1289,16 @@ class TaskActorService:
         pending_states = {
             ACCEPTANCE_STATE_WAITING_ACCEPTANCE,
         }
-        for node in list(self._store.list_nodes(task_id) or []):
-            if str(getattr(node, 'node_kind', '') or '').strip().lower() != KIND_ACCEPTANCE:
+        for projection in list(self._store.list_acceptance_node_projections(task_id) or []):
+            node_id = str(projection.get('node_id') or '').strip()
+            if not node_id:
                 continue
-            node_terminal = str(getattr(node, 'status', '') or '').strip().lower() in {'success', 'failed'}
-            persisted_verdict = normalize_result_payload((node.metadata or {}).get('result_payload'))
+            node_terminal = str(projection.get('status') or '').strip().lower() in {'success', 'failed'}
+            persisted_verdict = normalize_result_payload(_decode_json_column(projection.get('result_payload')))
             if not node_terminal and persisted_verdict is None:
+                continue
+            node = self._store.get_node(node_id)
+            if node is None:
                 continue
             execution = self._node_runner._accepted_execution_node(task_id=task_id, acceptance=node)
             if execution is None:

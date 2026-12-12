@@ -4087,14 +4087,16 @@ class TaskLogService:
         externalize = False if invalidate_execution_trace_ref else externalize_execution_trace
         preserved_ref = '' if invalidate_execution_trace_ref else preserved_execution_trace_ref
         with self._debug_track('log_service.sync_node_read_models'):
-            self._projector.sync_node(
-                self._task_projection_node_record(node),
-                self._task_projection_node_detail_record(
+            with self._debug_track('log_service.sync_node_read_models.node_record'):
+                node_record = self._task_projection_node_record(node)
+            with self._debug_track('log_service.sync_node_read_models.detail_record'):
+                detail_record = self._task_projection_node_detail_record(
                     node,
                     externalize_execution_trace=externalize,
                     preserved_execution_trace_ref=preserved_ref,
-                ),
-            )
+                )
+            with self._debug_track('log_service.sync_node_read_models.projector_write'):
+                self._projector.sync_node(node_record, detail_record)
 
     def _sync_node_read_models_preserving_trace(self, node: NodeRecord) -> None:
         """轨迹输入没变的同步：沿用现有 `execution_trace_ref`，不重算也不重写整份轨迹。

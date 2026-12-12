@@ -6323,13 +6323,18 @@ class NodeRunner:
         """
         changed_any = False
         try:
-            nodes = list(self._store.list_nodes(task_id) or [])
+            projections = list(self._store.list_node_spawn_operation_projections(task_id) or [])
         except Exception:
             return False
-        for node in nodes:
-            metadata = dict(getattr(node, 'metadata', None) or {}) if isinstance(getattr(node, 'metadata', None), dict) else {}
-            operations = metadata.get('spawn_operations')
-            if not isinstance(operations, dict) or not operations:
+        for projection in projections:
+            owner_node_id = str(projection.get('node_id') or '').strip()
+            operations = projection.get('spawn_operations')
+            if isinstance(operations, str):
+                try:
+                    operations = json.loads(operations)
+                except Exception:
+                    operations = None
+            if not owner_node_id or not isinstance(operations, dict) or not operations:
                 continue
             changed = False
             for round_id, payload in list(operations.items()):
@@ -6361,7 +6366,7 @@ class NodeRunner:
             if not changed:
                 continue
             self._store.update_node(
-                node.node_id,
+                owner_node_id,
                 lambda record, ops=dict(operations): record.model_copy(
                     update={'metadata': {**dict(record.metadata or {}), 'spawn_operations': ops}}
                 ),
