@@ -45,7 +45,7 @@
 - 原始用户请求
 - 核心需求
 - 根节点 `prompt`
-- 当前父节点已消费的分发消息 `consumed_distribution_notices`
+- 当前父节点上下文里仍然生效的分发消息 `consumed_distribution_notices`（与父节点每跳实际注入的通知块同源：`raw_notice_window` 是未代持的原文，`compressed_notice_window` 是压缩段摘要；已退出尾窗的旧通知不在其中，不得因为看不到历史通知就判拦截）
 - 从根节点到当前父节点的路径树文本 `path_tree_text`
 - 路径上各节点的最近进展 `recent_text`
 - `path_nodes`：从根到当前父节点路径上每个节点的 `goal` / `prompt` / `recent_text`，其中 `prompt` 是该节点的任务边界证据，优先于 `goal` 判断任务范围

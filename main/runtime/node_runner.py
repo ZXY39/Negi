@@ -63,6 +63,7 @@ from main.runtime.append_notice_context import (
     normalize_append_notice_context,
     normalize_pending_append_notice_records,
     record_consumed_notifications,
+    select_append_notice_windows,
     supersede_append_notice_records,
 )
 from main.runtime.child_tools import (
@@ -5241,9 +5242,13 @@ class NodeRunner:
 
     @staticmethod
     def _spawn_review_consumed_distribution_notices(*, parent: NodeRecord) -> list[dict[str, Any]]:
+        """评审只看父节点上下文里仍然生效的通知窗口，与执行车道同源。
+
+        `notice_records` 是全量存档（供 view_message_history / content_search 检索），
+        每轮原样重发会让评审请求随任务年龄单调膨胀，直到塞不进任何评审模型。
+        """
         metadata = dict(parent.metadata or {}) if isinstance(parent.metadata, dict) else {}
-        context = normalize_append_notice_context(metadata.get(APPEND_NOTICE_CONTEXT_KEY))
-        return [dict(item) for item in list(context.get('notice_records') or []) if isinstance(item, dict)]
+        return select_append_notice_windows(normalize_append_notice_context(metadata.get(APPEND_NOTICE_CONTEXT_KEY)))
 
     def _spawn_review_path_tree_text(self, *, task_id: str, parent: NodeRecord) -> str:
         path_nodes: list[NodeRecord] = []

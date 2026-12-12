@@ -13765,17 +13765,117 @@ async def test_spawn_review_request_includes_consumed_distribution_notices(tmp_p
         assert payload["core_requirement"] == "female characters top 20"
         assert payload["consumed_distribution_notices"] == [
             {
-                "notification_id": "notif:1",
-                "epoch_id": "epoch:1",
-                "source_node_id": root.node_id,
-                "kind": "",
-                "message": "requirement changed to male characters top 20",
-                "received_at": "2026-04-24T20:54:00+08:00",
-                "consumed_at": "2026-04-24T20:54:32+08:00",
-                "merged_at": "",
-                "compression_stage_id": "",
-                "superseded_at": "",
+                "kind": "raw_notice_window",
+                "notice_count": 1,
+                "notices": [
+                    {
+                        "notification_id": "notif:1",
+                        "epoch_id": "epoch:1",
+                        "source_node_id": root.node_id,
+                        "message": "requirement changed to male characters top 20",
+                        "consumed_at": "2026-04-24T20:54:32+08:00",
+                    }
+                ],
             }
+        ]
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_spawn_review_request_drops_archived_notices(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """评审请求只带父节点仍然生效的通知窗口，存档台账里的旧通知不得每轮重发。"""
+    backend = _SpawnReviewToolCallChatBackend(
+        arguments={"allowed_indexes": [0], "blocked_specs": []}
+    )
+    service = MainRuntimeService(
+        chat_backend=backend,
+        workspace_root=tmp_path,
+        store_path=tmp_path / "runtime.sqlite3",
+        files_base_dir=tmp_path / "tasks",
+        artifact_dir=tmp_path / "artifacts",
+        governance_store_path=tmp_path / "governance.sqlite3",
+        execution_mode="embedded",
+    )
+    service.global_scheduler.enqueue_task = _noop_enqueue_task
+
+    try:
+        record = await service.create_task(
+            "female ranking task",
+            session_id="web:shared",
+            max_depth=3,
+            metadata={"core_requirement": "female characters top 20"},
+        )
+        task = service.get_task(record.task_id)
+        root = service.get_node(record.root_node_id)
+        assert task is not None
+        assert root is not None
+
+        parent = service.node_runner._create_execution_child(
+            task=task,
+            parent=root,
+            spec=SpawnChildSpec(goal="parent branch", prompt="parent prompt", execution_policy=_execution_policy()),
+        )
+        service.log_service.update_node_metadata(
+            parent.node_id,
+            lambda metadata: {
+                **dict(metadata or {}),
+                APPEND_NOTICE_CONTEXT_KEY: {
+                    "notice_records": [
+                        {
+                            "notification_id": f"notif:{index}",
+                            "epoch_id": "epoch:1",
+                            "source_node_id": root.node_id,
+                            "message": f"requirement {index}",
+                            "received_at": f"2026-04-24T20:5{index}:00+08:00",
+                            "consumed_at": f"2026-04-24T20:5{index}:30+08:00",
+                            "compression_stage_id": "",
+                        }
+                        for index in range(8)
+                    ],
+                    "compression_segments": [],
+                },
+            },
+        )
+
+        async def _fake_run_node(task_id: str, node_id: str):
+            node = service.get_node(node_id)
+            assert node is not None
+            return service.node_runner._mark_finished(
+                task_id,
+                node_id,
+                NodeFinalResult(
+                    status="success",
+                    delivery_status="final",
+                    summary=f"{node.goal} done",
+                    answer=f"{node.goal} done",
+                    evidence=[],
+                    remaining_work=[],
+                    blocking_reason="",
+                ),
+            )
+
+        monkeypatch.setattr(service.node_runner, "run_node", _fake_run_node)
+
+        await service.node_runner._spawn_children(
+            task_id=record.task_id,
+            parent_node_id=parent.node_id,
+            specs=[SpawnChildSpec(goal="new child", prompt="new child prompt", execution_policy=_execution_policy())],
+            call_id="archived-notice-review",
+        )
+
+        assert backend.calls
+        call = next(
+            candidate
+            for candidate in backend.calls
+            if len(list(candidate.get("messages") or [])) >= 2
+            and '"parent_node_id"' in str((candidate.get("messages") or [None, {}])[1].get("content") or "")
+        )
+        payload = json.loads(str(call["messages"][1]["content"]))
+        windows = payload["consumed_distribution_notices"]
+        assert [window["kind"] for window in windows] == ["raw_notice_window"]
+        assert [notice["notification_id"] for notice in windows[0]["notices"]] == [
+            f"notif:{index}" for index in range(3, 8)
         ]
     finally:
         await service.close()

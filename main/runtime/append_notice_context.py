@@ -639,11 +639,15 @@ def _append_notice_block_key(message: Any) -> str:
     return APPEND_NOTICE_TAIL_PREFIX + content[len(prefix):]
 
 
-def build_append_notice_tail_messages(
+def select_append_notice_windows(
     context: Any,
     *,
     visible_user_messages: list[str] | None = None,
 ) -> list[dict[str, Any]]:
+    """节点当前上下文里仍然生效的通知窗口：压缩段摘要 + 未代持的 live 原文。
+
+    台账（notice_records）是全量存档，只供检索；每跳重投的口径由这里单点给出。
+    """
     normalized = normalize_append_notice_context(context)
     live_records = select_append_notice_tail_records(normalized)
     live_ids = {
@@ -656,7 +660,7 @@ def build_append_notice_tail_messages(
         for item in list(visible_user_messages or [])
         if str(item or '').strip()
     }
-    messages: list[dict[str, Any]] = []
+    windows: list[dict[str, Any]] = []
     for segment in list(normalized.get('compression_segments') or []):
         segment_notice_ids = {
             str(item or '').strip()
@@ -666,17 +670,12 @@ def build_append_notice_tail_messages(
         # 只含已退场通知的旧段不再渲染；没有 notice_ids 的存量段保守保留。
         if segment_notice_ids and not (segment_notice_ids & live_ids):
             continue
-        payload = {
-            'kind': 'compressed_notice_window',
-            'compression_stage_id': str(segment.get('compression_stage_id') or '').strip(),
-            'notice_count': int(segment.get('notice_count') or 0),
-            'summary_text': str(segment.get('summary_text') or '').strip(),
-        }
-        messages.append(
+        windows.append(
             {
-                'role': 'user',
-                'content': f'{APPEND_NOTICE_TAIL_PREFIX}\n{json.dumps(payload, ensure_ascii=False, sort_keys=True)}',
-                **new_injection_metadata('append_notice'),
+                'kind': 'compressed_notice_window',
+                'compression_stage_id': str(segment.get('compression_stage_id') or '').strip(),
+                'notice_count': int(segment.get('notice_count') or 0),
+                'summary_text': str(segment.get('summary_text') or '').strip(),
             }
         )
     raw_notices = [
@@ -685,19 +684,32 @@ def build_append_notice_tail_messages(
         if str(item.get('message') or '').strip() not in visible_texts
     ]
     if raw_notices:
-        payload = {
-            'kind': 'raw_notice_window',
-            'notice_count': len(raw_notices),
-            'notices': raw_notices,
-        }
-        messages.append(
+        windows.append(
             {
-                'role': 'user',
-                'content': f'{APPEND_NOTICE_TAIL_PREFIX}\n{json.dumps(payload, ensure_ascii=False, sort_keys=True)}',
-                **new_injection_metadata('append_notice'),
+                'kind': 'raw_notice_window',
+                'notice_count': len(raw_notices),
+                'notices': raw_notices,
             }
         )
-    return messages
+    return windows
+
+
+def build_append_notice_tail_messages(
+    context: Any,
+    *,
+    visible_user_messages: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    return [
+        {
+            'role': 'user',
+            'content': f'{APPEND_NOTICE_TAIL_PREFIX}\n{json.dumps(payload, ensure_ascii=False, sort_keys=True)}',
+            **new_injection_metadata('append_notice'),
+        }
+        for payload in select_append_notice_windows(
+            context,
+            visible_user_messages=visible_user_messages,
+        )
+    ]
 
 
 __all__ = [
@@ -726,6 +738,7 @@ __all__ = [
     'record_consumed_notifications',
     'roll_append_notice_context_for_compression_stage',
     'select_append_notice_tail_records',
+    'select_append_notice_windows',
     'supersede_append_notice_records',
     'APPEND_NOTICE_MUST_PRESERVE_HEADING',
     'dedupe_append_notice_tail_messages',
