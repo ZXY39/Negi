@@ -565,7 +565,7 @@ test("程序滚动窗口内拖回底部:手势晚于最后落位时恢复跟随"
     api.S.ceoFeedFollowLatest = false;
 
     api.markCeoFeedProgrammaticScroll();
-    api.handleCeoFeedUserGesture({ type: "pointerdown", target: feed });
+    api.handleCeoFeedUserGesture({ type: "touchstart", target: feed });
     feed.scrollTop = 790;
     api.handleCeoFeedScrollEvent();
 
@@ -581,7 +581,7 @@ test("程序滚动窗口内拖回底部后内容变矮:位置仍钉在最新底�
     api.S.ceoFeedFollowLatest = false;
 
     api.markCeoFeedProgrammaticScroll();
-    api.handleCeoFeedUserGesture({ type: "pointerdown", target: feed });
+    api.handleCeoFeedUserGesture({ type: "touchstart", target: feed });
     feed.scrollTop = 790;
     api.handleCeoFeedScrollEvent();
 
@@ -612,7 +612,7 @@ test("对照:无程序标记、用户往下回到近底且在手势窗口内,滚
     const feed = makeFeed({ children: [childA], scrollTop: 700, scrollHeight: 1000, clientHeight: 200 });
     const api = setupScrollApi(feed);
     api.S.ceoFeedFollowLatest = false;
-    api.handleCeoFeedUserGesture({ type: "pointerdown", target: feed });
+    api.handleCeoFeedUserGesture({ type: "touchstart", target: feed });
     feed.scrollTop = 790; // 用户往下拖回近底
     api.mutateCeoFeed(() => {}, { scrollMode: "preserve" }); // 刷新最近突变时间戳之外的路径不带标记
 
@@ -691,7 +691,7 @@ test("拖滚动条:手势之后几何已离开底部的那一帧不再钉底,并
     const feed = makeFeed({ children: [childA], scrollTop: 100, scrollHeight: 1000, clientHeight: 200 });
     const api = setupScrollApi(feed);
     api.markCeoFeedProgrammaticScroll(); // 模拟直播帧刚续期过窗口
-    api.handleCeoFeedUserGesture({ type: "pointerdown", target: {} });
+    api.handleCeoFeedUserGesture({ type: "touchstart", target: {} });
 
     api.mutateCeoFeed(() => {
         childA._height = 1200;
@@ -737,8 +737,7 @@ test("流式帧:拖条把位置拖离底部后,下一帧不得再钉回", () => 
     }, { scrollMode: "preserve" });
     assert.equal(feed.scrollTop, 1040);
 
-    // 用户按住滚动条拖到 300。pointerdown 没有方向，不能靠手势本身判脱离。
-    api.handleCeoFeedUserGesture({ type: "pointerdown", target: feed });
+    // 用户按住滚动条拖到 300。原生拖条不派发任何手势事件，只能靠读数偏离程序落定值来认。
     feed.scrollTop = 300;
     api.handleCeoFeedScrollEvent();
 
@@ -763,7 +762,7 @@ test("流式帧:拖条后的下一帧即使没有 scroll 事件也不得钉回",
     }, { scrollMode: "preserve" });
     assert.equal(feed.scrollTop, 1040);
 
-    api.handleCeoFeedUserGesture({ type: "pointerdown", target: feed });
+    // 原生拖条没有手势事件：脱不脱离必须能在 mutation 前按读数判出来。
     feed.scrollTop = 300;
     // 浏览器可能节流 scroll 事件：脱不脱离必须能在 mutation 前按读数判出来。
     api.mutateCeoFeed(() => {
@@ -803,7 +802,6 @@ test("向下滚动追最新:读数在程序落定值下方时不判离开跟随"
     assert.equal(feed.scrollTop, 1040);
 
     // 用户拖滚动条往下（目标是底部，不是离开最新）：位置在程序落定值之下。
-    api.handleCeoFeedUserGesture({ type: "pointerdown", target: feed });
     feed.scrollTop = 1060;
     api.handleCeoFeedScrollEvent();
 
@@ -847,7 +845,6 @@ test("拖条/触摸往上挪一小步也算离开跟随", () => {
 
     // maxTop = 840：拖到 830 只离底部 10px。不能再设「底部阈值内不算离开」——流式期间
     // 这一小段会被下一帧钉底抹掉，用户永远攒不到阈值之外（触摸屏在底部翻不上去的根因）。
-    api.handleCeoFeedUserGesture({ type: "pointerdown", target: feed });
     feed.scrollTop = 830;
     api.handleCeoFeedScrollEvent();
 

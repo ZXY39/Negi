@@ -1088,9 +1088,9 @@ function addRow(api, key, className = "message system") {
 }
 
 const feedOrder = (api) => api.U.ceoFeed.children.map(
-    (child) => child.getAttribute("data-ceo-key")
-        || (String(child.className || "").includes("ceo-compression-divider")
-            ? `divider:${child.dataset.ceoCompressionState}` : "?")
+    (child) => (String(child.className || "").includes("ceo-compression-divider")
+        ? `divider:${child.dataset.ceoCompressionState}`
+        : (child.getAttribute("data-ceo-key") || "?"))
 );
 
 test("终态线插回它所属的那一回合之后，不追到 feed 尾部", () => {

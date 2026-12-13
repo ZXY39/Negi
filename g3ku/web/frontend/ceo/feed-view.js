@@ -36,6 +36,9 @@ let ceoFeedMutationDepth = 0;
 let ceoFeedLastProgrammaticTop = -1;
 let ceoFeedLastProgrammaticHeight = 0;
 let ceoFeedLastProgrammaticSessionId = "";
+// 自上次程序落位以来内容是否塌陷过。塌陷会把读数夹小，内容回涨后「上次落定值」重新
+// 生效，那一下读数偏离不是用户上翻——没有这道标记，回涨后的第一格读数必被判成用户离开。
+let ceoFeedCollapsedSinceProgrammatic = false;
 
 function loadOlderCeoFeedMessages({ upToKey = "", maxPages = 1 } = {}) {
     const source = S.ceoFeedWindowSource;
@@ -64,10 +67,14 @@ function loadOlderCeoFeedMessages({ upToKey = "", maxPages = 1 } = {}) {
             writeCeoFeedScrollTop(U.ceoFeed, Math.max(0, (Number(U.ceoFeed.scrollTop || 0) + grew)));
         }
         // 有挂起的还原目标时以目标为准：补页那一刻的 scrollTop 可能还是被夹小的中间态，
-        // 像素补偿会把这个错误位置固化下来。
-        if (ceoFeedViewportTarget) applyCeoFeedViewportTarget(ceoFeedViewportTarget);
+        // 像素补偿会把这个错误位置固化下来。只认带锚点的目标——纯像素目标会把上面刚做的
+        // `top + grew` 补偿原样抹掉，视口直接掉回补进来的那一页。
+        if (ceoFeedViewportTarget && ceoFeedViewportTarget.kind === "anchor" && ceoFeedViewportTarget.anchor) {
+            applyCeoFeedViewportTarget(ceoFeedViewportTarget);
+        }
         source.start = newStart;
         S.ceoFeedRenderedMessageKeys = source.keys.slice(newStart);
+        observeCeoFeedChildren();
         updateCeoScrollToLatestButton();
         loaded = true;
         if (!upToKey) break;
@@ -153,17 +160,29 @@ function writeCeoFeedScrollTop(feed, value) {
     ceoFeedLastProgrammaticTop = Math.max(0, Number(feed.scrollTop || 0));
     ceoFeedLastProgrammaticHeight = Number(feed.scrollHeight || 0);
     ceoFeedLastProgrammaticSessionId = String(S.ceoFeedRenderSessionId || "");
+    ceoFeedCollapsedSinceProgrammatic = false;
+}
+
+// 内容高度的采样点：任何读 scrollHeight 的入口都要先过一遍，否则「塌陷过又回涨」这件事
+// 只在恰好被读到的那一帧才看得见。
+function noteCeoFeedHeightSample(feed = U?.ceoFeed) {
+    if (!feed || ceoFeedLastProgrammaticTop < 0) return;
+    if (Number(feed.scrollHeight || 0) < ceoFeedLastProgrammaticHeight - 1) {
+        ceoFeedCollapsedSinceProgrammatic = true;
+    }
 }
 
 // 读数跑到程序上次落定值上方，就是用户在往回看。这条判据不看手势窗口：触摸滑动只有
 // touchstart、原生滚动条拖拽连 pointerdown 都没有，而流式期间每一帧都在续期程序滚动窗口。
 // 也不设「底部多少像素内不算离开」的阈值：阈值内的那一小段会被下一帧钉底抹掉，用户永远
 // 攒不到阈值之外——触摸屏在底部附近翻不上去就是这么来的。
-// 唯一的豁免是内容变矮：变矮会把读数夹小，那是浏览器夹取，不是用户离开底部。
+// 唯一的豁免是内容塌陷：变矮会把读数夹小，那是浏览器夹取，不是用户离开底部；塌陷之后
+// 内容回涨时读数仍停在夹取值上，必须靠 ceoFeedCollapsedSinceProgrammatic 一并豁免。
 function ceoFeedUserMovedFromProgrammaticTop(feed = U?.ceoFeed) {
     if (!feed || ceoFeedLastProgrammaticTop < 0) return false;
     if (String(S.ceoFeedRenderSessionId || "") !== ceoFeedLastProgrammaticSessionId) return false;
-    if (Number(feed.scrollHeight || 0) < ceoFeedLastProgrammaticHeight - 1) return false;
+    noteCeoFeedHeightSample(feed);
+    if (ceoFeedCollapsedSinceProgrammatic) return false;
     const top = Math.max(0, Number(feed.scrollTop || 0));
     // 2px 内是子像素与夹取的正常误差。
     return top < ceoFeedLastProgrammaticTop - 2;
@@ -172,6 +191,7 @@ function ceoFeedUserMovedFromProgrammaticTop(feed = U?.ceoFeed) {
 function noteCeoFeedStablePosition(target = null) {
     const feed = U?.ceoFeed;
     if (!feed) return;
+    noteCeoFeedHeightSample(feed);
     const next = Math.max(0, Number(feed.scrollTop || 0));
     const height = Number(feed.scrollHeight || 0);
     // 高度骤降、位置同时变小：这是浏览器夹取派发的 scroll，不是用户滚出来的。
@@ -191,6 +211,65 @@ function resetCeoFeedStablePosition() {
     ceoFeedStableAnchor = null;
     ceoFeedStableSessionId = "";
     ceoFeedStableHeight = 0;
+}
+
+// 会话面关了浏览器滚动锚定（overflow-anchor: none），位置只由程序与用户改写。代价是
+// 任何绕过 capture/restore 的异步撑高（图片落地、输出块水合、工具轨开合）都不再有浏览器
+// 兜底，必须自己按「变化前记下的锚点」把视口放回去；贴底时则重新钉底。
+let ceoFeedLayoutObserver = null;
+const CEO_FEED_OBSERVED_CHILDREN = new WeakSet();
+let ceoFeedStableAnchorTimer = 0;
+
+function observeCeoFeedChildren() {
+    const feed = U?.ceoFeed;
+    if (!feed || typeof ResizeObserver !== "function") return;
+    if (!ceoFeedLayoutObserver) {
+        ceoFeedLayoutObserver = new ResizeObserver(() => reanchorCeoFeedAfterLayout());
+    }
+    Array.from(feed.children || []).forEach((child) => {
+        if (!(child instanceof Element) || CEO_FEED_OBSERVED_CHILDREN.has(child)) return;
+        CEO_FEED_OBSERVED_CHILDREN.add(child);
+        ceoFeedLayoutObserver.observe(child);
+    });
+}
+
+function reanchorCeoFeedAfterLayout() {
+    const feed = U?.ceoFeed;
+    if (!feed) return;
+    // 用户正在滚：程序不跟用户抢位置。
+    if (Date.now() - ceoFeedUserScrollIntentAt < 1500) return;
+    // 挂起的还原目标自己逐帧落位，别叠一层。
+    if (ceoFeedViewportTarget) return;
+    if (S.ceoFeedFollowLatest !== false) {
+        markCeoFeedProgrammaticScroll();
+        writeCeoFeedScrollTop(feed, feed.scrollHeight);
+        noteCeoFeedStablePosition(null);
+        updateCeoScrollToLatestButton();
+        return;
+    }
+    const anchor = ceoFeedStableAnchor;
+    if (!anchor) return;
+    applyCeoFeedViewportTarget({ kind: "anchor", anchor, prevTop: ceoFeedStableTop });
+}
+
+// 读历史时的锚点按滚动停稳后补记一次：逐个量 rect 太贵，不能挂在每一格 scroll 事件上。
+// 塌陷期间不记——那一帧量到的是被夹取后的位置，写下去就成了新基准。
+function scheduleCeoFeedStableAnchorRefresh() {
+    if (S.ceoFeedFollowLatest !== false) return;
+    if (ceoFeedStableAnchorTimer) clearTimeout(ceoFeedStableAnchorTimer);
+    ceoFeedStableAnchorTimer = setTimeout(() => {
+        ceoFeedStableAnchorTimer = 0;
+        const feed = U?.ceoFeed;
+        if (!feed || S.ceoFeedFollowLatest !== false || ceoFeedViewportTarget) return;
+        const top = Math.max(0, Number(feed.scrollTop || 0));
+        const height = Number(feed.scrollHeight || 0);
+        if (ceoFeedStableHeight > 0 && (ceoFeedStableHeight - height) > 24) return;
+        ceoFeedStableAnchor = ceoFeedNearScrollTop(feed, top);
+        if (!ceoFeedStableAnchor) return;
+        ceoFeedStableSessionId = String(S.ceoFeedRenderSessionId || "");
+        ceoFeedStableTop = top;
+        ceoFeedStableHeight = height;
+    }, 200);
 }
 
 function ceoFeedViewportTargetFromSnapshot(snapshot = null) {
@@ -379,9 +458,13 @@ function setCeoFeedFollowLatest(on) {
 }
 
 function handleCeoFeedUserGesture(event = null) {
+    const type = String(event?.type || "");
+    // 鼠标按下不算滚动手势：点开工具卡、点复制按钮都不产生滚动量，却会打开 1500ms 的
+    // 手势窗口——窗口一开，塌陷救援被关掉，「手势后离底即脱离」还会把贴底漂移当成用户
+    // 上翻。鼠标滚动只走 wheel，原生滚动条拖拽又不派发 pointerdown，去掉它没有损失。
+    if (type === "pointerdown") return;
     ceoFeedUserScrollIntentAt = Date.now();
     ceoFeedUserScrollIntentSequence = nextCeoFeedScrollEventSequence();
-    const type = String(event?.type || "");
     // 手势方向与起点读数：判「用户是回到底部还是只是从底部往上挪了一小步」要用。
     // 滚轮/翻页键方向在事件上就已知；拖滚动条与触摸只能靠起点读数比。
     const gestureFeed = U?.ceoFeed;
@@ -429,6 +512,8 @@ function ceoFeedUserReturnedToBottom(now = Date.now()) {
 
 function handleCeoFeedScrollEvent() {
     const now = Date.now();
+    noteCeoFeedHeightSample(U?.ceoFeed);
+    scheduleCeoFeedStableAnchorRefresh();
     if (ceoFeedUserReturnedToBottom(now)) {
         stopCeoFeedViewportHold();
         setCeoFeedFollowLatest(true);
@@ -633,6 +718,7 @@ function withCeoFeedBatch(mutator, { scrollMode = "preserve", anchor = true } = 
                 } else {
                     restoreCeoFeedScrollSnapshot(snapshot);
                 }
+                observeCeoFeedChildren();
             } catch (error) {
                 void error;
             }
@@ -662,6 +748,7 @@ function mutateCeoFeed(mutator, { scrollMode = "preserve", anchor = true } = {})
             } else {
                 restoreCeoFeedScrollSnapshot(snapshot);
             }
+            observeCeoFeedChildren();
         } catch (error) {
             void error;
         }
@@ -692,10 +779,12 @@ function ceoFeedNearScrollTop(feed, scrollTop) {
         const contentTop = rect.top - feedRect.top + (feed.scrollTop || 0);
         if (contentTop + height > scrollTop) {
             const dataKey = ceoFeedElementDataKey(child);
-            // 没有稳定 key 的节点（压缩线、分隔线、旧数据）不参与锚定：索引兜底在
-            // 结构变化后会指到另一个元素，写出来的位置比像素兜底更不可信。
-            if (!dataKey) return null;
-            return { key: dataKey, offsetInElement: Math.max(0, scrollTop - contentTop) };
+            // 没有稳定 key 的节点（加载占位、还没发 key 的气泡）不当锚点：索引兜底在结构
+            // 变化后会指到另一个元素。但也不能就此退回像素——像素在内容高度一变就指向
+            // 另一条消息。跳过它，改锚其后第一个带 key 的可见元素，并保留负偏移（那个
+            // 元素在视口顶之下，偏移为负才能把视口放回原处）。
+            if (!dataKey) continue;
+            return { key: dataKey, offsetInElement: scrollTop - contentTop };
         }
     }
     return null;

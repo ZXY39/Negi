@@ -296,3 +296,131 @@ def test_dragging_up_from_the_bottom_disengages_and_is_not_rearmed(browser_page)
     assert result["follow"] is False
     assert after["follow"] is False
     assert after["maxTop"] - after["top"] >= 200
+
+
+# --- 路线 A + 三条配套的回归车道 ---------------------------------------------
+# 这三条现在必须是红的：它们各自钉住一个已经实测复现的误判车道
+# （浏览器滚动锚定 / 点击被当成滚动手势 / 无 key 元素让锚点退化成像素）。
+
+PROBE_FEED_SETUP = """
+() => {
+    U.ceoFeed.replaceChildren();
+    for (let index = 0; index < 6; index += 1) {
+        addMsg(`历史消息 ${index}\n` + '内容'.repeat(400), 'user', {
+            key: `probe:${index}`,
+            scrollMode: 'preserve',
+        });
+    }
+    scrollCeoFeedToBottom();
+    window.__head = () => {
+        const feed = U.ceoFeed;
+        const rect = feed.getBoundingClientRect();
+        const child = Array.from(feed.children).find((el) => {
+            const box = el.getBoundingClientRect();
+            return box.height > 0 && box.bottom > rect.top + 4;
+        });
+        if (!child) return null;
+        return {
+            key: child.dataset?.ceoKey || '',
+            offset: Math.round(child.getBoundingClientRect().top - rect.top),
+        };
+    };
+    window.__aboveChild = () => {
+        const feed = U.ceoFeed;
+        const rect = feed.getBoundingClientRect();
+        return Array.from(feed.children).find((child) => {
+            const box = child.getBoundingClientRect();
+            return box.height > 0 && box.bottom <= rect.top + 1;
+        }) || null;
+    };
+    return window.__feedState();
+}
+"""
+
+
+def test_scroll_anchoring_collapse_above_does_not_drop_follow(browser_page):
+    _setup(browser_page)
+    browser_page.evaluate(PROBE_FEED_SETUP)
+    browser_page.wait_for_timeout(400)
+    before = browser_page.evaluate("window.__feedState()")
+    # 上方内容塌陷 + 下方长高：浏览器滚动锚定会把 scrollTop 压低，
+    # 读数车道必须认得出这不是用户上翻。
+    browser_page.evaluate(
+        """() => {
+            const above = window.__aboveChild();
+            const collapsed = Math.round(above.getBoundingClientRect().height);
+            above.style.display = 'none';
+            const grown = document.createElement('div');
+            grown.className = 'message system';
+            grown.style.height = `${collapsed + 300}px`;
+            grown.style.flex = '0 0 auto';
+            grown.textContent = '新增内容';
+            U.ceoFeed.appendChild(grown);
+        }"""
+    )
+    browser_page.wait_for_timeout(700)
+    after = browser_page.evaluate("window.__feedState()")
+
+    assert before["follow"] is True
+    assert after["follow"] is True, "上方塌陷 + 下方长高不得摘掉跟随"
+    assert after["maxTop"] - after["top"] <= 2, "跟随最新时仍应贴底"
+
+
+def test_click_inside_feed_does_not_drop_follow(browser_page):
+    _setup(browser_page)
+    browser_page.evaluate(PROBE_FEED_SETUP)
+    browser_page.wait_for_timeout(400)
+    # 贴底之后内容又长高（懒水合 / 图片）：视口离开底部，但用户仍在跟随最新。
+    browser_page.evaluate(
+        """() => {
+            const grown = document.createElement('div');
+            grown.className = 'message system';
+            grown.style.height = '600px';
+            grown.style.flex = '0 0 auto';
+            grown.textContent = '懒水合撑高';
+            U.ceoFeed.appendChild(grown);
+        }"""
+    )
+    browser_page.wait_for_timeout(300)
+    rect = browser_page.evaluate("U.ceoFeed.getBoundingClientRect().toJSON()")
+    browser_page.mouse.click(rect["x"] + 200, rect["y"] + 300)
+    browser_page.wait_for_timeout(200)
+    browser_page.evaluate("addMsg('点击之后的新内容', 'system', { markdown: true, scrollMode: 'preserve' })")
+    browser_page.wait_for_timeout(500)
+    after = browser_page.evaluate("window.__feedState()")
+
+    assert after["follow"] is True, "会话面里的一次点击不得摘掉跟随"
+
+
+def test_live_turn_head_keeps_the_viewport_anchored(browser_page):
+    _setup(browser_page)
+    browser_page.evaluate(PROBE_FEED_SETUP)
+    browser_page.wait_for_timeout(300)
+    browser_page.evaluate(
+        """() => {
+            const turn = createPendingCeoTurn('user', { scrollMode: 'preserve' });
+            turn.el.style.height = '2400px';
+            turn.el.style.flex = '0 0 auto';
+            scrollCeoFeedToBottom();
+        }"""
+    )
+    browser_page.wait_for_timeout(500)
+    # 用户在读历史：跟随位已脱离，视口位置交给锚点还原。
+    browser_page.evaluate("setCeoFeedFollowLatest(false)")
+    browser_page.wait_for_timeout(200)
+    before = browser_page.evaluate("window.__head()")
+    result = browser_page.evaluate(
+        """() => {
+            const viewState = captureCeoFeedViewState(activeSessionId());
+            const above = window.__aboveChild();
+            if (above) above.style.minHeight = '1500px';   // 重建后展开/水合把上方撑高
+            applyCeoFeedViewState(viewState);
+            return { anchor: viewState?.anchor || null, prevTop: viewState?.prevTop };
+        }"""
+    )
+    browser_page.wait_for_timeout(1200)
+    after = browser_page.evaluate("window.__head()")
+
+    assert result["anchor"] is not None, "无 key 的实时回合让锚点退化成 null"
+    assert before is not None and after is not None
+    assert abs(after["offset"] - before["offset"]) <= 2, "上方内容长高后视口不得漂到更早的消息上"

@@ -3491,6 +3491,9 @@ textarea {
     gap: var(--space-5);
     scrollbar-gutter: stable;
     overscroll-behavior: contain;
+    /* 位置只由程序落位与用户手势改写：浏览器锚定会在上方内容塌陷时自己压低 scrollTop，
+       滚动意图的读数判据会把那一下当成用户上翻并摘掉「跟随最新」。 */
+    overflow-anchor: none;
 }
 
 .message {

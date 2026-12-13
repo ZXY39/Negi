@@ -6461,6 +6461,7 @@ function flushCeoReplyDeltaBuffers() {
             if (turn?.textEl) {
                 mutateCeoFeed(() => {
                     if (turnId) turn.turnId = turnId;
+                    syncCeoTurnElementKey(turn);
                     if (source) turn.source = source;
                     turn.liveStreamText = text;
                     // 新的一段正文开始 = 上一批工具已经说完，下一批工具另起宿主。
@@ -7427,6 +7428,7 @@ function patchCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = "i
         if (turnId) discardPausedCeoArchiveTurn(turnId);
         turn = createPendingCeoTurn(source, { scrollMode: "preserve" });
         if (turnId && turn) turn.turnId = turnId;
+        if (turn) syncCeoTurnElementKey(turn);
         if (turn) S.ceoPendingTurns.push(turn);
     }
     if (!turn?.textEl || !turn?.flowEl) {
@@ -7455,9 +7457,7 @@ function patchCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = "i
     if (turnId) {
         turn.turnId = turnId;
         // 视图状态保持依赖回合元素的稳定 key(reconnect/快照重渲染时锚定与展开态还原)。
-        if (turn.el && typeof turn.el.setAttribute === "function") {
-            turn.el.setAttribute("data-ceo-key", `turn:${normalizeCeoTurnId(turnId)}`);
-        }
+        syncCeoTurnElementKey(turn);
     }
     turn.turns = Array.isArray(snapshot?.turns) ? snapshot.turns : [];
     mutateCeoFeed(() => {
@@ -8054,6 +8054,18 @@ function renderCeoSnapshot(messages = [], inflightTurn = null, { sessionId = "",
     applyCeoFeedViewState(viewState);
 }
 
+// 回合元素的稳定 key：锚点还原靠它认出「还是那条消息」。实时回合建出来时还没有 turn_id，
+// 先挂一个会话内唯一的临时 key，turn_id 到手后升级成与归档回合同一套 `turn:{id}`——
+// 没有 key 的子元素会让 ceoFeedNearScrollTop 直接返回 null，还原退回旧像素，视口就跳了。
+let ceoLiveTurnKeySeq = 0;
+
+function syncCeoTurnElementKey(turn = null) {
+    if (!turn?.el || typeof turn.el.setAttribute !== "function") return;
+    const turnId = normalizeCeoTurnId(turn.turnId || "");
+    const key = turnId ? `turn:${turnId}` : String(turn.liveKey || "").trim();
+    if (key) turn.el.setAttribute("data-ceo-key", key);
+}
+
 function createPendingCeoTurn(source = "user", { scrollMode = "preserve", requestedAt = "" } = {}) {
     return mutateCeoFeed(() => {
         if (!U.ceoFeed) return null;
@@ -8077,8 +8089,11 @@ function createPendingCeoTurn(source = "user", { scrollMode = "preserve", reques
             </div>
         `;
         ceoFeedAppendHost().appendChild(el);
+        const liveKey = `live:${String(source || "user").trim().toLowerCase() || "user"}:${++ceoLiveTurnKeySeq}`;
+        if (typeof el.setAttribute === "function") el.setAttribute("data-ceo-key", liveKey);
         const turn = {
             el,
+            liveKey,
             textEl: el.querySelector(".assistant-text"),
             usageEl: el.querySelector(".ceo-turn-usage"),
             flowEl: el.querySelector(".interaction-flow"),
@@ -8314,11 +8329,13 @@ function ensureActiveCeoTurn({ source = "", turnId = "" } = {}) {
     if (existing) {
         existing.source = normalizedSource;
         if (normalizedTurnId) existing.turnId = normalizedTurnId;
+        syncCeoTurnElementKey(existing);
         return existing;
     }
     if (normalizedTurnId) discardPausedCeoArchiveTurn(normalizedTurnId);
     const created = createPendingCeoTurn(normalizedSource);
     if (created && normalizedTurnId) created.turnId = normalizedTurnId;
+    if (created) syncCeoTurnElementKey(created);
     if (created) S.ceoPendingTurns.push(created);
     return created;
 }
@@ -10278,6 +10295,7 @@ function appendCeoToolEvent(event = {}) {
     const turn = ensureActiveCeoTurn({ source, turnId });
     if (!turn?.listEl || !turn.flowEl) return;
     if (turnId) turn.turnId = turnId;
+    syncCeoTurnElementKey(turn);
     mutateCeoFeed(() => {
         applyCeoToolEventToTurn(turn, event);
     }, { scrollMode: "preserve" });
@@ -10359,7 +10377,13 @@ function finalizeCeoTurn(text, meta = {}) {
                 turn = ensureActiveCeoTurn({ source: normalizedSource, turnId: normalizedTurnId });
             }
             if (!turn?.textEl || !turn?.flowEl) {
-                if (!silentReply) addMsg(displayText, "system", { markdown: true, scrollMode: "preserve" });
+                if (!silentReply) {
+                    addMsg(displayText, "system", {
+                        markdown: true,
+                        scrollMode: "preserve",
+                        key: `sys:${normalizedTurnId || completedAt || "final"}`,
+                    });
+                }
                 discardPendingCeoTurns({
                     source: normalizedSource,
                     turnId: normalizedTurnId,
@@ -10527,7 +10551,11 @@ function finalizeCeoTurn(text, meta = {}) {
             freezeScroll: true,
         });
     } else {
-        addMsg(text, "system", { markdown: true, scrollMode: "preserve" });
+        addMsg(text, "system", {
+            markdown: true,
+            scrollMode: "preserve",
+            key: `sys:${normalizedTurnId || completedAt || "final"}`,
+        });
     }
     consumeRepresentedRuntimeSentCeoFollowUps(sessionId, finalUserMessages);
     retireCeoTakenFollowUpsFromRepresentedMessages(sessionId, finalUserMessages);
@@ -15230,7 +15258,9 @@ function bindProjectSettings() {
 
 function bindCeoFeedAndNav() {
     U.ceoFeed?.addEventListener("scroll", handleCeoFeedScrollEvent, { passive: true });
-    ["wheel", "pointerdown", "keydown", "touchstart"].forEach((type) => {
+    // pointerdown 不在此列：点开工具卡、点复制都不产生滚动量，却会打开 1500ms 的手势窗口，
+    // 塌陷救援与「手势后离底即脱离」都会被它误关。鼠标滚动走 wheel，滚动条拖拽不派发它。
+    ["wheel", "keydown", "touchstart"].forEach((type) => {
         U.ceoFeed?.addEventListener(type, handleCeoFeedUserGesture, { passive: true });
     });
     U.ceoScrollToLatestBtn?.addEventListener("click", () => scrollCeoFeedToBottom());

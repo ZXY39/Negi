@@ -290,7 +290,7 @@ test("锚点元素被隐藏时不用它算偏移：回退到像素位置", () =>
     assert.equal(feed.scrollTop, 1200, "隐藏锚点不能把位置算偏");
 });
 
-test("无稳定 key 的节点不当锚点：索引兜底会指到别的元素", () => {
+test("无稳定 key 的节点被跳过：锚到其后第一个带 key 的元素并保留负偏移", () => {
     const { api, feed } = loadApp();
     api.S.ceoFeedFollowLatest = false;
     // 中间是压缩线这类没有 data-ceo-key 的节点。
@@ -303,7 +303,10 @@ test("无稳定 key 的节点不当锚点：索引兜底会指到别的元素", 
 
     const snapshot = api.captureCeoFeedScrollSnapshot();
 
-    assert.equal(snapshot.anchor, null, "无 key 节点不能成为锚点");
+    // 无 key 节点本身不当锚点（索引兜底在结构变化后会指到别的元素），但也不能退回像素：
+    // 像素在内容高度一变就指向另一条消息。锚点落在其后第一个带 key 的元素上，偏移为负。
+    assert.equal(snapshot.anchor?.key, "k:3");
+    assert.equal(snapshot.anchor?.offsetInElement, -300);
     assert.equal(snapshot.prevTop, 1500);
 });
 

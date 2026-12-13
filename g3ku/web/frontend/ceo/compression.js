@@ -228,6 +228,9 @@ function buildCeoCompressionDividerElement(
     if (turnId) el.dataset.ceoCompressionTurn = turnId;
     if (boundary !== "" && boundary !== null) el.dataset.ceoCompressionBoundary = String(boundary);
     if (origin) el.dataset.ceoCompressionOrigin = String(origin);
+    // 稳定 key：分隔线当视口首元素时，锚点还原靠它认出还是这一条；没有 key 时
+    // ceoFeedNearScrollTop 直接返回 null，还原退回旧像素，视口会跳到更早的消息。
+    el.setAttribute("data-ceo-key", `divider:${turnId || "session"}:${boundary === "" || boundary === null ? "na" : boundary}:${state}:${origin || "row"}`);
     el.setAttribute("role", "status");
     el.setAttribute("aria-live", state === "running" ? "polite" : "off");
     el.innerHTML = ceoCompressionDividerInner(state, { interactive, detail, label });
