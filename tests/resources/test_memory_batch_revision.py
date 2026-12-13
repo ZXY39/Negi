@@ -360,3 +360,68 @@ def test_content_that_copies_the_rendered_prefix_is_cleaned(tmp_path: Path) -> N
         assert "1|" not in document
     finally:
         manager.close()
+
+
+def test_scope_match_false_drops_only_that_delete(tmp_path: Path) -> None:
+    """判不同 scope 的那条 delete 只丢自己，同组其它变更照常落地。"""
+    manager = _manager(tmp_path)
+    try:
+        _add(manager, body="旧正文一", minimal="旧->一")
+        _add(manager, body="旧正文二", minimal="旧->二")
+        _add(manager, body="旧正文三", minimal="旧->三")
+        _paint(manager)
+        session = _session(manager)
+
+        staged = session.apply_batch(
+            deletes=[
+                {
+                    "line": 2,
+                    "reason": "与第 1 行讲同一件事",
+                    "authority_basis": "duplicate",
+                    "scope_match": True,
+                    "replacement_line": 1,
+                    "evidence": "同 scope 同触发",
+                },
+                {
+                    "line": 3,
+                    "reason": "与第 1 行不是同一作用域",
+                    "authority_basis": "duplicate",
+                    "scope_match": False,
+                    "replacement_line": 1,
+                    "evidence": "触发条件不同",
+                },
+            ]
+        )
+        assert staged.get("ok") is True, staged
+        warnings = [str(item) for item in list(staged.get("warnings") or [])]
+        assert any("line 3 dropped: scope_match=false" in item for item in warnings), warnings
+        assert list(session.applied_batch.get("deletes") or []) == [2]
+    finally:
+        manager.close()
+
+
+def test_a_line_may_not_be_both_deleted_and_rewritten(tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    try:
+        _add(manager, body="旧正文一", minimal="旧->一")
+        _add(manager, body="旧正文二", minimal="旧->二")
+        _paint(manager)
+        session = _session(manager)
+
+        staged = session.apply_batch(
+            deletes=[
+                {
+                    "line": 2,
+                    "reason": "与第 1 行讲同一件事",
+                    "authority_basis": "duplicate",
+                    "scope_match": True,
+                    "replacement_line": 1,
+                    "evidence": "同 scope 同触发",
+                }
+            ],
+            rewrites=[{"line": 2, "content": "只删被取代那一句后的正文"}],
+        )
+        assert staged.get("ok") is False, staged
+        assert "both deleted and rewritten" in str(staged.get("errors", {}).get("batch", ""))
+    finally:
+        manager.close()

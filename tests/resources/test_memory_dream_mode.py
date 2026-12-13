@@ -646,9 +646,10 @@ def test_dream_apply_prompt_provides_group_json_skeleton(tmp_path: Path) -> None
         assert skeleton["deletes"][0]["line"] == line_by_id[first]
         assert skeleton["deletes"][0]["replacement_line"] == line_by_id[second]
         assert skeleton["deletes"][0]["authority_basis"] == "duplicate"
-        assert skeleton["deletes"][0]["scope_match"] is True
-        assert skeleton["rewrites"][0]["line"] == line_by_id[second]
-        assert "minimal_memory" not in skeleton["rewrites"][0]
+        assert "false" in str(skeleton["deletes"][0]["scope_match"])
+        assert skeleton["rewrites"][0]["line"] == line_by_id[first], "成员行要有只删被取代那一句的改写槽"
+        assert skeleton["rewrites"][1]["line"] == line_by_id[second]
+        assert "minimal_memory" not in skeleton["rewrites"][1]
         assert "note_group" in skeleton["note_edits"]
         prompt = manager._dream_apply_agent_user_prompt(
             batch=batch,
@@ -658,6 +659,7 @@ def test_dream_apply_prompt_provides_group_json_skeleton(tmp_path: Path) -> None
         assert "JSON 骨架" in prompt
         assert f'"line": {line_by_id[first]}' in prompt
         assert f'"replacement_line": {line_by_id[second]}' in prompt
+        assert "同一行不能既在 deletes 又在 rewrites" in prompt
     finally:
         manager.close()
 
@@ -2312,5 +2314,130 @@ async def test_dream_only_skipped_groups_settle_applied(tmp_path: Path, monkeypa
         assert summary["groups_skipped"] == 1
         assert summary["groups_failed"] == 0
         assert summary["groups_applied"] == 0
+    finally:
+        manager.close()
+
+
+@pytest.mark.asyncio
+async def test_vetoed_group_is_retried_once_with_the_veto_reason(tmp_path: Path, monkeypatch) -> None:
+    """第一次否决不直接丢组：把理由带回去让模型改形状再试一次。"""
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        a1 = _add(manager, "重复甲一", now_iso="2026-04-24T00:00:00+08:00")
+        a2 = _add(manager, "重复甲二", now_iso="2026-04-25T00:00:00+08:00")
+        _paint(manager)
+        groups = [
+            {
+                "group_id": "g1",
+                "kind": "duplicate",
+                "memory_ids": [a1, a2],
+                "note_refs": [],
+                "replacement_memory_id": a2,
+                "reason": "a",
+                "evidence": "a2 keeps a1",
+            }
+        ]
+        runtime = SimpleNamespace(get_role_model_keys=lambda role: ["memory-primary"] if role == "memory" else [])
+        monkeypatch.setattr(module, "get_runtime_config", lambda force=False: (runtime, 1, False), raising=False)
+        seen_veto_reasons: list[str] = []
+
+        async def fake_run(**kwargs):
+            payload = json.loads(kwargs["batch"].items[0].payload_text)
+            if payload.get("phase") == "apply":
+                seen_veto_reasons.append(str(payload.get("veto_reason") or ""))
+                if not payload.get("veto_reason"):
+                    return _dream_apply_part(validated=_noop_group_write(manager, "甲行还带着替代行没有的有效内容"))
+                return _real_group_apply_result(manager, kwargs["batch"])
+            return _fake_review_result(manager, groups=groups)
+
+        monkeypatch.setattr(manager, "_run_memory_agent_batch", fake_run)
+        await manager.trigger_manual_dream()
+        report = await manager.run_due_batch_once(now_iso="2026-04-25T00:00:10+08:00")
+
+        assert report["status"] == "applied"
+        assert seen_veto_reasons == ["", "甲行还带着替代行没有的有效内容"]
+        ops = [json.loads(line) for line in manager.ops_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert [item["status"] for item in ops[-1]["dream_group_results"]] == ["applied"]
+        assert "重复甲一" not in manager.snapshot_text()
+    finally:
+        manager.close()
+
+
+@pytest.mark.asyncio
+async def test_group_vetoed_twice_is_skipped_once(tmp_path: Path, monkeypatch) -> None:
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        a1 = _add(manager, "重复甲一", now_iso="2026-04-24T00:00:00+08:00")
+        a2 = _add(manager, "重复甲二", now_iso="2026-04-25T00:00:00+08:00")
+        _paint(manager)
+        groups = [
+            {
+                "group_id": "g1",
+                "kind": "duplicate",
+                "memory_ids": [a1, a2],
+                "note_refs": [],
+                "replacement_memory_id": a2,
+                "reason": "a",
+                "evidence": "a2 keeps a1",
+            }
+        ]
+        runtime = SimpleNamespace(get_role_model_keys=lambda role: ["memory-primary"] if role == "memory" else [])
+        monkeypatch.setattr(module, "get_runtime_config", lambda force=False: (runtime, 1, False), raising=False)
+        attempts = {"count": 0}
+
+        async def fake_run(**kwargs):
+            payload = json.loads(kwargs["batch"].items[0].payload_text)
+            if payload.get("phase") == "apply":
+                attempts["count"] += 1
+                return _dream_apply_part(validated=_noop_group_write(manager, "仍然不该动"))
+            return _fake_review_result(manager, groups=groups)
+
+        monkeypatch.setattr(manager, "_run_memory_agent_batch", fake_run)
+        await manager.trigger_manual_dream()
+        report = await manager.run_due_batch_once(now_iso="2026-04-25T00:00:10+08:00")
+
+        assert report["status"] == "applied"
+        assert attempts["count"] == 2
+        ops = [json.loads(line) for line in manager.ops_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        results = ops[-1]["dream_group_results"]
+        assert [item["status"] for item in results] == ["skipped"]
+        assert results[0]["retried"] is True
+    finally:
+        manager.close()
+
+
+def test_dream_apply_prompt_renders_the_veto_reason(tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    try:
+        a1 = _add(manager, "重复甲一", now_iso="2026-04-24T00:00:00+08:00")
+        a2 = _add(manager, "重复甲二", now_iso="2026-04-25T00:00:00+08:00")
+        _paint(manager)
+        source = _dream_batch(manager).items[0]
+        batch = manager._dream_apply_batch(
+            source,
+            base_revision=manager.latest_memory_revision(),
+            group={
+                "group_id": "g1",
+                "kind": "duplicate",
+                "memory_ids": [a1, a2],
+                "note_refs": [],
+                "replacement_memory_id": a2,
+                "reason": "a",
+                "evidence": "a2 keeps a1",
+            },
+            group_index=1,
+            group_total=1,
+            veto_reason="甲行还带着替代行没有的有效内容",
+        )
+        prompt = manager._dream_apply_agent_user_prompt(
+            batch=batch,
+            snapshot_text=manager.snapshot_text(),
+            repair_reason="",
+        )
+        assert "本组上一轮被你否决" in prompt
+        assert "甲行还带着替代行没有的有效内容" in prompt
+        assert "scope_match 填 false" in prompt
     finally:
         manager.close()

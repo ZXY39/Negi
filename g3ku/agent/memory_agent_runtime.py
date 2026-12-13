@@ -1270,7 +1270,7 @@ class _MemoryToolSession:
                     "authority_basis must be explicit_supersession, newer_timestamp, duplicate, or operator_request"
                 )
             if item.get("scope_match") is not True:
-                errors[f"{field}.scope_match"] = "scope_match must be true"
+                errors[f"{field}.scope_match"] = "scope_match must be true (or false to drop this delete)"
             if basis in {"explicit_supersession", "newer_timestamp", "duplicate"} and not replacement_line:
                 errors[f"{field}.replacement_line"] = "replacement_line is required for this authority_basis"
             if basis in {"explicit_supersession", "duplicate"} and not evidence:
@@ -1293,6 +1293,10 @@ class _MemoryToolSession:
                 line, line_error = coerce_memory_line(item.get("line"))
                 if line_error:
                     errors[f"deletes[{index}].line"] = line_error
+                    continue
+                if item.get("scope_match") is False:
+                    # 判不同 scope 的那条 delete 不落地：整批打回会把同组其它成员一起拖下水。
+                    shape_warnings.append(f"delete for line {line} dropped: scope_match=false")
                     continue
                 if line in seen_delete_lines:
                     errors[f"deletes[{index}].line"] = "duplicate delete line"
@@ -1336,6 +1340,13 @@ class _MemoryToolSession:
                 )
             if normalized_delete_reasons and not delete_lines:
                 shape_warnings.append("delete_reasons were supplied without deletes")
+
+        rewrite_lines = {int(item.get("line") or 0) for item in normalized_rewrites}
+        both_lines = sorted(set(normalized_deletes) & rewrite_lines)
+        if both_lines:
+            errors["batch"] = (
+                f"lines {both_lines} are both deleted and rewritten; keep the delete or the rewrite, not both"
+            )
 
         raw_note_upserts = dict(note_upserts or {})
         if not isinstance(raw_note_upserts, dict):
@@ -9862,8 +9873,15 @@ class MemoryManager:
                         "reason": "<删除原因>",
                         "replacement_line": line_by_id[replacement],
                         "authority_basis": authority,
-                        "scope_match": True,
+                        "scope_match": "<true；判不同 scope 就填 false，运行时只丢掉这一条 delete>",
                         "evidence": "<保留替代关系的证据>",
+                    }
+                )
+                rewrites.append(
+                    {
+                        "line": line_by_id[memory_id],
+                        "content": "<这一行仍有有效内容时填：只删被取代那一句后的完整正文；"
+                        "整行已无剩余价值就删掉本条，保留上面同行的 delete>",
                     }
                 )
             rewrites.append(
@@ -9885,11 +9903,23 @@ class MemoryManager:
             ref: [{"old_text": "<唯一原文>", "new_text": "<新文>"}]
             for ref in sorted(note_refs)
         }
+        note_section_updates: list[dict[str, Any]] = []
+        if kind == "note_conflict" and note_refs:
+            note_section_updates.append(
+                {
+                    "note_ref": sorted(note_refs)[0],
+                    "section_key": "<要标 superseded 的旧段完整标题路径>",
+                    "status": "superseded",
+                    "scope_key": "<与替代段相同的 scope>",
+                    "superseded_by": "<替代段的 section_key>",
+                    "evidence": "<取代证据>",
+                }
+            )
         return {
             "deletes": deletes,
             "rewrites": rewrites,
             "note_edits": note_edits,
-            "note_section_updates": [],
+            "note_section_updates": note_section_updates,
             "category_deletes": sorted(note_refs & category_names) if kind == "category_cleanup" else [],
         }
 
@@ -9921,6 +9951,14 @@ class MemoryManager:
         note_index = self._memory_note_index(note_refs)
         skeleton = self._dream_apply_group_skeleton(payload)
         repair_block = f"\n上一轮输出无效：{repair_reason}\n请修复后重试。\n" if repair_reason else ""
+        veto_reason = str(payload.get("veto_reason") or "").strip()
+        veto_block = (
+            f"\n本组上一轮被你否决，理由：{veto_reason}\n"
+            "按这个理由改形状再试一次：仍有有效内容的成员行改成 rewrites（只删被取代那一句），"
+            "整行无剩余价值的才留在 deletes；确实一条都不该动才再交 noop_reason。\n"
+            if veto_reason
+            else ""
+        )
         return (
             "Dream 落地\n"
             f"group_id：{payload.get('group_id') or ''}\n"
@@ -9935,11 +9973,16 @@ class MemoryManager:
             f"相关 note 紧凑索引：\n{json.dumps(note_index, ensure_ascii=False, indent=2)}\n\n"
             "JSON 骨架（当前行号与替代关系已填好，只替换 `<...>`，不要重算行号；不需要的字段可删除）：\n"
             f"{json.dumps(skeleton, ensure_ascii=False, indent=2)}\n\n"
+            "同一行不能既在 deletes 又在 rewrites：整行无剩余价值只留 deletes 那条；"
+            "仍有有效内容就删掉 deletes 里同行那条、只留 rewrites 那条（只删被取代的那一句，其余照抄）。\n"
+            "判某条 delete 与替代行不同 scope 时把它的 scope_match 填 false：运行时只丢掉这一条 delete，"
+            "同组其它变更照常落地。\n"
             "需要 note 正文或 section 明细时调 memory_read_notes；行号以当前行卡为准。\n"
             "用一次 memory_apply_batch 提交本 group 的变更，读预览确认行号、删除对象与 note 变化后，"
             "调用一次 memory_apply_confirm。\n"
             "当前行卡或 note 正文与本组前提矛盾、不应落地时，用一次 memory_apply_batch 只交 noop_reason"
             "（写明否决原因，不带任何变更）；本组记为跳过，运行时继续下一组。\n"
+            f"{veto_block}"
             f"{repair_block}"
         )
 
@@ -11338,6 +11381,7 @@ class MemoryManager:
         group: dict[str, Any],
         group_index: int,
         group_total: int,
+        veto_reason: str = "",
     ) -> MemoryBatch:
         payload = {
             "mode": "full",
@@ -11353,6 +11397,7 @@ class MemoryManager:
             "replacement_memory_id": str(group.get("replacement_memory_id") or ""),
             "memory_ids": list(group.get("memory_ids") or []),
             "note_refs": list(group.get("note_refs") or []),
+            "veto_reason": str(veto_reason or ""),
         }
         return MemoryBatch(
             op="dream",
@@ -11544,119 +11589,131 @@ class MemoryManager:
                 group_total=len(groups),
                 group_id=group_id,
             )
-            apply_batch = self._dream_apply_batch(
-                source,
-                base_revision=base_revision,
-                group=group,
-                group_index=index,
-                group_total=len(groups),
-            )
-            try:
-                part = await self._run_memory_agent_batch(
-                    batch=apply_batch,
-                    runtime_config=runtime_config,
-                    runtime_revision=runtime_revision,
-                    model_chain=current_model_chain,
+            veto_reason = ""
+            while True:
+                apply_batch = self._dream_apply_batch(
+                    source,
+                    base_revision=base_revision,
+                    group=group,
+                    group_index=index,
+                    group_total=len(groups),
+                    veto_reason=veto_reason,
                 )
-            except Exception as exc:
-                error = f"{type(exc).__name__}: {str(exc or 'dream group call failed').strip()}"
-                status = "partially_applied" if committed_writes else "failed"
-                return _incomplete_result(
-                    status,
-                    error,
-                    group_id=group_id,
-                    discard_reason="" if committed_writes else "provider_error",
-                    not_attempted=remaining_ids,
-                )
-            self._merge_usage(total_usage, dict(part.get("usage") or {}))
-            self._set_live_usage(request_ids, total_usage)
-            self._merge_attempted_model_chain(attempted_chain, list(part.get("attempted_model_chain") or []))
-            artifact_paths.extend(list(part.get("request_artifact_paths") or []))
-            for item in list(part.get("provider_request_ids") or []):
-                value = str(item or "").strip()
-                if value and value not in seen_provider_ids:
-                    seen_provider_ids.add(value)
-                    provider_ids.append(value)
-            attempt_count += int(part.get("attempt_count", 0) or 0)
-            usage_counted += int(part.get("usage_counted_requests", 0) or 0)
-            if part.get("model_chain"):
-                current_model_chain = list(part.get("model_chain") or current_model_chain)
-
-            discard_reason = str(part.get("discard_reason") or "").strip()
-            # 系统性故障（provider/窗口/容量/取消/确定性构建故障）继续无益：硬停并补记未尝试组。
-            if discard_reason in {"cancelled", "provider_error", "window_refusal", "agent_fault"} or part.get("capacity_replay"):
-                if discard_reason == "cancelled":
-                    status = "cancelled"
-                else:
+                try:
+                    part = await self._run_memory_agent_batch(
+                        batch=apply_batch,
+                        runtime_config=runtime_config,
+                        runtime_revision=runtime_revision,
+                        model_chain=current_model_chain,
+                    )
+                except Exception as exc:
+                    error = f"{type(exc).__name__}: {str(exc or 'dream group call failed').strip()}"
                     status = "partially_applied" if committed_writes else "failed"
-                error = str(part.get("error") or discard_reason or "dream group failed")
-                return _incomplete_result(
-                    status,
-                    error,
-                    group_id=group_id,
-                    discard_reason=discard_reason or "rejected",
-                    capacity_replay=bool(part.get("capacity_replay")),
-                    not_attempted=remaining_ids,
-                )
-            # 组内语义失败（修复耗尽 rejected）：本组未提交、不污染后续组，记 failed 后继续跑完计划。
-            if discard_reason:
+                    return _incomplete_result(
+                        status,
+                        error,
+                        group_id=group_id,
+                        discard_reason="" if committed_writes else "provider_error",
+                        not_attempted=remaining_ids,
+                    )
+                self._merge_usage(total_usage, dict(part.get("usage") or {}))
+                self._set_live_usage(request_ids, total_usage)
+                self._merge_attempted_model_chain(attempted_chain, list(part.get("attempted_model_chain") or []))
+                artifact_paths.extend(list(part.get("request_artifact_paths") or []))
+                for item in list(part.get("provider_request_ids") or []):
+                    value = str(item or "").strip()
+                    if value and value not in seen_provider_ids:
+                        seen_provider_ids.add(value)
+                        provider_ids.append(value)
+                attempt_count += int(part.get("attempt_count", 0) or 0)
+                usage_counted += int(part.get("usage_counted_requests", 0) or 0)
+                if part.get("model_chain"):
+                    current_model_chain = list(part.get("model_chain") or current_model_chain)
+
+                discard_reason = str(part.get("discard_reason") or "").strip()
+                # 系统性故障（provider/窗口/容量/取消/确定性构建故障）继续无益：硬停并补记未尝试组。
+                if discard_reason in {"cancelled", "provider_error", "window_refusal", "agent_fault"} or part.get("capacity_replay"):
+                    if discard_reason == "cancelled":
+                        status = "cancelled"
+                    else:
+                        status = "partially_applied" if committed_writes else "failed"
+                    error = str(part.get("error") or discard_reason or "dream group failed")
+                    return _incomplete_result(
+                        status,
+                        error,
+                        group_id=group_id,
+                        discard_reason=discard_reason or "rejected",
+                        capacity_replay=bool(part.get("capacity_replay")),
+                        not_attempted=remaining_ids,
+                    )
+                # 组内语义失败（修复耗尽 rejected）：本组未提交、不污染后续组，记 failed 后继续跑完计划。
+                if discard_reason:
+                    group_results.append(
+                        {
+                            "group_id": group_id,
+                            "status": "failed",
+                            "error": str(part.get("error") or discard_reason).strip(),
+                            "changes": 0,
+                        }
+                    )
+                    break
+
+                validated = part.get("validated")
+                if not isinstance(validated, _MemoryValidatedWrite):
+                    group_results.append(
+                        {
+                            "group_id": group_id,
+                            "status": "failed",
+                            "error": "dream action group did not produce a mutation",
+                            "changes": 0,
+                        }
+                    )
+                    break
+                noop_reason = str(validated.noop_reason or "").strip()
+                if noop_reason:
+                    if not veto_reason:
+                        # 第一次否决：把理由带回去，让模型按理由改形状再试一次（本轮内）。
+                        veto_reason = noop_reason
+                        continue
+                    group_results.append(
+                        {
+                            "group_id": group_id,
+                            "status": "skipped",
+                            "reason": noop_reason,
+                            "changes": 0,
+                            "retried": True,
+                        }
+                    )
+                    break
+                if self._batch_cancel_requested(request_ids):
+                    return _incomplete_result(
+                        "cancelled",
+                        "operator cancelled",
+                        group_id=group_id,
+                        discard_reason="cancelled" if not committed_writes else "",
+                        not_attempted=remaining_ids,
+                    )
+                try:
+                    self._commit_validated_write(validated)
+                except Exception as exc:
+                    error = f"{type(exc).__name__}: {str(exc or 'dream group commit failed').strip()}"
+                    status = "partially_applied" if committed_writes else "failed"
+                    return _incomplete_result(
+                        status,
+                        error,
+                        group_id=group_id,
+                        discard_reason="agent_fault" if not committed_writes else "",
+                        not_attempted=remaining_ids,
+                    )
+                committed_writes.append(validated)
                 group_results.append(
                     {
                         "group_id": group_id,
-                        "status": "failed",
-                        "error": str(part.get("error") or discard_reason).strip(),
-                        "changes": 0,
+                        "status": "applied",
+                        "changes": len(self._build_structured_changes(validated)),
                     }
                 )
-                continue
-
-            validated = part.get("validated")
-            if not isinstance(validated, _MemoryValidatedWrite):
-                group_results.append(
-                    {
-                        "group_id": group_id,
-                        "status": "failed",
-                        "error": "dream action group did not produce a mutation",
-                        "changes": 0,
-                    }
-                )
-                continue
-            noop_reason = str(validated.noop_reason or "").strip()
-            if noop_reason:
-                # 模型显式否决本组（前提与行卡/note 矛盾）：正规非破坏性出口，记 skipped 后继续。
-                group_results.append(
-                    {"group_id": group_id, "status": "skipped", "reason": noop_reason, "changes": 0}
-                )
-                continue
-            if self._batch_cancel_requested(request_ids):
-                return _incomplete_result(
-                    "cancelled",
-                    "operator cancelled",
-                    group_id=group_id,
-                    discard_reason="cancelled" if not committed_writes else "",
-                    not_attempted=remaining_ids,
-                )
-            try:
-                self._commit_validated_write(validated)
-            except Exception as exc:
-                error = f"{type(exc).__name__}: {str(exc or 'dream group commit failed').strip()}"
-                status = "partially_applied" if committed_writes else "failed"
-                return _incomplete_result(
-                    status,
-                    error,
-                    group_id=group_id,
-                    discard_reason="agent_fault" if not committed_writes else "",
-                    not_attempted=remaining_ids,
-                )
-            committed_writes.append(validated)
-            group_results.append(
-                {
-                    "group_id": group_id,
-                    "status": "applied",
-                    "changes": len(self._build_structured_changes(validated)),
-                }
-            )
-
+                break
         failed_ids = [
             str(item.get("group_id") or "")
             for item in group_results
