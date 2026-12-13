@@ -19,9 +19,10 @@ from g3ku.agent.tools.base import Tool
 from g3ku.content import ContentNavigationService, parse_content_envelope
 from g3ku.core.events import AgentEvent
 from g3ku.core.messages import UserInputMessage
+from g3ku.heartbeat import notice_bridge
 from g3ku.heartbeat.session_service import WebSessionHeartbeatService
 from g3ku.resources.models import ResourceKind, ToolResourceDescriptor
-from g3ku.runtime import web_ceo_sessions
+from g3ku.runtime import skill_roster_notice, web_ceo_sessions
 from g3ku.runtime.api import ceo_sessions, websocket_ceo
 from g3ku.runtime.frontdoor import _ceo_create_agent_impl as create_agent_impl
 from g3ku.runtime.frontdoor._ceo_support import CeoFrontDoorSupport
@@ -36,6 +37,7 @@ from g3ku.runtime.frontdoor.turns import find_frontdoor_turn_tool, normalize_fro
 from g3ku.runtime.session_agent import MANUAL_COMPRESSION_STATE_ATTR, RuntimeAgentSession
 from g3ku.runtime.tool_contract_block import render_tool_contract_block
 from g3ku.session.manager import SessionManager
+from main.protocol import now_iso
 from main.runtime.tool_names import SYNTHETIC_RESIDENT_TOOL_NAMES
 from main.storage.artifact_store import TaskArtifactStore
 
@@ -287,6 +289,9 @@ class _FakeHeartbeatSession:
         *,
         output: str = "",
         outputs: list[str] | tuple[str, ...] | None = None,
+        session_key: str = "",
+        assemble_runtime_notice: bool = True,
+        is_silent_reply: bool = False,
     ) -> None:
         self.state = SimpleNamespace(status="idle", is_running=False)
         self.prompts: list[UserInputMessage] = []
@@ -294,6 +299,10 @@ class _FakeHeartbeatSession:
         self._listeners = set()
         self._outputs = [str(item or "") for item in list(outputs or [output])]
         self.turn_id = "turn-heartbeat-default"
+        self.session_key = str(session_key or "")
+        self.assemble_runtime_notice = bool(assemble_runtime_notice)
+        self.is_silent_reply = bool(is_silent_reply)
+        self.notice_messages: list[dict[str, object]] = []
 
     def subscribe(self, listener):
         self._listeners.add(listener)
@@ -313,132 +322,71 @@ class _FakeHeartbeatSession:
     async def prompt(self, user_message, persist_transcript: bool = False) -> SimpleNamespace:
         self.persist_transcript_flags.append(bool(persist_transcript))
         self.prompts.append(user_message)
+        if self.assemble_runtime_notice and self.session_key:
+            # 前门装配那一跳：读一次待投后台事件，正文进通知消息之后才销账。
+            payload = notice_bridge.pending_events(self.session_key)
+            if isinstance(payload, dict):
+                message, _ = skill_roster_notice.deliver_for_scope(
+                    skill_roster_notice.session_scope_key(self.session_key),
+                    [],
+                    now=now_iso(),
+                    heartbeat_events=payload,
+                )
+                if message is not None:
+                    self.notice_messages.append(dict(message))
+                    notice_bridge.mark_consumed(self.session_key, payload)
         output = self._outputs.pop(0) if self._outputs else ""
-        heartbeat_reason = str((getattr(user_message, "metadata", None) or {}).get("heartbeat_reason") or "").strip()
         # 真实 session_agent 无论回复内容是否为空都会发一条 message_end（静默/ACK 回合
-        # 靠 silent_reply flag 区分，不是靠"干脆不发事件"）。以前这里用 `if output:`
-        # 少发一条，会让 heartbeat_turn_id 在空回复场景下取不到值。
+        # 靠 silent_reply flag 区分，不是靠"干脆不发事件"）。唤醒回合按普通轮收尾：
+        # source 是 user，且不再带任何心跳标记。
         await self._emit(
             "message_end",
             role="assistant",
             text=str(output),
-            source="heartbeat",
-            heartbeat_internal=True,
-            heartbeat_reason=heartbeat_reason,
+            source="user",
             turn_id=self.turn_id,
         )
-        return SimpleNamespace(output=output)
+        return SimpleNamespace(output=output, is_silent_reply=self.is_silent_reply)
 
 
-class _FakeHeartbeatFinalSession(_FakeHeartbeatSession):
-    def __init__(self, *, output: str = "Background task finished.") -> None:
-        super().__init__(output=output)
-        self.turn_id = "turn-heartbeat-final"
-        self._preserved_snapshot: dict[str, object] | None = {
-            "turn_id": "turn-user-preserved",
-            "status": "paused",
-            "user_message": {"content": "Install the skill"},
-            "assistant_text": "Still working on it...",
-            "execution_trace_summary": {
-                "stages": [
-                    {
-                        "status": "active",
-                        "mode": "自主执行",
-                        "archive_ref": "",
-                        "archive_stage_index_start": 0,
-                        "archive_stage_index_end": 0,
-                        "rounds": [
-                            {
-                                "round_index": 1,
-                                "tools": [
-                                    {
-                                        "status": "running",
-                                        "tool_name": "skill-installer",
-                                        "text": "install still running",
-                                        "tool_call_id": "skill-installer:1",
-                                    }
-                                ],
-                            }
-                        ],
-                        "created_at": "",
-                        "finished_at": "",
-                    }
-                ],
-            },
-        }
-        self.clear_calls = 0
+@pytest.fixture
+def heartbeat_notice_bridge():
+    """把心跳服务的通知读/销账口接进前门装配用的进程级桥。
 
-    def inflight_turn_snapshot(self):
-        return copy.deepcopy(self._preserved_snapshot)
-
-    def clear_preserved_inflight_turn(self) -> None:
-        self.clear_calls += 1
-        self._preserved_snapshot = None
+    通知台账（`heartbeat_event_keys_delivered`）与桥接回调都是进程级单例，用例之间
+    必须从空开始，否则"已注入键不重投"这类断言会被上一条用例的残留污染。
+    """
+    skill_roster_notice.clear_skill_roster_notice_stores()
+    notice_bridge.clear()
+    yield notice_bridge
+    notice_bridge.clear()
+    skill_roster_notice.clear_skill_roster_notice_stores()
 
 
-class _PersistingHeartbeatSession(_FakeHeartbeatSession):
-    def __init__(
-        self,
-        *,
-        session_manager: SessionManager,
-        session_id: str,
-        output: str = "Background install finished successfully.",
-    ) -> None:
-        super().__init__(output=output)
-        self._session_manager = session_manager
-        self._session_id = session_id
-
-    async def prompt(self, user_message, persist_transcript: bool = False) -> SimpleNamespace:
-        result = await super().prompt(user_message, persist_transcript=persist_transcript)
-        if persist_transcript:
-            persisted = self._session_manager.get_or_create(self._session_id)
-            metadata = dict(getattr(user_message, "metadata", None) or {})
-            turn_id = self.turn_id
-            base_metadata = {
-                "_transcript_turn_id": turn_id,
-                "_transcript_state": "completed",
-            }
-            stable_rules_text = str(metadata.get("heartbeat_stable_rules_text") or "").strip()
-            event_bundle_text = str(metadata.get("heartbeat_event_bundle_text") or user_message.content or "").strip()
-            if stable_rules_text:
-                persisted.add_message(
-                    "system",
-                    stable_rules_text,
-                    metadata={
-                        **base_metadata,
-                        "source": "heartbeat",
-                        "prompt_visible": True,
-                        "ui_visible": False,
-                        "internal_prompt_kind": "heartbeat_rule",
-                    },
-                )
-            if event_bundle_text:
-                persisted.add_message(
-                    "user",
-                    event_bundle_text,
-                    metadata={
-                        **base_metadata,
-                        "source": "heartbeat",
-                        "heartbeat_internal": True,
-                        "prompt_visible": True,
-                        "ui_visible": False,
-                        "internal_prompt_kind": "heartbeat_event_bundle",
-                    },
-                )
-            output_text = str(getattr(result, "output", "") or "").strip()
-            if output_text and output_text != "":
-                persisted.add_message(
-                    "assistant",
-                    output_text,
-                    turn_id=turn_id,
-                    metadata={
-                        "source": "heartbeat",
-                        "prompt_visible": True,
-                        "ui_visible": True,
-                    },
-                )
-            self._session_manager.save(persisted)
-        return result
+def _heartbeat_service_with_notice_lane(
+    tmp_path: Path,
+    *,
+    session_id: str,
+    live_session,
+    task_service,
+    session_manager,
+    reply_notifier=None,
+) -> WebSessionHeartbeatService:
+    """已启动、且已按 `start()` 的做法把通知读/销账口注册进桥的心跳服务。"""
+    service = WebSessionHeartbeatService(
+        workspace=tmp_path,
+        agent=SimpleNamespace(tool_execution_manager=None),
+        runtime_manager=_RuntimeManager(live_session),
+        main_task_service=task_service,
+        session_manager=session_manager,
+        reply_notifier=reply_notifier,
+    )
+    service._started = True
+    notice_bridge.register(
+        pending_reader=service.heartbeat_notice_payload,
+        consumed_sink=service.heartbeat_notice_consumed,
+    )
+    return service
 
 
 class _HeartbeatController:
@@ -913,7 +861,11 @@ async def test_runtime_agent_session_emits_lightweight_assistant_stream_events_w
 
 
 @pytest.mark.asyncio
-async def test_runtime_agent_session_marks_heartbeat_message_end(tmp_path: Path, monkeypatch) -> None:
+async def test_runtime_agent_session_wake_turn_message_end_carries_no_heartbeat_markers(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """唤醒回合是空正文普通回合：`message_end` 不带 `heartbeat_internal` / `heartbeat_reason`。"""
+
     async def _refresh_web_agent_runtime(*, force: bool = False, reason: str = "") -> None:
         _ = force, reason
         return None
@@ -954,16 +906,15 @@ async def test_runtime_agent_session_marks_heartbeat_message_end(tmp_path: Path,
 
     session.subscribe(_listener)
     await session.prompt(
-        UserInputMessage(
-            content="heartbeat",
-            metadata={"heartbeat_internal": True, "heartbeat_reason": "tool_background"},
-        ),
+        UserInputMessage(content="", metadata={}),
         persist_transcript=False,
     )
 
     message_end = next(event for event in events if event.type == "message_end")
     assert message_end.payload["text"] == ""
-    assert message_end.payload["heartbeat_internal"] is True
+    assert message_end.payload["source"] == "user"
+    assert "heartbeat_internal" not in message_end.payload
+    assert "heartbeat_reason" not in message_end.payload
 
 
 @pytest.mark.asyncio
@@ -1257,7 +1208,7 @@ async def test_runtime_agent_session_resume_frontdoor_interrupt_reenters_paused_
 
 
 @pytest.mark.asyncio
-async def test_inflight_snapshot_preserves_paused_user_turn_across_heartbeat_prompt(
+async def test_inflight_snapshot_preserves_paused_user_turn_across_cron_prompt(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -1275,7 +1226,7 @@ async def test_inflight_snapshot_preserves_paused_user_turn_across_heartbeat_pro
         async def run_turn(self, *, user_input, session, on_progress):
             _ = session, on_progress
             metadata = dict(getattr(user_input, "metadata", None) or {})
-            if bool(metadata.get("heartbeat_internal")):
+            if bool(metadata.get("cron_internal")):
                 return ""
             return "normal reply"
 
@@ -1323,8 +1274,8 @@ async def test_inflight_snapshot_preserves_paused_user_turn_across_heartbeat_pro
 
     await session.prompt(
         UserInputMessage(
-            content="heartbeat",
-            metadata={"heartbeat_internal": True, "heartbeat_reason": "tool_background"},
+            content="[CRON INTERNAL EVENT]",
+            metadata={"cron_internal": True, "cron_job_id": "job-77"},
         ),
         persist_transcript=False,
     )
@@ -1340,7 +1291,61 @@ async def test_inflight_snapshot_preserves_paused_user_turn_across_heartbeat_pro
     assert "tool_events" not in snapshot
 
 
-def test_runtime_agent_session_separates_current_heartbeat_snapshot_from_preserved_visible_turn() -> None:
+@pytest.mark.asyncio
+async def test_wake_turn_does_not_preserve_the_paused_user_turn_snapshot(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """唤醒回合按普通轮处理：跨 source 的在飞快照只留给 cron，不再由心跳保存。"""
+
+    async def _refresh_web_agent_runtime(*, force: bool = False, reason: str = "") -> None:
+        _ = force, reason
+        return None
+
+    monkeypatch.setattr("g3ku.shells.web.refresh_web_agent_runtime", _refresh_web_agent_runtime)
+
+    class _CancelToken:
+        def cancel(self, *, reason: str = "") -> None:
+            _ = reason
+
+    class _FakeRunner:
+        async def run_turn(self, *, user_input, session, on_progress):
+            _ = user_input, session, on_progress
+            return ""
+
+    async def _cancel_session_tasks(session_key: str) -> int:
+        _ = session_key
+        return 0
+
+    loop = SimpleNamespace(
+        model="gpt-test",
+        reasoning_effort=None,
+        sessions=SessionManager(tmp_path),
+        multi_agent_runner=_FakeRunner(),
+        memory_manager=None,
+        commit_service=None,
+        prompt_trace=False,
+        create_session_cancellation_token=lambda _session_key: _CancelToken(),
+        release_session_cancellation_token=lambda _session_key, _token: None,
+        cancel_session_tasks=_cancel_session_tasks,
+        _use_rag_memory=lambda: False,
+    )
+    session = RuntimeAgentSession(loop, session_key="web:shared", channel="web", chat_id="shared")
+    session._last_prompt = UserInputMessage(content="Install the weather skill")
+    session._state.paused = True
+    session._state.is_running = False
+    session._state.status = "paused"
+    session._state.latest_message = "Still installing dependencies..."
+
+    before = session.inflight_turn_snapshot()
+    assert before is not None and before["status"] == "paused"
+
+    await session.prompt(UserInputMessage(content="", metadata={}), persist_transcript=False)
+
+    assert session.preserved_inflight_turn_snapshot() is None
+
+
+def test_runtime_agent_session_separates_current_cron_snapshot_from_preserved_visible_turn() -> None:
     session = RuntimeAgentSession(
         SimpleNamespace(model="demo", reasoning_effort=None, multi_agent_runner=None),
         session_key="web:shared",
@@ -1349,10 +1354,10 @@ def test_runtime_agent_session_separates_current_heartbeat_snapshot_from_preserv
     )
     session._state.is_running = True
     session._state.status = "running"
-    session._state.latest_message = "heartbeat is processing"
+    session._state.latest_message = "cron is processing"
     session._last_prompt = UserInputMessage(
-        content="heartbeat",
-        metadata={"heartbeat_internal": True, "heartbeat_reason": "tool_background"},
+        content="[CRON INTERNAL EVENT]",
+        metadata={"cron_internal": True, "cron_job_id": "job-77"},
     )
     session._preserved_inflight_turn = {
         "source": "user",
@@ -1374,9 +1379,9 @@ def test_runtime_agent_session_separates_current_heartbeat_snapshot_from_preserv
     preserved_snapshot = session.preserved_inflight_turn_snapshot()
 
     assert current_snapshot is not None
-    assert current_snapshot["source"] == "heartbeat"
+    assert current_snapshot["source"] == "cron"
     assert current_snapshot["status"] == "running"
-    assert current_snapshot["assistant_text"] == "heartbeat is processing"
+    assert current_snapshot["assistant_text"] == "cron is processing"
     assert current_snapshot.get("turn_id") != "turn-user-preserved"
     assert preserved_snapshot is not None
     assert preserved_snapshot["source"] == "user"
@@ -1503,13 +1508,19 @@ async def test_runtime_agent_session_persists_hidden_cron_prompt_messages_and_vi
 
     message_end = next(event for event in events if event.type == "message_end")
     assert message_end.payload["source"] == "cron"
-    assert message_end.payload["heartbeat_internal"] is False
+    assert "heartbeat_internal" not in message_end.payload
+    assert "heartbeat_reason" not in message_end.payload
 
 @pytest.mark.asyncio
-async def test_runtime_agent_session_persists_hidden_heartbeat_prompt_messages_and_visible_reply(
+async def test_runtime_agent_session_wake_turn_persists_only_the_visible_assistant_reply(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
+    """唤醒回合是空正文普通回合：不落隐藏规则行/事件束行，也不落转录用户行。
+
+    事件正文走 `[RUNTIME_NOTICE]` 的通知节，不再是内部提示词；助手行由普通回合收尾落。
+    """
+
     async def _refresh_web_agent_runtime(*, force: bool = False, reason: str = "") -> None:
         _ = force, reason
         return None
@@ -1545,62 +1556,43 @@ async def test_runtime_agent_session_persists_hidden_heartbeat_prompt_messages_a
         _use_rag_memory=lambda: False,
     )
     session = RuntimeAgentSession(loop, session_key="web:shared", channel="web", chat_id="shared")
+    events: list[AgentEvent] = []
 
-    heartbeat_rules_text = (
-        "This is a background heartbeat. Do not explain internal mechanics.\n"
-        "If no user-facing update is needed, call the silent tool."
-    )
-    heartbeat_event_bundle = "[SESSION EVENTS]\n## EVENT BUNDLE\n- Task demo completed"
+    async def _listener(event: AgentEvent) -> None:
+        events.append(event)
 
-    await session.prompt(
-        UserInputMessage(
-            content=heartbeat_event_bundle,
-            metadata={
-                "heartbeat_internal": True,
-                "heartbeat_reason": "tool_background",
-                "heartbeat_stable_rules_text": heartbeat_rules_text,
-                "heartbeat_event_bundle_text": heartbeat_event_bundle,
-            },
-        )
-    )
+    session.subscribe(_listener)
+
+    await session.prompt(UserInputMessage(content="", metadata={}), persist_transcript=True)
 
     persisted = loop.sessions.get_or_create("web:shared")
-    assert [message["role"] for message in persisted.messages] == ["user", "user", "assistant"]
-    assert persisted.messages[0]["content"] == heartbeat_rules_text
-    assert persisted.messages[0]["metadata"]["source"] == "heartbeat"
-    assert persisted.messages[0]["metadata"]["prompt_visible"] is True
-    assert persisted.messages[0]["metadata"]["ui_visible"] is False
-    assert persisted.messages[0]["metadata"]["internal_prompt_kind"] == "heartbeat_rule"
-    assert persisted.messages[1]["content"] == heartbeat_event_bundle
-    assert persisted.messages[1]["metadata"]["source"] == "heartbeat"
-    assert persisted.messages[1]["metadata"]["prompt_visible"] is True
-    assert persisted.messages[1]["metadata"]["ui_visible"] is False
-    assert persisted.messages[1]["metadata"]["internal_prompt_kind"] == "heartbeat_event_bundle"
-    assert persisted.messages[2]["content"] == "Background task completed."
-    assert str(persisted.messages[2]["turn_id"]).strip()
-    assert persisted.messages[2]["metadata"]["source"] == "heartbeat"
-    assert persisted.messages[2]["metadata"]["prompt_visible"] is True
-    assert persisted.messages[2]["metadata"]["ui_visible"] is True
-    assert persisted.messages[2]["metadata"]["task_ids"] == ["task:demo-heartbeat"]
+    # 没有内部提示词行，也没有用户行：空正文批次不产生可点击的用户消息。
+    assert [message["role"] for message in persisted.messages] == ["assistant"]
+    assert not any(
+        str((message.get("metadata") or {}).get("internal_prompt_kind") or "").strip()
+        for message in persisted.messages
+    )
+    reply = persisted.messages[0]
+    assert reply["content"] == "Background task completed."
+    assert str(reply["turn_id"]).strip()
+    assert reply["metadata"] == {"task_ids": ["task:demo-heartbeat"]}
     assert web_ceo_sessions.transcript_messages(persisted) == [
         {
             "role": "assistant",
             "content": "Background task completed.",
-            "timestamp": persisted.messages[2]["timestamp"],
-            "turn_id": persisted.messages[2]["turn_id"],
-            "metadata": {
-                "source": "heartbeat",
-                "prompt_visible": True,
-                "ui_visible": True,
-                "task_ids": ["task:demo-heartbeat"],
-            },
+            "timestamp": reply["timestamp"],
+            "turn_id": reply["turn_id"],
+            "metadata": {"task_ids": ["task:demo-heartbeat"]},
         }
     ]
     assert [message["role"] for message in web_ceo_sessions.prompt_history_messages(persisted)] == [
-        "user",
-        "user",
-        "assistant",
+        "assistant"
     ]
+
+    message_end = next(event for event in events if event.type == "message_end")
+    assert message_end.payload["source"] == "user"
+    assert "heartbeat_internal" not in message_end.payload
+    assert "heartbeat_reason" not in message_end.payload
 
 
 @pytest.mark.asyncio
@@ -5912,18 +5904,28 @@ def test_web_session_heartbeat_replays_pending_terminal_outbox_and_records_enque
 
 
 @pytest.mark.asyncio
-async def test_web_session_heartbeat_repairs_task_terminal_when_model_returns_heartbeat_ok_then_text(tmp_path: Path) -> None:
-    session_id = "web:ceo-heartbeat-task-terminal-fallback"
+async def test_web_session_heartbeat_has_no_repair_round_and_no_fixed_fallback_text(
+    heartbeat_notice_bridge,
+    tmp_path: Path,
+) -> None:
+    """空输出回合就是终局：没有修复轮、没有固定兜底文案，事件照样已注入并销账。
+
+    旧机制在模型只回机器 ACK（空正文）时会再起一轮"修复轮"逼出可见回复，连续失败后
+    落一条固定兜底文案。新契约下这两条都已删除：这一跳的事件进了 `[RUNTIME_NOTICE]`，
+    模型要不要报告、怎么报告由它自己决定（`silent` 收尾即无可见输出）。
+    """
+    _ = heartbeat_notice_bridge
+    session_id = "web:ceo-heartbeat-task-terminal-no-repair"
     session_manager = SessionManager(tmp_path)
     persisted = session_manager.get_or_create(session_id)
     session_manager.save(persisted)
-    live_session = _FakeHeartbeatSession(outputs=["", "整理后的最终结论"])
+    live_session = _FakeHeartbeatSession(outputs=[""], session_key=session_id)
     task_service = _TaskService()
-    service = WebSessionHeartbeatService(
-        workspace=tmp_path,
-        agent=SimpleNamespace(tool_execution_manager=None),
-        runtime_manager=_RuntimeManager(live_session),
-        main_task_service=task_service,
+    service = _heartbeat_service_with_notice_lane(
+        tmp_path,
+        session_id=session_id,
+        live_session=live_session,
+        task_service=task_service,
         session_manager=session_manager,
     )
     payload = {
@@ -5937,125 +5939,87 @@ async def test_web_session_heartbeat_repairs_task_terminal_when_model_returns_he
     }
     accepted = service.enqueue_task_terminal_payload(payload)
     assert accepted is True
-    service._started = True
 
     next_delay = await service._run_session(session_id)
 
     assert next_delay is None
-    assert len(live_session.prompts) == 2
+    # 只有唤醒那一轮：空输出不触发修复轮。
+    assert len(live_session.prompts) == 1
+    assert str(live_session.prompts[0].content) == ""
+    assert live_session.persist_transcript_flags == [True]
+    # 事件正文只经通知节进请求体一次。
+    assert len(live_session.notice_messages) == 1
     assert service._events.peek(session_id) == []
-    assert len(task_service.registry.published) == 1
-    published_session, envelope = task_service.registry.published[0]
-    assert published_session == session_id
-    assert envelope["type"] == "ceo.reply.final"
-    assert envelope["data"]["source"] == "heartbeat"
-    assert envelope["data"]["turn_id"] == "turn-heartbeat-default"
-    assert len(task_service.delivered) == 1
-    assert task_service.delivered[0][0] == "task-terminal:task:demo-terminal:success:2026-03-23T01:34:32+08:00"
-    assert "Do not end this repair turn with empty text." in str(live_session.prompts[1].metadata["heartbeat_stable_rules_text"] or "")
-
+    # 唤醒层不发帧、不落兜底文案：助手行与 final 帧归普通回合收尾。
+    assert task_service.registry.published == []
     reloaded = SessionManager(tmp_path).get_or_create(session_id)
-    assert reloaded.messages[-1]["content"] == "整理后的最终结论"
+    assert reloaded.messages == []
+    # 注入即销账：outbox 行在这里落 delivered，模型空输出不会重开它。
+    assert [key for key, _delivered_at in task_service.delivered] == [payload["dedupe_key"]]
 
 
 @pytest.mark.asyncio
-async def test_web_session_heartbeat_repairs_unpassed_task_terminal_when_model_returns_heartbeat_ok_then_text(tmp_path: Path) -> None:
-    session_id = "web:ceo-heartbeat-task-terminal-unpassed-continuation"
+async def test_web_session_heartbeat_keeps_events_queued_when_no_hop_assembled_the_notice(
+    heartbeat_notice_bridge,
+    tmp_path: Path,
+) -> None:
+    """这一回合没走到通知装配：事件不销账、源表不落 delivered，已就绪的事件按秒级重查。"""
+    _ = heartbeat_notice_bridge
+    session_id = "web:ceo-heartbeat-no-assembly"
+    scope = skill_roster_notice.session_scope_key(session_id)
     session_manager = SessionManager(tmp_path)
     persisted = session_manager.get_or_create(session_id)
     session_manager.save(persisted)
-    live_session = _FakeHeartbeatSession(outputs=["", "虽然未通过验收，但结果已基本可交付。"])
+    live_session = _FakeHeartbeatSession(
+        output="", session_key=session_id, assemble_runtime_notice=False
+    )
     task_service = _TaskService()
-    service = WebSessionHeartbeatService(
-        workspace=tmp_path,
-        agent=SimpleNamespace(tool_execution_manager=None),
-        runtime_manager=_RuntimeManager(live_session),
-        main_task_service=task_service,
+    service = _heartbeat_service_with_notice_lane(
+        tmp_path,
+        session_id=session_id,
+        live_session=live_session,
+        task_service=task_service,
         session_manager=session_manager,
     )
-    payload = {
-        "task_id": "task:demo-unpassed",
-        "session_id": session_id,
-        "title": "demo unpassed task",
-        "status": "success",
-        "failure_class": "business_unpassed",
-        "final_acceptance_status": "failed",
-        "brief_text": "acceptance failed",
-        "failure_reason": "Acceptance failed after final review.",
-        "finished_at": "2026-03-28T01:34:32+08:00",
-        "dedupe_key": "task-terminal:task:demo-unpassed:success:2026-03-28T01:34:32+08:00",
-    }
-    accepted = service.enqueue_task_terminal_payload(payload)
-    assert accepted is True
-    service._started = True
+    dedupe_key = "task-terminal:task:demo-no-assembly:success:2026-03-23T01:34:32+08:00"
+    assert (
+        service.enqueue_task_terminal_payload(
+            {
+                "task_id": "task:demo-no-assembly",
+                "session_id": session_id,
+                "title": "demo no assembly task",
+                "status": "success",
+                "brief_text": "task finished successfully",
+                "finished_at": "2026-03-23T01:34:32+08:00",
+                "dedupe_key": dedupe_key,
+            }
+        )
+        is True
+    )
 
     next_delay = await service._run_session(session_id)
 
-    assert next_delay is None
-    assert len(task_service.registry.published) == 1
-    published_session, envelope = task_service.registry.published[0]
-    assert published_session == session_id
-    assert envelope["type"] == "ceo.reply.final"
-    assert envelope["data"]["source"] == "heartbeat"
-    assert envelope["data"]["turn_id"] == "turn-heartbeat-default"
-    assert "Do not end this repair turn with empty text." in str(live_session.prompts[1].metadata["heartbeat_stable_rules_text"] or "")
-
-    reloaded = SessionManager(tmp_path).get_or_create(session_id)
-    assert reloaded.messages[-1]["content"] == "虽然未通过验收，但结果已基本可交付。"
+    # 读口只渲染不销账：通知消息没装配出来之前，队列、源表、台账都不动。
+    assert next_delay == 1.0
+    assert len(live_session.prompts) == 1
+    assert live_session.notice_messages == []
+    assert service._events.peek(session_id) != []
+    assert task_service.delivered == []
+    assert skill_roster_notice.notice_context_for(scope).get("heartbeat_event_keys_delivered") == []
 
 
 @pytest.mark.asyncio
-async def test_web_session_heartbeat_uses_fixed_error_after_task_terminal_repair_attempt_limit(tmp_path: Path) -> None:
-    session_id = "web:ceo-heartbeat-task-terminal-engine-failure"
-    session_manager = SessionManager(tmp_path)
-    persisted = session_manager.get_or_create(session_id)
-    session_manager.save(persisted)
-    live_session = _FakeHeartbeatSession(outputs=["", "", "", "", "", ""])
-    task_service = _TaskService()
-    service = WebSessionHeartbeatService(
-        workspace=tmp_path,
-        agent=SimpleNamespace(tool_execution_manager=None),
-        runtime_manager=_RuntimeManager(live_session),
-        main_task_service=task_service,
-        session_manager=session_manager,
-    )
-    payload = {
-        "task_id": "task:demo-engine-failed",
-        "session_id": session_id,
-        "title": "demo engine failed task",
-        "status": "failed",
-        "failure_class": "engine_failure",
-        "brief_text": "model provider failed",
-        "failure_reason": "Model provider call failed after exhausting the configured fallback chain.",
-        "finished_at": "2026-03-28T02:34:32+08:00",
-        "dedupe_key": "task-terminal:task:demo-engine-failed:failed:2026-03-28T02:34:32+08:00",
-    }
-    accepted = service.enqueue_task_terminal_payload(payload)
-    assert accepted is True
-    service._started = True
-
-    next_delay = await service._run_session(session_id)
-
-    assert next_delay is None
-    assert len(task_service.registry.published) == 1
-    published_session, envelope = task_service.registry.published[0]
-    assert published_session == session_id
-    assert envelope["type"] == "ceo.reply.final"
-    assert envelope["data"]["turn_id"] == "turn-heartbeat-default"
-    assert "系统在整理该结果时连续失败" in str(envelope["data"]["text"] or "")
-    assert "task:demo-engine-failed" in str(envelope["data"]["text"] or "")
-    assert len(live_session.prompts) == 6
-    reloaded = SessionManager(tmp_path).get_or_create(session_id)
-    assert reloaded.messages[-1]["content"]
-
-
-@pytest.mark.asyncio
-async def test_web_session_heartbeat_does_not_auto_retry_engine_failure_in_place(tmp_path: Path) -> None:
+async def test_web_session_heartbeat_does_not_auto_retry_engine_failure_in_place(
+    heartbeat_notice_bridge,
+    tmp_path: Path,
+) -> None:
+    """终态事件只交事实：心跳从不就地重试任务、不建续跑任务、也不发机器 ACK。"""
+    _ = heartbeat_notice_bridge
     session_id = "web:ceo-heartbeat-task-terminal-engine-retry"
     session_manager = SessionManager(tmp_path)
     persisted = session_manager.get_or_create(session_id)
     session_manager.save(persisted)
-    live_session = _FakeHeartbeatSession(outputs=["", "已读取 root 输出并整理回复。"])
+    live_session = _FakeHeartbeatSession(outputs=["已读取 root 输出并整理回复。"], session_key=session_id)
     task_service = _TaskService()
     task_id = "task:demo-engine-retry"
     task_service.tasks[task_id] = SimpleNamespace(
@@ -6063,11 +6027,11 @@ async def test_web_session_heartbeat_does_not_auto_retry_engine_failure_in_place
         status="failed",
         metadata={"failure_class": "engine_failure"},
     )
-    service = WebSessionHeartbeatService(
-        workspace=tmp_path,
-        agent=SimpleNamespace(tool_execution_manager=None),
-        runtime_manager=_RuntimeManager(live_session),
-        main_task_service=task_service,
+    service = _heartbeat_service_with_notice_lane(
+        tmp_path,
+        session_id=session_id,
+        live_session=live_session,
+        task_service=task_service,
         session_manager=session_manager,
     )
     payload = {
@@ -6083,27 +6047,33 @@ async def test_web_session_heartbeat_does_not_auto_retry_engine_failure_in_place
     }
     accepted = service.enqueue_task_terminal_payload(payload)
     assert accepted is True
-    service._started = True
 
     next_delay = await service._run_session(session_id)
 
     assert next_delay is None
     assert task_service.retry_calls == []
     assert task_service.continue_calls == []
-    assert len(task_service.registry.published) == 1
-    published_session, envelope = task_service.registry.published[0]
-    assert published_session == session_id
-    assert envelope["type"] == "ceo.reply.final"
-    assert envelope["data"]["turn_id"] == "turn-heartbeat-default"
+    assert len(live_session.prompts) == 1
+    assert task_service.registry.published == []
+    assert service._events.peek(session_id) == []
+    # 失败分类必须渲染进事件正文：前门收尾规则按它分支，正文里没有就只剩让模型猜。
+    notice_text = str(live_session.notice_messages[0].get("content") or "")
+    assert "Failure class: engine_failure" in notice_text
+    assert "Status: failed" in notice_text
 
 
 @pytest.mark.asyncio
-async def test_web_session_heartbeat_prompt_includes_terminal_root_output_and_metadata(tmp_path: Path) -> None:
+async def test_web_session_heartbeat_notice_section_includes_terminal_root_output_and_metadata(
+    heartbeat_notice_bridge,
+    tmp_path: Path,
+) -> None:
+    """终态事件的 root 交付正文与元数据渲染在通知节里，而不是唤醒回合的输入正文里。"""
+    _ = heartbeat_notice_bridge
     session_id = "web:ceo-heartbeat-task-terminal-root-output"
     session_manager = SessionManager(tmp_path)
     persisted = session_manager.get_or_create(session_id)
     session_manager.save(persisted)
-    live_session = _FakeHeartbeatSession(outputs=["", "已读取 root 输出并整理回复。"])
+    live_session = _FakeHeartbeatSession(outputs=["已读取 root 输出并整理回复。"], session_key=session_id)
     task_service = _TaskService()
     task_id = "task:demo-root-output"
     task_service.tasks[task_id] = SimpleNamespace(
@@ -6125,11 +6095,11 @@ async def test_web_session_heartbeat_prompt_includes_terminal_root_output_and_me
             "failure_reason": "",
         }
     }
-    service = WebSessionHeartbeatService(
-        workspace=tmp_path,
-        agent=SimpleNamespace(tool_execution_manager=None),
-        runtime_manager=_RuntimeManager(live_session),
-        main_task_service=task_service,
+    service = _heartbeat_service_with_notice_lane(
+        tmp_path,
+        session_id=session_id,
+        live_session=live_session,
+        task_service=task_service,
         session_manager=session_manager,
     )
     accepted = service.enqueue_task_terminal_payload(
@@ -6144,396 +6114,21 @@ async def test_web_session_heartbeat_prompt_includes_terminal_root_output_and_me
         }
     )
     assert accepted is True
-    service._started = True
 
     next_delay = await service._run_session(session_id)
 
     assert next_delay is None
-    prompt_text = str(live_session.prompts[0].content)
-    assert "Result node: execution node:root" in prompt_text
-    assert "Result output: Top 3 recommendation list" in prompt_text
-    assert "Result output ref: artifact:artifact:root-output" in prompt_text
-
-    reloaded = SessionManager(tmp_path).get_or_create(session_id)
-    assert reloaded.messages[-1]["content"] == "已读取 root 输出并整理回复。"
-
-
-@pytest.mark.asyncio
-async def test_ceo_frontdoor_prepare_turn_continues_full_context_and_appends_hidden_heartbeat_messages(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    from g3ku.runtime.frontdoor import _ceo_runtime_ops as ceo_runtime_ops
-    from g3ku.runtime.frontdoor.prompt_cache_contract import FrontdoorPromptContract
-    from g3ku.runtime.frontdoor.state_models import CeoRuntimeContext
-
-    async def _noop_ready() -> None:
-        return None
-
-    monkeypatch.setattr(ceo_runtime_ops, "current_project_environment", lambda workspace_root=None: {})
-
-    loop = SimpleNamespace(
-        _ensure_checkpointer_ready=_noop_ready,
-        sessions=SessionManager(tmp_path),
-        _checkpointer=None,
-        _store=None,
-        main_task_service=None,
-        tools={},
-        max_iterations=8,
-        workspace=tmp_path,
-        temp_dir=str(tmp_path / "tmp"),
-    )
-    runner = CeoFrontDoorRunner(loop=loop)
-    captured: dict[str, object] = {}
-    heartbeat_rules_text = "heartbeat stable system"
-    heartbeat_event_bundle = "heartbeat request bundle"
-    existing_baseline = [
-        {"role": "system", "content": "frontdoor fallback"},
-        {"role": "user", "content": "prior visible request"},
-        {"role": "assistant", "content": "prior visible answer"},
-    ]
-
-    async def _resolve_for_actor(*, actor_role: str, session_id: str):
-        _ = actor_role, session_id
-        return {"skills": [], "tool_families": [], "tool_names": ["exec"]}
-
-    async def _build_for_ceo(**kwargs):
-        captured["builder_kwargs"] = kwargs
-        seed_messages = list(kwargs.get("request_body_seed_messages") or [])
-        user_content = kwargs.get("user_content")
-        return SimpleNamespace(
-            tool_names=["exec"],
-            model_messages=[*seed_messages, {"role": "user", "content": user_content}],
-            stable_messages=[*seed_messages, {"role": "user", "content": user_content}],
-            dynamic_appendix_messages=[],
-            candidate_tool_names=[],
-            candidate_tool_items=[],
-            trace={
-                "selected_skills": [],
-                "semantic_frontdoor": {},
-                "tool_selection": {},
-                "capability_snapshot": {
-                    "visible_tool_ids": ["exec"],
-                    "visible_skill_ids": [],
-                },
-            },
-            cache_family_revision="frontdoor:v1",
-            turn_overlay_text="",
-        )
-
-    def _fake_build_frontdoor_prompt_contract(**kwargs):
-        captured["contract_kwargs"] = kwargs
-        return FrontdoorPromptContract(
-            request_messages=list(kwargs.get("stable_messages") or []),
-            prompt_cache_key="frontdoor-cache-key",
-            diagnostics={"stable_prompt_signature": "frontdoor-sig"},
-            stable_prefix_hash="stable-hash",
-            dynamic_appendix_hash="dynamic-hash",
-            stable_messages=list(kwargs.get("stable_messages") or []),
-            dynamic_appendix_messages=list(kwargs.get("dynamic_appendix_messages") or []),
-            diagnostic_dynamic_messages=[],
-            cache_family_revision="frontdoor:v1",
-        )
-
-    monkeypatch.setattr(runner._resolver, "resolve_for_actor", _resolve_for_actor)
-    monkeypatch.setattr(runner._builder, "build_for_ceo", _build_for_ceo)
-    monkeypatch.setattr(runner, "_resolve_ceo_model_refs", lambda: ["openai:gpt-4.1"])
-    monkeypatch.setattr(ceo_runtime_ops, "build_frontdoor_prompt_contract", _fake_build_frontdoor_prompt_contract)
-
-    session = SimpleNamespace(
-        state=SimpleNamespace(session_key="web:shared"),
-        _memory_channel="web",
-        _memory_chat_id="shared",
-        _channel="web",
-        _chat_id="shared",
-        _active_cancel_token=None,
-        inflight_turn_snapshot=lambda: None,
-        _frontdoor_request_body_messages=list(existing_baseline),
-        _frontdoor_history_shrink_reason="",
-        _frontdoor_stage_state={},
-        _frontdoor_canonical_context={"active_stage_id": "", "transition_required": False, "stages": []},
-        _compression_state={},
-        _semantic_context_state={},
-        _frontdoor_selection_debug={},
-    )
-    runtime = SimpleNamespace(
-        context=CeoRuntimeContext(
-            loop=loop,
-            session=session,
-            session_key="web:shared",
-            on_progress=None,
-        )
-    )
-
-    state_update = await runner._graph_prepare_turn(
-        {
-            "user_input": {
-                "content": heartbeat_event_bundle,
-                "metadata": {
-                    "heartbeat_internal": True,
-                    "heartbeat_stable_rules_text": heartbeat_rules_text,
-                    "heartbeat_event_bundle_text": heartbeat_event_bundle,
-                    "heartbeat_retrieval_query": "tool_background skill-installer task:demo-1",
-                },
-            }
-        },
-        runtime=runtime,
-    )
-
-    builder_seed = list(captured["builder_kwargs"]["request_body_seed_messages"])
-    assert [message["role"] for message in builder_seed] == ["system", "user", "assistant", "user"]
-    assert builder_seed[:3] == existing_baseline
-    assert builder_seed[3]["content"] == heartbeat_rules_text
-    assert builder_seed[3]["metadata"] == {
-        "source": "heartbeat",
-        "prompt_visible": True,
-        "ui_visible": False,
-        "internal_prompt_kind": "heartbeat_rule",
-    }
-    assert captured["builder_kwargs"]["user_content"] == heartbeat_event_bundle
-    assert captured["contract_kwargs"]["scope"] == "ceo_frontdoor"
-    assert _body_without_pinned_head(captured["contract_kwargs"]["stable_messages"]) == [
-        *builder_seed,
-        {
-            "role": "user",
-            "content": heartbeat_event_bundle,
-        },
-    ]
-    assert _body_without_pinned_head(state_update["frontdoor_request_body_messages"]) == [
-        *existing_baseline,
-        {
-            "role": "user",
-            "content": heartbeat_rules_text,
-            "metadata": {
-                "source": "heartbeat",
-                "prompt_visible": True,
-                "ui_visible": False,
-                "internal_prompt_kind": "heartbeat_rule",
-            },
-        },
-        {
-            "role": "user",
-            "content": heartbeat_event_bundle,
-            "metadata": {
-                "source": "heartbeat",
-                "prompt_visible": True,
-                "ui_visible": False,
-                "internal_prompt_kind": "heartbeat_event_bundle",
-            },
-        },
-    ]
-    assert state_update["messages"] == state_update["frontdoor_request_body_messages"]
-    assert state_update["dynamic_appendix_messages"] == []
-    assert state_update["cache_family_revision"] == "frontdoor:v1"
-    assert state_update["prompt_cache_key"] == "frontdoor-cache-key"
-    assert state_update["prompt_cache_diagnostics"] == {"stable_prompt_signature": "frontdoor-sig"}
-
-
-@pytest.mark.asyncio
-async def test_ceo_frontdoor_prepare_turn_heartbeat_inherits_previous_tool_state_without_reselection(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    from g3ku.runtime.frontdoor import _ceo_runtime_ops as ceo_runtime_ops
-    from g3ku.runtime.frontdoor.prompt_cache_contract import FrontdoorPromptContract
-    from g3ku.runtime.frontdoor.state_models import CeoRuntimeContext
-
-    async def _noop_ready() -> None:
-        return None
-
-    monkeypatch.setattr(ceo_runtime_ops, "current_project_environment", lambda workspace_root=None: {})
-
-    loop = SimpleNamespace(
-        _ensure_checkpointer_ready=_noop_ready,
-        sessions=SessionManager(tmp_path),
-        _checkpointer=None,
-        _store=None,
-        main_task_service=None,
-        tools={},
-        max_iterations=8,
-        workspace=tmp_path,
-        temp_dir=str(tmp_path / "tmp"),
-    )
-    runner = CeoFrontDoorRunner(loop=loop)
-    heartbeat_rules_text = "heartbeat stable system"
-    heartbeat_event_bundle = "heartbeat request bundle"
-    existing_baseline = [
-        {"role": "system", "content": "frontdoor fallback"},
-        {"role": "user", "content": "prior visible request"},
-        # 上一轮真的 load 过：契约在场，内部轮才允许继承这份能力（契约不在即不可调）。
-        {
-            "role": "tool",
-            "tool_call_id": "call-load-filesystem-write",
-            "name": "load_tool_context",
-            "content": json.dumps(
-                {
-                    "ok": True,
-                    "tool_id": "filesystem_write",
-                    "tool_context_fingerprint": "tcf:fixture-filesystem-write",
-                    # 在场判据只认块：交付行必须带 `[TOOL_CONTRACT_V1:…]`，光有
-                    # fingerprint 键是改造前的形状。
-                    "content": render_tool_contract_block(
-                        "filesystem_write",
-                        "tcf:fixture-filesystem-write",
-                        "# filesystem_write\n契约正文",
-                    ),
-                },
-                ensure_ascii=False,
-            ),
-        },
-        {"role": "assistant", "content": "prior visible answer"},
-    ]
-
-    async def _resolver_should_not_run(**kwargs):
-        raise AssertionError(f"resolve_for_actor should not run for inherited heartbeat state: {kwargs}")
-
-    async def _builder_should_not_run(**kwargs):
-        raise AssertionError(f"build_for_ceo should not run for inherited heartbeat state: {kwargs}")
-
-    def _fake_build_frontdoor_prompt_contract(**kwargs):
-        request_messages = [
-            *list(kwargs.get("stable_messages") or []),
-            *list(kwargs.get("dynamic_appendix_messages") or []),
-        ]
-        return FrontdoorPromptContract(
-            request_messages=request_messages,
-            prompt_cache_key="frontdoor-cache-key",
-            diagnostics={"stable_prompt_signature": "frontdoor-sig"},
-            stable_prefix_hash="stable-hash",
-            dynamic_appendix_hash="dynamic-hash",
-            stable_messages=list(kwargs.get("stable_messages") or []),
-            dynamic_appendix_messages=list(kwargs.get("dynamic_appendix_messages") or []),
-            diagnostic_dynamic_messages=[],
-            cache_family_revision=str(kwargs.get("cache_family_revision") or "exp:prior"),
-        )
-
-    monkeypatch.setattr(runner._resolver, "resolve_for_actor", _resolver_should_not_run)
-    monkeypatch.setattr(runner._builder, "build_for_ceo", _builder_should_not_run)
-    monkeypatch.setattr(runner, "_resolve_ceo_model_refs", lambda: ["openai:gpt-4.1"])
-    monkeypatch.setattr(runner, "_selected_tool_schemas", lambda names: [{"name": name, "parameters": {"type": "object"}} for name in list(names or [])])
-    monkeypatch.setattr(ceo_runtime_ops, "build_frontdoor_prompt_contract", _fake_build_frontdoor_prompt_contract)
-
-    session = SimpleNamespace(
-        state=SimpleNamespace(session_key="web:shared"),
-        _memory_channel="web",
-        _memory_chat_id="shared",
-        _channel="web",
-        _chat_id="shared",
-        _active_cancel_token=None,
-        inflight_turn_snapshot=lambda: None,
-        _frontdoor_request_body_messages=list(existing_baseline),
-        _frontdoor_history_shrink_reason="",
-        _frontdoor_stage_state={"active_stage_id": "", "transition_required": False, "stages": []},
-        _frontdoor_canonical_context={"active_stage_id": "", "transition_required": False, "stages": []},
-        _compression_state={},
-        _semantic_context_state={},
-        _frontdoor_selection_debug={"query_text": "prior visible request", "tool_selection": {"source": "prior"}},
-        _frontdoor_capability_snapshot_exposure_revision="exp:prior",
-        _frontdoor_visible_tool_ids=["create_async_task", "task_list", "filesystem_write", "web_fetch"],
-        _frontdoor_visible_skill_ids=["find-skills"],
-        _frontdoor_provider_tool_schema_names=["create_async_task", "task_list", "filesystem_write"],
-    )
-    runtime = SimpleNamespace(
-        context=CeoRuntimeContext(
-            loop=loop,
-            session=session,
-            session_key="web:shared",
-            on_progress=None,
-        )
-    )
-
-    state_update = await runner._graph_prepare_turn(
-        {
-            "tool_names": ["create_async_task", "task_list", "filesystem_write"],
-            "provider_tool_names": ["create_async_task", "task_list", "filesystem_write"],
-            "pending_provider_tool_names": [],
-            "provider_tool_exposure_pending": False,
-            "provider_tool_exposure_revision": "pte:prior",
-            "provider_tool_exposure_commit_reason": "",
-            "candidate_tool_names": ["web_fetch"],
-            "candidate_tool_items": [{"tool_id": "web_fetch", "description": "fetch web pages"}],
-            # 请求视图与 session 基线同源：候选视图（治理可见 − callable）按这份消息算在场，
-            # 内部轮继承的 callable 与候选才不会分裂成"同一个名字两行都点名"。
-            "messages": list(existing_baseline),
-            "visible_skill_ids": ["find-skills"],
-            "candidate_skill_ids": ["find-skills"],
-            "rbac_visible_tool_names": ["create_async_task", "task_list", "filesystem_write", "web_fetch"],
-            "rbac_visible_skill_ids": ["find-skills"],
-            "cache_family_revision": "exp:prior",
-            "frontdoor_selection_debug": {"query_text": "prior visible request", "tool_selection": {"source": "prior"}},
-            "user_input": {
-                "content": heartbeat_event_bundle,
-                "metadata": {
-                    "heartbeat_internal": True,
-                    "heartbeat_stable_rules_text": heartbeat_rules_text,
-                    "heartbeat_event_bundle_text": heartbeat_event_bundle,
-                    "heartbeat_retrieval_query": "this should be ignored",
-                },
-            },
-        },
-        runtime=runtime,
-    )
-
-    assert state_update["tool_names"] == ["create_async_task", "task_list", "filesystem_write"]
-    # 换车道不是重印边界：`tools[]` 沿用外部轮钉住的声明，候选里的 `web_fetch` 不并进来。
-    # 收窄落在执行准入与派发面（合同见 test_frontdoor_internal_turn_contract.py）。
-    assert state_update["provider_tool_names"] == ["create_async_task", "task_list", "filesystem_write"]
-    assert state_update["candidate_tool_names"] == ["web_fetch"]
-    assert state_update["candidate_tool_items"] == [{"tool_id": "web_fetch", "description": "fetch web pages"}]
-    # 继承回来的那一跳不产出任何台账键：能力只由请求视图里的那颗块决定。
-    assert "hydrated_tool_names" not in state_update
-    assert state_update["visible_skill_ids"] == ["find-skills"]
-    assert state_update["candidate_skill_ids"] == ["find-skills"]
-    assert state_update["rbac_visible_tool_names"] == ["create_async_task", "task_list", "filesystem_write", "web_fetch"]
-    assert state_update["rbac_visible_skill_ids"] == ["find-skills"]
-    assert state_update["cache_family_revision"] == "exp:prior"
-    assert state_update["frontdoor_selection_debug"]["query_text"] == "prior visible request"
-    assert state_update["frontdoor_selection_debug"]["tool_selection"] == {"source": "prior"}
-    assert state_update["frontdoor_selection_debug"]["callable_tool_names"] == [
-        "create_async_task",
-        "task_list",
-        "filesystem_write",
-        *SYNTHETIC_RESIDENT_TOOL_NAMES,
-    ]
-    assert state_update["frontdoor_selection_debug"]["candidate_tool_names"] == ["web_fetch"]
-    assert state_update["frontdoor_selection_debug"]["contract_present_tool_names"] == ["filesystem_write"]
-    assert _body_without_pinned_head(state_update["frontdoor_request_body_messages"]) == [
-        *existing_baseline,
-        {
-            "role": "user",
-            "content": heartbeat_rules_text,
-            "metadata": {
-                "source": "heartbeat",
-                "prompt_visible": True,
-                "ui_visible": False,
-                "internal_prompt_kind": "heartbeat_rule",
-            },
-        },
-        {
-            "role": "user",
-            "content": heartbeat_event_bundle,
-            "metadata": {
-                "source": "heartbeat",
-                "prompt_visible": True,
-                "ui_visible": False,
-                "internal_prompt_kind": "heartbeat_event_bundle",
-            },
-        },
-    ]
-    assert (
-        list(state_update["frontdoor_selection_debug"]["callable_tool_names"])
-        == ["create_async_task", "task_list", "filesystem_write", *SYNTHETIC_RESIDENT_TOOL_NAMES]
-    )
-    # 名单钉在请求体头部的 system 里（每跳逐字节复用），尾块不再抄第二份。
-    inherited_head_text = str(
-        (list(state_update["frontdoor_request_body_messages"] or [{}])[0] or {}).get("content") or ""
-    )
-    assert "candidate_skills (loadable with `load_skill_context`; `id | name | description`):" in inherited_head_text
-    # D11：callable 不再渲成模型可见的一行，上一跳继承来的那份只在上面的读数里可见。
-    assert "callable_tools:" not in inherited_head_text
-    assert "hydrated_tools:" not in inherited_head_text
-    # skill 加载规则只在基础提示词里说一次，契约不再抄第二份
-    assert 'Call `load_skill_context(skill_id="<skill_id>")`' not in inherited_head_text
+    # 唤醒回合的输入是空的：事件正文不塞进 prompt。
+    assert str(live_session.prompts[0].content) == ""
+    notice_text = str(live_session.notice_messages[0].get("content") or "")
+    assert notice_text.startswith(skill_roster_notice.RUNTIME_NOTICE_MARKER)
+    assert "Result node: execution node:root" in notice_text
+    assert "Result output: Top 3 recommendation list" in notice_text
+    assert "Result output ref: artifact:artifact:root-output" in notice_text
+    assert "Status: success" in notice_text
+    assert "Summary: task finished successfully" in notice_text
+    assert "Finished at:" in notice_text
+    assert service._events.peek(session_id) == []
 
 
 @pytest.mark.asyncio
@@ -6777,167 +6372,19 @@ async def test_ceo_frontdoor_prepare_turn_cron_inherits_previous_tool_state_with
 
 
 @pytest.mark.asyncio
-async def test_ceo_frontdoor_prepare_turn_internal_turn_without_prior_baseline_falls_back_to_normal_selection(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_web_session_heartbeat_prefers_acceptance_output_when_final_acceptance_failed(
+    heartbeat_notice_bridge,
     tmp_path: Path,
 ) -> None:
-    from g3ku.runtime.frontdoor import _ceo_runtime_ops as ceo_runtime_ops
-    from g3ku.runtime.frontdoor.prompt_cache_contract import FrontdoorPromptContract
-    from g3ku.runtime.frontdoor.state_models import CeoRuntimeContext
-
-    async def _noop_ready() -> None:
-        return None
-
-    monkeypatch.setattr(ceo_runtime_ops, "current_project_environment", lambda workspace_root=None: {})
-
-    loop = SimpleNamespace(
-        _ensure_checkpointer_ready=_noop_ready,
-        sessions=SessionManager(tmp_path),
-        _checkpointer=None,
-        _store=None,
-        main_task_service=None,
-        tools={},
-        max_iterations=8,
-        workspace=tmp_path,
-        temp_dir=str(tmp_path / "tmp"),
-    )
-    runner = CeoFrontDoorRunner(loop=loop)
-    captured: dict[str, object] = {}
-    heartbeat_rules_text = "heartbeat stable system"
-    heartbeat_event_bundle = "heartbeat request bundle"
-
-    async def _resolve_for_actor(*, actor_role: str, session_id: str):
-        captured["resolver_called"] = {"actor_role": actor_role, "session_id": session_id}
-        return {"skills": [], "tool_families": [], "tool_names": ["exec"]}
-
-    async def _build_for_ceo(**kwargs):
-        captured["builder_kwargs"] = kwargs
-        seed_messages = list(kwargs.get("request_body_seed_messages") or [])
-        user_content = kwargs.get("user_content")
-        return SimpleNamespace(
-            tool_names=["exec"],
-            model_messages=[*seed_messages, {"role": "user", "content": user_content}],
-            stable_messages=[*seed_messages, {"role": "user", "content": user_content}],
-            dynamic_appendix_messages=[],
-            candidate_tool_names=[],
-            candidate_tool_items=[],
-            trace={
-                "selected_skills": [],
-                "semantic_frontdoor": {},
-                "tool_selection": {},
-                "capability_snapshot": {
-                    "visible_tool_ids": ["exec"],
-                    "visible_skill_ids": [],
-                },
-            },
-            cache_family_revision="frontdoor:v1",
-            turn_overlay_text="",
-        )
-
-    def _fake_build_frontdoor_prompt_contract(**kwargs):
-        return FrontdoorPromptContract(
-            request_messages=list(kwargs.get("stable_messages") or []),
-            prompt_cache_key="frontdoor-cache-key",
-            diagnostics={"stable_prompt_signature": "frontdoor-sig"},
-            stable_prefix_hash="stable-hash",
-            dynamic_appendix_hash="dynamic-hash",
-            stable_messages=list(kwargs.get("stable_messages") or []),
-            dynamic_appendix_messages=list(kwargs.get("dynamic_appendix_messages") or []),
-            diagnostic_dynamic_messages=[],
-            cache_family_revision="frontdoor:v1",
-        )
-
-    monkeypatch.setattr(runner._resolver, "resolve_for_actor", _resolve_for_actor)
-    monkeypatch.setattr(runner._builder, "build_for_ceo", _build_for_ceo)
-    monkeypatch.setattr(runner, "_resolve_ceo_model_refs", lambda: ["openai:gpt-4.1"])
-    monkeypatch.setattr(ceo_runtime_ops, "build_frontdoor_prompt_contract", _fake_build_frontdoor_prompt_contract)
-
-    session = SimpleNamespace(
-        state=SimpleNamespace(session_key="web:shared"),
-        _memory_channel="web",
-        _memory_chat_id="shared",
-        _channel="web",
-        _chat_id="shared",
-        _active_cancel_token=None,
-        inflight_turn_snapshot=lambda: None,
-        _frontdoor_request_body_messages=[],
-        _frontdoor_history_shrink_reason="",
-        _frontdoor_stage_state={},
-        _frontdoor_canonical_context={"active_stage_id": "", "transition_required": False, "stages": []},
-        _compression_state={},
-        _semantic_context_state={},
-        _frontdoor_selection_debug={"query_text": "prior visible request"},
-        _frontdoor_capability_snapshot_exposure_revision="exp:prior",
-        _frontdoor_visible_tool_ids=[],
-        _frontdoor_visible_skill_ids=["find-skills"],
-        _frontdoor_provider_tool_schema_names=[],
-    )
-    runtime = SimpleNamespace(
-        context=CeoRuntimeContext(
-            loop=loop,
-            session=session,
-            session_key="web:shared",
-            on_progress=None,
-        )
-    )
-
-    state_update = await runner._graph_prepare_turn(
-        {
-            # 无基线那一跳拿到的是回合起点的图状态：工具面全空，治理可见集由本轮重新读出来。
-            "tool_names": [],
-            "provider_tool_names": [],
-            "candidate_tool_names": ["web_fetch"],
-            "candidate_tool_items": [{"tool_id": "web_fetch", "description": "fetch web pages"}],
-            "visible_skill_ids": ["find-skills"],
-            "candidate_skill_ids": ["find-skills"],
-            "rbac_visible_tool_names": ["exec"],
-            "rbac_visible_skill_ids": ["find-skills"],
-            "cache_family_revision": "exp:prior",
-            "frontdoor_selection_debug": {"query_text": "prior visible request"},
-            "user_input": {
-                "content": heartbeat_event_bundle,
-                "metadata": {
-                    "heartbeat_internal": True,
-                    "heartbeat_stable_rules_text": heartbeat_rules_text,
-                    "heartbeat_event_bundle_text": heartbeat_event_bundle,
-                },
-            },
-        },
-        runtime=runtime,
-    )
-
-    assert captured["resolver_called"] == {"actor_role": "ceo", "session_id": "web:shared"}
-    # 冷启动（无基线）的内部轮：续跑种子为空，内部规则改经独立参数下发，
-    # 不再混入种子冒充完整旧请求体。
-    assert captured["builder_kwargs"]["request_body_seed_messages"] == []
-    assert captured["builder_kwargs"]["internal_seed_messages"] == [
-        {
-            "role": "user",
-            "content": heartbeat_rules_text,
-            "metadata": {
-                "source": "heartbeat",
-                "prompt_visible": True,
-                "ui_visible": False,
-                "internal_prompt_kind": "heartbeat_rule",
-            },
-        }
-    ]
-    assert captured["builder_kwargs"]["user_content"] == heartbeat_event_bundle
-    assert state_update["tool_names"] == ["exec"]
-    # 没有可沿用的钉住声明 → 按当轮治理可见集播种（pinned_seeded），而不是继承上一轮的清单。
-    assert state_update["provider_tool_names"] == ["exec"]
-    assert state_update["pending_provider_tool_names"] == []
-    assert state_update["provider_tool_exposure_pending"] is False
-    assert state_update["cache_family_revision"] == "frontdoor:v1"
-
-
-@pytest.mark.asyncio
-async def test_web_session_heartbeat_prefers_acceptance_output_when_final_acceptance_failed(tmp_path: Path) -> None:
+    """最终验收失败时，通知节渲染的是验收节点的结果，root 交付正文另走一条车道。"""
+    _ = heartbeat_notice_bridge
     session_id = "web:ceo-heartbeat-task-terminal-acceptance-output"
     session_manager = SessionManager(tmp_path)
     persisted = session_manager.get_or_create(session_id)
     session_manager.save(persisted)
-    live_session = _FakeHeartbeatSession(outputs=["", "已读取 acceptance 输出并整理回复。"])
+    live_session = _FakeHeartbeatSession(
+        outputs=["已读取 acceptance 输出并整理回复。"], session_key=session_id
+    )
     task_service = _TaskService()
     task_id = "task:demo-acceptance-output"
     task_service.tasks[task_id] = SimpleNamespace(
@@ -6966,11 +6413,11 @@ async def test_web_session_heartbeat_prefers_acceptance_output_when_final_accept
             "failure_reason": "Acceptance Failure: evidence mismatch",
         }
     }
-    service = WebSessionHeartbeatService(
-        workspace=tmp_path,
-        agent=SimpleNamespace(tool_execution_manager=None),
-        runtime_manager=_RuntimeManager(live_session),
-        main_task_service=task_service,
+    service = _heartbeat_service_with_notice_lane(
+        tmp_path,
+        session_id=session_id,
+        live_session=live_session,
+        task_service=task_service,
         session_manager=session_manager,
     )
     accepted = service.enqueue_task_terminal_payload(
@@ -6986,374 +6433,349 @@ async def test_web_session_heartbeat_prefers_acceptance_output_when_final_accept
         }
     )
     assert accepted is True
-    service._started = True
 
     next_delay = await service._run_session(session_id)
 
     assert next_delay is None
-    prompt_text = str(live_session.prompts[0].content)
-    assert "Result node: acceptance node:acceptance" in prompt_text
-    assert "Result source: acceptance_failed" in prompt_text
-    assert "Result output: Acceptance node full output" in prompt_text
-    assert "Result output ref: artifact:artifact:accept-output" in prompt_text
-
-    reloaded = SessionManager(tmp_path).get_or_create(session_id)
-    assert reloaded.messages[-1]["content"] == "已读取 acceptance 输出并整理回复。"
+    assert str(live_session.prompts[0].content) == ""
+    notice_text = str(live_session.notice_messages[0].get("content") or "")
+    assert "Result node: acceptance node:acceptance" in notice_text
+    assert "Result source: acceptance_failed" in notice_text
+    assert "Result output: Acceptance node full output" in notice_text
+    assert "Result output ref: artifact:artifact:accept-output" in notice_text
+    assert "Execution output: Execution Deliverable: root answer" in notice_text
+    assert "Execution output ref: artifact:artifact:root-output" in notice_text
+    assert service._events.peek(session_id) == []
 
 
 @pytest.mark.asyncio
-async def test_web_session_heartbeat_final_reply_discards_preserved_user_turn(tmp_path: Path) -> None:
-    session_id = "web:ceo-heartbeat-final-discard"
+async def test_web_session_heartbeat_calls_reply_notifier_for_final_output(
+    heartbeat_notice_bridge,
+    tmp_path: Path,
+) -> None:
+    """唤醒回合没有入站方在等这条回复：心跳只补渠道投递，且只在有可见正文时。"""
+    _ = heartbeat_notice_bridge
+    session_id = "ext:qq-official-1903529517:heartbeat-notify"
     session_manager = SessionManager(tmp_path)
     persisted = session_manager.get_or_create(session_id)
     session_manager.save(persisted)
-    live_session = _FakeHeartbeatFinalSession(output="Background install finished successfully.")
-    task_service = _TaskService()
-    service = WebSessionHeartbeatService(
-        workspace=tmp_path,
-        agent=SimpleNamespace(tool_execution_manager=None),
-        runtime_manager=_RuntimeManager(live_session),
-        main_task_service=task_service,
-        session_manager=session_manager,
+    live_session = _FakeHeartbeatSession(
+        output="Background install finished successfully.", session_key=session_id
     )
-    payload = {
-        "task_id": "task:demo-terminal",
-        "session_id": session_id,
-        "title": "demo terminal task",
-        "status": "success",
-        "brief_text": "task finished successfully",
-        "finished_at": "2026-03-23T01:34:32+08:00",
-        "dedupe_key": "task-terminal:task:demo-terminal:success:2026-03-23T01:34:32+08:00",
-    }
-    accepted = service.enqueue_task_terminal_payload(payload)
-    assert accepted is True
-    service._started = True
-
-    next_delay = await service._run_session(session_id)
-
-    assert next_delay is None
-    assert live_session.clear_calls == 1
-    assert len(task_service.registry.published) == 2
-    assert [envelope["type"] for _session, envelope in task_service.registry.published] == [
-        "ceo.turn.discard",
-        "ceo.reply.final",
-    ]
-    discard_session, discard_envelope = task_service.registry.published[0]
-    final_session, final_envelope = task_service.registry.published[1]
-    assert discard_session == session_id
-    assert discard_envelope["data"]["source"] == "user"
-    assert discard_envelope["data"]["turn_id"] == "turn-user-preserved"
-    assert final_session == session_id
-    assert final_envelope["data"]["source"] == "heartbeat"
-    assert final_envelope["data"]["turn_id"] == "turn-heartbeat-final"
-    assert "Background install finished successfully." in str(final_envelope["data"]["text"])
-    reloaded = SessionManager(tmp_path).get_or_create(session_id)
-    assert reloaded.messages[-1]["role"] == "assistant"
-    assert "Background install finished successfully." in str(reloaded.messages[-1]["content"])
-    assert reloaded.messages[-1]["turn_id"] == "turn-heartbeat-final"
-
-
-@pytest.mark.asyncio
-async def test_web_session_heartbeat_calls_reply_notifier_for_final_output(tmp_path: Path) -> None:
-    session_id = "china:qqbot:acct:user:peer"
-    session_manager = SessionManager(tmp_path)
-    persisted = session_manager.get_or_create(session_id)
-    session_manager.save(persisted)
-    live_session = _FakeHeartbeatFinalSession(output="Background install finished successfully.")
     task_service = _TaskService()
     notified: list[tuple[str, str]] = []
 
     async def _notify(current_session_id: str, text: str) -> None:
         notified.append((current_session_id, text))
 
-    service = WebSessionHeartbeatService(
-        workspace=tmp_path,
-        agent=SimpleNamespace(tool_execution_manager=None),
-        runtime_manager=_RuntimeManager(live_session),
-        main_task_service=task_service,
+    service = _heartbeat_service_with_notice_lane(
+        tmp_path,
+        session_id=session_id,
+        live_session=live_session,
+        task_service=task_service,
         session_manager=session_manager,
         reply_notifier=_notify,
     )
-    payload = {
-        "task_id": "task:demo-terminal",
-        "session_id": session_id,
-        "title": "demo terminal task",
-        "status": "success",
-        "brief_text": "task finished successfully",
-        "finished_at": "2026-03-23T01:34:32+08:00",
-        "dedupe_key": "task-terminal:task:demo-terminal:success:2026-03-23T01:34:32+08:00",
-    }
-    accepted = service.enqueue_task_terminal_payload(payload)
-    assert accepted is True
-    service._started = True
+    assert (
+        service.enqueue_task_terminal_payload(
+            {
+                "task_id": "task:demo-terminal",
+                "session_id": session_id,
+                "title": "demo terminal task",
+                "status": "success",
+                "brief_text": "task finished successfully",
+                "finished_at": "2026-03-23T01:34:32+08:00",
+                "dedupe_key": "task-terminal:task:demo-terminal:success:2026-03-23T01:34:32+08:00",
+            }
+        )
+        is True
+    )
 
     next_delay = await service._run_session(session_id)
 
     assert next_delay is None
     assert notified == [(session_id, "Background install finished successfully.")]
+    # 渠道投递之外心跳不发任何帧：助手行、未读角标、目录补丁与 final 帧归普通回合收尾。
+    assert task_service.registry.published == []
 
 
 @pytest.mark.asyncio
-async def test_web_session_heartbeat_uses_persisted_transcript_turn_without_duplicate_visible_reply(tmp_path: Path) -> None:
-    session_id = "web:ceo-heartbeat-persisted-runtime-turn"
+async def test_web_session_heartbeat_skips_channel_delivery_for_a_silent_turn(
+    heartbeat_notice_bridge,
+    tmp_path: Path,
+) -> None:
+    """模型调 `silent` 收尾（output 为空 + is_silent_reply）：不推渠道，也不补机器 ACK。"""
+    _ = heartbeat_notice_bridge
+    session_id = "ext:qq-official-1903529517:heartbeat-silent"
     session_manager = SessionManager(tmp_path)
     persisted = session_manager.get_or_create(session_id)
     session_manager.save(persisted)
-    live_session = _PersistingHeartbeatSession(
-        session_manager=session_manager,
-        session_id=session_id,
-        output="Background install finished successfully.",
+    live_session = _FakeHeartbeatSession(
+        output="", session_key=session_id, is_silent_reply=True
     )
     task_service = _TaskService()
-    service = WebSessionHeartbeatService(
-        workspace=tmp_path,
-        agent=SimpleNamespace(tool_execution_manager=None),
-        runtime_manager=_RuntimeManager(live_session),
-        main_task_service=task_service,
+    notified: list[tuple[str, str]] = []
+
+    async def _notify(current_session_id: str, text: str) -> None:
+        notified.append((current_session_id, text))
+
+    service = _heartbeat_service_with_notice_lane(
+        tmp_path,
+        session_id=session_id,
+        live_session=live_session,
+        task_service=task_service,
         session_manager=session_manager,
+        reply_notifier=_notify,
     )
-    accepted = service.enqueue_task_terminal_payload(
-        {
-            "task_id": "task:demo-persisted-heartbeat",
-            "session_id": session_id,
-            "title": "demo persisted heartbeat",
-            "status": "success",
-            "brief_text": "task finished successfully",
-            "finished_at": "2026-03-27T09:34:32+08:00",
-            "dedupe_key": "task-terminal:task:demo-persisted-heartbeat:success:2026-03-27T09:34:32+08:00",
-        }
+    assert (
+        service.enqueue_task_terminal_payload(
+            {
+                "task_id": "task:demo-silent",
+                "session_id": session_id,
+                "title": "demo silent task",
+                "status": "success",
+                "brief_text": "task finished successfully",
+                "finished_at": "2026-03-23T01:34:32+08:00",
+                "dedupe_key": "task-terminal:task:demo-silent:success:2026-03-23T01:34:32+08:00",
+            }
+        )
+        is True
     )
-    assert accepted is True
-    service._started = True
 
     next_delay = await service._run_session(session_id)
 
     assert next_delay is None
-    assert live_session.persist_transcript_flags == [True]
-    reloaded = SessionManager(tmp_path).get_or_create(session_id)
-    assert [message["role"] for message in reloaded.messages] == ["system", "user", "assistant"]
-    assert reloaded.messages[0]["metadata"]["internal_prompt_kind"] == "heartbeat_rule"
-    assert reloaded.messages[0]["metadata"]["ui_visible"] is False
-    assert reloaded.messages[1]["metadata"]["internal_prompt_kind"] == "heartbeat_event_bundle"
-    assert reloaded.messages[1]["metadata"]["ui_visible"] is False
-    assert reloaded.messages[2]["content"] == "Background install finished successfully."
-    assert reloaded.messages[2]["turn_id"] == live_session.turn_id
-    assert reloaded.messages[2]["metadata"] == {
-        "source": "heartbeat",
-        "prompt_visible": True,
-        "ui_visible": True,
-        "reason": "task_terminal",
-        "task_ids": ["task:demo-persisted-heartbeat"],
-        "task_results": [{"task_id": "task:demo-persisted-heartbeat"}],
-    }
+    assert len(live_session.prompts) == 1
+    assert len(live_session.notice_messages) == 1
+    assert notified == []
     assert task_service.registry.published == []
-
-
-def test_web_session_heartbeat_user_input_carries_full_event_bundle_text_for_continuation(tmp_path: Path) -> None:
-    session_manager = SessionManager(tmp_path)
-    service = WebSessionHeartbeatService(
-        workspace=tmp_path,
-        agent=SimpleNamespace(tool_execution_manager=None),
-        runtime_manager=SimpleNamespace(get_or_create=lambda **kwargs: None),
-        main_task_service=_TaskService(),
-        session_manager=session_manager,
-    )
-    events = [
-        SimpleNamespace(
-            reason="task_terminal",
-            payload={
-                "task_id": "task:demo-terminal",
-                "session_id": "web:shared",
-                "title": "demo terminal task",
-                "status": "success",
-                "brief_text": "task finished successfully",
-            },
-        )
-    ]
-
-    user_input = service._build_heartbeat_user_input(
-        events,
-        heartbeat_reason="task_terminal",
-        normalized_metadata={},
-    )
-
-    assert "[SESSION EVENTS]" in str(user_input.content)
-    assert user_input.metadata["heartbeat_event_bundle_text"] == str(user_input.content)
-    assert str(user_input.metadata["heartbeat_stable_rules_text"]).strip()
+    assert service._events.peek(session_id) == []
 
 
 @pytest.mark.asyncio
-async def test_web_session_heartbeat_second_visible_reply_is_not_appended_after_normal_assistant_reply(tmp_path: Path) -> None:
+async def test_web_session_heartbeat_writes_no_reply_of_its_own_after_a_wake_turn(
+    heartbeat_notice_bridge,
+    tmp_path: Path,
+) -> None:
+    """助手行只由普通回合收尾落一条：心跳在成功路径上不自己落行、不发帧。"""
+
+    _ = heartbeat_notice_bridge
+
+    class _OrdinaryFinalizeSession(_FakeHeartbeatSession):
+        """替身照普通回合收尾：把这一轮自己的助手行落盘。"""
+
+        def __init__(self, *, session_manager, session_id: str, output: str) -> None:
+            super().__init__(output=output, session_key=session_id)
+            self._session_manager = session_manager
+            self._session_id = session_id
+
+        async def prompt(self, user_message, persist_transcript: bool = False) -> SimpleNamespace:
+            result = await super().prompt(user_message, persist_transcript=persist_transcript)
+            persisted = self._session_manager.get_or_create(self._session_id)
+            persisted.add_message("assistant", str(result.output), turn_id=self.turn_id)
+            self._session_manager.save(persisted)
+            return result
+
     session_id = "web:ceo-heartbeat-no-second-visible-reply"
     session_manager = SessionManager(tmp_path)
     persisted = session_manager.get_or_create(session_id)
     persisted.add_message("user", "Install the weather skill")
     persisted.add_message("assistant", "I started the install.")
     session_manager.save(persisted)
-    live_session = _FakeHeartbeatSession(output="Background install finished successfully.")
+    live_session = _OrdinaryFinalizeSession(
+        session_manager=session_manager,
+        session_id=session_id,
+        output="Background install finished successfully.",
+    )
     task_service = _TaskService()
-    service = WebSessionHeartbeatService(
-        workspace=tmp_path,
-        agent=SimpleNamespace(tool_execution_manager=None),
-        runtime_manager=_RuntimeManager(live_session),
-        main_task_service=task_service,
+    service = _heartbeat_service_with_notice_lane(
+        tmp_path,
+        session_id=session_id,
+        live_session=live_session,
+        task_service=task_service,
         session_manager=session_manager,
     )
-    accepted = service.enqueue_task_terminal_payload(
-        {
-            "task_id": "task:demo-hidden-persist",
-            "session_id": session_id,
-            "title": "demo hidden persist task",
-            "status": "success",
-            "brief_text": "task finished successfully",
-            "finished_at": "2026-03-27T09:34:32+08:00",
-            "dedupe_key": "task-terminal:task:demo-hidden-persist:success:2026-03-27T09:34:32+08:00",
-        }
+    assert (
+        service.enqueue_task_terminal_payload(
+            {
+                "task_id": "task:demo-hidden-persist",
+                "session_id": session_id,
+                "title": "demo hidden persist task",
+                "status": "success",
+                "brief_text": "task finished successfully",
+                "finished_at": "2026-03-27T09:34:32+08:00",
+                "dedupe_key": "task-terminal:task:demo-hidden-persist:success:2026-03-27T09:34:32+08:00",
+            }
+        )
+        is True
     )
-    assert accepted is True
-    service._started = True
 
     next_delay = await service._run_session(session_id)
 
     assert next_delay is None
+    assert live_session.persist_transcript_flags == [True]
     reloaded = SessionManager(tmp_path).get_or_create(session_id)
-    assert len(reloaded.messages) == 3
+    # 只有普通回合收尾落的那一行：心跳不再补第二条可见回复，也没有内部提示词行。
     assert [message["role"] for message in reloaded.messages] == ["user", "assistant", "assistant"]
     assert reloaded.messages[1]["content"] == "I started the install."
-    assert "Background install finished successfully." in str(reloaded.messages[2]["content"])
-    assert reloaded.messages[2]["turn_id"] == "turn-heartbeat-default"
-    assert web_ceo_sessions.transcript_messages(reloaded) == [
-        {"role": "user", "content": "Install the weather skill", "timestamp": reloaded.messages[0]["timestamp"]},
-        {"role": "assistant", "content": "I started the install.", "timestamp": reloaded.messages[1]["timestamp"]},
-        {
-            "role": "assistant",
-            "content": "Background install finished successfully.",
-            "timestamp": reloaded.messages[2]["timestamp"],
-                "metadata": {
-                    "source": "heartbeat",
-                    "prompt_visible": True,
-                    "ui_visible": True,
-                    "reason": "task_terminal",
-                    "task_ids": ["task:demo-hidden-persist"],
-                    "task_results": [{"task_id": "task:demo-hidden-persist"}],
-                },
-            "turn_id": "turn-heartbeat-default",
+    assert reloaded.messages[2]["content"] == "Background install finished successfully."
+    assert reloaded.messages[2]["turn_id"] == live_session.turn_id
+    assert not any(
+        str((message.get("metadata") or {}).get("internal_prompt_kind") or "").strip()
+        for message in reloaded.messages
+    )
+    assert not any(
+        str((message.get("metadata") or {}).get("source") or "").strip() == "heartbeat"
+        for message in reloaded.messages
+    )
+    assert len(web_ceo_sessions.transcript_messages(reloaded)) == 3
+    assert task_service.registry.published == []
+
+
+@pytest.mark.asyncio
+async def test_web_session_heartbeat_wake_input_is_empty_and_the_bundle_rides_the_notice_payload(
+    heartbeat_notice_bridge,
+    tmp_path: Path,
+) -> None:
+    """事件束全文走通知台账的读口，唤醒回合的输入只有空正文。"""
+    _ = heartbeat_notice_bridge
+    session_id = "web:ceo-heartbeat-bundle-payload"
+    session_manager = SessionManager(tmp_path)
+    persisted = session_manager.get_or_create(session_id)
+    session_manager.save(persisted)
+    live_session = _FakeHeartbeatSession(output="", session_key=session_id)
+    task_service = _TaskService()
+    service = _heartbeat_service_with_notice_lane(
+        tmp_path,
+        session_id=session_id,
+        live_session=live_session,
+        task_service=task_service,
+        session_manager=session_manager,
+    )
+    event = service._events.enqueue(
+        session_id=session_id,
+        source="main_runtime",
+        reason="task_terminal",
+        dedupe_key="task-terminal:task:demo-bundle:success:2026-03-27T01:34:32+08:00",
+        payload={
+            "task_id": "task:demo-bundle",
+            "session_id": session_id,
+            "title": "demo terminal task",
+            "status": "success",
+            "brief_text": "task finished successfully",
         },
-    ]
+    )
+    assert event is not None
+
+    payload = service.heartbeat_notice_payload(session_id)
+
+    assert payload is not None
+    text = str(payload.get("text") or "")
+    assert "[SESSION EVENTS]" in text
+    assert "## EVENT BUNDLE" in text
+    assert "以下是后台事件，不是用户输入" in text
+    assert "Task demo terminal task (task:demo-bundle) completed" in text
+    assert payload["keys"] == [event.dedupe_key]
+    # 读口不销账：通知消息真正装配出来之前，事件仍留在队列里。
+    assert service._events.peek(session_id) == [event]
+
+    assert await service._run_session(session_id) is None
+
+    wake_input = live_session.prompts[0]
+    assert isinstance(wake_input, UserInputMessage)
+    assert wake_input.content == ""
+    assert dict(wake_input.metadata or {}) == {}
+    assert len(live_session.notice_messages) == 1
+    assert text in str(live_session.notice_messages[0].get("content") or "")
+    assert service._events.peek(session_id) == []
 
 
 @pytest.mark.asyncio
-async def test_web_session_heartbeat_handled_terminal_keys_normalized(tmp_path: Path) -> None:
-    assert WebSessionHeartbeatService._normalize_handled_terminal_keys(
-        ["a", "", "a", 123, None, "b", "c"] * 3
-    ) == ["a", "b", "c"]
-    assert len(WebSessionHeartbeatService._normalize_handled_terminal_keys([f"k:{i}" for i in range(40)])) == 16
-
-    session_id = "web:ceo-heartbeat-handled-normalize"
+async def test_web_session_heartbeat_records_injected_event_keys_in_the_notice_ledger(
+    heartbeat_notice_bridge,
+    tmp_path: Path,
+) -> None:
+    """已注入去重键记在通知台账里（随连续性侧车落盘），重复注入不会写第二遍。"""
+    _ = heartbeat_notice_bridge
+    session_id = "web:ceo-heartbeat-notice-ledger"
+    scope = skill_roster_notice.session_scope_key(session_id)
     session_manager = SessionManager(tmp_path)
     persisted = session_manager.get_or_create(session_id)
-    persisted.metadata["handled_terminal_dedupe_keys"] = [123, "pre", "pre", "", "x"] * 20
     session_manager.save(persisted)
-    live_session = _FakeHeartbeatSession(output="done.")
+    live_session = _FakeHeartbeatSession(output="done.", session_key=session_id)
     task_service = _TaskService()
-    service = WebSessionHeartbeatService(
-        workspace=tmp_path,
-        agent=SimpleNamespace(tool_execution_manager=None),
-        runtime_manager=_RuntimeManager(live_session),
-        main_task_service=task_service,
+    service = _heartbeat_service_with_notice_lane(
+        tmp_path,
+        session_id=session_id,
+        live_session=live_session,
+        task_service=task_service,
         session_manager=session_manager,
     )
-    dedupe_key = "task-terminal:task:demo-normalize:success:2026-03-27T01:34:32+08:00"
-    accepted = service.enqueue_task_terminal_payload(
-        {
-            "task_id": "task:demo-normalize",
-            "session_id": session_id,
-            "title": "demo normalize task",
-            "status": "success",
-            "brief_text": "task finished successfully",
-            "finished_at": "2026-03-27T01:34:32+08:00",
-            "dedupe_key": dedupe_key,
-        }
-    )
-    assert accepted is True
-    service._started = True
-    next_delay = await service._run_session(session_id)
-    assert next_delay is None
-    reloaded = SessionManager(tmp_path).get_or_create(session_id)
-    assert reloaded.metadata.get("handled_terminal_dedupe_keys") == ["pre", "x", dedupe_key]
+    first_finished = "2026-03-27T01:34:32+08:00"
+    second_finished = "2026-03-27T01:35:32+08:00"
+    first_key = f"task-terminal:task:demo-ledger-1:success:{first_finished}"
+    second_key = f"task-terminal:task:demo-ledger-2:success:{second_finished}"
 
+    for key, task_id, finished_at in (
+        (first_key, "task:demo-ledger-1", first_finished),
+        (second_key, "task:demo-ledger-2", second_finished),
+    ):
+        assert (
+            service.enqueue_task_terminal_payload(
+                {
+                    "task_id": task_id,
+                    "session_id": session_id,
+                    "title": "demo ledger task",
+                    "status": "success",
+                    "brief_text": "task finished successfully",
+                    "finished_at": finished_at,
+                    "dedupe_key": key,
+                }
+            )
+            is True
+        )
+        assert await service._run_session(session_id) is None
 
-def _stage(stage_id: str, stage_index: int, *, summary: str) -> dict:
-    return {
-        "status": "completed",
-        "mode": "自主执行",
-        "rounds": [],
-    }
-
-
-
-
-
-
-@pytest.mark.asyncio
-async def test_web_session_heartbeat_full_run_publishes_final_without_canonical_for_no_new_stages(tmp_path: Path) -> None:
-    session_id = "web:ceo-heartbeat-final-no-stage-publish"
-    session_manager = SessionManager(tmp_path)
-    persisted = session_manager.get_or_create(session_id)
-    current_context = {
-    }
-    persisted.add_message("assistant", "此前回复", turn_id="turn-previous-phase")
-    persisted.messages[-1]["canonical_context"] = copy.deepcopy(current_context)
-    session_manager.save(persisted)
-    live_session = _FakeHeartbeatSession(output="Background already reported.")
-    task_service = _TaskService()
-    service = WebSessionHeartbeatService(
-        workspace=tmp_path,
-        agent=SimpleNamespace(tool_execution_manager=None),
-        runtime_manager=_RuntimeManager(live_session),
-        main_task_service=task_service,
-        session_manager=session_manager,
-    )
-    accepted = service.enqueue_task_terminal_payload(
-        {
-            "task_id": "task:demo-no-new-stage",
-            "session_id": session_id,
-            "title": "demo no new stage task",
-            "status": "success",
-            "brief_text": "task finished successfully",
-            "finished_at": "2026-03-27T01:34:32+08:00",
-            "dedupe_key": "task-terminal:task:demo-no-new-stage:success:2026-03-27T01:34:32+08:00",
-        }
-    )
-    assert accepted is True
-    service._started = True
-
-    await service._run_session(session_id)
-
-    finals = [
-        envelope
-        for _session, envelope in task_service.registry.published
-        if envelope.get("type") == "ceo.reply.final"
+    assert skill_roster_notice.notice_context_for(scope).get("heartbeat_event_keys_delivered") == [
+        first_key,
+        second_key,
     ]
-    assert len(finals) == 1
-    data = finals[0].get("data") or {}
-    assert "canonical_context" not in data
-    assert "canonical_context_delta" not in data
+    # 队列侧同样拒绝同键再入队：源表重放不会把同一事件送进上下文第二次。
+    assert service.enqueue_task_terminal_payload(
+        {
+            "task_id": "task:demo-ledger-1",
+            "session_id": session_id,
+            "title": "demo ledger task",
+            "status": "success",
+            "brief_text": "task finished successfully",
+            "finished_at": first_finished,
+            "dedupe_key": first_key,
+        }
+    ) is False
+    assert len(live_session.prompts) == 2
 
 
 @pytest.mark.asyncio
-async def test_web_session_heartbeat_skips_reply_for_already_handled_terminal(tmp_path: Path) -> None:
+async def test_web_session_heartbeat_skips_a_terminal_already_injected_into_the_context(
+    heartbeat_notice_bridge,
+    tmp_path: Path,
+) -> None:
+    """台账里已有的键静默销账：不再起回合、不再注入第二次，源表照样落 delivered。"""
+    _ = heartbeat_notice_bridge
     session_id = "web:ceo-heartbeat-terminal-dedupe"
+    scope = skill_roster_notice.session_scope_key(session_id)
     session_manager = SessionManager(tmp_path)
     persisted = session_manager.get_or_create(session_id)
     session_manager.save(persisted)
-    live_session = _FakeHeartbeatSession(output="Background install finished successfully.")
+    live_session = _FakeHeartbeatSession(
+        output="Background install finished successfully.", session_key=session_id
+    )
     task_service = _TaskService()
-    service = WebSessionHeartbeatService(
-        workspace=tmp_path,
-        agent=SimpleNamespace(tool_execution_manager=None),
-        runtime_manager=_RuntimeManager(live_session),
-        main_task_service=task_service,
+    service = _heartbeat_service_with_notice_lane(
+        tmp_path,
+        session_id=session_id,
+        live_session=live_session,
+        task_service=task_service,
         session_manager=session_manager,
     )
     payload = {
@@ -7365,25 +6787,21 @@ async def test_web_session_heartbeat_skips_reply_for_already_handled_terminal(tm
         "finished_at": "2026-03-23T01:34:32+08:00",
         "dedupe_key": "task-terminal:task:demo-terminal:success:2026-03-23T01:34:32+08:00",
     }
+    skill_roster_notice.set_notice_context(
+        scope,
+        {"heartbeat_event_keys_delivered": [payload["dedupe_key"]]},
+    )
     assert service.enqueue_task_terminal_payload(payload) is True
-    service._started = True
 
-    next_delay = await service._run_session(session_id)
-    assert next_delay is None
-    assert len(live_session.prompts) == 1
-    assert [envelope["type"] for _session, envelope in task_service.registry.published] == ["ceo.reply.final"]
-    reloaded = SessionManager(tmp_path).get_or_create(session_id)
-    assert reloaded.metadata.get("handled_terminal_dedupe_keys") == [payload["dedupe_key"]]
-    assert task_service.delivered == [(payload["dedupe_key"], task_service.delivered[0][1])]
+    assert await service._run_session(session_id) is None
 
-    # 第二次相同 dedupe_key 重新投递（模拟第一轮在 ack/pop 之前中断、事件仍在队列）：应静默 ack，不再回复
-    assert service.enqueue_task_terminal_payload(payload) is True
-    next_delay = await service._run_session(session_id)
-    assert len(live_session.prompts) == 1
-    assert [envelope["type"] for _session, envelope in task_service.registry.published] == ["ceo.reply.final"]
-    assert len(task_service.delivered) == 2
-
-
+    assert live_session.prompts == []
+    assert live_session.notice_messages == []
+    assert service._events.peek(session_id) == []
+    assert [key for key, _delivered_at in task_service.delivered] == [payload["dedupe_key"]]
+    assert skill_roster_notice.notice_context_for(scope).get("heartbeat_event_keys_delivered") == [
+        payload["dedupe_key"]
+    ]
 def test_web_ceo_session_summary_helpers_exclude_hidden_heartbeat_reply_surfaces() -> None:
     session = SimpleNamespace(
         key="web:summary-hidden-heartbeat",

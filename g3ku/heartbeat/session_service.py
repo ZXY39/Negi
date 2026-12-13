@@ -1609,13 +1609,12 @@ class WebSessionHeartbeatService:
                 dispatched,
             )
 
-    def heartbeat_notice_payload(self, session_key: str) -> dict[str, Any] | None:
-        """本会话此刻可投的后台事件，已渲染成通知正文；没有就 None。
+    def _select_ready_events(self, key: str) -> tuple[list[SessionHeartbeatEvent], Any] | None:
+        """本会话此刻可投的事件（已刷新、已剔除注入过的）；没有就 None。
 
-        前门每跳装配都会问一次：会话在跑时事件由下一跳带走，会话空闲时由唤醒起的
-        空正文回合带走。已注入过的去重键在这里静默销账，不进上下文第二次。
+        选事件与渲染分开：唤醒只需要知道"有没有、是哪几条"，正文由真正装配的那一跳渲染，
+        免得同一次投递渲染两遍。
         """
-        key = str(session_key or "").strip()
         if not self._started or not key or not self._events.has_events(key):
             return None
         events = self._events.peek_ready(key)
@@ -1651,6 +1650,19 @@ class WebSessionHeartbeatService:
                 events = [event for event in events if event.event_id not in injected_ids]
         if not events:
             return None
+        return events, persisted_session
+
+    def heartbeat_notice_payload(self, session_key: str) -> dict[str, Any] | None:
+        """本会话此刻可投的后台事件，已渲染成通知正文；没有就 None。
+
+        前门每跳装配都会问一次：会话在跑时事件由下一跳带走，会话空闲时由唤醒起的
+        空正文回合带走。已注入过的去重键在选事件时静默销账，不进上下文第二次。
+        """
+        key = str(session_key or "").strip()
+        selected = self._select_ready_events(key)
+        if selected is None:
+            return None
+        events = list(selected[0])
         lane = build_heartbeat_prompt_lane(
             provider_model="",
             stable_rules_text="",
@@ -1772,10 +1784,10 @@ class WebSessionHeartbeatService:
                 return 1.0
             return min(1.0, max(0.1, next_delay))
 
-        payload = self.heartbeat_notice_payload(key)
-        if payload is None:
+        selected = self._select_ready_events(key)
+        if selected is None:
             return next_delay
-        events = list(payload.get("events") or [])
+        events = list(selected[0])
         if not events:
             return next_delay
 
