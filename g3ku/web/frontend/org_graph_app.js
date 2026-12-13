@@ -1796,6 +1796,7 @@ function setElementScrollTop(element, value) {
     const numericValue = Number(value);
     if (!Number.isFinite(numericValue)) return;
     element.scrollTop = Math.max(0, numericValue);
+    recordScrollTop(element, numericValue);
 }
 
 // 选区按「元素内字符偏移」存取：整段重写会把选中的那个文本节点换掉，浏览器随之把选区收成
@@ -1905,6 +1906,44 @@ function nestedScrollTargets(scopeEl = null) {
         .filter((el) => el instanceof HTMLElement);
 }
 
+// 滚动偏移按事件记，捕获时不再读 DOM：读 scrollTop/scrollLeft 会强制同步布局，而详情
+// 打开期间每个区重建后布局都是脏的，一次读就是一次整页重排（实盘 4.4 万元素、一次打开
+// 2.2 万次读 ≈ 2 s）。scroll 不冒泡，但捕获阶段挂在 document 上能收到所有后代；还原时
+// 写下的意图值同步记一份，异步 scroll 事件落地前的那一帧也读得到正确位置。
+const SCROLL_OFFSET_RECORDS = new WeakMap();
+
+function recordScrollOffset(element, top, left) {
+    if (!(element instanceof HTMLElement)) return;
+    SCROLL_OFFSET_RECORDS.set(element, {
+        top: Math.max(0, Number(top) || 0),
+        left: Math.max(0, Number(left) || 0),
+    });
+}
+
+function recordedScrollOffset(element) {
+    if (!(element instanceof HTMLElement)) return null;
+    return SCROLL_OFFSET_RECORDS.get(element) || null;
+}
+
+function recordedScrollTop(element) {
+    return Number(recordedScrollOffset(element)?.top || 0);
+}
+
+function recordScrollTop(element, top) {
+    const previous = recordedScrollOffset(element);
+    recordScrollOffset(element, top, previous ? previous.left : 0);
+}
+
+function installScrollOffsetRecorder() {
+    if (typeof document === "undefined" || installScrollOffsetRecorder.installed) return;
+    installScrollOffsetRecorder.installed = true;
+    document.addEventListener("scroll", (event) => {
+        const target = event?.target;
+        if (!(target instanceof HTMLElement)) return;
+        recordScrollOffset(target, target.scrollTop, target.scrollLeft);
+    }, { capture: true, passive: true });
+}
+
 function captureNestedScrollState(stepEl = null, traceKey = "", sink = null) {
     if (!sink || !traceKey) return;
     const counters = {};
@@ -1912,9 +1951,9 @@ function captureNestedScrollState(stepEl = null, traceKey = "", sink = null) {
         const kind = nestedScrollKind(el);
         const index = counters[kind] || 0;
         counters[kind] = index + 1;
-        const top = Number(el.scrollTop || 0);
-        const left = Number(el.scrollLeft || 0);
-        if (top > 0 || left > 0) sink[`${traceKey}::${kind}::${index}`] = { top, left };
+        const offset = recordedScrollOffset(el);
+        if (!offset) return;
+        if (offset.top > 0 || offset.left > 0) sink[`${traceKey}::${kind}::${index}`] = { top: offset.top, left: offset.left };
     });
 }
 
@@ -1931,6 +1970,7 @@ function applyNestedScrollState(stepEl = null, traceKey = "", source = null) {
         if (top > 0) setElementScrollTop(el, top);
         const left = Number(saved.left || 0);
         if (left > 0) el.scrollLeft = left;
+        if (top > 0 || left > 0) recordScrollOffset(el, top, left);
     });
 }
 
@@ -2793,7 +2833,7 @@ function captureTraceSectionViewState(host) {
         })
         : [];
     return {
-        scrollTop: traceList instanceof HTMLElement ? traceList.scrollTop : 0,
+        scrollTop: recordedScrollTop(traceList),
         items: traceItems,
     };
 }
@@ -2806,14 +2846,14 @@ function captureTaskDetailViewState() {
     const outputState = captureTraceSectionViewState(U.adOutput);
     const acceptanceState = captureTraceSectionViewState(U.adAcceptance);
     return {
-        detailScrollTop: U.detail instanceof HTMLElement ? U.detail.scrollTop : 0,
+        detailScrollTop: recordedScrollTop(U.detail),
         traceScrollTop: traceState.scrollTop,
         messageScrollTop: messageState.scrollTop,
         spawnReviewScrollTop: spawnReviewState.scrollTop,
         outputScrollTop: outputState.scrollTop,
         acceptanceScrollTop: acceptanceState.scrollTop,
-        artifactListScrollTop: U.artifactList instanceof HTMLElement ? U.artifactList.scrollTop : 0,
-        artifactContentScrollTop: U.artifactContent instanceof HTMLElement ? U.artifactContent.scrollTop : 0,
+        artifactListScrollTop: recordedScrollTop(U.artifactList),
+        artifactContentScrollTop: recordedScrollTop(U.artifactContent),
         traceItems: traceState.items,
         messageItems: messageState.items,
         spawnReviewItems: spawnReviewState.items,
@@ -16294,5 +16334,6 @@ function init() {
 }
 
 initializeUiPreferences();
+installScrollOffsetRecorder();
 document.addEventListener("DOMContentLoaded", maybeInit);
 window.addEventListener("g3ku:boot-unlocked", maybeInit);

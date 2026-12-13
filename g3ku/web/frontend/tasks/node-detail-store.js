@@ -235,6 +235,7 @@ function applyTaskScrollTopIfReachable(host, wanted) {
     const maxTop = Math.max(0, Number(host.scrollHeight || 0) - Number(host.clientHeight || 0));
     if (target > maxTop + 1) return false;
     host.scrollTop = target;
+    if (typeof recordScrollTop === "function") recordScrollTop(host, target);
     return true;
 }
 

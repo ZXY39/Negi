@@ -120,6 +120,7 @@ function el(tag, className = "") {
 }
 
 function load() {
+    const documentListeners = {};
     const context = {
         console,
         setTimeout,
@@ -136,7 +137,7 @@ function load() {
             createElement: (tag) => new StubHTMLElement(tag || "DIV"),
             querySelector: () => null,
             querySelectorAll: () => [],
-            addEventListener: () => {},
+            addEventListener: (type, handler) => { (documentListeners[type] ||= []).push(handler); },
         },
         Element: StubElement,
         HTMLElement: StubHTMLElement,
@@ -172,6 +173,12 @@ function load() {
     api.U.detail = el("DIV");
     api.U.artifactList = el("DIV");
     api.U.artifactContent = el("DIV");
+    // 滚动偏移按事件记：桩件要真的派发一次 scroll，捕获才读得到位置。
+    api.scrollElement = (node, { top = 0, left = 0 } = {}) => {
+        node.scrollTop = top;
+        node.scrollLeft = left;
+        (documentListeners.scroll || []).forEach((handler) => handler({ target: node }));
+    };
     return api;
 }
 
@@ -183,14 +190,14 @@ function buildTraceList(api, { stripLeft = 0, outputTop = 0, outputLeft = 0, tit
     step.setAttribute("data-trace-key", "turn:2");
     const title = el("SPAN", "interaction-step-title");
     title.textContent = "进展 2";
-    title.scrollTop = titleTop;
+    api.scrollElement(title, { top: titleTop });
     step.appendChild(title);
 
     const host = el("DIV", "task-trace-round-tools");
     host.setAttribute("data-round-key", "turn:2");
     host.setAttribute("data-active-tool-key", panelHidden ? "" : "turn:2:tool:call-c");
     const strip = el("DIV", "task-trace-round-strip");
-    strip.scrollLeft = stripLeft;
+    api.scrollElement(strip, { left: stripLeft });
     const chip = el("BUTTON", "task-trace-round-chip");
     chip.setAttribute("data-tool-key", "turn:2:tool:call-c");
     if (!panelHidden) chip.classList.add("is-active");
@@ -201,8 +208,7 @@ function buildTraceList(api, { stripLeft = 0, outputTop = 0, outputLeft = 0, tit
     panel.setAttribute("data-tool-key", "turn:2:tool:call-c");
     panel.hidden = panelHidden;
     const code = el("DIV", "code-block task-trace-code task-trace-output-value");
-    code.scrollTop = outputTop;
-    code.scrollLeft = outputLeft;
+    api.scrollElement(code, { top: outputTop, left: outputLeft });
     panel.appendChild(code);
     host.appendChild(panel);
 

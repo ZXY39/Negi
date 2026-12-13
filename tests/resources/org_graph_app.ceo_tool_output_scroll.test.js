@@ -135,6 +135,13 @@ function makeToolStep({ detailText = "", expanded = true, scrollTop = 0 } = {}) 
 
 const LONG_OUTPUT = ["line 1", "line 2", "line 3", "line 4", "line 5"].join("\n");
 
+// 滚动偏移按事件记：桩件要真的派发一次 scroll，捕获才读得到位置。
+const documentListeners = {};
+
+function dispatchScroll(node) {
+    (documentListeners.scroll || []).forEach((handler) => handler({ target: node }));
+}
+
 function makeTraceStep({ traceKey = "", traceScrollTop = 0, detailScrollTop = 0, traceScrollLeft = 0 } = {}) {
     const step = new StubHTMLElement();
     step.dataset.traceKey = traceKey;
@@ -143,6 +150,8 @@ function makeTraceStep({ traceKey = "", traceScrollTop = 0, detailScrollTop = 0,
     code.scrollLeft = traceScrollLeft;
     const detail = new ScrollBox("interaction-step-detail");
     detail.scrollTo(detailScrollTop);
+    dispatchScroll(code);
+    dispatchScroll(detail);
     // 文档顺序:d 类(interaction-step-detail)与 c 类(task-trace-code)各自按出现次序编号。
     step.appendChild(detail);
     step.appendChild(code);
@@ -169,7 +178,7 @@ function loadApp() {
             querySelector: () => null,
             querySelectorAll: () => [],
             createElement: () => new StubHTMLElement(),
-            addEventListener: () => {},
+            addEventListener: (type, handler) => { (documentListeners[type] ||= []).push(handler); },
         },
         Element: StubElement,
         HTMLElement: StubHTMLElement,
