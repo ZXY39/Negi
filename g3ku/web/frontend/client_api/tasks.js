@@ -188,6 +188,13 @@
         });
     },
 
+    // 派生记录窄口：详情响应不再带这一块（实盘 183 轮 864 KB），与 error-log 同批落地。
+    async getTaskNodeSpawnRounds(taskId, nodeId) {
+        return this._request("GET", `/api/tasks/${taskId}/nodes/${nodeId}/spawn-rounds`, {
+            requestKey: `tasks:node-spawn-rounds:${taskId}:${nodeId}`,
+        });
+    },
+
     async getTaskNodeLatestContext(taskId, nodeId) {
         return this._request("GET", `/api/tasks/${taskId}/nodes/${nodeId}/latest-context`, {
             requestKey: `tasks:node-context:${taskId}:${nodeId}`,

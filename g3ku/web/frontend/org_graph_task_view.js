@@ -2206,6 +2206,8 @@ async function showAgent(node, { preserveViewState = true, forceRefresh = false 
     const entryViewState = consumePendingTaskDetailRestore(nodeId)
         || (preserveViewState ? captureTaskDetailViewState() : getStoredTaskDetailViewState(S.currentTaskId, nodeId));
     if (!S.taskNodeDetails[nodeId] && !hadVisibleCurrentDetail) showTaskNodeLoadingState(node);
+    // 派生记录与详情并行取：详情响应不带它（实盘 864 KB），晚一拍发就晚一拍画。
+    if (typeof loadNodeSpawnReviewRounds === "function") void loadNodeSpawnReviewRounds(node);
     const detail = await ensureTaskNodeDetail(nodeId, { force: forceRefresh });
     if (renderToken !== S.taskDetailRenderToken) return;
     if (String(S.selectedNodeId || "").trim() !== nodeId) return;

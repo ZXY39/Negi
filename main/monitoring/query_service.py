@@ -1950,6 +1950,29 @@ class TaskQueryService:
             'sent_message_list_total': len(sent_message_list),
         }
 
+    def get_node_spawn_review_rounds(self, task_id: str, node_id: str) -> dict[str, Any] | None:
+        """派生记录窄口：只回 `spawn_review_rounds`，不解析轨迹、不读消息台账。
+
+        派生记录是详情响应里最大的一块（实盘 183 轮 864 KB，其中 696 KB 是展开某一条
+        才用到的子节点提示词），而它在屏上只是一串折叠行。详情把它带在身上，等于每开
+        一次节点都为一个默认折叠的区付全量正文的钱；走自己的窄车道后它与 error-log /
+        chatbox 同批落地，不再压在主详情上。节点归属校验与 get_node_detail 同口径。
+        """
+        task = self._store.get_task(task_id)
+        if task is None:
+            return None
+        detail_record = self._store.get_task_node_detail(node_id)
+        if detail_record is None or str(detail_record.task_id or '').strip() != task.task_id:
+            return None
+        payload = dict(detail_record.payload or {})
+        rounds = [dict(item) for item in list(payload.get('spawn_review_rounds') or []) if isinstance(item, dict)]
+        return {
+            'node_id': node_id,
+            'task_id': task.task_id,
+            'spawn_review_rounds': rounds,
+            'spawn_review_rounds_total': len(rounds),
+        }
+
     def get_node_message_page(
         self,
         task_id: str,

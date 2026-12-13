@@ -315,6 +315,8 @@ def _slim_node_detail_http_payload(payload: dict) -> None:
     - `input_preview`（5.63 MB，与 `input` 是同一个字符串的第二份；前端只读树节点的
       `node.input`，不读 `detail.input`）
     - `latest_tool_calls_full`（agent 面排查用，网页时间线不读）
+    - `spawn_review_rounds`（实盘 183 轮 864 KB，屏上只是折叠行；走自己的窄车道
+      `/spawn-rounds` 落地，与 error-log / chatbox 同批）
 
     加上把 `input` 收成头段，这一档从 23.3 MB 降到 ~1 MB 量级。裁剪只发生在 HTTP
     边界：`runtime_service.node_detail` 的返回形状不变，工具与单测读到的仍是全量。
@@ -323,12 +325,26 @@ def _slim_node_detail_http_payload(payload: dict) -> None:
     if not isinstance(item, dict):
         return
     item.pop('input_preview', None)
+    item.pop('spawn_review_rounds', None)
     text = item.get('input')
     if isinstance(text, str) and len(text) > _NODE_DETAIL_HTTP_INPUT_CHARS:
         item['input'] = f'{text[:_NODE_DETAIL_HTTP_INPUT_CHARS].rstrip()}...'
     summary = item.get('execution_trace_summary')
     if isinstance(summary, dict):
         summary.pop('latest_tool_calls_full', None)
+
+
+@router.get('/tasks/{task_id}/nodes/{node_id}/spawn-rounds')
+async def get_task_node_spawn_rounds(task_id: str, node_id: str):
+    """派生记录窄口：详情响应不再带这一块（实盘 864 KB），它与 error-log / chatbox 同批落地。"""
+    task_id = _ensure_task_route_id(task_id)
+    service = _service()
+    await service.startup()
+    task_id = service.normalize_task_id(task_id)
+    payload = await asyncio.to_thread(service.get_node_spawn_review_rounds_payload, task_id, node_id)
+    if payload is None:
+        raise HTTPException(status_code=404, detail='node_not_found')
+    return payload
 
 
 @router.get('/tasks/{task_id}/nodes/{node_id}/messages')

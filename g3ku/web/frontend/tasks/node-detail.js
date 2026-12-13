@@ -2228,11 +2228,60 @@ function renderMessageList(node, { viewState = null } = {}) {
     return shouldReplace;
 }
 
+// 派生记录走自己的窄车道：详情响应不带它（实盘 183 轮 864 KB，其中大半是展开才用到的
+// 子节点提示词）。落地后写回节点详情缓存与当前详情，这一区就地重画一次。
+async function loadNodeSpawnReviewRounds(node) {
+    const nodeId = String(node?.node_id || "").trim();
+    const taskId = String(S.currentTaskId || "").trim();
+    if (!nodeId || !taskId) return null;
+    if (!S.taskNodeSpawnRounds) S.taskNodeSpawnRounds = {};
+    const key = `${taskId}:${nodeId}`;
+    const state = S.taskNodeSpawnRounds[key];
+    if (state?.loading || state?.failed) return null;
+    if (Array.isArray(state?.rounds)) {
+        applyNodeSpawnReviewRounds(taskId, nodeId, state.rounds);
+        return state.rounds;
+    }
+    S.taskNodeSpawnRounds[key] = { loading: true };
+    try {
+        const payload = await ApiClient.getTaskNodeSpawnRounds(taskId, nodeId);
+        const rounds = Array.isArray(payload?.spawn_review_rounds) ? payload.spawn_review_rounds : [];
+        S.taskNodeSpawnRounds[key] = { rounds };
+        applyNodeSpawnReviewRounds(taskId, nodeId, rounds);
+        return rounds;
+    } catch (error) {
+        S.taskNodeSpawnRounds[key] = { failed: true };
+        return null;
+    }
+}
+
+function applyNodeSpawnReviewRounds(taskId, nodeId, rounds) {
+    if (String(S.currentTaskId || "").trim() !== taskId) return;
+    const cached = S.taskNodeDetails?.[nodeId];
+    if (cached && typeof cached === "object") {
+        S.taskNodeDetails = { ...S.taskNodeDetails, [nodeId]: { ...cached, spawn_review_rounds: rounds } };
+    }
+    if (String(S.currentNodeDetail?.node_id || "").trim() !== nodeId) return;
+    S.currentNodeDetail = { ...S.currentNodeDetail, spawn_review_rounds: rounds };
+    // 这一区可能正在被外层渲染：它触发补数后还会用自己那份（还没有轮次的）结果把列表盖回
+    // 占位。补画排到微任务，等外层这一趟走完再画。
+    queueMicrotask(() => {
+        if (String(S.currentNodeDetail?.node_id || "").trim() !== nodeId) return;
+        renderSpawnReviewTrace(S.currentNodeDetail);
+    });
+}
+
 function renderSpawnReviewTrace(node, { viewState = null } = {}) {
     if (!U.adSpawnReviews) return false;
     const effectiveViewState = normalizeTaskDetailViewState(viewState || captureTaskDetailViewState());
     const preservedScrollTop = Number(effectiveViewState?.spawnReviewScrollTop || 0);
-    const rounds = Array.isArray(node?.spawn_review_rounds) ? node.spawn_review_rounds : [];
+    // 详情响应不带这一块：窄车道已落地就直接用缓存画，没落地先画占位再补（见
+    // loadNodeSpawnReviewRounds）。
+    const laneKey = `${String(S.currentTaskId || "").trim()}:${String(node?.node_id || "").trim()}`;
+    const laneRounds = S.taskNodeSpawnRounds?.[laneKey]?.rounds;
+    const hasRounds = Array.isArray(node?.spawn_review_rounds) || Array.isArray(laneRounds);
+    const rounds = Array.isArray(node?.spawn_review_rounds) ? node.spawn_review_rounds : (laneRounds || []);
+    if (!hasRounds) void loadNodeSpawnReviewRounds(node);
     const stepDescriptors = buildSpawnReviewTraceSteps(rounds, node?.direct_child_results);
     const steps = stepDescriptors.map((step, index) => renderTraceStep({
         ...step,
@@ -2259,7 +2308,9 @@ function renderSpawnReviewTrace(node, { viewState = null } = {}) {
         holdTaskDetailListHeight(traceList);
         traceList.innerHTML = steps.length
             ? steps.join("")
-            : '<div class="empty-state task-trace-empty">当前节点暂无派生记录</div>';
+            : hasRounds
+                ? '<div class="empty-state task-trace-empty">当前节点暂无派生记录</div>'
+                : '<div class="empty-state task-trace-empty">正在加载派生记录…</div>';
         traceList.dataset.renderSignature = renderSignature;
         traceList.dataset.renderNodeId = renderNodeId;
         releaseTaskDetailListHeight(traceList);
