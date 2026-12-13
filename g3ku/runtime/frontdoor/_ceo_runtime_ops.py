@@ -27,6 +27,7 @@ from g3ku.agent.tools.mention_member import MentionMemberTool
 from g3ku.config.live_runtime import get_runtime_config, peek_runtime_revision
 from g3ku.core.timefmt import render_arrival_stamp, strip_arrival_time_stamp
 from g3ku.cron.types import CronSchedule
+from g3ku.heartbeat import notice_bridge as _heartbeat_notice_bridge
 from g3ku.json_schema_utils import (
     normalize_runtime_tool_arguments_dict,
     sanitize_provider_parameters_schema,
@@ -4562,7 +4563,6 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         runtime_session = self._loop.sessions.get_or_create(session.state.session_key)
         project_environment = current_project_environment(workspace_root=getattr(self._loop, "workspace", None))
         metadata = _user_input_metadata(state.get("user_input"))
-        heartbeat_internal = bool(state.get("heartbeat_internal", metadata.get("heartbeat_internal")))
         cron_internal = bool(state.get("cron_internal", metadata.get("cron_internal")))
         turn_id_getter = getattr(session, "_current_turn_id", None)
         turn_id = ""
@@ -4634,7 +4634,6 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             "project_path_entries": list(project_environment.get("project_path_entries") or []),
             "project_virtual_env": str(project_environment.get("project_virtual_env") or ""),
             "project_python_hint": str(project_environment.get("project_python_hint") or ""),
-            "heartbeat_internal": heartbeat_internal,
             "cron_internal": cron_internal,
             "cron_job_id": str(metadata.get("cron_job_id") or "").strip(),
             "cron_stop_condition": str(metadata.get("cron_stop_condition") or "").strip(),
@@ -4915,6 +4914,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             pinned_contract_state(None, session_key=normalized_session_key)[0]
         )
         survived_notices = self._frontdoor_survived_process_notices(normalized_session_key)
+        heartbeat_events = _heartbeat_notice_bridge.pending_events(normalized_session_key)
         message, _ = _skill_roster_notice.deliver_for_scope(
             scope,
             self._frontdoor_live_visible_skills(session_key),
@@ -4960,10 +4960,13 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                 pinned_contract_state(None, session_key=normalized_session_key)[0]
             ),
             survived_process_notices=survived_notices,
+            heartbeat_events=heartbeat_events,
         )
         if message is None:
             return base_messages
         self._drop_survived_process_notices(survived_notices)
+        if heartbeat_events:
+            _heartbeat_notice_bridge.mark_consumed(normalized_session_key, heartbeat_events)
         # 现有顺序是"当轮 user → 通知 → turn-only"：通知排在 live 请求尾部，
         # 网关只做去重与位置安全，不把它前移到 user 之前。
         return _mid_insert.insert_mid_messages(
@@ -5697,66 +5700,42 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         cls,
         *,
         metadata: dict[str, Any],
-    ) -> tuple[list[dict[str, Any]], str, dict[str, Any] | None]:
-        heartbeat_internal = bool(metadata.get("heartbeat_internal"))
-        cron_internal = bool(metadata.get("cron_internal"))
-        source = "cron" if cron_internal else "heartbeat" if heartbeat_internal else ""
-        if not source:
-            return [], "", None
+    ) -> list[dict[str, Any]]:
+        if not bool(metadata.get("cron_internal")):
+            return []
+        source = "cron"
         seed_messages: list[dict[str, Any]] = []
-        event_bundle_text = ""
-        event_metadata: dict[str, Any] | None = None
-        if heartbeat_internal:
-            stable_rules_text = str(metadata.get("heartbeat_stable_rules_text") or "").strip()
-            if stable_rules_text:
-                seed_messages.append(
-                    {
-                        "role": "user",
-                        "content": stable_rules_text,
-                        "metadata": _hidden_internal_prompt_message_metadata(
-                            source=source,
-                            internal_prompt_kind="heartbeat_rule",
-                        ),
-                    }
-                )
-            event_bundle_text = str(metadata.get("heartbeat_event_bundle_text") or "").strip()
-            if event_bundle_text:
-                event_metadata = _hidden_internal_prompt_message_metadata(
-                    source=source,
-                    internal_prompt_kind="heartbeat_event_bundle",
-                )
-        elif cron_internal:
-            cron_job_id = str(metadata.get("cron_job_id") or "").strip()
-            cron_system_message = CeoFrontDoorSupport._cron_internal_system_message(metadata)
-            if isinstance(cron_system_message, dict) and str(cron_system_message.get("content") or "").strip():
-                seed_messages.append(
-                    {
-                        "role": "user",
-                        "content": str(cron_system_message.get("content") or "").strip(),
-                        "metadata": _hidden_internal_prompt_message_metadata(
-                            source=source,
-                            internal_prompt_kind="cron_rule",
-                            extra={"cron_job_id": cron_job_id},
-                        ),
-                    }
-                )
-            cron_event_message = CeoFrontDoorSupport._cron_internal_event_message(
-                metadata,
-                reminder_text=str(metadata.get("cron_reminder_text") or "").strip(),
+        cron_job_id = str(metadata.get("cron_job_id") or "").strip()
+        cron_system_message = CeoFrontDoorSupport._cron_internal_system_message(metadata)
+        if isinstance(cron_system_message, dict) and str(cron_system_message.get("content") or "").strip():
+            seed_messages.append(
+                {
+                    "role": "user",
+                    "content": str(cron_system_message.get("content") or "").strip(),
+                    "metadata": _hidden_internal_prompt_message_metadata(
+                        source=source,
+                        internal_prompt_kind="cron_rule",
+                        extra={"cron_job_id": cron_job_id},
+                    ),
+                }
             )
-            if isinstance(cron_event_message, dict) and str(cron_event_message.get("content") or "").strip():
-                seed_messages.append(
-                    {
-                        "role": "user",
-                        "content": str(cron_event_message.get("content") or "").strip(),
-                        "metadata": _hidden_internal_prompt_message_metadata(
-                            source=source,
-                            internal_prompt_kind="cron_event_bundle",
-                            extra={"cron_job_id": cron_job_id},
-                        ),
-                    }
-                )
-        return seed_messages, event_bundle_text, event_metadata
+        cron_event_message = CeoFrontDoorSupport._cron_internal_event_message(
+            metadata,
+            reminder_text=str(metadata.get("cron_reminder_text") or "").strip(),
+        )
+        if isinstance(cron_event_message, dict) and str(cron_event_message.get("content") or "").strip():
+            seed_messages.append(
+                {
+                    "role": "user",
+                    "content": str(cron_event_message.get("content") or "").strip(),
+                    "metadata": _hidden_internal_prompt_message_metadata(
+                        source=source,
+                        internal_prompt_kind="cron_event_bundle",
+                        extra={"cron_job_id": cron_job_id},
+                    ),
+                }
+            )
+        return seed_messages
 
     @staticmethod
     def _effective_turn_overlay_text(state: CeoGraphState) -> str:
@@ -6242,7 +6221,6 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                 ]
                 if raw_messages:
                     request_body_messages = self._durable_frontdoor_request_body_messages(raw_messages)
-            heartbeat_internal = bool(state.get("heartbeat_internal"))
             cron_internal = bool(state.get("cron_internal"))
             frontdoor_history_shrink_reason = str(state.get("frontdoor_history_shrink_reason") or "").strip()
             existing_request_body_messages = self._existing_frontdoor_request_body_reference(target_session)
@@ -6250,11 +6228,10 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             should_apply_request_body_messages = has_authoritative_actual_request and (
                 "frontdoor_request_body_messages" in state or request_body_messages
             )
-            if should_apply_request_body_messages and self._looks_like_internal_only_heartbeat_regression(
+            if should_apply_request_body_messages and self._looks_like_internal_only_regression(
                 candidate_messages=request_body_messages,
                 reference_messages=existing_request_body_messages,
                 shrink_reason=frontdoor_history_shrink_reason,
-                heartbeat_internal=heartbeat_internal,
                 cron_internal=cron_internal,
             ):
                 should_apply_request_body_messages = False
@@ -6285,7 +6262,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                         source_reason=(
                             "actual_request_sync" if incoming_has_authoritative_actual_request else "finalize"
                         ),
-                        internal_turn=bool(heartbeat_internal or cron_internal),
+                        internal_turn=bool(cron_internal),
                     )
 
     @staticmethod
@@ -6426,9 +6403,6 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
     @classmethod
     def _frontdoor_internal_only_message_count(cls, messages: list[dict[str, Any]] | None) -> int:
         markers = (
-            "This is a background heartbeat.",
-            "## EVENT BUNDLE",
-            "# Heartbeat Rules",
             "[CRON INTERNAL EVENT]",
             "你接收到了之前你定时的任务，如下：",
         )
@@ -6463,16 +6437,15 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         return len(items), ordinary_user_messages, total_chars
 
     @classmethod
-    def _looks_like_internal_only_heartbeat_regression(
+    def _looks_like_internal_only_regression(
         cls,
         *,
         candidate_messages: list[dict[str, Any]] | None,
         reference_messages: list[dict[str, Any]] | None,
         shrink_reason: str,
-        heartbeat_internal: bool,
         cron_internal: bool,
     ) -> bool:
-        if not (heartbeat_internal or cron_internal):
+        if not cron_internal:
             return False
         if shrink_reason in {"token_compression"}:
             return False
@@ -6497,9 +6470,6 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                 first_user_text = cls._frontdoor_message_text_for_regression_guard(item.get("content"))
                 break
         markers = (
-            "This is a background heartbeat.",
-            "## EVENT BUNDLE",
-            "# Heartbeat Rules",
             "[CRON INTERNAL EVENT]",
             "你接收到了之前你定时的任务，如下：",
         )
@@ -8322,20 +8292,16 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         )
 
     def _frontdoor_silent_source_key(self, state: CeoGraphState) -> str:
-        """本轮静默所属的源：定时任务优先，其次心跳事件覆盖的任务。
+        """本轮静默所属的源：定时任务优先。
 
         这个键写进静默回执，是台账判"这条痕迹还管不管用"的唯一依据：`cron:<id>` 跟着
-        任务是否还在跑，`task:<id>` 跟着任务是否已终态。本轮不是内部事件驱动的（用户
-        消息引起的静默）就留空——空串在压缩时按"寿命无从判定"处理，不再跨压缩累积。
+        任务是否还在跑。本轮不是定时任务驱动的就留空——空串在压缩时按"寿命无从判定"
+        处理，不再跨压缩累积。
         """
         metadata = _user_input_metadata(state.get("user_input"))
         job_id = str(state.get("cron_job_id") or metadata.get("cron_job_id") or "").strip()
         if job_id:
             return f"cron:{job_id}"
-        for task_id in list(metadata.get("heartbeat_task_ids") or []):
-            task_id = str(task_id or "").strip()
-            if task_id:
-                return f"task:{task_id}"
         return ""
 
     def _frontdoor_resident_tools(
@@ -9323,10 +9289,8 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         batch_query_text = str(metadata.get("web_ceo_batch_query_text") or "").strip()
         raw_query_text = str(metadata.get("web_ceo_raw_text") or "").strip()
         query_text = batch_query_text or raw_query_text or self._content_text(user_content)
-        heartbeat_internal = bool(metadata.get("heartbeat_internal"))
         cron_internal = bool(metadata.get("cron_internal"))
-        retrieval_query = str(metadata.get("heartbeat_retrieval_query") or "").strip()
-        builder_query_text = retrieval_query if heartbeat_internal and retrieval_query else query_text
+        builder_query_text = query_text
         runtime_session = self._loop.sessions.get_or_create(session.state.session_key)
         session_request_body_messages, session_shrink_reason = self._session_frontdoor_context_window_snapshot(session)
         main_service = getattr(self._loop, "main_task_service", None)
@@ -9335,7 +9299,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
 
         paused_manual_snapshot = (
             self._paused_manual_frontdoor_snapshot(session)
-            if not heartbeat_internal and not cron_internal
+            if not cron_internal
             else {}
         )
         if paused_manual_snapshot and not self._persisted_session_has_paused_user_turn(runtime_session):
@@ -9358,16 +9322,12 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         checkpoint_messages = list(state.get("messages") or [])
         request_body_seed_messages: list[dict[str, Any]] = []
         has_prior_request_body_seed = False
-        internal_seed_messages, internal_event_bundle_text, internal_event_message_metadata = (
-            self._internal_prompt_seed_messages(metadata=metadata)
-        )
+        internal_seed_messages = self._internal_prompt_seed_messages(metadata=metadata)
         model_refs = self._resolve_ceo_model_refs_for_session(getattr(session.state, "session_key", ""))
         model_refs_revision = self._frontdoor_runtime_config_revision()
         current_turn_user_content = (
             ""
             if cron_internal
-            else internal_event_bundle_text
-            if heartbeat_internal and internal_event_bundle_text
             else self._merge_prompt_batch_sibling_contents(
                 session=session,
                 current_turn_id=str(metadata.get("_transcript_turn_id") or "").strip(),
@@ -9389,9 +9349,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         # 全部图都准入失败时 content 里只剩"路径 + 原因"文本、没有 image 块；
         # 若仍按"有图块"门控替换，模型就永远看不到失败原因。判据因此补上
         # "本轮元数据声明了图片上传"，内部事件/cron 回合不适用。
-        current_turn_user_content_is_user_input = not cron_internal and not (
-            heartbeat_internal and internal_event_bundle_text
-        )
+        current_turn_user_content_is_user_input = not cron_internal
         current_turn_has_multimodal_uploads = self._message_content_has_multimodal_blocks(
             current_turn_user_content
         ) or (
@@ -9438,7 +9396,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                 ]
         inherited_internal_contract_state = (
             self._inherited_internal_turn_contract_state(state=state, session=session)
-            if (heartbeat_internal or cron_internal) and has_prior_request_body_seed
+            if cron_internal and has_prior_request_body_seed
             else {}
         )
         attachment_reopen_targets: list[dict[str, Any]] = []
@@ -9497,7 +9455,6 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                 {
                     **internal_presence_state,
                     "cron_internal": cron_internal,
-                    "heartbeat_internal": heartbeat_internal,
                 },
                 tool_names=tool_names,
             )
@@ -9562,7 +9519,6 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             assembly_presence_state = {
                 "messages": list(request_body_seed_messages or checkpoint_messages or []),
                 "cron_internal": cron_internal,
-                "heartbeat_internal": heartbeat_internal,
             }
             contract_present_tool_names = self._frontdoor_contract_present_names(assembly_presence_state)
             assembly = await self._builder.build_for_ceo(
@@ -9813,17 +9769,6 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         cache_family_revision = str(contract.cache_family_revision or "").strip()
         prompt_cache_key = contract.prompt_cache_key
         prompt_cache_diagnostics = dict(contract.diagnostics)
-        if internal_event_message_metadata and current_turn_user_content:
-            messages = self._tag_last_matching_user_message(
-                messages,
-                content_text=str(current_turn_user_content or ""),
-                metadata=internal_event_message_metadata,
-            )
-            stable_messages = self._tag_last_matching_user_message(
-                stable_messages,
-                content_text=str(current_turn_user_content or ""),
-                metadata=internal_event_message_metadata,
-            )
         persisted_messages = list(stable_messages)
         persisted_dynamic_appendix_messages = list(dynamic_appendix_messages)
         if prompt_scope == "ceo_frontdoor":
@@ -9956,7 +9901,6 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             "reasoning_only_retry_count": 0,
             "reasoning_only_retry_exhausted": False,
             "empty_response_retry_count": 0,
-            "heartbeat_internal": heartbeat_internal,
             "cron_internal": cron_internal,
             "model_refs": model_refs,
             "model_refs_revision": model_refs_revision,
@@ -11663,7 +11607,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             # 计数字段会把机器主动收尾读成模型选择不说。
             silent_reply = True
             silent_reason = silent_reason or "本轮在工具批次结束后由待发送补充接管，收尾交给下一轮"
-        if not output and not silent_reply and not bool(state.get("heartbeat_internal")):
+        if not output and not silent_reply:
             # 本轮没有可见正文 = 模型选择不说，机器不得替它编一条推给用户：旧的英文兜底
             # 会在 QQ 侧留下一条内部文案（2026-09-23 23:25:51 `qq_official.bridge:deliver`
             # 实盘投递，会话 ext:qq-official:f8a8001865631301）。改成静默后，模型照旧契约
@@ -11714,7 +11658,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             ]
         )
         frontdoor_history_shrink_reason = str(state.get("frontdoor_history_shrink_reason") or "").strip()
-        is_internal_turn = bool(state.get("heartbeat_internal")) or bool(state.get("cron_internal"))
+        is_internal_turn = bool(state.get("cron_internal"))
         # 内部回合的真实可见回复必须像普通回合一样进基线，才能被下一轮上下文看见；
         # 只排除空输出的内部 ACK，与 session_agent 转录持久化的判据一致。旧的
         # HEARTBEAT_OK 字面判据已随文案出口一并删除（实盘 0 次单独命中）。

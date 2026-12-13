@@ -82,17 +82,6 @@ MEMORY_SNAPSHOT_HEADING = "## 长期记忆\n"
 SILENT_TRACE_LEDGER_PREFIX = "[SILENT_TRACE_LEDGER]"
 SILENT_TRACE_LEDGER_HEADING = "已记录的静默决定："
 
-# 续跑基线只存 role/content，metadata 会丢；内容前缀是第二判据。
-# 与 `g3ku.runtime.web_ceo_sessions._internal_prompt_kind` 及 cron 生产端保持一致。
-_HIDDEN_INTERNAL_CONTENT_PREFIXES = (
-    "This is a background heartbeat",
-    "# Heartbeat Rules",
-    "[SESSION EVENTS]",
-    "[CRON INTERNAL EVENT]",
-    "你接收到了之前你定时的任务，如下：",
-)
-
-
 @dataclass(frozen=True)
 class MidInsertFamily:
     kind: str

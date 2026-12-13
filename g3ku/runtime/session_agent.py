@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
-import os
 import re
 import threading
 import time
@@ -108,7 +107,7 @@ PENDING_PROVIDER_BUNDLE_RECOMMIT_ATTR = "_pending_provider_bundle_recommit"
 # _internal_prompt_message_metadata 写入的内部提示词种类；翻转 discarded 时按此匹配，
 # 避免误伤同 turn 的助手错误行（其 metadata 无 internal_prompt_kind）。
 _INTERNAL_PROMPT_KINDS = frozenset(
-    {"heartbeat_rule", "heartbeat_event_bundle", "cron_rule", "cron_event_bundle"}
+    {"cron_rule", "cron_event_bundle"}
 )
 _TASK_ID_PATTERN = re.compile(r"task:[A-Za-z0-9][\w:-]*")
 
@@ -1129,13 +1128,19 @@ class RuntimeAgentSession:
         # 每轮边界快照：与 completed continuity sidecar 同一份载荷按当前 turn_id upsert。
         # 同轮多次写互相覆盖，轮末 finalize 的写入即该轮终态；为编辑重发/Fork 提供
         # "截止该轮"的精确截断数据源。best-effort：失败只影响截断资格，不影响回合。
-        # 内部轮（heartbeat/cron）不写：它们没有可点击的用户消息，却按同一个窗口修剪，
-        # 心跳跑得比用户回合密，会把用户轮的快照全挤掉。
+        # 内部轮与没有用户行的唤醒回合不写：它们没有可点击的用户消息，却按同一个
+        # 窗口修剪，会把用户轮的快照挤掉。
         try:
             from g3ku.runtime.web_ceo_sessions import write_turn_boundary_snapshot
 
             turn_id = str(getattr(self, "_active_turn_id", "") or "").strip()
-            if turn_id and not internal_turn and isinstance(payload, dict) and payload:
+            if (
+                turn_id
+                and not internal_turn
+                and getattr(self, "_active_turn_has_user_row", True)
+                and isinstance(payload, dict)
+                and payload
+            ):
                 write_turn_boundary_snapshot(session_key, turn_id, payload)
         except Exception:
             logger.debug("Skipped turn boundary snapshot for {}", session_key)
@@ -1398,7 +1403,7 @@ class RuntimeAgentSession:
         # 心跳 / cron 是独立回合，不继承可见轮的 active id：两轮共用一个 turn_id 会把
         # 上一轮的正文与工具并进本轮的 turns 账本（frontdoor_turns 按 turn_id 切片），
         # 网页按 turn 画轨道时就会把上一轮的中途输出与工具再重复画一遍。续跑轮复用
-        # 被截断回合 id 的行为由 `_adopt_interrupted_turn_id_for_resume` 显式覆盖。
+        # 续跑轮由唤醒侧把被截断回合的 id 写进输入元数据显式认领。
         internal_prompt = self._internal_prompt_source(user_input) is not None
         active_turn_id = self._active_turn_id if (reuse_active and not internal_prompt) else None
         turn_id = str(metadata.get(_TRANSCRIPT_TURN_ID_KEY) or active_turn_id or "").strip()
@@ -1585,55 +1590,6 @@ class RuntimeAgentSession:
                 return ""
             return cls._message_top_level_turn_id(message)
         return ""
-
-    def _adopt_interrupted_turn_id_for_resume(self, user_input: UserInputMessage) -> str:
-        """续跑轮复用被截断回合的 turn_id，让一个请求在转录里只留一行回复。
-
-        只在 `heartbeat_reason` 单独成束为 `shutdown_resume` / `turn_interrupted` 时认领：
-        与终态/失速事件混成一束时（reason 变 `mixed`）这一轮答的不只是用户那条被截断的
-        提问，并进气泡等于把别人的回复挂到用户的提问下面。混合束的收口仍由
-        `_persist_turn_transcript` 按 `turn_interrupted_turn_id` 完成。
-        """
-        metadata = dict(getattr(user_input, "metadata", None) or {})
-        if not bool(metadata.get("heartbeat_internal")):
-            return ""
-        heartbeat_reason = str(metadata.get("heartbeat_reason") or "").strip().lower()
-        if heartbeat_reason not in {"shutdown_resume", "turn_interrupted"}:
-            return ""
-        active_turn_id = str(self._active_turn_id or "").strip()
-        input_turn_id = str(metadata.get(_TRANSCRIPT_TURN_ID_KEY) or "").strip()
-        # `_persist_internal_prompt_messages` 会先为本条心跳输入生成一个内部 turn_id；
-        # 那是隐藏规则/事件束行的 id，不是用户被截断回合的 id，可以在这一条车道覆盖。
-        # 已有且不属于本输入的 active id 说明有真回合在跑，不能抢。
-        if active_turn_id and input_turn_id != active_turn_id:
-            return ""
-        if heartbeat_reason == "turn_interrupted":
-            turn_id = str(metadata.get("turn_interrupted_turn_id") or "").strip()
-            if not turn_id:
-                recovery = getattr(self, "_interrupted_turn_recovery", None)
-                if isinstance(recovery, dict):
-                    turn_id = str(recovery.get("turn_id") or "").strip()
-            if not turn_id:
-                try:
-                    persisted_session = self._loop.sessions.get_or_create(self._state.session_key)
-                    rows = list(getattr(persisted_session, "messages", None) or [])
-                    row = self._latest_unanswered_interrupted_user_row(persisted_session, rows)
-                    turn_id = self._message_turn_id(row) if isinstance(row, dict) else ""
-                except Exception:
-                    turn_id = ""
-        else:
-            try:
-                persisted_session = self._loop.sessions.get_or_create(self._state.session_key)
-                turn_id = self._find_resumable_paused_archive_turn_id(persisted_session)
-            except Exception:
-                turn_id = ""
-        if not turn_id:
-            return ""
-        metadata[_TRANSCRIPT_TURN_ID_KEY] = turn_id
-        user_input.metadata = metadata
-        self._active_turn_id = turn_id
-        self._seed_turn_usage_from_artifacts(turn_id)
-        return turn_id
 
     def _bound_turn_usage_cache(self) -> None:
         """轮级用量是热缓存：只有正在飞的轮与刚收尾那一帧读它，更早的轮由请求工件给。"""
@@ -2037,7 +1993,7 @@ class RuntimeAgentSession:
         if not isinstance(snapshot, dict) or not snapshot:
             return None
         source = str(snapshot.get("source") or "").strip().lower()
-        if source in {"heartbeat", "cron", "approval"}:
+        if source in {"cron", "approval"}:
             return None
         snapshot_turns = normalize_frontdoor_turns(snapshot.get("frontdoor_turns"))
         compression = (
@@ -2132,7 +2088,7 @@ class RuntimeAgentSession:
             return
         source = str(snapshot.get("source") or "").strip().lower()
         status = str(snapshot.get("status") or "").strip().lower()
-        if source in {"heartbeat", "cron", "approval"}:
+        if source in {"cron", "approval"}:
             return
         if status not in {"running", "in_progress", "active"}:
             return
@@ -2173,13 +2129,11 @@ class RuntimeAgentSession:
         if source == "approval":
             # 审批轮是可见用户轮的续跑段，用户侧已有自己的行；再归档一行会画成两条。
             return "skipped"
-        # 内部轮的用户行（规则行 + 事件束）不可见、也不参与重投，归档行只需要
-        # turn_id 与工具轨道；可见用户轮仍要求提问行在场，避免给空气泡补壳。
-        internal_turn = source in {"heartbeat", "cron"}
+        # 内部轮与没有可见用户行的回合（唤醒回合）不可依赖用户行，归档行只需要 turn_id
+        # 与工具轨道；可见用户轮仍要求提问行在场，避免给空气泡补壳。
         user_message = snapshot.get("user_message") if isinstance(snapshot.get("user_message"), dict) else None
+        internal_turn = source in {"cron"} or user_message is None
         if not internal_turn:
-            if not isinstance(user_message, dict):
-                return "skipped"
             if not str(user_message.get("content") or "").strip() and not list(user_message.get("attachments") or []):
                 return "skipped"
         turn_id = str(snapshot.get("turn_id") or "").strip()
@@ -2386,13 +2340,11 @@ class RuntimeAgentSession:
         internal_source: str,
     ) -> InternalPromptInjectionResult | None:
         normalized_source = str(internal_source or "").strip().lower()
-        if normalized_source not in {"heartbeat", "cron"}:
+        if normalized_source != "cron":
             return None
         result = InternalPromptInjectionResult()
         persisted_session = None
         try:
-            from g3ku.runtime.web_ceo_sessions import injected_heartbeat_event_keys
-
             persisted_session = self._loop.sessions.get_or_create(self._state.session_key)
             turn_id = self._ensure_user_turn_id(user_input)
             base_metadata = self._build_turn_metadata(
@@ -2401,60 +2353,7 @@ class RuntimeAgentSession:
                 transcript_state=_TRANSCRIPT_STATE_COMPLETED,
             )
             prompt_metadata = dict(user_input.metadata or {})
-            if normalized_source == "heartbeat":
-                rule_text = str(prompt_metadata.get("heartbeat_stable_rules_text") or "").strip()
-                event_text = str(
-                    prompt_metadata.get("heartbeat_event_bundle_text")
-                    or self._history_text(user_input.content)
-                    or ""
-                ).strip()
-                event_keys = self._normalize_event_dedupe_keys(
-                    prompt_metadata.get("heartbeat_event_dedupe_keys")
-                )
-                result.event_dedupe_keys = event_keys
-                already_injected = bool(
-                    event_keys
-                    and set(event_keys).issubset(injected_heartbeat_event_keys(persisted_session))
-                )
-                if rule_text and not self._internal_prompt_text_present(
-                    persisted_session,
-                    kind="heartbeat_rule",
-                    text=rule_text,
-                ):
-                    # user 角色：这一行下一回合就成历史中段的 system，而严格网关只允许
-                    # 一份首位 system；ui_visible=False 的 metadata 让它继续算内部行。
-                    persisted_session.add_message(
-                        "user",
-                        rule_text,
-                        metadata={
-                            **base_metadata,
-                            **self._internal_prompt_message_metadata(
-                                source=normalized_source,
-                                internal_prompt_kind="heartbeat_rule",
-                            ),
-                        },
-                    )
-                if already_injected:
-                    # 同一事件束只能进入上下文一次。这里不再添加；调用方据此消费队列。
-                    result.event_bundle_already_present = True
-                elif event_text:
-                    persisted_session.add_message(
-                        "user",
-                        event_text,
-                        metadata={
-                            **base_metadata,
-                            **self._internal_prompt_message_metadata(
-                                source=normalized_source,
-                                internal_prompt_kind="heartbeat_event_bundle",
-                                extra={
-                                    "heartbeat_internal": True,
-                                    "heartbeat_event_dedupe_keys": list(event_keys),
-                                },
-                            ),
-                        },
-                    )
-                    result.event_bundle_added = True
-            elif normalized_source == "cron":
+            if normalized_source == "cron":
                 cron_job_id = str(prompt_metadata.get("cron_job_id") or "").strip()
                 from g3ku.runtime.frontdoor._ceo_support import CeoFrontDoorSupport
 
@@ -2604,14 +2503,9 @@ class RuntimeAgentSession:
         if not isinstance(current, UserInputMessage):
             return None
         metadata = dict(current.metadata or {})
-        if bool(metadata.get("heartbeat_internal")):
-            return "heartbeat"
         if bool(metadata.get("cron_internal")):
             return "cron"
         return None
-
-    def _is_heartbeat_internal_prompt(self, prompt: Any | None = None) -> bool:
-        return self._internal_prompt_source(prompt) == "heartbeat"
 
     def _interaction_flow_snapshot(self) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
@@ -4587,20 +4481,17 @@ class RuntimeAgentSession:
         *,
         persist_transcript: bool = True,
         live_context: dict[str, str] | None = None,
-        internal_prompt_already_persisted: bool = False,
-        preserve_internal_event_bundle: bool = False,
     ) -> RunResult:
         from g3ku.shells.web import refresh_web_agent_runtime
 
         self._apply_live_context(live_context)
         await refresh_web_agent_runtime(force=False, reason="prompt")
         internal_source = self._internal_prompt_source(user_input)
-        heartbeat_internal = internal_source == "heartbeat"
         cron_internal = internal_source == "cron"
-        reset_frontdoor_turn_state = internal_source in {None, "heartbeat", "cron"}
+        reset_frontdoor_turn_state = internal_source in {None, "cron"}
         if internal_source is None:
             # 可见用户回合是唯一能解除"压缩失败保持"的操作：这一轮自己的批次会接走
-            # 排队条目，之后队列恢复正常排水。心跳/cron 不解除。
+            # 排队条目，之后队列恢复正常排水。cron 不解除。
             self.release_queued_follow_ups_after_compression_failure()
             await self._archive_paused_execution_context_for_ui_history()
             self._clear_manual_pause_waiting_reason_for_user_turn()
@@ -4608,8 +4499,10 @@ class RuntimeAgentSession:
                 self._configure_user_batch([user_input])
         else:
             self._clear_user_batch_context()
-            if internal_source == "heartbeat":
-                self._adopt_interrupted_turn_id_for_resume(user_input)
+        self._active_turn_has_user_row = any(
+            self._history_text(item.content).strip() or item.attachments
+            for item in self._current_user_batch_inputs(user_input)
+        )
         if internal_source is not None:
             current_snapshot = self._current_inflight_turn_snapshot()
             current_source = str((current_snapshot or {}).get("source") or "").strip().lower()
@@ -4622,7 +4515,11 @@ class RuntimeAgentSession:
         cancel_token = self._loop.create_session_cancellation_token(self._state.session_key)
         self._active_cancel_token = cancel_token
         try:
+            adopted_turn_id = str((user_input.metadata or {}).get(_TRANSCRIPT_TURN_ID_KEY) or "").strip()
             self._ensure_user_turn_id(user_input)
+            if adopted_turn_id:
+                # 续跑/认领轮：把截断前那几跳的用量接回累加器，数字接着涨。
+                self._seed_turn_usage_from_artifacts(adopted_turn_id)
             if internal_source is None:
                 self._ensure_user_batch_id(user_input)
             self._last_prompt = user_input
@@ -4663,7 +4560,7 @@ class RuntimeAgentSession:
                     await self._persist_pending_user_messages(
                         user_inputs=self._current_user_batch_inputs(user_input),
                     )
-                elif not internal_prompt_already_persisted:
+                else:
                     persisted_internal_prompt = await self._persist_internal_prompt_messages(
                         user_input=user_input,
                         internal_source=internal_source,
@@ -4749,12 +4646,11 @@ class RuntimeAgentSession:
                     }
                     silent_metadata, silent_trace_text = self._silent_reply_metadata(output)
                     assistant_metadata.update(silent_metadata)
-                    if heartbeat_internal:
-                        turn_interrupted_turn_id = str(
-                            (user_input.metadata or {}).get("turn_interrupted_turn_id") or ""
-                        ).strip()
-                        if turn_interrupted_turn_id:
-                            assistant_metadata["turn_interrupted_turn_id"] = turn_interrupted_turn_id
+                    turn_interrupted_turn_id = str(
+                        (user_input.metadata or {}).get("turn_interrupted_turn_id") or ""
+                    ).strip()
+                    if turn_interrupted_turn_id:
+                        assistant_metadata["turn_interrupted_turn_id"] = turn_interrupted_turn_id
                     if cron_internal:
                         assistant_metadata["source"] = "cron"
                         assistant_metadata["cron_job_id"] = str(
@@ -4782,8 +4678,6 @@ class RuntimeAgentSession:
                     silent_reply=silent_reply,
                     silent_reason=str(getattr(self, "_last_silent_reason", "") or ""),
                     follow_up_interrupt=self._resolve_follow_up_interrupt(),
-                    heartbeat_internal=heartbeat_internal,
-                    heartbeat_reason=str((user_input.metadata or {}).get("heartbeat_reason") or "").strip(),
                     source=internal_source or "user",
                     turn_id=final_turn_id,
                     usage=self._turn_usage_payload(final_turn_id),
@@ -4885,14 +4779,9 @@ class RuntimeAgentSession:
                     self._discard_internal_prompt_messages(
                         persisted_session,
                         self._current_turn_id(user_input),
-                        preserve_kinds=(
-                            {"heartbeat_event_bundle"}
-                            if preserve_internal_event_bundle
-                            else None
-                        ),
                     )
                     self._loop.sessions.save(persisted_session)
-                if internal_source is None:
+                if internal_source is None and getattr(self, "_active_turn_has_user_row", True):
                     # 失败回合不重投：本批用户消息已经在失败请求的请求体里（续跑基线），
                     # 再排一次会让模型看到两条相同的提问。用户行落 failed 终态、退出
                     # pending 队列；错误行由下一次 prepare 对账进上下文。
@@ -4956,14 +4845,16 @@ class RuntimeAgentSession:
                         "prompt_visible": True,
                         "ui_visible": True,
                     }
-                    if heartbeat_internal:
-                        turn_interrupted_turn_id = str(
-                            (user_input.metadata or {}).get("turn_interrupted_turn_id") or ""
-                        ).strip()
-                        if turn_interrupted_turn_id:
-                            assistant_metadata["turn_interrupted_turn_id"] = turn_interrupted_turn_id
                     if cron_internal:
                         assistant_metadata["cron_job_id"] = str((user_input.metadata or {}).get("cron_job_id") or "").strip()
+                turn_interrupted_turn_id = str(
+                    (user_input.metadata or {}).get("turn_interrupted_turn_id") or ""
+                ).strip()
+                if turn_interrupted_turn_id:
+                    assistant_metadata = {
+                        **(assistant_metadata or {}),
+                        "turn_interrupted_turn_id": turn_interrupted_turn_id,
+                    }
                 if silent_reply:
                     silent_metadata, silent_trace_text = self._silent_reply_metadata(output)
                     assistant_metadata = {**(assistant_metadata or {}), **silent_metadata}
@@ -5070,8 +4961,6 @@ class RuntimeAgentSession:
                 silent_reply=silent_reply,
                 silent_reason=str(getattr(self, "_last_silent_reason", "") or ""),
                 follow_up_interrupt=self._resolve_follow_up_interrupt(),
-                heartbeat_internal=heartbeat_internal,
-                heartbeat_reason=str((user_input.metadata or {}).get("heartbeat_reason") or "").strip(),
                 source=internal_source or "user",
                 turn_id=final_turn_id,
                 usage=self._turn_usage_payload(final_turn_id),
@@ -5108,50 +4997,6 @@ class RuntimeAgentSession:
                 user_input,
                 persist_transcript=persist_transcript,
                 live_context=live_context,
-            )
-
-    async def prompt_heartbeat(
-        self,
-        message: str | UserInputMessage,
-        *,
-        on_injected: Callable[[InternalPromptInjectionResult], Awaitable[None]] | None = None,
-        already_injected: bool = False,
-    ) -> RunResult:
-        """心跳回合的唯一入口：注入成功后才跑模型，失败不跑。
-
-        `on_injected` 在同一把 turn lock 内、模型调用前执行；心跳服务在这里消费
-        队列/源表。注入成功之后模型再失败，不会再回到注入点重试。
-        """
-        async with self._turn_lock:
-            user_input = message if isinstance(message, UserInputMessage) else UserInputMessage(content=str(message))
-            if self._internal_prompt_source(user_input) != "heartbeat":
-                raise ValueError("prompt_heartbeat_requires_heartbeat_input")
-            if not already_injected:
-                result = await self._persist_internal_prompt_messages(
-                    user_input=user_input,
-                    internal_source="heartbeat",
-                )
-                if result is None or not (
-                    result.event_bundle_added or result.event_bundle_already_present
-                ):
-                    raise InternalPromptInjectionError(
-                        "heartbeat event bundle was not injected",
-                        result=result,
-                    )
-                if on_injected is not None:
-                    try:
-                        await on_injected(result)
-                    except Exception:
-                        # 注入已经成功；回调（队列/源表消费）失败不能把事件束撤回。
-                        logger.exception(
-                            "heartbeat injection callback failed for {}",
-                            self._state.session_key,
-                        )
-            return await self._prompt_locked(
-                user_input,
-                persist_transcript=True,
-                internal_prompt_already_persisted=True,
-                preserve_internal_event_bundle=True,
             )
 
     def _normalize_user_batch_inputs(

@@ -3577,10 +3577,9 @@ textarea {
 }
 
 /* 模型回复不再装进气泡：正文直接印在会话面上并占满整列（左右只剩 feed 自己的 12px 内缩）。
-   用户消息与内部轮状态条（.ceo-internal-ack）仍保留盒子；阶段轨道是另一个盒子，不受这条影响。 */
-/* 模型回复不装盒：本表在后，不补一条同档规则的话 V2 的盒子会把基础层顶回去。
-   :not() 排除内部轮状态条——它不是回复，仍要自己的虚线盒。 */
-.message.system .msg-content:not(.ceo-internal-ack-content) {
+   用户消息仍保留盒子；阶段轨道是另一个盒子，不受这条影响。 */
+/* 模型回复不装盒：本表在后，不补一条同档规则的话 V2 的盒子会把基础层顶回去。 */
+.message.system .msg-content {
     padding: 0;
     border: 0;
     border-radius: 0;
@@ -3606,34 +3605,6 @@ textarea {
    用户消息有盒子、不需要这层分隔，所以只吃 .system + .system。 */
 .message.system + .message.system {
     margin-top: var(--space-6);
-}
-
-/* 内部轮状态条不是模型回复：上面那条"回复不装盒"按 .message.system 命中它，
-   这里用同档选择器把自己的虚线盒子要回来。 */
-.message.system.ceo-internal-ack .msg-content {
-    width: fit-content;
-    max-width: min(100%, 520px);
-    padding: 10px 14px;
-    border: 1px dashed;
-    border-style: dashed;
-    border-color: color-mix(in srgb, var(--border-subtle) 75%, transparent);
-    background: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
-    border-radius: var(--radius-md);
-    color: var(--text-secondary);
-    font-size: calc(0.84rem * var(--reading-font-scale));
-}
-
-.ceo-internal-ack.is-heartbeat .msg-content {
-    border-color: color-mix(in srgb, var(--status-running-text) 22%, transparent);
-}
-
-.ceo-internal-ack.is-cron .msg-content {
-    border-color: color-mix(in srgb, var(--brand-primary) 24%, transparent);
-}
-
-.ceo-internal-ack-content {
-    white-space: pre-wrap;
-    word-break: break-word;
 }
 
 .assistant-text {

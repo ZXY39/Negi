@@ -234,7 +234,7 @@ def is_internal_ceo_user_message(message: Any) -> bool:
     if role != 'user':
         return False
     metadata = message_metadata(message)
-    return bool(metadata.get('heartbeat_internal')) or bool(metadata.get('cron_internal'))
+    return bool(metadata.get('cron_internal'))
 
 
 def is_prompt_visible_message(message: Any) -> bool:
@@ -251,31 +251,6 @@ def is_prompt_visible_message(message: Any) -> bool:
         return False
     return metadata.get('prompt_visible') is not False
 
-
-def injected_heartbeat_event_keys(session: Any) -> set[str]:
-    """事件束已经进入会话上下文的 dedupe key 集合。
-
-    心跳事件的消费点是"成功注入上下文"，不是回合成功；判据必须只有一份，否则
-    session_agent 的注入查重与 session_service 的重投过滤会各自漂移。
-    """
-    keys: set[str] = set()
-    for message in list(getattr(session, 'messages', []) or []):
-        if not isinstance(message, dict):
-            continue
-        metadata = message_metadata(message)
-        if str(metadata.get('internal_prompt_kind') or '').strip() != 'heartbeat_event_bundle':
-            continue
-        if not is_prompt_visible_message(message):
-            continue
-        raw = metadata.get('heartbeat_event_dedupe_keys')
-        if isinstance(raw, (list, tuple, set)):
-            for item in raw:
-                key = str(item or '').strip()
-                if key:
-                    keys.add(key)
-        elif isinstance(raw, str) and raw.strip():
-            keys.add(raw.strip())
-    return keys
 
 
 def is_ui_visible_message(message: Any) -> bool:
@@ -537,10 +512,6 @@ def _internal_prompt_kind(value: Any) -> str:
     # 的规则/事件束都走同一判据；用 startswith 精确匹配，普通用户消息几乎不可能
     # 以这些运行时前缀开头，误判风险极低。
     text = _message_content_text(value).lstrip()
-    if text.startswith("This is a background heartbeat") or text.startswith("# Heartbeat Rules"):
-        return "heartbeat_rule"
-    if text.startswith("[SESSION EVENTS]"):
-        return "heartbeat_event_bundle"
     if text.startswith("你接收到了之前你定时的任务，如下："):
         return "cron_rule"
     if text.startswith("[CRON INTERNAL EVENT]"):
@@ -553,7 +524,7 @@ def internal_prompt_kind(value: Any) -> str:
     return _internal_prompt_kind(value)
 
 
-_INTERNAL_RULE_PROMPT_KINDS: frozenset[str] = frozenset({"heartbeat_rule", "cron_rule"})
+_INTERNAL_RULE_PROMPT_KINDS: frozenset[str] = frozenset({"cron_rule"})
 
 
 def is_internal_rule_prompt_record(message: Any) -> bool:

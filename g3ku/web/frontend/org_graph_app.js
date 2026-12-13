@@ -4457,7 +4457,7 @@ function applyCeoState(state = {}, meta = {}) {
         if (activeTurn) {
             if (source) activeTurn.source = normalizeCeoTurnSource(source);
             if (turnId) activeTurn.turnId = turnId;
-        } else if (hadTurnContext && (source || turnId) && source !== "heartbeat") {
+        } else if (hadTurnContext && (source || turnId)) {
             // Ignore stale running snapshots that arrive after the turn already finished.
             ensureActiveCeoTurn({ source, turnId });
         }
@@ -4886,7 +4886,7 @@ const VOICE_AUTO_SEND_STORAGE_KEY = "g3ku.ceoVoiceAutoSend";
 // 前端另有 .ceo-turn-active 隐藏编辑按钮与点击守卫。
 
 function syncCeoFeedTurnActiveClass() {
-    // 防御型显示:任何回合进行中(含 heartbeat/cron 内部轮)隐藏编辑按钮(Fork 不受影响)。
+    // 防御型显示:任何回合进行中(含 cron 内部轮)隐藏编辑按钮(Fork 不受影响)。
     if (!U.ceoFeed || !U.ceoFeed.classList) return;
     U.ceoFeed.classList.toggle("ceo-turn-active", !!S.ceoTurnActive);
     // 同一状态位驱动「回到最新」的呼吸:收尾后按钮只是常显,没有新内容要追就不该继续闪。
@@ -5798,31 +5798,7 @@ function placeCeoUserBubbleByTimestamp(el, timestamp = "") {
     }
 }
 
-function defaultCeoInternalAckLabel({ source = "", reason = "" } = {}) {
-    const normalizedSource = normalizeCeoTurnSource(source || "heartbeat");
-    const normalizedReason = String(reason || "").trim() || "heartbeat_ok";
-    return `已接收来自类型：${normalizedReason}的${normalizedSource === "cron" ? "cron" : "心跳"}`;
-}
 
-function handleCeoInternalAck(payload = {}) {
-    const source = normalizeCeoTurnSource(payload?.source || "heartbeat");
-    const label = String(payload?.label || "").trim() || defaultCeoInternalAckLabel({
-        source,
-        reason: payload?.reason || "",
-    });
-    if (!label || !U.ceoFeed) return null;
-    return mutateCeoFeed(() => {
-        const el = document.createElement("div");
-        el.className = `message system ceo-internal-ack ${source === "cron" ? "is-cron" : "is-heartbeat"}`;
-        el.innerHTML = `<div class="msg-content ceo-internal-ack-content">${esc(label)}</div>`;
-        if (payload?.turn_id && typeof el.setAttribute === "function") {
-            el.setAttribute("data-turn-id", String(payload.turn_id || "").trim());
-        }
-        ceoFeedAppendHost().appendChild(el);
-        icons();
-        return el;
-    }, { scrollMode: "preserve" });
-}
 
 function resetCeoFeed() {
     if (!U.ceoFeed) return;
@@ -5849,7 +5825,7 @@ function ceoNeedsAssistantTurn(snapshot = null) {
     if (!snapshot || typeof snapshot !== "object") return false;
     const source = normalizeCeoTurnSource(snapshot?.source || "");
     const status = String(snapshot.status || "").trim().toLowerCase();
-    return ceoInflightTurnHasVisibleAssistantState(snapshot) || (source !== "heartbeat" && status === "running");
+    return ceoInflightTurnHasVisibleAssistantState(snapshot) || status === "running";
 }
 
 const CEO_ASSISTANT_LOADING_LABEL = "正在处理中";
@@ -7501,9 +7477,8 @@ function restoreCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = 
     if (!snapshot || typeof snapshot !== "object") return;
     const source = normalizeCeoTurnSource(snapshot?.source || "");
     const turnId = normalizeCeoTurnId(snapshot?.turn_id || "");
-    const isHeartbeat = source === "heartbeat";
     const userMessages = normalizeCeoSnapshotUserMessages(snapshot?.user_messages, snapshot?.user_message);
-    if (userMessages.length && !isHeartbeat) {
+    if (userMessages.length) {
         userMessages.forEach((userMessage, index) => {
             const attachments = normalizeUploadList(userMessage.attachments);
             const timestamp = String(userMessage.timestamp || "");
@@ -7523,7 +7498,7 @@ function restoreCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = 
         });
     } else {
         const userMessage = snapshot.user_message && typeof snapshot.user_message === "object" ? snapshot.user_message : null;
-        if (!userMessage || isHeartbeat) {
+        if (!userMessage) {
             patchCeoInflightTurn(snapshot, { sessionId, cacheField });
             const status = String(snapshot.status || "").trim().toLowerCase();
             const assistantText = String(snapshot.assistant_text || "").trim();
@@ -7619,7 +7594,7 @@ applyCeoState = function approvalAwareApplyCeoState(state = {}, meta = {}) {
         if (activeTurn) {
             if (source) activeTurn.source = normalizeCeoTurnSource(source);
             if (turnId) activeTurn.turnId = turnId;
-        } else if (hadTurnContext && (source || turnId) && source !== "heartbeat") {
+        } else if (hadTurnContext && (source || turnId)) {
             ensureActiveCeoTurn({ source, turnId });
         }
     }
@@ -8240,7 +8215,7 @@ function hasRunningCeoToolStep(turn) {
     return !!turn?.listEl?.querySelector?.(".task-trace-round-chip.running");
 }
 
-function discardPendingCeoTurns({ force = false, source = null, turnId = "" } = {}) {
+function discardPendingCeoTurns({ source = null, turnId = "" } = {}) {
     const hasExpectedSource = source !== null && source !== undefined && String(source || "").trim();
     const expectedSource = hasExpectedSource ? normalizeCeoTurnSource(source) : "";
     const expectedTurnId = normalizeCeoTurnId(turnId);
@@ -8253,7 +8228,7 @@ function discardPendingCeoTurns({ force = false, source = null, turnId = "" } = 
         }
         if (expectedTurnId && normalizeCeoTurnId(turn.turnId) !== expectedTurnId) continue;
         if (hasExpectedSource && !ceoTurnSourceMatches(expectedSource, turn.source)) continue;
-        if (!force && hasRunningCeoToolStep(turn)) continue;
+        if (hasRunningCeoToolStep(turn)) continue;
         const [removedTurn] = S.ceoPendingTurns.splice(index, 1);
         if (removedTurn) removed.push(removedTurn);
     }
@@ -10332,11 +10307,11 @@ function finalizeCeoTurn(text, meta = {}) {
     // 不做全量重建;增量路径只用于 final 带 user_messages 的场景。
     if (!finalUserMessages.length) {
         if (!turn?.textEl || !turn?.flowEl) {
-            // 内部轮（heartbeat / cron）不为"处理中"建 live 回合元素，模型选静默时往往
+            // cron 内部轮不为"处理中"建 live 回合元素，模型选静默时往往
             // 无元素可收尾。这里按需补一个再画折叠行，让内部轮与用户轮同一种画法——
             // 否则同一轮静默在实时视图里什么都不留、刷新后才冒出来。用户轮保持原样：
             // 它的静默由转录行与快照渲染，找不到元素说明这一轮的元素已被丢弃。
-            if (silentReply && !followUpInterrupt && (normalizedSource === "heartbeat" || normalizedSource === "cron")) {
+            if (silentReply && !followUpInterrupt && normalizedSource === "cron") {
                 turn = ensureActiveCeoTurn({ source: normalizedSource, turnId: normalizedTurnId });
             }
             if (followUpInterrupt && !turn?.textEl && finalTurns.length) {
@@ -10347,7 +10322,6 @@ function finalizeCeoTurn(text, meta = {}) {
             if (!turn?.textEl || !turn?.flowEl) {
                 if (!silentReply) addMsg(displayText, "system", { markdown: true, scrollMode: "preserve" });
                 discardPendingCeoTurns({
-                    force: normalizedSource === "heartbeat",
                     source: normalizedSource,
                     turnId: normalizedTurnId,
                 });
@@ -10402,7 +10376,6 @@ function finalizeCeoTurn(text, meta = {}) {
             icons();
         }, { scrollMode: "preserve", anchor: false });
         discardPendingCeoTurns({
-            force: normalizedSource === "heartbeat",
             source: normalizedSource,
             turnId: normalizedTurnId,
         });
@@ -10492,7 +10465,6 @@ function finalizeCeoTurn(text, meta = {}) {
             icons();
         }, { scrollMode: "preserve", anchor: false });
         discardPendingCeoTurns({
-            force: normalizedSource === "heartbeat",
             source: normalizedSource,
             turnId: normalizedTurnId,
         });

@@ -108,6 +108,8 @@ SKILL_ROSTER_NOTICE_CONTEXT_KEY = 'skill_roster_notice_context'
 _MAX_RECORDS = 64
 # 一条通知最多写这么多条操作行；余下的留在下一条（游标只推进已渲染的行）。
 _OPERATOR_ACTION_LINE_LIMIT = 20
+# 已注入后台事件的去重键上限：超出的从最旧开始丢，够挡住重启重放即可。
+_HEARTBEAT_EVENT_KEYS_MAX = 256
 
 # 进程内台账：会话道按 `session:<session_key>`、节点道按 `node:<task_id>:<node_id>` 分桶。
 # 只有一处装配点读写它（旧机制的失效原因就是一条回合内四个读者共用一次消耗式读）。
@@ -201,6 +203,7 @@ def deliver_for_scope(
     session_links_provider: Any = None,
     covered_session_ids: list[Any] | None = None,
     survived_process_notices: list[Any] | None = None,
+    heartbeat_events: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
     """每跳唯一动作：记账 + 有未宣布的就投一条。
 
@@ -461,6 +464,7 @@ def deliver_for_scope(
     )
     sticker_failures = pending_sticker_failures(context)
     media_failures = pending_media_failures(context)
+    heartbeat_text = str((heartbeat_events or {}).get('text') or '').strip()
     if (
         not pending
         and not removed_skills
@@ -477,6 +481,7 @@ def deliver_for_scope(
         and not session_links_added
         and not session_links_removed
         and not survived_process_notices
+        and not heartbeat_text
     ):
         set_notice_context(scope_key, context)
         return None, []
@@ -498,6 +503,7 @@ def deliver_for_scope(
         session_links_added=session_links_added,
         session_links_removed=session_links_removed,
         survived_process_notices=survived_process_notices,
+        heartbeat_text=heartbeat_text,
     )
     if message is not None:
         if pending:
@@ -518,6 +524,13 @@ def deliver_for_scope(
         context['memory_cursor'] = cursor
         context['group_memory_cursor'] = group_cursor
         context['task_memory_cursor'] = task_cursor
+        if heartbeat_text:
+            context['heartbeat_event_keys_delivered'] = _normalize_heartbeat_event_keys(
+                [
+                    *list(context.get('heartbeat_event_keys_delivered') or []),
+                    *list((heartbeat_events or {}).get('keys') or []),
+                ]
+            )
     set_notice_context(scope_key, context)
     return message, (pending if message is not None else [])
 
@@ -716,6 +729,20 @@ def normalize_skill_visibility_cursor(payload: Any) -> dict[str, list[str]]:
     }
 
 
+def _normalize_heartbeat_event_keys(value: Any) -> list[str]:
+    seen: set[str] = set()
+    keys: list[str] = []
+    for item in list(value or []):
+        key = str(item or '').strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        keys.append(key)
+    if len(keys) > _HEARTBEAT_EVENT_KEYS_MAX:
+        keys = keys[-_HEARTBEAT_EVENT_KEYS_MAX:]
+    return keys
+
+
 def normalize_skill_roster_notice_context(payload: Any) -> dict[str, Any]:
     """台账归一：按 skill_id 去重（后写的覆盖先写的），并丢掉退场条目以外的畸形行。"""
     source = payload if isinstance(payload, dict) else {}
@@ -819,6 +846,9 @@ def normalize_skill_roster_notice_context(payload: Any) -> dict[str, Any]:
             'initialized': bool(session_link_source.get('initialized')),
         },
         'contract_sections': normalize_contract_sections(source.get('contract_sections')),
+        'heartbeat_event_keys_delivered': _normalize_heartbeat_event_keys(
+            source.get('heartbeat_event_keys_delivered')
+        ),
     }
 
 
@@ -1432,6 +1462,7 @@ def build_notice_message(
     session_links_added: list[Any] | None = None,
     session_links_removed: list[Any] | None = None,
     survived_process_notices: list[Any] | None = None,
+    heartbeat_text: str = '',
 ) -> dict[str, Any] | None:
     """一次性投递那条消息：role=user，落在本轮历史末尾。
 
@@ -1439,8 +1470,8 @@ def build_notice_message(
     就近、最该先看到），没发出去的媒体文件紧随其后（同一类事实：引用过、用户没
     收到），控制台动作其次（先交代是谁改的），skill 名单再次（新增在
     前、删除/收回紧随），会话可达性与重启后仍存活的后台进程居中，记忆增量随后，
-    群聊专属记忆紧随其后，人设更新在其后，运行时合同变化在最后（最近处，便于
-    模型把"以最新通知为准"落在下一次判断上）；空节省略。
+    群聊专属记忆紧随其后，人设更新在其后，运行时合同变化在其后，后台事件在最后
+    （最近处，便于模型把"以最新通知为准"落在下一次判断上）；空节省略。
     """
     sections: list[str] = []
     sticker_lines = render_sticker_failure_lines(sticker_failures)
@@ -1488,6 +1519,9 @@ def build_notice_message(
     contract_lines = render_contract_update_lines(contract_sections)
     if contract_lines:
         sections.append('\n'.join(contract_lines))
+    heartbeat_section = str(heartbeat_text or '').strip()
+    if heartbeat_section:
+        sections.append(heartbeat_section)
     if not sections:
         return None
     body = '\n\n'.join(sections).strip()
@@ -1600,6 +1634,9 @@ def drop_records_after(context: Any, *, cutoff_iso: str) -> dict[str, Any]:
             'sticker_failures_pending': [],
             'media_failures_pending': [],
             'operator_action_cursor': normalized['operator_action_cursor'],
+            # 已注入的后台事件键不随截断回退：at-most-once 的判据是"进过上下文"，
+            # 截断只撤历史帧，重启后源表重放不得让同一事件第二次进上下文。
+            'heartbeat_event_keys_delivered': normalized['heartbeat_event_keys_delivered'],
         }
     kept = [
         dict(record)
@@ -1628,6 +1665,8 @@ def drop_records_after(context: Any, *, cutoff_iso: str) -> dict[str, Any]:
         'media_failures_pending': [],
         # 截断只撤历史帧；操作游标保留，避免把截断后、下一跳前发生的动作静默跳过。
         'operator_action_cursor': normalized['operator_action_cursor'],
+        # 同上：已注入的后台事件键不回退。
+        'heartbeat_event_keys_delivered': normalized['heartbeat_event_keys_delivered'],
     }
 
 

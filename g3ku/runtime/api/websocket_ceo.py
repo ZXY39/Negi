@@ -2415,9 +2415,9 @@ async def ceo_websocket(websocket: WebSocket):
                 turn_usage = turn_usage_map.get(turn_id) or None
             if not turn_usage and isinstance(snapshot, dict):
                 turn_usage = snapshot.get("usage") or None
-            # 内部轮（heartbeat / cron）的静默不再换成一条 ceo.internal.ack 早退：那条 ack 会
-            # 吞掉 final 帧，于是这一轮在实时视图里没有折叠行也没有 turns，刷新后才从转录行
-            # 冒出来——同一事实两种画法。静默的最终回复帧本来就带 silent_reply，渠道侧由它闸门。
+            # 静默回合照样发最终回复帧（带 silent_reply）：早退会让这一轮在实时视图里没有
+            # 折叠行也没有 turns，刷新后才从转录行冒出来——同一事实两种画法。渠道侧由
+            # silent_reply 闸门。
             await _flush_pending_turn_patch()
             await _push_stream_event(
                 'ceo.reply.final',

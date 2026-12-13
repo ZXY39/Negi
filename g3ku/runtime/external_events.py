@@ -352,12 +352,12 @@ def make_session_event_relay(
                 return
             if event_type == "message_end":
                 raw_text = str(payload.get("text") or "")
-                if payload.get("heartbeat_internal") or payload.get("silent_reply"):
+                if payload.get("silent_reply"):
                     _log_external_reply_skip(
                         session_key=session_key,
                         turn_id=turn_id,
                         hub=hub,
-                        reason="heartbeat_internal" if payload.get("heartbeat_internal") else "silent_reply",
+                        reason="silent_reply",
                         raw_text=raw_text,
                     )
                     return

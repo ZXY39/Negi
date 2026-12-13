@@ -79,8 +79,6 @@ class CeoPersistentState(TypedDict, total=False):
 
     empty_response_retry_count: int
 
-    heartbeat_internal: bool
-
     cron_internal: bool
 
     final_output: str

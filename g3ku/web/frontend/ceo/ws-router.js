@@ -158,10 +158,6 @@ function handleCeoErrorFrame(payload) {
     handleCeoError(payload.data || {});
 }
 
-function handleCeoInternalAckFrame(payload) {
-    handleCeoInternalAck(payload.data || {});
-}
-
 function handleCeoEditForkGatesFrame(payload, effectiveSessionId) {
     applyCeoEditForkGates(payload.data || {}, effectiveSessionId);
 }
@@ -219,9 +215,6 @@ const CEO_WS_HANDLERS = {
     },
     "ceo.error": (payload, effectiveSessionId) => {
         if (effectiveSessionId === activeSessionId()) handleCeoErrorFrame(payload);
-    },
-    "ceo.internal.ack": (payload, effectiveSessionId) => {
-        if (effectiveSessionId === activeSessionId()) handleCeoInternalAckFrame(payload);
     },
     "ceo.reasoning.delta": handleCeoReasoningDeltaFrame,
     "ceo.reply.delta": handleCeoReplyDeltaFrame,
