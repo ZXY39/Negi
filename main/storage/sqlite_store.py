@@ -1307,6 +1307,46 @@ class SQLiteTaskStore:
         )
         return [dict(row) for row in rows]
 
+    def list_node_reconcile_projections(self, task_id: str) -> list[dict[str, Any]]:
+        """启动/对账车道的窄读：只取判据要用的标量，不把整任务节点行建成 NodeRecord。
+
+        四条启动恢复车道共用（`_resume_task_paused_nodes` / `_reconcile_orphan_in_progress_nodes` /
+        `_subtree_node_ids` / `resend_lost_abnormal_pause_escalations`）：它们只看父子关系、
+        节点类型、状态、两个暂停位与派生归属键。json1 不可用时回落整行读，形状保持一致。
+        """
+        normalized = str(task_id or '').strip()
+        try:
+            rows = self._fetchall(
+                'SELECT node_id, parent_node_id, depth, status, '
+                "json_extract(payload_json, '$.node_kind') AS node_kind, "
+                "json_extract(payload_json, '$.is_paused') AS is_paused, "
+                "json_extract(payload_json, '$.pause_requested') AS pause_requested, "
+                "json_extract(payload_json, '$.pause_reason') AS pause_reason, "
+                "json_extract(payload_json, '$.failure_reason') AS failure_reason, "
+                "json_extract(payload_json, '$.metadata.spawn_owner_kind') AS spawn_owner_kind, "
+                "json_extract(payload_json, '$.metadata.spawn_owner_round_id') AS spawn_owner_round_id "
+                'FROM nodes WHERE task_id = ? ORDER BY created_at ASC, node_id ASC',
+                (normalized,),
+            )
+            return [dict(row) for row in rows]
+        except sqlite3.OperationalError:
+            return [
+                {
+                    'node_id': node.node_id,
+                    'parent_node_id': node.parent_node_id,
+                    'depth': int(node.depth or 0),
+                    'status': node.status,
+                    'node_kind': node.node_kind,
+                    'is_paused': bool(node.is_paused),
+                    'pause_requested': bool(node.pause_requested),
+                    'pause_reason': node.pause_reason,
+                    'failure_reason': node.failure_reason,
+                    'spawn_owner_kind': (node.metadata or {}).get('spawn_owner_kind'),
+                    'spawn_owner_round_id': (node.metadata or {}).get('spawn_owner_round_id'),
+                }
+                for node in list(self.list_nodes(normalized) or [])
+            ]
+
     def list_node_dispatch_projections(self, task_id: str) -> list[dict[str, Any]]:
         """派发扫描专用的窄读：只取过滤要的那几个键，不搬整行正文。
 

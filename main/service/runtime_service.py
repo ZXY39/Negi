@@ -8411,15 +8411,15 @@ class MainRuntimeService:
             return f'detail_unavailable:{exc!r}'
 
     def _subtree_node_ids(self, task_id: str, root_node_id: str) -> list[str]:
-        records = list(self.store.list_nodes(str(task_id or '').strip()) or [])
+        records = list(self.store.list_node_reconcile_projections(str(task_id or '').strip()) or [])
         children_by_parent: dict[str, list[str]] = {}
         depths: dict[str, int] = {}
         for item in records:
-            node_id = str(getattr(item, 'node_id', '') or '').strip()
+            node_id = str(item.get('node_id') or '').strip()
             if not node_id:
                 continue
-            depths[node_id] = int(getattr(item, 'depth', 0) or 0)
-            parent_id = str(getattr(item, 'parent_node_id', '') or '').strip()
+            depths[node_id] = int(item.get('depth') or 0)
+            parent_id = str(item.get('parent_node_id') or '').strip()
             if parent_id:
                 children_by_parent.setdefault(parent_id, []).append(node_id)
         root_id = str(root_node_id or '').strip()
@@ -8560,20 +8560,21 @@ class MainRuntimeService:
         if not normalized_task_id:
             return []
         resent: list[str] = []
-        for node in list(self.store.list_nodes(normalized_task_id) or []):
-            if str(getattr(node, 'pause_reason', '') or '').strip().lower() != 'error':
+        for row in list(self.store.list_node_reconcile_projections(normalized_task_id) or []):
+            if str(row.get('pause_reason') or '').strip().lower() != 'error':
                 continue
-            if not (bool(getattr(node, 'is_paused', False)) or bool(getattr(node, 'pause_requested', False))):
+            if not (bool(row.get('is_paused')) or bool(row.get('pause_requested'))):
                 continue
-            parent_node_id = str(getattr(node, 'parent_node_id', '') or '').strip()
+            parent_node_id = str(row.get('parent_node_id') or '').strip()
             if not parent_node_id:
                 continue
-            pause = self.store.get_task_node_pause(str(node.node_id or '').strip())
+            source_node_id = str(row.get('node_id') or '').strip()
+            pause = self.store.get_task_node_pause(source_node_id)
             if pause is None:
                 continue
             already = any(
                 str(item.kind or '').strip() == KIND_CHILD_ABNORMAL_PAUSE
-                and str(item.source_node_id or '').strip() == str(node.node_id or '').strip()
+                and str(item.source_node_id or '').strip() == source_node_id
                 and str(item.status or '').strip() in {'delivered', 'consumed'}
                 and _iso_at_or_after(item.created_at, pause.created_at)
                 for item in list(self.store.list_task_node_notifications(normalized_task_id, parent_node_id) or [])
@@ -8582,10 +8583,10 @@ class MainRuntimeService:
                 continue
             await self._deliver_child_abnormal_pause(
                 task_id=normalized_task_id,
-                node_id=str(node.node_id or '').strip(),
-                reason=str(pause.remark or getattr(node, 'failure_reason', '') or '异常暂停'),
+                node_id=source_node_id,
+                reason=str(pause.remark or row.get('failure_reason') or '异常暂停'),
             )
-            resent.append(str(node.node_id or '').strip())
+            resent.append(source_node_id)
         return resent
 
     async def _manage_child_nodes_from_node(

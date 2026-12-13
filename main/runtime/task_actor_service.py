@@ -2131,15 +2131,15 @@ class TaskActorService:
         if bool(getattr(task, 'is_paused', False)) or bool(getattr(task, 'pause_requested', False)):
             return []
         resumed: list[str] = []
-        for node in list(self._store.list_nodes(task_id) or []):
-            node_id = str(getattr(node, 'node_id', '') or '').strip()
+        for row in list(self._store.list_node_reconcile_projections(task_id) or []):
+            node_id = str(row.get('node_id') or '').strip()
             if not node_id:
                 continue
-            if str(getattr(node, 'status', '') or '').strip().lower() in {'success', 'failed'}:
+            if str(row.get('status') or '').strip().lower() in {'success', 'failed'}:
                 continue
-            if str(getattr(node, 'pause_reason', '') or '').strip().lower() != 'task':
+            if str(row.get('pause_reason') or '').strip().lower() != 'task':
                 continue
-            if not (bool(getattr(node, 'is_paused', False)) or bool(getattr(node, 'pause_requested', False))):
+            if not (bool(row.get('is_paused')) or bool(row.get('pause_requested'))):
                 continue
             try:
                 self._log_service.set_node_pause_state(
@@ -2361,31 +2361,31 @@ class TaskActorService:
             return
         root_node_id = str(getattr(task, 'root_node_id', '') or '').strip()
         try:
-            records = list(self._store.list_nodes(task_id) or [])
+            records = list(self._store.list_node_reconcile_projections(task_id) or [])
         except Exception:
             return
         for record in records:
-            node_id = str(getattr(record, 'node_id', '') or '').strip()
+            node_id = str(record.get('node_id') or '').strip()
             if not node_id or node_id == root_node_id:
                 continue
-            if str(getattr(record, 'node_kind', '') or '').strip().lower() != 'execution':
+            if str(record.get('node_kind') or '').strip().lower() != 'execution':
                 continue
-            if str(getattr(record, 'status', '') or '').strip().lower() in {'success', 'failed'}:
+            if str(record.get('status') or '').strip().lower() in {'success', 'failed'}:
                 continue
-            node = self._store.get_node(node_id)
-            if node is None:
+            if str(record.get('spawn_owner_kind') or '').strip().lower() != 'child':
                 continue
-            metadata = dict(getattr(node, 'metadata', None) or {}) if isinstance(getattr(node, 'metadata', None), dict) else {}
-            if str(metadata.get('spawn_owner_kind') or '').strip().lower() != 'child':
-                continue
-            if not str(metadata.get('spawn_owner_round_id') or '').strip():
+            if not str(record.get('spawn_owner_round_id') or '').strip():
                 # 未挂派生轮的节点（非常规形态）不武断收尸，交由父管线/失速监控。
                 continue
-            if self._node_operator_paused(node):
+            if bool(record.get('pause_requested')) or bool(record.get('is_paused')):
                 continue
             if self._resume_intent_blocks_orphan_reap(node_id):
                 # 点名 resume 已清位、consumer 还没跑或正在跑：这不是孤儿，
                 # 是"下一次拾取必须先消费的复活请求"。
+                continue
+            # 活下来的候选才回表取整行：后面的重放链与 park 都要完整节点行。
+            node = self._store.get_node(node_id)
+            if node is None:
                 continue
             # 非阻塞派生下，"in_progress 且没有执行器"有四种正常形态，收尸器不能
             # 把其中任何一种读成幽灵：
