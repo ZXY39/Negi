@@ -21575,6 +21575,21 @@ a.artifact-item-link:focus-visible {
     background: none;
 }
 
+/* 空区不常驻：列表没有内容时整段（标题 + 占位条）直接隐藏，只在有内容时出现。
+   消息列表例外——那一行还挂着「向该节点发送消息」输入框，整段藏掉就没法给还没
+   消息的节点发消息，因此只藏空列表本身。 */
+#agent-detail-view .agent-detail-section:has(> #ad-spawn-reviews > .task-trace-list > .empty-state),
+#agent-detail-view .agent-detail-section:has(> #ad-output > .task-trace-list > .empty-state),
+#agent-detail-view .agent-detail-section:has(> #ad-check > .task-trace-list > .empty-state),
+#agent-detail-view .agent-detail-section:has(> #ad-error-history > .empty-state),
+#agent-detail-view .agent-detail-section:has(> #artifact-list > .empty-state) {
+    display: none;
+}
+
+#agent-detail-view #ad-messages > .task-trace-list:has(> .empty-state) {
+    display: none;
+}
+
 #ad-input .task-trace-step,
 #ad-messages .task-trace-step,
 #ad-spawn-reviews .task-trace-step,

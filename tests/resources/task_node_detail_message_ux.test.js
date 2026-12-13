@@ -167,6 +167,30 @@ test("节点详情空态只留文案：不画边框与底色，文案结尾不�
     );
 });
 
+// 用户口径：没有内容的部分直接隐藏，不常驻占位条。
+test("空区整段隐藏：没内容的列表段不出现，消息列表只藏空列表", () => {
+    for (const host of ["#ad-spawn-reviews", "#ad-output", "#ad-check"]) {
+        const selector = `#agent-detail-view .agent-detail-section:has(> ${host} > .task-trace-list > .empty-state)`;
+        assert.match(cssBody(selector), /display:\s*none/, `${host} 没内容时没有整段隐藏`);
+    }
+    for (const host of ["#ad-error-history", "#artifact-list"]) {
+        const selector = `#agent-detail-view .agent-detail-section:has(> ${host} > .empty-state)`;
+        assert.match(cssBody(selector), /display:\s*none/, `${host} 没内容时没有整段隐藏`);
+    }
+
+    // 消息列表整段要留着（发送框在标题行），只藏空列表本身。
+    assert.match(
+        cssBody("#agent-detail-view #ad-messages > .task-trace-list:has(> .empty-state)"),
+        /display:\s*none/,
+        "消息列表的空占位没藏掉",
+    );
+    assert.equal(
+        cssBodiesOf("#agent-detail-view .agent-detail-section:has(> #ad-messages > .task-trace-list > .empty-state)").length,
+        0,
+        "消息列表整段被藏了，发送框会一起消失",
+    );
+});
+
 test("Fork / 编辑按钮的字号与图标跟随阅读字号档位", () => {
     // 同一行的读数（.msg-meta / .ceo-turn-usage）都乘 --reading-font-scale；按钮写死
     // 0.76rem 就会在放大档位里缩成小字，与它旁边的「完成于 …」脱节。
