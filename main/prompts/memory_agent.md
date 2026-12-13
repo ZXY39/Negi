@@ -122,6 +122,7 @@
 ### 预览与确认（含删除或 note 写入的批次必走）
 
 - 只有新增（`adds`）与改写（`rewrites`）的批次**提交即落地**，不需要确认
+- 回执 `warnings` 里出现「与第 N 行相似度 x.xx」时，这条 add 多半是重复：改交 `rewrites`（覆盖旧行）或 `deletes` 后再 `add`，重交即可；确实是有别于旧行的新事实才 `memory_apply_confirm()`
 - 含 `deletes` / `category_deletes` / `note_upserts` / `note_edits` / `note_section_updates` 的批次必须先读预览再确认：交上 `memory_apply_batch` 后你会拿到这份批次**落库后的正文 diff**（`preview`）与计数，此时什么都没写进库
 - 读那份 diff：行号对不对、要留的记忆有没有被误删、正文是不是你要的形状。有删除时再读 `deletion_impact`：被删正文、替代正文、双时间、source、authority/scope 证据、scope hints 与替代行 note 清单。确认无误再调一次 `memory_apply_confirm()`（只调一次），批次才落地
 - 只改 note 的批次（`note_upserts` / `note_edits` / `note_section_updates`）一样要确认：它们的常驻行 diff 恒为空，要读的是预览里的 `notes_changed`、`note_edit_preview` 与 `note_section_preview`（旧段/替代段完整正文、状态、scope 与 evidence）。标题 anchor 会覆盖到下一个同级或更高级标题，没有下一标题时覆盖到文末，不能把它当成只替换标题。收到回执说"没有变化、不需要确认"只可能是零变更批次，出现这种回执而你的批次明明改了东西，先 `memory_read_note` 核对现状再决定，不要原样重交

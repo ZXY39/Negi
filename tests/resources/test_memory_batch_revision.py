@@ -425,3 +425,64 @@ def test_a_line_may_not_be_both_deleted_and_rewritten(tmp_path: Path) -> None:
         assert "both deleted and rewritten" in str(staged.get("errors", {}).get("batch", ""))
     finally:
         manager.close()
+
+
+def test_an_add_that_overlaps_a_resident_row_needs_confirm(tmp_path: Path) -> None:
+    """近似行提示只提示不拦截，但这类批次要确认一次，模型还能改成 rewrites。"""
+    manager = _manager(tmp_path)
+    try:
+        _add(manager, body="当命令里出现路径时执行前先核该路径真存在", minimal="路径->先核存在")
+        _paint(manager)
+        session = _session(manager)
+        tools = _tools(manager, session)
+
+        staged = tools["memory_apply_batch"].invoke(
+            {
+                "adds": [
+                    {
+                        "content": "当命令里出现路径时，执行前先核该路径真存在",
+                        "minimal_memory": "路径->先核存在",
+                        "decision_source": "self",
+                    }
+                ]
+            }
+        )
+        assert staged["ok"] is True, staged
+        warnings = [str(item) for item in list(staged.get("warnings") or [])]
+        assert any("相似度" in item and "第 1 行" in item for item in warnings), warnings
+        assert session.batch_needs_confirm() is True
+        assert "overlap existing ones" in str(staged.get("next_step") or "")
+
+        mod = _module()
+        with pytest.raises(mod._MemoryAgentValidationError, match="memory_apply_confirm is required"):
+            manager._validate_candidate_state(
+                batch=_batch(manager),
+                before_text=manager.snapshot_text(),
+                session=session,
+            )
+        assert tools["memory_apply_confirm"].invoke({})["status"] == "batch_confirmed"
+    finally:
+        manager.close()
+
+
+def test_an_unrelated_add_still_lands_without_confirm(tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    try:
+        _add(manager, body="当命令里出现路径时执行前先核该路径真存在", minimal="路径->先核存在")
+        _paint(manager)
+        session = _session(manager)
+
+        staged = session.apply_batch(
+            adds=[
+                {
+                    "content": "评论监听巡检台账的行型清单冻结，加行型要报备",
+                    "minimal_memory": "台账行型->冻结",
+                    "decision_source": "self",
+                }
+            ]
+        )
+        assert staged.get("ok") is True, staged
+        assert not [item for item in list(staged.get("warnings") or []) if "相似度" in str(item)]
+        assert session.batch_needs_confirm() is False
+    finally:
+        manager.close()

@@ -44,6 +44,7 @@
 
 - 先判 domain，再判语义 scope 与触发条件：项目、仓库、系列、渠道、账号、环境、时间范围、否定、例外与禁止项。
 - scope 只判 `same` / `different` / `uncertain`；不同 scope 或证据不足时保留两条，不按字面相似或时间硬猜。
+- **重复（`duplicate`）不需要取代证据**：两条陈述同一事实或同一口径，且合并后的行能完整保留双方的触发条件、作用域、例外与关键数字，就可以合并。取代证据只用于「谁废掉谁」（`explicit_supersession`）。
 - 权威顺序：显式取代证据 > `(updated_at, created_at)` > 无结论。时间破平只用于同 domain、same scope、相同触发条件。
 - 较新 self 行没有显式取代证据时，不得仅凭时间删 user 行；完全平手、缺时间或 scope uncertain 时不自动裁决。
 - note 段落只用段落内的决策时间与“从旧改新”标记；`note_updated_at` 与文件 mtime 不参与裁决。
@@ -53,7 +54,8 @@
 
 - 可合并、改写、删除已有行，可修改已有 note 与段落权威，可清理已有归并分类。
 - 合并产物只能重排已有信息，不得引入新事实。
-- 不得新建归并分类，不得把不同触发条件、不同作用域或合法历史差异强行合并。
+- 合并行必须写出**双方的触发条件**，不得丢掉任何一条；要点细节超出单条上限时写进 note（`note_edits`），行内写 `读 note_xxx`。
+- 不得新建归并分类；不同作用域或合法历史差异不合并。
 - 不得用 `already_satisfied`，它不是 dream 的出口。
 - 不得用 `operator_request` 删除。
 
@@ -61,6 +63,6 @@
 
 - 每个 `deletes` 行必须在 `delete_reasons` 里有同 line 的条目。
 - `explicit_supersession` 与 `duplicate` 必须给 `replacement_line` 和 `evidence`；`newer_timestamp` 必须给 `replacement_line`。
-- 删 user 行前必须找到存活替代行，并确认它完整保留原行的触发条件、作用域、例外和用户明确决定；做不到就保留原行。
+- 删 user 行前必须找到存活替代行，并确认它保留原行的**全部触发条件**、作用域与用户明确决定；要点细节可以下沉到 note（`note_edits`），行内写 `读 note_xxx`。做不到就保留原行。
 - 新段明确取代旧段时，用 `note_section_updates` 把旧段标 `superseded`、新段标 `active`，给同 `scope_key` 与 `evidence`；确认后自动删除旧段。
 - 需要改替代段正文时再用 `note_edits`；证据不足标 `unknown`，不猜。

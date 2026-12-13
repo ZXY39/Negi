@@ -883,6 +883,20 @@ def coerce_memory_line(value: object) -> tuple[int, str]:
     return number, ""
 
 
+_NGRAM_PUNCTUATION_RE = re.compile(r"[\s，。；：、,.;:!?！？\"'`“”‘’（）()\[\]【】<>《》|—\-_~*#/\\]+")
+
+
+def _char_ngrams(text: str, size: int = 4) -> set[str]:
+    """Character n-grams of a memory line, punctuation and spacing removed.
+
+    Chinese memory lines carry no word boundaries, so overlap is measured on characters.
+    """
+    compact = _NGRAM_PUNCTUATION_RE.sub("", str(text or "")).lower()
+    if len(compact) < size:
+        return {compact} if compact else set()
+    return {compact[index : index + size] for index in range(len(compact) - size + 1)}
+
+
 @dataclass(slots=True)
 class _MemoryToolSession:
     snapshot_text: str
@@ -918,6 +932,42 @@ class _MemoryToolSession:
     dream_plan: dict[str, Any] | None = None
     allowed_memory_ids: set[str] = field(default_factory=set)
     allowed_note_refs: set[str] = field(default_factory=set)
+    # Adds in the staged batch that look like an existing resident row. The hint rides the
+    # apply_batch reply; the batch also needs a confirm so the model can turn the add into a
+    # rewrite before it lands.
+    similar_add_hits: list[str] = field(default_factory=list)
+
+    def resident_line_texts(self) -> list[str]:
+        """The resident block as `[line text]` pairs, read the way the model reads it."""
+        pairs: list[str] = []
+        for index, raw in enumerate(str(self.snapshot_text or "").splitlines(), start=1):
+            text = raw.strip()
+            if not text:
+                continue
+            body = text.split(":", 1)[1] if ":" in text[:8] else text
+            body = body.rsplit(" (note:", 1)[0]
+            pairs.append(f"{index}\t{body}")
+        return pairs
+
+    def similar_resident_lines(self, text: str, *, limit: int = 3, threshold: float = 0.6) -> list[tuple[int, float]]:
+        """Resident lines whose wording overlaps `text` most, as `(line, score)`."""
+        grams = _char_ngrams(text)
+        if not grams:
+            return []
+        scored: list[tuple[int, float]] = []
+        for entry in self.resident_line_texts():
+            line_text, _, body = entry.partition("\t")
+            other = _char_ngrams(body)
+            if not other:
+                continue
+            union = len(grams | other)
+            if not union:
+                continue
+            score = len(grams & other) / union
+            if score >= threshold:
+                scored.append((int(line_text), score))
+        scored.sort(key=lambda item: (-item[1], item[0]))
+        return scored[:limit]
 
     def note_directories(self) -> list[Path]:
         return [self.index_dir, self.notes_dir] if self.index_dir is not None else [self.notes_dir]
@@ -1068,6 +1118,7 @@ class _MemoryToolSession:
             or dict(payload.get("note_upserts") or {})
             or dict(payload.get("note_edits") or {})
             or list(payload.get("note_section_updates") or [])
+            or list(self.similar_add_hits or [])
         )
 
     def confirm_batch(self) -> dict[str, Any]:
@@ -1120,6 +1171,7 @@ class _MemoryToolSession:
         budget_rows: list[dict[str, Any]] = []
         budget_warnings: list[str] = []
         shape_warnings: list[str] = []
+        self.similar_add_hits = []
 
         def price(entry: str, content: str, note_ref: str) -> None:
             """Charge one staged body against the resident-line budget, once per entry."""
@@ -1543,6 +1595,15 @@ class _MemoryToolSession:
             or normalized_note_edits
             or normalized_note_section_updates
         )
+        similar_hits: list[str] = []
+        for index, item in enumerate(normalized_adds):
+            for line, score in self.similar_resident_lines(str(item.get("content") or "")):
+                similar_hits.append(f"adds[{index}] 与第 {line} 行相似度 {score:.2f}")
+        if similar_hits:
+            shape_warnings.append(
+                "这些新增与已有常驻行高度相似：确属重复请改交 rewrites（覆盖旧行）或 deletes+adds，"
+                "确认是新事实再 memory_apply_confirm：" + "；".join(similar_hits)
+            )
         if normalized_noop_reason and has_mutation:
             errors["noop_reason"] = "noop_reason may not be combined with add, rewrite, delete, category delete, note change, or note section update"
         if normalized_already_satisfied and (has_mutation or normalized_noop_reason):
@@ -1571,6 +1632,7 @@ class _MemoryToolSession:
         # anyone having read B's diff.
         self.confirm_count = 0
         self.previewed = False
+        self.similar_add_hits = similar_hits
         self.applied_batch = {
             "adds": normalized_adds,
             "rewrites": normalized_rewrites,
@@ -9524,6 +9586,7 @@ class MemoryManager:
                     # staged would let a confirm (or the commit gate) retry a payload that
                     # already failed, which is exactly the loop this replaces.
                     session.applied_batch = None
+                    session.similar_add_hits = []
                     failure: dict[str, Any] = {
                         "ok": False,
                         "errors": {"batch": str(preview.get("error") or "batch did not build")},
@@ -9545,7 +9608,13 @@ class MemoryManager:
                     )
                 session.previewed = True
                 staged["replaced_previous"] = replaced_previous
-                if session.batch_needs_confirm():
+                if session.similar_add_hits:
+                    staged["next_step"] = (
+                        "this batch adds rows that overlap existing ones; read the warnings, "
+                        "resubmit with rewrites if they are duplicates, otherwise call "
+                        "memory_apply_confirm() once"
+                    )
+                elif session.batch_needs_confirm():
                     staged["next_step"] = (
                         "this preview replaced the earlier one and voided its confirmation; "
                         "re-read the diff, then call memory_apply_confirm() once"
@@ -9563,9 +9632,11 @@ class MemoryManager:
             """Land the staged batch after reviewing its preview. Call once.
 
             Required for every batch that removes or overwrites existing content: deletes,
-            category_deletes, note_upserts, note_edits and note_section_updates. Adds and
-            row rewrites land as soon as they are staged, and a batch that changes nothing
-            (noop_reason / already_satisfied) never needs this call.
+            category_deletes, note_upserts, note_edits and note_section_updates. It is also
+            required when an add overlaps an existing resident row - the reply's warnings name
+            the line, and a duplicate can still be turned into a rewrite before it lands.
+            Adds and row rewrites otherwise land as soon as they are staged, and a batch that
+            changes nothing (noop_reason / already_satisfied) never needs this call.
             """
 
             return session.confirm_batch()
@@ -9837,6 +9908,8 @@ class MemoryManager:
             f"不要指望靠删字压进上限。\n"
             "工作流：\n"
             "- 先扫描全部行卡与紧凑 note 索引，找出重复、冲突、过时或可合并的族。\n"
+            "- 紧凑索引里 `owner_count` ≥ 4 或带候选标志的 note 先读正文：重复与过时集中在这些 note 上，"
+            "读完再定组。\n"
             "- 对候选 note 调 memory_read_notes 读正文、section 卡与候选对；"
             "需要补读压缩行全文时调 memory_read_entry。\n"
             "- 调 memory_dream_plan 提交 opened_note_refs、action groups 与 uncertain；"
