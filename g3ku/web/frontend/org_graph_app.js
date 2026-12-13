@@ -2957,9 +2957,8 @@ function restoreTaskDetailViewState(
     const getArtifactContent = () => U.artifactContent;
     const applyTaskListScroll = (host, wanted) => {
         if (!(host instanceof HTMLElement)) return;
-        if (typeof applyTaskScrollTopIfReachable === "function") {
-            applyTaskScrollTopIfReachable(host, wanted);
-            if (typeof holdTaskDetailScrollTop === "function") holdTaskDetailScrollTop(host, wanted);
+        if (typeof applyTaskListScrollTop === "function") {
+            applyTaskListScrollTop(host, wanted);
             return;
         }
         setElementScrollTop(host, wanted);

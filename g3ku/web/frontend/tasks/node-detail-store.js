@@ -239,6 +239,19 @@ function applyTaskScrollTopIfReachable(host, wanted) {
     return true;
 }
 
+// 没有位置要还（首帧，或这一节从没滚过）时不读 scrollHeight/clientHeight：那两个读数
+// 会强制同步布局，而落位就排在整段重建之后，布局正脏。零目标直接写。
+function applyTaskListScrollTop(host, wanted) {
+    if (!(host instanceof HTMLElement)) return;
+    if (Number(wanted) > 0) {
+        applyTaskScrollTopIfReachable(host, wanted);
+        holdTaskDetailScrollTop(host, wanted);
+        return;
+    }
+    if (typeof setElementScrollTop === "function") setElementScrollTop(host, 0);
+    else host.scrollTop = 0;
+}
+
 function cancelTaskDetailScrollHold(host) {
     if (!(host instanceof HTMLElement)) return;
     host.__taskScrollHoldSeq = Number(host.__taskScrollHoldSeq || 0) + 1;

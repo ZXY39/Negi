@@ -2222,8 +2222,7 @@ function renderMessageList(node, { viewState = null } = {}) {
     if (shouldReplace) {
         const currentTraceList = U.adMessages?.querySelector(".task-trace-list");
         if (currentTraceList instanceof HTMLElement) {
-            applyTaskScrollTopIfReachable(currentTraceList, preservedScrollTop);
-            holdTaskDetailScrollTop(currentTraceList, preservedScrollTop);
+            applyTaskListScrollTop(currentTraceList, preservedScrollTop);
         }
     }
     return shouldReplace;
@@ -2271,8 +2270,7 @@ function renderSpawnReviewTrace(node, { viewState = null } = {}) {
     if (shouldReplace) {
         const currentTraceList = U.adSpawnReviews?.querySelector(".task-trace-list");
         if (currentTraceList instanceof HTMLElement) {
-            applyTaskScrollTopIfReachable(currentTraceList, preservedScrollTop);
-            holdTaskDetailScrollTop(currentTraceList, preservedScrollTop);
+            applyTaskListScrollTop(currentTraceList, preservedScrollTop);
         }
     }
     return shouldReplace;
@@ -2737,8 +2735,7 @@ function renderExecutionTrace(node, { viewState = null } = {}) {
     if (effectiveViewState && shouldReplace) {
         const currentTraceList = U.adFlow?.querySelector(".task-trace-list");
         if (currentTraceList instanceof HTMLElement) {
-            applyTaskScrollTopIfReachable(currentTraceList, preservedTraceScrollTop);
-            holdTaskDetailScrollTop(currentTraceList, preservedTraceScrollTop);
+            applyTaskListScrollTop(currentTraceList, preservedTraceScrollTop);
         }
     }
     refreshLiveDurationBadges();
@@ -2898,8 +2895,7 @@ function renderTaskOutputList(host, { entries, emptyText = "", fallbackText = ""
     if (shouldReplace) {
         const currentTraceList = host.querySelector(".task-trace-list");
         if (currentTraceList instanceof HTMLElement) {
-            applyTaskScrollTopIfReachable(currentTraceList, preservedScrollTop);
-            holdTaskDetailScrollTop(currentTraceList, preservedScrollTop);
+            applyTaskListScrollTop(currentTraceList, preservedScrollTop);
         }
     }
     return shouldReplace;
