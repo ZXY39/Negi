@@ -43,7 +43,6 @@ import asyncio
 import base64
 import hashlib
 import io
-import json
 import mimetypes
 import random
 import re
@@ -118,10 +117,6 @@ _MAX_INBOUND_ATTACHMENTS = 4
 _INBOUND_COALESCE_SECONDS = 5.0
 _INBOUND_COALESCE_QUIET_SECONDS = 1.0
 _INBOUND_COALESCE_MAX_SECONDS = 8.0
-# 随 @ 一起提交的未读区间上限（JSON 字符）。服务端 digest 正文上限是 512k，
-# 这里留出块头与附件的余量：超了就从尾部保留、把丢弃区间报给模型，而不是让
-# 整个 @ 提交被 413 拒掉。
-_UNREAD_DIGEST_MAX_CHARS = 400_000
 _MEDIA_DOWNLOAD_CHUNK_BYTES = 64 * 1024
 # QQ 媒体 URL 在事件落地的那一瞬间不一定可读（实测同一条语音链接先失败、几分钟后
 # 返回 200 audio/mp3），所以取一次不算数：允许一次短延时重试。
@@ -1147,38 +1142,6 @@ def _batch_idempotency_key(event_ids: list[str]) -> str:
     return f"qq-batch-{digest}"
 
 
-def _limited_unread_rows(
-    rows: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], dict[str, int] | None]:
-    """未读区间超预算时只保留尾部，并说清丢了哪一段。
-
-    未读是随 @ 消息一起提交的，服务端有 512k 字符上限；整段超限会让这一发直接
-    413，等于 @ 消息也发不出去。所以丢前段、留最近的（模型最可能需要回应的），
-    丢弃区间写进 ``omitted``，服务端把它渲染进块头——不静默丢内容。
-    """
-    if not rows:
-        return [], None
-    kept: list[dict[str, Any]] = []
-    used = 0
-    index = len(rows) - 1
-    while index >= 0:
-        cost = len(json.dumps(rows[index], ensure_ascii=False)) + 1
-        if kept and used + cost > _UNREAD_DIGEST_MAX_CHARS:
-            break
-        kept.append(rows[index])
-        used += cost
-        index -= 1
-    kept.reverse()
-    dropped = rows[: index + 1]
-    if not dropped:
-        return kept, None
-    return kept, {
-        "from": int(dropped[0].get("n") or 0),
-        "to": int(dropped[-1].get("n") or 0),
-        "count": len(dropped),
-    }
-
-
 async def run_qq_official_bridge(
     *,
     app_id: str,
@@ -1380,15 +1343,10 @@ async def run_qq_official_bridge(
             # 每次提交都幂等校验 pump 存活：pump 意外终结（如 shutdown 竞态取消）时
             # 靠下一条用户消息自愈，而不是让该会话的出站永久无人消费。
             _spawn_pump(session_id, external_key)
-            # 群里的「未读」随这一发一起走：@ 是唯一需要模型立刻看见历史的时刻，而
-            # 心跳要等会话空闲才注入，长回合下 @ 回合自己看不到前面说过什么。取的是
-            # 同一个 history store 的未消费区间，所以这一发送过之后不再生成 digest
-            # 事件（下面标消费），同一区间不会既随 @ 又走心跳。
-            #
-            # 这里不看 `groupScanMin/MaxMinutes`：那是「不 @ 时多久汇总一次」的随机
-            # 间隔，@ 是显式的即时请求，等它没有意义。代价是要和定时器抢：取区间时
-            # 在 digest 锁内把区间占住（`pending_n`），定时器那一拍就会按既有的
-            # 「上一份没消费不叠发」判据让路；提交成功即销账并重抽间隔，失败释放占用。
+            # 群里的未发消息随这一发立刻冲刷：@ 是唯一需要模型马上看见历史的时刻，
+            # 定时器还要等随机间隔。这里只在 digest 锁内把区间占住（`pending_n`），
+            # 区间上界交给服务端自己读文件渲染成提醒；消费位由提醒真正注入时推进，
+            # 所以提交成功后不销账，定时器那一拍按「上一份没消费不叠发」让路。
             unread_payload: dict[str, Any] | None = None
             if batch.chat_type == "group":
                 resolved_unread = await _store_for_group(external_key)
@@ -1399,11 +1357,8 @@ async def run_qq_official_bridge(
                         unread_rows, unread_stats = await asyncio.to_thread(
                             unread_store.build_digest
                         )
-                        kept_rows, dropped = _limited_unread_rows(unread_rows)
-                        if kept_rows:
-                            unread_payload = {"messages": kept_rows}
-                            if dropped is not None:
-                                unread_payload["omitted"] = dropped
+                        if unread_rows:
+                            unread_payload = {"n_end": int(unread_stats.n_end or 0)}
                             unread_state["pending_n"] = int(unread_stats.n_end or 0)
             # 会话正忙、消息已排队（`status:"queued"`）时桥保持静默：排队条目在转录里是
             # durable 的 `pending` 行，会话回到空闲后由派发通道照常接住，追发的用户已经
@@ -1421,18 +1376,10 @@ async def run_qq_official_bridge(
                 metadata={"chat_type": batch.chat_type} if batch.chat_type else None,
                 unread_digest=unread_payload,
             )
-            if unread_payload is not None and unread_store is not None:
-                # 提交成功（含 `queued`：那一份在转录里已是 durable 的 pending 行）才销账。
-                # 失败不销账，未读自然留给下一份定时 digest 兜底。
-                consumed_n = max(int(item.get("n") or 0) for item in unread_payload["messages"])
-                if consumed_n > 0:
-                    await asyncio.to_thread(unread_store.mark_consumed, consumed_n)
-                if unread_state is not None:
-                    # 这一发已经把区间交给运行时的，占用解除；随机间隔从此刻重抽，
-                    # 下一次定时汇总不与刚发出去的这批重叠。
-                    unread_state["pending_n"] = 0
-                    unread_state["next_interval_seconds"] = 0.0
-                    unread_state["wake"].set()
+            if unread_payload is not None and unread_state is not None:
+                # 区间已交给运行时；随机间隔从此刻重抽，下一次定时汇总不与这批重叠。
+                unread_state["next_interval_seconds"] = 0.0
+                unread_state["wake"].set()
             payload = response if isinstance(response, dict) else {}
             if payload.get("binding"):
                 # 绑定码的确认与排队回执共用 `receipt` 这一个字段，但只有前者要投给用户：
@@ -1479,7 +1426,7 @@ async def run_qq_official_bridge(
             history_stores[session_id] = store
         return store, session_id
 
-    async def _record_group_message(message) -> None:
+    async def _record_group_message(message, *, at_bot: bool = False) -> None:
         external_key = external_key_for_group(getattr(message, "group_openid", ""))
         resolved = await _store_for_group(external_key)
         if resolved is None:
@@ -1513,7 +1460,7 @@ async def run_qq_official_bridge(
             )
         sender = _sender_of(message, "group")
         sender_id = str(sender.get("id") or "")
-        # 非 @ 消息也记被动引用：digest 在 5 分钟窗口内回复时仍可走被动形状，
+        # 这条消息的回复窗口：digest 在窗口内回复时仍可走被动形状，
         # 不必依赖群主动消息权限。
         _note_passive_ref(state, external_key, getattr(message, "id", ""))
         await asyncio.to_thread(
@@ -1523,10 +1470,19 @@ async def run_qq_official_bridge(
             sender_name=str(sender.get("name") or ""),
             role=str(sender.get("role") or ""),
             is_master=sender_id.lower() in state.owner_ids,
+            at_bot=at_bot,
             files=media,
             message_id=str(getattr(message, "id", "") or ""),
         )
         _ensure_digest_task(session_id)
+
+    async def _flush_group_now(external_key: str) -> bool:
+        """有 @ 命中就立刻冲刷未发送的群消息：不等随机间隔。"""
+        resolved = await _store_for_group(external_key)
+        if resolved is None:
+            return False
+        store, session_id = resolved
+        return await _send_digest_now(session_id, store, source="mention")
 
     def _ensure_digest_task(session_id: str) -> None:
         existing = digest_tasks.get(session_id)
@@ -1577,15 +1533,8 @@ async def run_qq_official_bridge(
             interval_seconds = _digest_interval_seconds()
             payload = {
                 "digest_id": f"qq-digest:{session_id}:{stats.n_end}",
-                "window_start": stats.window_start,
-                "window_end": stats.window_end,
-                "message_count": stats.message_count,
-                "file_count": stats.file_count,
-                "participant_count": stats.participant_count,
-                "has_master": stats.has_master,
-                "n_start": stats.n_start,
-                "n_end": stats.n_end,
-                "messages": rows,
+                # 服务端自己读群历史渲染模型面 artifact；桥只钉住区间上界。
+                "n_end": int(stats.n_end or 0),
                 # 心跳回合用这个值告诉模型：再有新的全局消息时，下一次汇总大约在多久后。
                 "next_push_in_seconds": round(interval_seconds, 1),
             }
@@ -2675,9 +2624,15 @@ async def run_qq_official_bridge(
 
         async def _dispatch_group(self, message):
             external_key = external_key_for_group(getattr(message, "group_openid", ""))
-            # 未读区间不再单独推心跳：提交这一批时由 `_submit_inbound_batch` 取同一份
-            # 未消费区间随消息带上（服务端渲染成前置块），提交成功后再标记消费。
-            await self._dispatch(external_key, message, chat_type="group")
+            sender = _sender_of(message, "group")
+            if str(sender.get("id") or "").lower() in state.owner_ids:
+                # 操作员的 @ 才是消息本体；未发区间随这一发立刻冲刷成提醒。
+                await self._dispatch(external_key, message, chat_type="group")
+                return
+            # 其他成员的 @ 只进群文件并立刻冲刷：不创建用户回合，回复窗口照记，
+            # 模型读提醒后自行决定回不回。
+            await _record_group_message(message, at_bot=True)
+            await _flush_group_now(external_key)
 
         async def _background_group_message(self, message):
             # 非 @ 消息只做历史记录，不调用 /messages、不创建回合。

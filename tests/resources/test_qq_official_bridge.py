@@ -26,6 +26,13 @@ import pytest
 
 from g3ku.qq_official import bridge as bridge_module
 
+_OWNER_OPENID = "OWNER1"
+
+
+def _owner_author() -> SimpleNamespace:
+    """操作员身份：只有他的 @ 才是消息本体，其他成员的 @ 只进群文件并触发冲刷。"""
+    return SimpleNamespace(member_openid=_OWNER_OPENID, username="Master", member_role="owner")
+
 
 class FakeRoute:
     """botpy ``Route`` 替身：域名、路径参数与沙盒切换按真实 Route 的算法走。"""
@@ -263,6 +270,7 @@ async def test_bridge_uses_async_entry_and_wires_messages(monkeypatch: pytest.Mo
             token="t",
             base_url="http://127.0.0.1:1/api/v1",
             on_state=lambda state, detail: states.append((state, detail)),
+            owner_openids=[_OWNER_OPENID],
         ),
         name="test-qq-bridge",
     )
@@ -275,8 +283,10 @@ async def test_bridge_uses_async_entry_and_wires_messages(monkeypatch: pytest.Mo
         await client.on_ready()
         assert ("connected", "") in states
 
-        # Incoming group @-message → /api/v1 session + message with idempotency key.
-        message = SimpleNamespace(group_openid="g1", content="@bot hi", id="m1")
+        # Incoming group @-message from the operator → /api/v1 session + message with idempotency key.
+        message = SimpleNamespace(
+            group_openid="g1", content="@bot hi", id="m1", author=_owner_author()
+        )
         await client.on_group_at_message_create(message)
         ext = FakeExternalApiClient.instances[-1]
         await _wait_until(lambda: ext.sent)
@@ -344,6 +354,7 @@ async def test_bridge_routes_full_mode_group_message(monkeypatch: pytest.MonkeyP
             token="t",
             base_url="http://127.0.0.1:1/api/v1",
             on_state=lambda state, detail: None,
+            owner_openids=[_OWNER_OPENID],
         ),
         name="test-qq-bridge-full-group",
     )
@@ -351,7 +362,10 @@ async def test_bridge_routes_full_mode_group_message(monkeypatch: pytest.MonkeyP
         await _wait_until(lambda: FakeClient.instances and FakeClient.instances[-1].started)
         client = FakeClient.instances[-1]
         message = SimpleNamespace(
-            group_openid="g1", content="<@BOT12345678> 普通群消息", id="m2"
+            group_openid="g1",
+            content="<@BOT12345678> 普通群消息",
+            id="m2",
+            author=_owner_author(),
         )
         await client.on_group_message_create(message)
         ext = FakeExternalApiClient.instances[-1]
@@ -366,10 +380,10 @@ async def test_bridge_routes_full_mode_group_message(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.asyncio
-async def test_at_mention_carries_unread_digest_with_the_submission(
+async def test_at_mention_pins_the_pending_range_for_the_server(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
-    """@ 之前的未读群消息随这次提交一起走，提交成功后销账、不再单独推 digest。"""
+    """@ 命中立即冲刷未发区间：桥只钉住区间上界，消费位留给提醒真正注入时推进。"""
     _install_fake_botpy(monkeypatch)
     monkeypatch.setattr(bridge_module, "ExternalApiClient", FakeExternalApiClient)
     monkeypatch.setattr(
@@ -388,6 +402,7 @@ async def test_at_mention_carries_unread_digest_with_the_submission(
             on_state=lambda state, detail: None,
             scan_min_minutes=60.0,
             scan_max_minutes=60.0,
+            owner_openids=[_OWNER_OPENID],
         ),
         name="test-qq-bridge-at-unread",
     )
@@ -402,25 +417,86 @@ async def test_at_mention_carries_unread_digest_with_the_submission(
         await _wait_until(lambda: ext.ensured)
 
         await client.on_group_message_create(
-            SimpleNamespace(group_openid="g-at-unread", content="<@BOT12345678> 在吗", id="m2")
+            SimpleNamespace(
+                group_openid="g-at-unread",
+                content="<@BOT12345678> 在吗",
+                id="m2",
+                author=_owner_author(),
+            )
         )
         await _wait_until(lambda: ext.sent, timeout=9.0)
 
         assert ext.sent[0][1] == "@机器人 在吗"
-        # 未读区间跟着这一发走，而不是另外推一份心跳 digest。
+        # 未发区间随这一发走，而不是另外推一份 digest 心跳。
         assert ext.digests == []
-        unread = ext.sent_unread[0]
-        assert unread["messages"][0]["text"] == "先发的普通消息"
-        assert unread["messages"][0]["n"] == 1
-        assert "omitted" not in unread
+        assert ext.sent_unread[0] == {"n_end": 1}
 
-        # 提交成功后区间已销账：下一次 @ 不再重复带同一段历史。
+        # 桥不销账：提醒被注入之前，同一区间仍钉在下一发上（服务端按去重键不重复提醒）。
         await client.on_group_message_create(
-            SimpleNamespace(group_openid="g-at-unread", content="<@BOT12345678> 再来", id="m3")
+            SimpleNamespace(
+                group_openid="g-at-unread",
+                content="<@BOT12345678> 再来",
+                id="m3",
+                author=_owner_author(),
+            )
         )
         await _wait_until(lambda: len(ext.sent) >= 2, timeout=9.0)
-        assert ext.sent_unread[1] == {}
+        assert ext.sent_unread[1] == {"n_end": 1}
         assert ext.digests == []
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+@pytest.mark.asyncio
+async def test_non_owner_mention_is_recorded_and_flushed_without_a_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """其他成员的 @ 不再是消息本体：只进群文件并立刻冲刷成提醒。"""
+    _install_fake_botpy(monkeypatch)
+    monkeypatch.setattr(bridge_module, "ExternalApiClient", FakeExternalApiClient)
+    monkeypatch.setattr(
+        bridge_module,
+        "group_history_root",
+        lambda session_key, create=False: tmp_path / "group-inbox",
+    )
+
+    task = asyncio.create_task(
+        bridge_module.run_qq_official_bridge(
+            app_id="100",
+            app_secret="sekrit",
+            sandbox=False,
+            token="t",
+            base_url="http://127.0.0.1:1/api/v1",
+            on_state=lambda state, detail: None,
+            scan_min_minutes=60.0,
+            scan_max_minutes=60.0,
+            owner_openids=[_OWNER_OPENID],
+        ),
+        name="test-qq-bridge-non-owner-at",
+    )
+    try:
+        await _wait_until(lambda: FakeClient.instances and FakeClient.instances[-1].started)
+        client = FakeClient.instances[-1]
+        ext = FakeExternalApiClient.instances[-1]
+
+        await client.on_group_message_create(
+            SimpleNamespace(
+                group_openid="g-third",
+                content="<@BOT12345678> 在吗",
+                id="m1",
+                author=SimpleNamespace(
+                    member_openid="OTHER1", username="小明", member_role="member"
+                ),
+            )
+        )
+        await _wait_until(lambda: ext.digests, timeout=9.0)
+        assert ext.sent == []
+        assert ext.digests[0][1]["n_end"] == 1
+
+        senders = (tmp_path / "group-inbox" / "senders.jsonl").read_text(encoding="utf-8")
+        assert '"at_bot":true' in senders
     finally:
         task.cancel()
         with suppress(asyncio.CancelledError):
@@ -548,7 +624,15 @@ async def test_bridge_records_non_at_group_message_without_turn(
         row = json.loads(history_path.read_text(encoding="utf-8").splitlines()[0])
         assert row["n"] == 1
         assert row["text"] == "普通群消息"
-        assert row["sender_id"] == ""
+        assert "sender_id" not in row
+        sender = json.loads(
+            (tmp_path / "group-inbox" / "senders.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()[0]
+        )
+        assert sender["n"] == 1
+        assert sender["sender_id"] == ""
+        assert sender["at_bot"] is False
     finally:
         task.cancel()
         with suppress(asyncio.CancelledError):
@@ -711,6 +795,7 @@ async def _start_bridge(
             base_url="http://127.0.0.1:1/api/v1",
             on_state=lambda state, detail: states.append((state, detail)),
             inbound_coalesce_seconds=coalesce_seconds,
+            owner_openids=[_OWNER_OPENID],
         ),
         name="test-qq-bridge",
     )
@@ -1043,6 +1128,7 @@ async def test_coalesced_group_at_submits_unread_in_the_same_request(
             scan_min_minutes=60.0,
             scan_max_minutes=60.0,
             inbound_coalesce_seconds=0.2,
+            owner_openids=[_OWNER_OPENID],
         ),
         name="test-qq-bridge-coalesced-at",
     )
@@ -1057,12 +1143,17 @@ async def test_coalesced_group_at_submits_unread_in_the_same_request(
         await _wait_until(lambda: ext.ensured)
 
         await client.on_group_message_create(
-            SimpleNamespace(group_openid="g-order", content="<@BOT12345678> 在吗", id="m2")
+            SimpleNamespace(
+                group_openid="g-order",
+                content="<@BOT12345678> 在吗",
+                id="m2",
+                author=_owner_author(),
+            )
         )
         await _wait_until(lambda: ext.sent)
         assert ext.order == ["send"]
         assert ext.sent[0][1] == "@机器人 在吗"
-        assert ext.sent_unread[0]["messages"][0]["text"] == "先发的普通消息"
+        assert ext.sent_unread[0] == {"n_end": 1}
     finally:
         task.cancel()
         with suppress(asyncio.CancelledError):
@@ -1332,6 +1423,7 @@ async def test_passive_expiry_failure_is_not_retried(monkeypatch: pytest.MonkeyP
             token="t",
             base_url="http://127.0.0.1:1/api/v1",
             on_state=lambda state, detail: None,
+            owner_openids=[_OWNER_OPENID],
         ),
         name="test-qq-bridge-expired",
     )
@@ -2127,7 +2219,13 @@ async def test_pump_maps_attachment_mime_to_platform_file_type(monkeypatch: pyte
     task, client = await _start_bridge(monkeypatch, media)
     try:
         await client.on_group_at_message_create(
-            SimpleNamespace(group_openid="g1", content="hi", id="m9", attachments=[])
+            SimpleNamespace(
+                group_openid="g1",
+                content="hi",
+                id="m9",
+                attachments=[],
+                author=_owner_author(),
+            )
         )
         ext = FakeExternalApiClient.instances[-1]
         await ext.events.put(
@@ -2277,7 +2375,13 @@ async def test_markdown_rejection_falls_back_to_text_shape_once(
 
 
 def _group_message(content: str = "在吗", message_id: str = "gm1") -> SimpleNamespace:
-    return SimpleNamespace(group_openid="g1", content=content, id=message_id, attachments=[])
+    return SimpleNamespace(
+        group_openid="g1",
+        content=content,
+        id=message_id,
+        attachments=[],
+        author=_owner_author(),
+    )
 
 
 def _webp_bytes() -> bytes:
@@ -3376,25 +3480,4 @@ async def test_outbound_sticker_only_reply_sends_the_media_alone(
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
-
-
-def test_limited_unread_rows_keeps_the_tail_and_reports_the_drop() -> None:
-    rows = [
-        {"n": index, "text": "水" * 200_000, "ts": "2026-12-04T09:00:00"}
-        for index in range(1, 5)
-    ]
-
-    kept, dropped = bridge_module._limited_unread_rows(rows)
-
-    assert [item["n"] for item in kept] == [4]
-    assert dropped == {"from": 1, "to": 3, "count": 3}
-
-
-def test_limited_unread_rows_keeps_everything_when_it_fits() -> None:
-    rows = [{"n": index, "text": "short"} for index in range(1, 4)]
-
-    kept, dropped = bridge_module._limited_unread_rows(rows)
-
-    assert [item["n"] for item in kept] == [1, 2, 3]
-    assert dropped is None
 

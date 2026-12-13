@@ -254,11 +254,11 @@ class WebSessionHeartbeatService:
         return True
 
     def enqueue_channel_digest(self, session_id: str, payload: dict[str, Any] | None) -> bool:
-        """Queue one background group digest for an external channel session.
+        """Queue one group-message reminder for an external channel session.
 
-        The bridge owns the random timer and the history file; this lane only
-        turns the digest into an internal heartbeat turn. Duplicate digests for
-        the same ``n_end`` are rejected by the event queue's dedupe set.
+        The bridge owns the timer and the history files; this lane only turns the
+        rendered batch into a notice-lane event. Duplicate reminders for the same
+        ``n_end`` are rejected by the event queue's dedupe set.
         """
         normalized = dict(payload or {})
         key = str(session_id or "").strip()
@@ -1609,6 +1609,35 @@ class WebSessionHeartbeatService:
                 dispatched,
             )
 
+    def _holds_group_reminder_for_follow_up(
+        self,
+        key: str,
+        events: list[SessionHeartbeatEvent],
+    ) -> bool:
+        """群消息提醒要不要等排队的那条 follow-up。
+
+        会话还有没被接走的补充消息时，提醒先不交：否则它会在在飞回合的下一跳先到，
+        而 @ 本体要等工具边界后的下一回合才进来，模型可能先按提醒处理完。排队项被
+        drain 后队列为空，本闸门自然放行，提醒与 @ 本体落在同一跳。
+        """
+        if not any(
+            str(event.reason or "").strip().lower() == "channel_digest" for event in events
+        ):
+            return False
+        get_session = getattr(self._runtime_manager, "get", None)
+        if not callable(get_session):
+            return False
+        session = get_session(key)
+        if session is None:
+            return False
+        probe = getattr(session, "has_any_queued_follow_up_messages", None)
+        if not callable(probe):
+            return False
+        try:
+            return bool(probe())
+        except Exception:  # noqa: BLE001 - 探测失败按"没有排队项"处理，不卡住提醒
+            return False
+
     def _select_ready_events(self, key: str) -> tuple[list[SessionHeartbeatEvent], Any] | None:
         """本会话此刻可投的事件（已刷新、已剔除注入过的）；没有就 None。
 
@@ -1648,6 +1677,12 @@ class WebSessionHeartbeatService:
                 )
                 injected_ids = {event.event_id for event in already_injected}
                 events = [event for event in events if event.event_id not in injected_ids]
+        if self._holds_group_reminder_for_follow_up(key, events):
+            events = [
+                event
+                for event in events
+                if str(event.reason or "").strip().lower() != "channel_digest"
+            ]
         if not events:
             return None
         return events, persisted_session

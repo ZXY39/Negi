@@ -117,6 +117,10 @@ class _FakeRuntimeManager:
     def __init__(self, session) -> None:
         self._session = session
 
+    def get(self, session_id):
+        _ = session_id
+        return self._session
+
     def get_or_create(self, **kwargs):
         _ = kwargs
         return self._session
@@ -892,3 +896,39 @@ def test_discard_internal_prompt_messages_leaves_heartbeat_rows_alone() -> None:
     )
     assert agent._discard_internal_prompt_messages(persisted, "t2") == 1
     assert (persisted.messages[2].get("metadata") or {}).get("_transcript_state") == "discarded"
+
+
+async def test_group_reminder_waits_for_the_queued_follow_up(tmp_path: Path) -> None:
+    """会话还有没被接走的排队 follow-up 时，群消息提醒不交给在飞回合的下一跳。
+
+    否则提醒会比 @ 本体先到（@ 本体要等工具边界后的下一回合），模型可能先按提醒
+    处理完。排队项被 drain 后队列为空，闸门放行，提醒与 @ 本体落在同一跳。
+    """
+    persisted = _FakePersistedSession()
+    store = _FakeStore()
+    session = _FrontdoorTurnSession(output="")
+    session.has_any_queued_follow_up_messages = lambda: True  # type: ignore[attr-defined]
+    service = _build_service(tmp_path, session, persisted, store)
+    _enqueue(
+        service,
+        reason="channel_digest",
+        dedupe_key="channel-digest:key:7",
+        payload={
+            "message_count": 1,
+            "n_start": 7,
+            "n_end": 7,
+            "artifact_ref": "artifact:batch-7",
+            "last_n": 7,
+            "last_s": 2,
+            "last_text": "hi",
+        },
+    )
+
+    assert service.heartbeat_notice_payload(KEY) is None
+    assert service._events.has_events(KEY)
+
+    session.has_any_queued_follow_up_messages = lambda: False  # type: ignore[attr-defined]
+    payload = service.heartbeat_notice_payload(KEY)
+    assert payload is not None
+    assert "Group messages arrived in the QQ group" in str(payload["text"])
+    assert 'content_open(ref="artifact:batch-7")' in str(payload["text"])

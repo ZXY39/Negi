@@ -1,9 +1,13 @@
 """Per-group inbound history for the official QQ adapter.
 
-Non-@ group messages do not create turns. They are appended here as compact
-JSONL plus media files; a digest heartbeat later points the model at the
-artifact. The store is deliberately boring: one JSONL file, one media dir, one
-state file, and an atomic rewrite for retention/size cleanup.
+Group messages that do not become a turn are appended here as compact JSONL
+plus media files; a reminder later points the model at one artifact per batch.
+
+``messages.jsonl`` is the model-facing shape (n / ts / text / files) and carries
+no identity at all. ``senders.jsonl`` is the server-side sidecar keyed by the
+same ``n`` (sender openid, nickname, role, operator flag, whether the row
+mentioned the bot). Rows written before the split keep their identity inline
+and are still readable.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ DEFAULT_SCAN_MIN_MINUTES = 2
 DEFAULT_SCAN_MAX_MINUTES = 5
 _MEDIA_DIR = "media"
 _MESSAGES_FILE = "messages.jsonl"
+_SENDERS_FILE = "senders.jsonl"
 _STATE_FILE = "state.json"
 # 同一群的 bridge 写入与 heartbeat 注入消费是不同实例；共享一把进程内锁，
 # 避免 state.json 的读改写互相覆盖。
@@ -102,6 +107,10 @@ class GroupHistoryStore:
         return self.root / _MESSAGES_FILE
 
     @property
+    def senders_path(self) -> Path:
+        return self.root / _SENDERS_FILE
+
+    @property
     def media_dir(self) -> Path:
         return self.root / _MEDIA_DIR
 
@@ -165,6 +174,7 @@ class GroupHistoryStore:
         sender_name: str,
         role: str,
         is_master: bool,
+        at_bot: bool = False,
         files: Iterable[dict[str, Any]] | None = None,
         message_id: str = "",
     ) -> int | None:
@@ -206,18 +216,29 @@ class GroupHistoryStore:
                 )
             if not text.strip() and not stored_files:
                 return None
-            line = {
+            line: dict[str, Any] = {"n": n, "ts": _iso_now(), "text": str(text or "")}
+            if stored_files:
+                line["files"] = stored_files
+            sender_line: dict[str, Any] = {
                 "n": n,
-                "ts": _iso_now(),
                 "sender_id": str(sender_id or ""),
                 "sender_name": str(sender_name or ""),
                 "role": str(role or ""),
                 "master": bool(is_master),
-                "text": str(text or ""),
-                "files": stored_files,
+                "at_bot": bool(at_bot),
             }
             if message_id:
-                line["mid"] = str(message_id)
+                sender_line["mid"] = str(message_id)
+            # 侧车先落：主行写失败时留下的孤儿侧车行在 join 时被忽略，而主行先落
+            # 再丢侧车会让这条消息彻底失去身份（roster 认不出、master 判定失效）。
+            try:
+                with self.senders_path.open("a", encoding="utf-8") as handle:
+                    handle.write(
+                        json.dumps(sender_line, ensure_ascii=False, separators=(",", ":")) + "\n"
+                    )
+            except OSError as exc:
+                logger.warning("qq-official group history sender append failed: {}", exc)
+                return None
             try:
                 with self.messages_path.open("a", encoding="utf-8") as handle:
                     handle.write(json.dumps(line, ensure_ascii=False, separators=(",", ":")) + "\n")
@@ -228,8 +249,14 @@ class GroupHistoryStore:
             line_bytes = len(
                 json.dumps(line, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             ) + 1
-            state["usage_bytes"] = int(state.get("usage_bytes") or 0) + line_bytes + sum(
-                int(item.get("size") or 0) for item in stored_files
+            sender_bytes = len(
+                json.dumps(sender_line, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            ) + 1
+            state["usage_bytes"] = (
+                int(state.get("usage_bytes") or 0)
+                + line_bytes
+                + sender_bytes
+                + sum(int(item.get("size") or 0) for item in stored_files)
             )
             self._write_state(state)
             if int(state["usage_bytes"]) > self.max_bytes:
@@ -257,10 +284,50 @@ class GroupHistoryStore:
         rows.sort(key=lambda item: int(item.get("n") or 0))
         return rows
 
+    def read_senders(self) -> dict[int, dict[str, Any]]:
+        senders: dict[int, dict[str, Any]] = {}
+        try:
+            with self.senders_path.open("r", encoding="utf-8") as handle:
+                for raw in handle:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    try:
+                        item = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(item, dict):
+                        continue
+                    n = int(item.get("n") or 0)
+                    if n > 0:
+                        senders[n] = item
+        except FileNotFoundError:
+            return {}
+        except OSError as exc:
+            logger.warning("qq-official group history sender read failed: {}", exc)
+        return senders
+
+    def read_identified_messages(self) -> list[dict[str, Any]]:
+        """主文件行 + 侧车身份；老行自带身份字段时以行内为准。"""
+        rows = self.read_messages()
+        if not rows:
+            return []
+        senders = self.read_senders()
+        merged: list[dict[str, Any]] = []
+        for row in rows:
+            n = int(row.get("n") or 0)
+            side = senders.get(n) or {}
+            item = dict(row)
+            for key in ("sender_id", "sender_name", "role", "master", "at_bot", "mid"):
+                if key not in item and key in side:
+                    item[key] = side[key]
+            merged.append(item)
+        return merged
+
     def build_digest(self) -> tuple[list[dict[str, Any]], DigestStats]:
         state = self._read_state()
         last = int(state.get("last_consumed_n") or 0)
-        rows = [item for item in self.read_messages() if int(item.get("n") or 0) > last]
+        rows = [item for item in self.read_identified_messages() if int(item.get("n") or 0) > last]
         stats = self._stats(rows)
         return rows, stats
 
@@ -349,12 +416,21 @@ class GroupHistoryStore:
                     self._write_state(state)
                     return
                 # 容量淘汰：从最旧开始，直到估算可用空间回落到上限内。
+                senders = self.read_senders()
                 freed = 0
                 while kept and total - freed > self.max_bytes:
                     item = kept.pop(0)
                     removed.append(item)
-                    freed += self._message_bytes(item)
+                    freed += self._message_bytes(item) + self._sender_bytes(
+                        senders.get(int(item.get("n") or 0))
+                    )
             self._rewrite(kept, removed, state)
+
+    @staticmethod
+    def _sender_bytes(row: dict[str, Any] | None) -> int:
+        if not row:
+            return 0
+        return len(json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 1
 
     @staticmethod
     def _message_bytes(item: dict[str, Any]) -> int:
@@ -381,6 +457,18 @@ class GroupHistoryStore:
             for item in kept:
                 handle.write(json.dumps(item, ensure_ascii=False, separators=(",", ":")) + "\n")
         os.replace(tmp, self.messages_path)
+        removed_ns = {int(item.get("n") or 0) for item in removed}
+        senders = self.read_senders()
+        if senders:
+            senders_tmp = self.senders_path.with_suffix(".tmp")
+            with senders_tmp.open("w", encoding="utf-8") as handle:
+                for n in sorted(senders):
+                    if n in removed_ns:
+                        continue
+                    handle.write(
+                        json.dumps(senders[n], ensure_ascii=False, separators=(",", ":")) + "\n"
+                    )
+            os.replace(senders_tmp, self.senders_path)
         state["last_consumed_n"] = max(
             int(state.get("last_consumed_n") or 0),
             max((int(item.get("n") or 0) for item in removed), default=0),
