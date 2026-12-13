@@ -1966,7 +1966,8 @@ function renderSpawnNodeItem(entry = {}, spec = null, childResult = null) {
     `;
     }
     // 旧轮次没有 `direct_child_results`：条目自己的 runtime_error_text 就是失败原因。
-    const acceptance = String(childResult?.check_result || entry?.runtime_error_text || "").trim() || "暂无验收结果";
+    // 两者都空时不占位——没有验收结果就不该有那一栏。
+    const acceptance = String(childResult?.check_result || entry?.runtime_error_text || "").trim();
     return `
         <details class="spawn-node" data-spawn-node-id="${esc(childNodeId)}">
             <summary class="spawn-node-summary">
@@ -1979,10 +1980,10 @@ function renderSpawnNodeItem(entry = {}, spec = null, childResult = null) {
                     <span class="spawn-node-label">提示词</span>
                     <div class="spawn-node-text">${esc(prompt)}</div>
                 </div>
-                <div class="spawn-node-field">
+                ${acceptance ? `<div class="spawn-node-field">
                     <span class="spawn-node-label">验收结果</span>
                     <div class="spawn-node-text">${esc(acceptance)}</div>
-                </div>
+                </div>` : ""}
             </div>
         </details>
     `;
@@ -2024,7 +2025,7 @@ function buildSpawnReviewTraceSteps(rounds = [], childResults = []) {
         const roundOrdinal = Number.isFinite(parsedRoundIndex) && parsedRoundIndex > 0
             ? parsedRoundIndex
             : index + 1;
-        const titleSuffix = formattedReviewedAt ? ` · ${formattedReviewedAt}` : ` · 第${roundOrdinal}轮`;
+        const titleHead = formattedReviewedAt || `第${roundOrdinal}轮`;
         const specs = Array.isArray(round?.requested_specs) ? round.requested_specs : [];
         const specByIndex = new Map(
             specs.map((spec, specIndex) => [
@@ -2079,7 +2080,7 @@ function buildSpawnReviewTraceSteps(rounds = [], childResults = []) {
             : "";
         return {
             traceKey: `spawn-review:${roundKey}`,
-            title: `派生记录${titleSuffix}${countText}`,
+            title: `${titleHead}${countText}`,
             status: spawnReviewRoundStatus(round),
             showStatus: false,
             open: false,

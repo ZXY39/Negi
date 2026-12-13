@@ -3825,7 +3825,9 @@ def test_build_spawn_review_trace_steps_lists_nodes_with_mode_and_details() -> N
     )
 
     assert result["count"] == 1
-    assert "派生记录" in result["title"]
+    # 行标题不带「派生记录」前缀：分区标题已经写过一遍，逐行再写就是第二遍。
+    assert "派生记录" not in result["title"]
+    assert result["title"].startswith("2026-04-06T12:00:00+08:00")
     assert "2 个节点" in result["title"]
     # 被拦截候选也进记录并计入标题读数，不能只剩一句"无派生节点"。
     assert "1 个候选被拦截" in result["title"]
@@ -3853,7 +3855,9 @@ def test_build_spawn_review_trace_steps_lists_nodes_with_mode_and_details() -> N
     assert "coverage prompt" in result["body"]
     assert "focus prompt" in result["body"]
     assert "验收通过：四个角色全部接好" in result["body"]
-    assert "暂无验收结果" in result["body"]
+    # 没有验收结果的候选不占那一栏，也不留「暂无」占位文字。
+    assert "暂无验收结果" not in result["body"]
+    assert result["body"].count("验收结果") == 1
     assert result["body"].count('class="spawn-node"') == 2
     assert result["body"].count('class="spawn-node spawn-node--rejected"') == 1
     assert 'class="task-trace-label"' not in result["body"]
@@ -3967,7 +3971,7 @@ def test_build_spawn_review_trace_steps_reports_blocked_counts_and_reasons() -> 
     # 倒序：最新一轮（old-error 是输入里最后追加的）在最上面。
     old_error, gated, legacy, blocked = result
     # 全部被拦截的一轮：标题写数量，轮次体写原因与建议，不再是空白记录。
-    assert "派生记录" in blocked["title"]
+    assert "派生记录" not in blocked["title"]
     assert "2026-12-06T12:51:57+08:00" in blocked["title"]
     assert "1 个候选被拦截" in blocked["title"]
     assert "0 个节点" not in blocked["title"]
@@ -6026,6 +6030,10 @@ def test_spawn_review_steps_offer_view_tree_for_rounds_with_children() -> None:
     ]
     assert result["missing"] is False
     assert result["blockedOnly"] is False
+    # 「查看树」平时不显示：只有鼠标移到该行或该行已展开时才出现，且占位保留。
+    css = (REPO_ROOT / "g3ku/web/frontend/org_graph.css").read_text(encoding="utf-8")
+    assert ".task-trace-summary:hover .spawn-review-view-tree" in css
+    assert ".task-trace-step[open] > .task-trace-summary .spawn-review-view-tree" in css
 
 
 def test_detail_boxes_are_line_capped_and_outputs_share_row_walls() -> None:
