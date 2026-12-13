@@ -15023,6 +15023,19 @@ class MainRuntimeService:
             return None
         return {'ok': True, **payload}
 
+    def get_node_tool_arguments_payload(self, task_id: str, node_id: str, tool_call_id: str) -> dict[str, Any] | None:
+        """窄口：一次工具调用的完整入参（摘要档只带 160 字预览时按 call id 回取）。"""
+        normalized_task_id = self.normalize_task_id(task_id)
+        normalized_node_id = self.normalize_node_id(node_id)
+        payload = self.query_service.get_node_tool_arguments(
+            normalized_task_id,
+            normalized_node_id,
+            str(tool_call_id or '').strip(),
+        )
+        if payload is None:
+            return None
+        return {'ok': True, **payload}
+
     def get_node_spawn_review_rounds_payload(self, task_id: str, node_id: str) -> dict[str, Any] | None:
         """派生记录窄口：只回 spawn_review_rounds，与 error-log / chatbox 同批落地。"""
         normalized_task_id = self.normalize_task_id(task_id)

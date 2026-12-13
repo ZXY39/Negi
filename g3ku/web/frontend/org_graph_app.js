@@ -1670,13 +1670,27 @@ async function ensureTraceOutputCodeBlockContent(
 
 const TRACE_ARGUMENTS_MISSING_TEXT = "完整入参已不在账本里，这里只有调用提示";
 
+// 入参回取的作用域：会话轨道读 frontdoor 账本，节点详情读节点自己的窄口。
+function traceArgumentsScopeFromElement(element) {
+    const nodeId = String(element?.dataset?.argumentsNodeId || "").trim();
+    if (!nodeId) return null;
+    return {
+        taskId: String(element?.dataset?.argumentsTaskId || "").trim(),
+        nodeId,
+    };
+}
+
+function traceArgumentsScopeCacheKey(scope) {
+    return scope?.nodeId ? `node:${scope.taskId}:${scope.nodeId}` : "ceo";
+}
+
 // 入参的按需车道：转录投影会把超长入参清空，
 // 原文仍在 frontdoor 账本里，所以点开工具面板时按 tool_call_id 回取一次。
-async function getTraceArgumentsContentByCallId(toolCallId = "") {
+async function getTraceArgumentsContentByCallId(toolCallId = "", scope = null) {
     const normalized = String(toolCallId || "").trim();
     if (!normalized) return "";
     ensureTraceOutputContentState();
-    const cacheKey = `arguments:${normalized}`;
+    const cacheKey = `arguments:${traceArgumentsScopeCacheKey(scope)}:${normalized}`;
     if (Object.prototype.hasOwnProperty.call(S.traceOutputContentByKey, cacheKey)) {
         const cached = S.traceOutputContentByKey[cacheKey];
         if (cached && typeof cached === "object" && cached.missing) {
@@ -1689,7 +1703,9 @@ async function getTraceArgumentsContentByCallId(toolCallId = "") {
     }
     const request = (async () => {
         try {
-            const payload = await ApiClient.getCeoToolArguments(activeSessionId(), normalized);
+            const payload = scope?.nodeId
+                ? await ApiClient.getTaskNodeToolArguments(scope.taskId, scope.nodeId, normalized)
+                : await ApiClient.getCeoToolArguments(activeSessionId(), normalized);
             const text = String(payload?.arguments_text || "").trim();
             if (!text) {
                 S.traceOutputContentByKey[cacheKey] = { missing: true };
@@ -1723,7 +1739,7 @@ async function ensureTraceArgumentsCodeBlockContent(element) {
     element.dataset.outputHydrating = "true";
     setTextContentPreservingScroll(element, "正在加载完整参数...");
     try {
-        const fullText = await getTraceArgumentsContentByCallId(lookupId);
+        const fullText = await getTraceArgumentsContentByCallId(lookupId, traceArgumentsScopeFromElement(element));
         if (!traceHydrationIsCurrent(element, hydrationGeneration)) return String(element.textContent || "");
         const nextText = String(fullText || previewText).trim() || previewText;
         // 入参没有 ref 可以再取一次，只能就地封顶显示；复制仍拿全文。

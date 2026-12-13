@@ -57,7 +57,7 @@ class StubDocument {
     addEventListener() {}
 }
 
-function loadApp({ getCeoToolArguments }) {
+function loadApp({ getCeoToolArguments, getTaskNodeToolArguments }) {
     // 入参缓存挂在 S 上，每个用例必须从干净状态起算。
     const context = {
         console,
@@ -95,6 +95,7 @@ function loadApp({ getCeoToolArguments }) {
     context.window = context;
     context.ApiClient = {
         getCeoToolArguments,
+        getTaskNodeToolArguments: getTaskNodeToolArguments || (async () => { throw httpError("unused", 500); }),
         getActiveSessionId: () => "web:test",
         getErrorCode: (value) => (value && typeof value === "object" ? String(value.code || "") : ""),
         friendlyErrorMessage: (_value, fallback = "") => String(fallback || ""),
@@ -251,4 +252,48 @@ test("一次传输失败仍可重试，重试成功后换成全量", async () =>
     const text = await ensureTraceArgumentsCodeBlockContent(reloaded);
     assert.equal(calls, 2);
     assert.equal(text, '{"command": "full"}');
+});
+
+test("节点详情的参数框走节点窄口，不与账本共用缓存", async () => {
+    let nodeCalls = 0;
+    const { ensureTraceArgumentsCodeBlockContent } = loadApp({
+        getCeoToolArguments: async () => { throw httpError("unused", 500); },
+        getTaskNodeToolArguments: async (taskId, nodeId, toolCallId) => {
+            nodeCalls += 1;
+            assert.equal(taskId, "task:1");
+            assert.equal(nodeId, "node:1");
+            assert.equal(toolCallId, "call-42");
+            return { arguments_text: JSON.stringify({ command: LONG_COMMAND }, null, 2) };
+        },
+    });
+
+    const element = argsBlock("call-42");
+    element.dataset.argumentsNodeId = "node:1";
+    element.dataset.argumentsTaskId = "task:1";
+    await ensureTraceArgumentsCodeBlockContent(element);
+
+    assert.equal(nodeCalls, 1);
+    assert.match(element.textContent, /Get-ChildItem -Path C:/);
+
+    // 同一 call id 在账本作用域另有缓存键：节点那条不会把会话轨道污染成命中。
+    const ledgerElement = argsBlock("call-42");
+    await ensureTraceArgumentsCodeBlockContent(ledgerElement);
+    assert.match(ledgerElement.textContent, /加载完整参数失败/);
+});
+
+test("节点详情的面板把回取作用域挂到参数框上", () => {
+    const { renderExecutionRoundToolPanel } = loadApp({
+        getCeoToolArguments: async () => ({}),
+    });
+
+    const round = { round_id: "turn:1", created_at: "2026-10-07T10:44:25" };
+    const nodeHtml = renderExecutionRoundToolPanel(round, cappedStep(), 0, {
+        argumentsScope: { taskId: "task:1", nodeId: "node:1" },
+    });
+    assert.match(nodeHtml, /data-arguments-node-id="node:1"/);
+    assert.match(nodeHtml, /data-arguments-task-id="task:1"/);
+
+    // 会话轨道不带作用域：只有 lookup id，没有节点 id。
+    const ledgerHtml = renderExecutionRoundToolPanel(round, cappedStep(), 0);
+    assert.doesNotMatch(ledgerHtml, /data-arguments-node-id/);
 });

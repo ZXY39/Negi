@@ -1951,6 +1951,57 @@ class TaskQueryService:
             'sent_message_list_total': len(sent_message_list),
         }
 
+    def get_node_tool_arguments(self, task_id: str, node_id: str, tool_call_id: str) -> dict[str, Any] | None:
+        """窄口：一次工具调用的完整入参，按 tool_call_id 现取。
+
+        摘要档的工具步只带 160 字预览（`arguments_truncated`），面板点开时走这条道。
+        落账的调用读工具结果行；在飞调用还没落账，入参原文在节点 output 的模型调用行里。
+        节点不存在返回 None；节点在但没有这一次调用返回 `found=False`。
+        """
+        task = self._store.get_task(task_id)
+        if task is None:
+            return None
+        runtime_node = self._store.get_node(node_id)
+        node_record = self._store.get_task_node(node_id)
+        if runtime_node is None and node_record is None:
+            return None
+        if node_record is not None and str(node_record.task_id or '').strip() != task.task_id:
+            return None
+        if runtime_node is not None and str(runtime_node.task_id or '').strip() != task.task_id:
+            runtime_node = None
+        call_id = str(tool_call_id or '').strip()
+        record = self._store.get_task_node_tool_result(task.task_id, node_id, call_id) if call_id else None
+        arguments_text = str(getattr(record, 'arguments_text', '') or '') if record is not None else ''
+        found = record is not None
+        if not arguments_text.strip() and call_id:
+            for entry in self._node_output_entries(runtime_node):
+                match = next(
+                    (
+                        call
+                        for call in list(getattr(entry, 'tool_calls', None) or [])
+                        if isinstance(call, dict) and str(call.get('id') or '').strip() == call_id
+                    ),
+                    None,
+                )
+                if match is None:
+                    continue
+                found = True
+                arguments = match.get('arguments')
+                arguments_text = (
+                    json.dumps(arguments, ensure_ascii=False, indent=2)
+                    if isinstance(arguments, (dict, list))
+                    else str(arguments or '')
+                )
+                break
+        return {
+            'node_id': node_id,
+            'task_id': task.task_id,
+            'tool_call_id': call_id,
+            'found': found,
+            # 行在场但入参为空是「这次调用本来就没带参数」，不是「原文没了」。
+            'arguments_text': (arguments_text.strip() or '{}') if found else '',
+        }
+
     def get_node_spawn_review_rounds(self, task_id: str, node_id: str) -> dict[str, Any] | None:
         """派生记录窄口：只回 `spawn_review_rounds`，不解析轨迹、不读消息台账。
 
@@ -2552,6 +2603,7 @@ class TaskQueryService:
             'tool_call_id': str(step.get('tool_call_id') or '').strip(),
             'tool_name': str(step.get('tool_name') or '').strip() or 'tool',
             'arguments_text': str(step.get('arguments_text') or step.get('arguments_preview') or ''),
+            **({'arguments_truncated': True} if step.get('arguments_truncated') is True else {}),
             'output_text': output_text,
             'output_ref': output_ref,
             'status': str(step.get('status') or '').strip(),

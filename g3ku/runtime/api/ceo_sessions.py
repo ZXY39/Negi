@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -1097,18 +1096,16 @@ async def withdraw_ceo_queued_follow_up(session_id: str, payload: dict = Body(..
     return {"ok": True, "session_id": session_key, "turn_id": turn_id}
 
 
-def _tool_arguments_from_turns(turns: object, tool_call_id: str) -> dict | None:
+def _tool_arguments_text_from_turns(turns: object, tool_call_id: str) -> str | None:
+    """账本里这一次调用的入参原文；这一行不在账本里返回 None。
+
+    行在场但入参为空是「这次调用本来就没带参数」，不是「原文没了」——回 `{}`，
+    面板才不会印「已不在账本里」。
+    """
     tool = find_frontdoor_turn_tool(turns, tool_call_id)
     if not tool:
         return None
-    text = str(tool.get("arguments_text") or "").strip()
-    if not text:
-        return None
-    try:
-        parsed = json.loads(text)
-    except Exception:
-        return None
-    return parsed if isinstance(parsed, dict) else None
+    return str(tool.get("arguments_text") or "").strip() or "{}"
 
 
 @router.get("/ceo/sessions/{session_id}/tool-arguments")
@@ -1126,20 +1123,26 @@ async def get_ceo_session_tool_arguments(session_id: str, tool_call_id: str = ""
         session_id,
         create=False,
     )
-    # 全量入参的唯一来源是 turns 账本：会话没驻留（进程重启后还没人连过）时读完成态 sidecar。
+    # 落账后的原文在 turns 账本里：会话没驻留（进程重启后还没人连过）时读完成态 sidecar。
     turns = getattr(runtime_session, "_frontdoor_turns", None)
     if not turns:
         continuity = read_completed_continuity_snapshot(session_key)
         if isinstance(continuity, dict):
             turns = continuity.get("frontdoor_turns")
-    arguments = _tool_arguments_from_turns(turns, target)
-    if arguments is None:
+    arguments_text = _tool_arguments_text_from_turns(turns, target)
+    if arguments_text is None:
+        # 这一批工具周期还没跑完，账本里没有这一行：读会话上的在飞入参。
+        live_arguments = getattr(runtime_session, "frontdoor_live_tool_arguments", None)
+        arguments_text = live_arguments(target) if callable(live_arguments) else None
+        if arguments_text is not None:
+            arguments_text = str(arguments_text).strip() or "{}"
+    if arguments_text is None:
         raise HTTPException(status_code=404, detail="tool_arguments_not_found")
     return {
         "ok": True,
         "session_id": session_key,
         "tool_call_id": target,
-        "arguments_text": json.dumps(arguments, ensure_ascii=False, indent=2),
+        "arguments_text": arguments_text,
     }
 
 

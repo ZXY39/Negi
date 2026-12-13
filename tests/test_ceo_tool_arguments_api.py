@@ -117,6 +117,38 @@ def test_endpoint_falls_back_to_turns_in_the_completed_continuity_sidecar(env):
 
 
 
+def test_endpoint_serves_in_flight_arguments_before_the_ledger_lands(env):
+    runtime = _RuntimeStub({})
+    runtime._frontdoor_turns = []
+    runtime.frontdoor_live_tool_arguments = lambda tool_call_id: (
+        json.dumps({"command": LONG_COMMAND}, ensure_ascii=False) if tool_call_id == "call-1" else None
+    )
+    env.holder["session"] = runtime
+
+    response = _get(env, "call-1")
+
+    assert response.status_code == 200, response.text
+    assert json.loads(response.json()["arguments_text"])["command"] == LONG_COMMAND
+
+
+def test_endpoint_reports_an_empty_row_as_no_arguments(env):
+    runtime = _RuntimeStub({})
+    runtime._frontdoor_turns = [
+        {
+            "seq": 1,
+            "turn_id": "turn-1",
+            "text": "",
+            "tools": [{"tool_call_id": "call-noop", "tool_name": "wait", "arguments_text": ""}],
+        }
+    ]
+    env.holder["session"] = runtime
+
+    response = _get(env, "call-noop")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["arguments_text"] == "{}"
+
+
 def test_endpoint_reports_not_found_when_no_ledger_holds_the_call(env):
     runtime = _RuntimeStub({})
     runtime._frontdoor_turns = [

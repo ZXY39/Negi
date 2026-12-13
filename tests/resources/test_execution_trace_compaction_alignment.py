@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -38,6 +39,41 @@ def test_compact_tool_step_for_summary_returns_preview_fields_and_drops_full_pay
     assert len(summary_step["output_preview"]) < len(tool_step["output_text"])
     assert "arguments_text" not in summary_step
     assert "output_text" not in summary_step
+
+
+def test_compact_tool_step_for_summary_flags_truncated_arguments() -> None:
+    from main.runtime.execution_trace_compaction import compact_tool_step_for_summary
+
+    long_step = compact_tool_step_for_summary(
+        {
+            "tool_call_id": "exec:1",
+            "tool_name": "exec",
+            "arguments_text": json.dumps({"command": "x" * 400}, ensure_ascii=False),
+            "status": "success",
+        }
+    )
+    assert long_step["arguments_truncated"] is True
+
+    short_step = compact_tool_step_for_summary(
+        {
+            "tool_call_id": "exec:2",
+            "tool_name": "exec",
+            "arguments_text": json.dumps({"command": "git status"}, ensure_ascii=False),
+            "status": "success",
+        }
+    )
+    assert "arguments_truncated" not in short_step
+
+    # 存量摘要带的本来就是预览：同样要标，面板才知道去回取原文。
+    stored = compact_tool_step_for_summary(
+        {
+            "tool_call_id": "exec:3",
+            "tool_name": "exec",
+            "arguments_preview": "exec (command=Get-ChildItem -Path C:\\ab\\h2\\packa...)",
+            "status": "success",
+        }
+    )
+    assert stored["arguments_truncated"] is True
 
 
 def test_compact_tool_step_for_summary_preserves_falsy_scalars_without_ref() -> None:

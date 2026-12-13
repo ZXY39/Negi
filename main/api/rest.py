@@ -425,6 +425,30 @@ async def get_task_node_trace_turns(
     return payload
 
 
+@router.get('/tasks/{task_id}/nodes/{node_id}/tool-arguments')
+async def get_task_node_tool_arguments(
+    task_id: str,
+    node_id: str,
+    tool_call_id: str = Query(''),
+):
+    """窄口：一次工具调用的完整入参。摘要档工具步只带 160 字预览时按 call id 回取。"""
+    task_id = _ensure_task_route_id(task_id)
+    service = _service()
+    await service.startup()
+    task_id = service.normalize_task_id(task_id)
+    payload = await asyncio.to_thread(
+        service.get_node_tool_arguments_payload,
+        task_id,
+        node_id,
+        str(tool_call_id or '').strip(),
+    )
+    if payload is None:
+        raise HTTPException(status_code=404, detail='node_not_found')
+    if not payload.get('found'):
+        raise HTTPException(status_code=404, detail='tool_arguments_not_found')
+    return payload
+
+
 @router.get('/tasks/{task_id}/nodes/{node_id}/latest-context')
 async def get_task_node_latest_context(task_id: str, node_id: str):
     task_id = _ensure_task_route_id(task_id)

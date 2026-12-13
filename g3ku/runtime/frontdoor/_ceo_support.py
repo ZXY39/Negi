@@ -855,6 +855,20 @@ class CeoFrontDoorSupport:
         # 只有正整数才带——老帧/旁路没有这个键时前端退回单条带，不能塞 0 或 None。
         # 判据与两条序列化层（web / 心跳）共用 `coerce_turn_seq`。
         turn_seq_value = coerce_turn_seq((runtime_context or {}).get("frontdoor_turn_seq"))
+        # 账本要等这一批工具周期跑完才落盘，开跑这一跳先把全量入参留在会话上，
+        # 期间点开「参数」面板按 tool_call_id 回取才不会落空。
+        remember_live_arguments = getattr(
+            (runtime_context or {}).get("_runtime_agent_session"),
+            "remember_frontdoor_live_tool_arguments",
+            None,
+        )
+        if normalized_tool_call_id and callable(remember_live_arguments):
+            remember_live_arguments(
+                normalized_tool_call_id,
+                json.dumps(arguments, ensure_ascii=False, indent=2)
+                if isinstance(arguments, (dict, list))
+                else str(arguments or ""),
+            )
         await self._emit_progress(
             on_progress,
             self._tool_invocation_hint(tool_name, normalized_arguments),

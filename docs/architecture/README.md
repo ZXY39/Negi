@@ -286,7 +286,7 @@ Start here when you are new to the repository or when a change crosses subsystem
 - 节点详情页或会话执行流程里的「加载 skill / 加载 tool / 更新记忆 / 读取记忆」chip 风险色全部同一档、读取记忆 chip 展开后没有「note 名：内容首行」的逐条列表、点行不展开正文、展开体右上角没有复制入口，或契约不在场时直接调用工具的那一行仍画成普通工具行 → `web-and-admin.md`「Context Loader Notices」
 - 模型调完 `show_sticker_category` 后那轮正文被折进执行流程、会话里看不到「已加载表情」提示，或刷新后想确认表情拼图那次调用去哪了 → `web-and-admin.md`「Context Loader Notices」+「CEO Turn Timeline Rendering Contract」（成功调用只弹 live-only 气泡、不进轨道；该轮正文拼进最终回复）
 - 连点表情包页的启用/停用弹出 `HTTP 500`、停用整包后包内缩略图没有全部变灰，或删掉一张图后展开的分类自己收起 → `web-and-admin.md`「Sticker Pack Page And Admin Contract」（`sticker_rename_busy` 的异步重试与右上角状态行、包级灰度、展开态随快照迁移）
-- 工具面板的「参数」只有 48 字调用提示、超长入参点开也不回补 → `web-and-admin.md`「CEO Turn Timeline Rendering Contract」（`arguments_truncated` 标记与 `tool-arguments` 按需回取车道）
+- 工具面板的「参数」停在 48 字调用提示或印出「完整入参已不在账本里」（会话轨道与节点详情各走哪条回取道、在飞调用为什么查得到原文）→ `web-and-admin.md`「CEO Turn Timeline Rendering Contract」+「Node Detail Trace Turn Window And Narrow Lanes Contract」
 - 翻看工具输出时新输出把输出框滚动条顶回顶部 → `web-and-admin.md`「CEO Feed View State And Scroll Preservation Contract」
 - 调用工具列表 / 任务详情消息列表没多到出现滚动条时，滚轮在它上面推不动会话流或详情页（同一族还有工具输出框、中途正文视窗、初始提示词视窗、思考面板） → `web-and-admin.md`「CEO Feed View State And Scroll Preservation Contract」（封顶内层滚动框不写 `overscroll-behavior`，有没有滚动条按实际溢出判；主滚动区仍保留 `contain`）
 - 模型正在输出最终内容时整页被定住无法滚动（上翻每一帧都被拽回底部）、或回合进行中的流式文本要等收尾才从工具组里搬到外面 → `web-and-admin.md`「Streamed Reply Delta Contract」+「CEO Feed View State And Scroll Preservation Contract」

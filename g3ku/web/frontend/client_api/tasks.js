@@ -137,6 +137,15 @@
         });
     },
 
+    // 窄口：一次工具调用的完整入参。摘要档工具步只带 160 字预览时按 call id 回取。
+    async getTaskNodeToolArguments(taskId, nodeId, toolCallId) {
+        return this._request("GET", `/api/tasks/${taskId}/nodes/${nodeId}/tool-arguments`, {
+            params: {
+                tool_call_id: String(toolCallId || "").trim(),
+            },
+        });
+    },
+
     async pauseTaskNode(taskId, nodeId, { cascade = false, remark = "" } = {}) {
         const data = await this._request("POST", `/api/tasks/${taskId}/nodes/${nodeId}/pause`, {
             body: { cascade: !!cascade, remark: String(remark || "") },

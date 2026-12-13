@@ -996,7 +996,13 @@ function renderExecutionRoundToolChip(round, step, toolIndex) {
     `;
 }
 
-function renderExecutionRoundToolPanel(round, step, toolIndex) {
+// 入参被投影成预览时，面板先印提示、再按 tool_call_id 回取全量。
+function traceArgumentsLookupId(step) {
+    if (String(step?.arguments_full || "").trim()) return "";
+    return step?.arguments_truncated ? String(step?.tool_call_id || "").trim() : "";
+}
+
+function renderExecutionRoundToolPanel(round, step, toolIndex, options = {}) {
     const toolKey = buildExecutionRoundToolKey(round, step, toolIndex);
     const contextLoad = contextLoadDisplayFor(step);
     if (contextLoad) {
@@ -1022,9 +1028,7 @@ function renderExecutionRoundToolPanel(round, step, toolIndex) {
     const argumentsLabel = startedText ? `参数 · 开始 ${startedText}` : "参数";
     const outputLabel = finishedText ? `工具输出 · 结束 ${finishedText}` : "工具输出";
     // 入参被投影清空时，面板先印提示、再按 tool_call_id 回取全量。
-    const argumentsLookupId = !String(step?.arguments_full || "").trim() && step?.arguments_truncated
-        ? String(step?.tool_call_id || "").trim()
-        : "";
+    const argumentsLookupId = traceArgumentsLookupId(step);
     // 参数里带着文件路径时，查看钮直接挂在参数框那行 `"path": "..."` 右边；
     // 不再另起一块「文件」字段（同一路径出现两次，还要多一层标题）。
     const argumentPath = toolArgumentPath(step, ["path", "paths"]) || fileOperationPath(step);
@@ -1049,7 +1053,7 @@ function renderExecutionRoundToolPanel(round, step, toolIndex) {
     return `
         <section class="task-trace-round-panel" data-tool-key="${esc(toolKey)}" hidden>
             ${[
-                renderTraceField(argumentsLabel, step?.arguments_full || step?.arguments_text, "无参数", { copyable: true, argumentsLookupId, pathTarget }),
+                renderTraceField(argumentsLabel, step?.arguments_full || step?.arguments_text, "无参数", { copyable: true, argumentsLookupId, argumentsScope: options?.argumentsScope, pathTarget }),
                 renderTraceOutputField(
                     outputLabel,
                     step?.output_text,
@@ -1067,7 +1071,7 @@ function renderExecutionRoundToolPanel(round, step, toolIndex) {
     `;
 }
 
-function renderExecutionRoundToolStrip(round, tools) {
+function renderExecutionRoundToolStrip(round, tools, options = {}) {
     const toolList = Array.isArray(tools) ? tools : [];
     if (!toolList.length) {
         return renderTraceField("工具", "", "本轮暂无工具记录");
@@ -1079,7 +1083,7 @@ function renderExecutionRoundToolStrip(round, tools) {
                 ${toolList.map((step, toolIndex) => renderExecutionRoundToolChip(round, step, toolIndex)).join("")}
             </div>
             <div class="task-trace-round-panels">
-                ${toolList.map((step, toolIndex) => renderExecutionRoundToolPanel(round, step, toolIndex)).join("")}
+                ${toolList.map((step, toolIndex) => renderExecutionRoundToolPanel(round, step, toolIndex, options)).join("")}
             </div>
         </div>
     `;
@@ -1334,7 +1338,7 @@ function traceTurnRoundKey(round = null) {
     return `turn:${String(round?.seq ?? "").trim()}`;
 }
 
-function buildTurnGroupDescriptors(turns) {
+function buildTurnGroupDescriptors(turns, options = {}) {
     const entries = [];
     (Array.isArray(turns) ? turns : []).forEach((turn) => {
         const text = String(turn?.text || "").trim();
@@ -1381,7 +1385,7 @@ function buildTurnGroupDescriptors(turns) {
                 open: false,
                 tools,
                 rounds: entry.rounds,
-                bodyHtml: entry.rounds.map(renderTurnRoundBlock).join(""),
+                bodyHtml: entry.rounds.map((round) => renderTurnRoundBlock(round, options)).join(""),
             });
             return;
         }
@@ -1396,7 +1400,7 @@ function buildTurnGroupDescriptors(turns) {
                 open: false,
                 tools,
                 rounds: entry.rounds,
-                bodyHtml: entry.rounds.map(renderTurnRoundBlock).join(""),
+                bodyHtml: entry.rounds.map((round) => renderTurnRoundBlock(round, options)).join(""),
             });
             return;
         }
@@ -1431,12 +1435,12 @@ function taskRoundThinkingText(thinking) {
 // 账本一行就是一轮：工具条与思考读数都属于这一轮。多轮叠在组体内纵向排列，
 // 不并成一条横向长条，否则"哪一轮调了什么"会被抹平成一行。
 // 时间不进外层：起止时刻在工具展开后的参数 / 输出两栏里，外层只留工具本身。
-function renderTurnRoundBlock(round) {
+function renderTurnRoundBlock(round, options = {}) {
     const roundKey = traceTurnRoundKey(round);
     const thinkingText = taskRoundThinkingText(round?.thinking);
     return `
         <section class="task-trace-round-group" data-round-key="${esc(roundKey)}">
-            ${renderExecutionRoundToolStrip({ round_id: roundKey, created_at: round?.created_at || "" }, round?.tools)}
+            ${renderExecutionRoundToolStrip({ round_id: roundKey, created_at: round?.created_at || "" }, round?.tools, options)}
             ${thinkingText ? `<div class="task-trace-round-thinking">${esc(thinkingText)}</div>` : ""}
         </section>
     `;
@@ -1544,15 +1548,15 @@ function renderLatestThinkingLine(trace) {
     }
 }
 
-function buildTurnTraceSteps(turns, initialPromptStep) {
-    const steps = [initialPromptStep, ...buildTurnGroupDescriptors(turns)];
+function buildTurnTraceSteps(turns, initialPromptStep, options = {}) {
+    const steps = [initialPromptStep, ...buildTurnGroupDescriptors(turns, options)];
     const last = steps[steps.length - 1];
     // 中途输出默认只占一行；带正文的末组也不再自动展开，点击才看全文。
     if (last && !last.textOnly && !String(last.turnText || "").trim()) last.open = true;
     return steps;
 }
 
-function buildExecutionTraceSteps(trace, node) {
+function buildExecutionTraceSteps(trace, node, options = {}) {
     const initialPromptStep = {
         traceKey: "initial_prompt",
         title: "初始提示词",
@@ -1561,7 +1565,7 @@ function buildExecutionTraceSteps(trace, node) {
         bodyHtml: renderTraceField("内容", trace.initial_prompt, "暂无初始提示词"),
     };
     if (Array.isArray(trace?.turns) && trace.turns.length) {
-        return buildTurnTraceSteps(trace.turns, initialPromptStep);
+        return buildTurnTraceSteps(trace.turns, initialPromptStep, options);
     }
     return [
         initialPromptStep,
@@ -1576,7 +1580,11 @@ function buildExecutionTraceSteps(trace, node) {
                 status: step.status || "info",
                 open: false,
                 bodyHtml: contextLoad ? renderContextLoadBodyField(contextLoad, step) : [
-                    renderTraceField("Arguments", step.arguments_text, "No arguments", { copyable: true }),
+                    renderTraceField("Arguments", step.arguments_text, "No arguments", {
+                        copyable: true,
+                        argumentsLookupId: traceArgumentsLookupId(step),
+                        argumentsScope: options?.argumentsScope,
+                    }),
                     renderTraceOutputField(
                         "Output",
                         step.output_text,
@@ -2398,10 +2406,16 @@ function renderTraceLabelRow(label, { copyable = false, fullViewRef = "", loadMo
     `;
 }
 
-function renderTraceField(label, value, emptyText = "暂无内容", { decodeEscapes = false, copyable = false, argumentsLookupId = "", pathTarget = null } = {}) {
+function renderTraceField(label, value, emptyText = "暂无内容", { decodeEscapes = false, copyable = false, argumentsLookupId = "", argumentsScope = null, pathTarget = null } = {}) {
     const text = capTraceFieldBody(readableText(value, { decodeEscapes, emptyText }));
     const lookupId = String(argumentsLookupId || "").trim();
     const lookupAttr = lookupId ? ` data-arguments-lookup="${esc(lookupId)}"` : "";
+    // 回取作用域跟着 lookup 一起挂：会话轨道没有它就走 frontdoor 账本，
+    // 节点详情带节点 id 才走节点自己的窄口。
+    const scopeNodeId = String(argumentsScope?.nodeId || "").trim();
+    const scopeAttrs = lookupId && scopeNodeId
+        ? ` data-arguments-node-id="${esc(scopeNodeId)}" data-arguments-task-id="${esc(String(argumentsScope?.taskId || ""))}"`
+        : "";
     const targetPath = String(pathTarget?.path || "").trim();
     const buttonHtml = targetPath ? tracePathButtonHtml(targetPath, pathTarget) : "";
     // 代码框自己记下路径与读取范围：正文被水合/续写整段重写后，装饰道按这几个值
@@ -2417,7 +2431,7 @@ function renderTraceField(label, value, emptyText = "暂无内容", { decodeEsca
     return `
         <div class="task-trace-field">
             ${renderTraceLabelRow(label, { copyable })}
-            <div class="code-block task-trace-code"${lookupAttr}${pathAttrs} data-empty-text="${esc(String(emptyText || ""))}">${bodyHtml}</div>
+            <div class="code-block task-trace-code"${lookupAttr}${scopeAttrs}${pathAttrs} data-empty-text="${esc(String(emptyText || ""))}">${bodyHtml}</div>
         </div>
     `;
 }
@@ -2507,7 +2521,10 @@ async function resolveTraceFieldCopyText(code) {
     const lookupId = String(code.dataset.argumentsLookup || "").trim();
     if (lookupId && typeof getTraceArgumentsContentByCallId === "function") {
         try {
-            const fullText = String(await getTraceArgumentsContentByCallId(lookupId) || "").trim();
+            const scope = typeof traceArgumentsScopeFromElement === "function"
+                ? traceArgumentsScopeFromElement(code)
+                : null;
+            const fullText = String(await getTraceArgumentsContentByCallId(lookupId, scope) || "").trim();
             if (fullText) return fullText;
         } catch {
             // 终态缺失（404）等：留屏幕上那份提示可复制。
@@ -2762,7 +2779,13 @@ function renderExecutionTrace(node, { viewState = null } = {}) {
     if (U.adTokenSummary && typeof taskFlowUsageText === "function") {
         U.adTokenSummary.textContent = taskFlowUsageText(node, trace);
     }
-    const allStepDescriptors = buildExecutionTraceSteps(trace, node);
+    const allStepDescriptors = buildExecutionTraceSteps(trace, node, {
+        // 入参回取要认节点：会话轨道的面板没有这两个 id，走 frontdoor 账本。
+        argumentsScope: {
+            taskId: String(node?.task_id || S.currentTaskId || "").trim(),
+            nodeId: String(node?.node_id || "").trim(),
+        },
+    });
     const initialPromptStep = allStepDescriptors.find((step) => String(step?.traceKey || "") === "initial_prompt") || null;
     // 初始提示词独立成框，Execution Flow 只装中途文本与工具调用。
     // 没有独立宿主（旧页面/单测桩）时仍留在列表里，行为与改造前一致。

@@ -5874,6 +5874,26 @@ class SQLiteTaskStore:
         )
         return int(row['n'] or 0) if row else 0
 
+    def get_task_node_tool_result(
+        self,
+        task_id: str,
+        node_id: str,
+        tool_call_id: str,
+    ) -> TaskProjectionToolResultRecord | None:
+        """一次工具调用的结果行——表主键就是这三列，查一次就是一次主键查找。
+
+        窄口「按 tool_call_id 回取完整入参」用它：在飞调用还没落账时查不到行，
+        由调用方回落节点 output 里的模型调用行。
+        """
+        normalized_call_id = str(tool_call_id or '').strip()
+        if not normalized_call_id:
+            return None
+        row = self._fetchone(
+            'SELECT payload_json FROM task_node_tool_results WHERE task_id = ? AND node_id = ? AND tool_call_id = ?',
+            (str(task_id or '').strip(), str(node_id or '').strip(), normalized_call_id),
+        )
+        return self._parse(row['payload_json'], TaskProjectionToolResultRecord) if row else None
+
     def get_task_node_tool_result_order_index(self, task_id: str, node_id: str, tool_call_id: str) -> int | None:
         """某次调用在整表里的行位置——尾部直取车道的锚点。
 

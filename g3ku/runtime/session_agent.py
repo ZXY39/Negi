@@ -39,6 +39,7 @@ from g3ku.runtime.frontdoor.state_models import CeoFrontdoorInterrupted
 from g3ku.runtime.frontdoor.turns import (
     TOOL_INTERRUPTED_FINISH_REASON,
     apply_frontdoor_turn_tool_terminal,
+    find_frontdoor_turn_tool,
     frontdoor_turns_for_turn,
     interrupt_open_tools_in_turns,
     normalize_frontdoor_turns,
@@ -59,6 +60,8 @@ _TRANSCRIPT_STATE_COMPLETED = "completed"
 _TRANSCRIPT_STATE_FAILED = "failed"
 # 轮级用量热缓存的条数上限：在飞轮与刚收尾那一帧要读，更早的轮从请求工件取。
 _TURN_USAGE_MEMORY_ENTRIES = 64
+# 在飞入参表的条数上限：同一会话里同时在飞的调用只有一批，落账后立刻失去用处。
+_FRONDOOR_LIVE_TOOL_ARGUMENTS_MAX = 64
 
 
 def trim_turn_usage_cache(usage: Any) -> None:
@@ -272,6 +275,9 @@ class RuntimeAgentSession:
         self._paused_execution_context: dict[str, Any] | None = None
         self._interrupted_turn_recovery: dict[str, Any] | None = None
         self._frontdoor_turns: list[dict[str, Any]] = []
+        # 在飞工具调用的全量入参：账本要等这一批工具周期跑完才落盘，落盘前「参数」
+        # 面板按 tool_call_id 回取只能读这份。
+        self._frontdoor_live_tool_arguments: dict[str, str] = {}
         self._compression_state: dict[str, Any] = {}
         self._semantic_context_state: dict[str, Any] = {}
         self._frontdoor_repair_required_tool_items: list[dict[str, Any]] = []
@@ -3656,6 +3662,30 @@ class RuntimeAgentSession:
                 self._state.session_key,
                 exc_info=True,
             )
+
+    def remember_frontdoor_live_tool_arguments(self, tool_call_id: str, arguments_text: str) -> None:
+        """记下一次在飞调用的全量入参；账本里已经有这一行的不再占位。"""
+        call_id = str(tool_call_id or "").strip()
+        if not call_id:
+            return
+        store = getattr(self, "_frontdoor_live_tool_arguments", None)
+        if not isinstance(store, dict):
+            store = {}
+            self._frontdoor_live_tool_arguments = store
+        store.pop(call_id, None)
+        if find_frontdoor_turn_tool(getattr(self, "_frontdoor_turns", None), call_id) is not None:
+            return
+        store[call_id] = str(arguments_text or "")
+        while len(store) > _FRONDOOR_LIVE_TOOL_ARGUMENTS_MAX:
+            store.pop(next(iter(store)))
+
+    def frontdoor_live_tool_arguments(self, tool_call_id: str) -> str | None:
+        """在飞入参原文；没记过这一次调用返回 None（与「记过但入参为空」区分开）。"""
+        call_id = str(tool_call_id or "").strip()
+        store = getattr(self, "_frontdoor_live_tool_arguments", None)
+        if not call_id or not isinstance(store, dict) or call_id not in store:
+            return None
+        return str(store.get(call_id) or "")
 
     def _tool_job_result_preview(self, job_id: str) -> str:
         """终态回执正文从 `tool_jobs` 行读：交棒那一跳写进账本的是 `[BACKGROUND] …` 占位。"""

@@ -49,7 +49,17 @@ def compact_tool_step_for_summary(step: dict[str, Any] | None) -> dict[str, Any]
     if not isinstance(step, dict):
         return None
 
-    arguments_preview = _preview_text(_first_present(step, "arguments_preview", "arguments_text"))
+    arguments_source = _first_present(step, "arguments_preview", "arguments_text")
+    arguments_preview = _preview_text(arguments_source)
+    # 摘要档只带 160 字预览（存量摘要带的本来就是预览）：面板靠这个标记按 tool_call_id
+    # 回取原文，否则它只能把预览当全量印出来。
+    arguments_truncated = bool(
+        arguments_preview
+        and (
+            _has_summary_value(step.get("arguments_preview"))
+            or len(" ".join(str(arguments_source or "").split()).strip()) > _PREVIEW_CHAR_LIMIT
+        )
+    )
     output_ref = str(step.get("output_ref") or "").strip()
     output_preview = _preview_text(_first_present(step, "output_preview", "output_preview_text"))
     if not output_preview:
@@ -68,6 +78,8 @@ def compact_tool_step_for_summary(step: dict[str, Any] | None) -> dict[str, Any]
     }
     if arguments_preview:
         payload["arguments_preview"] = arguments_preview
+    if arguments_truncated:
+        payload["arguments_truncated"] = True
     if output_preview:
         payload["output_preview"] = output_preview
 

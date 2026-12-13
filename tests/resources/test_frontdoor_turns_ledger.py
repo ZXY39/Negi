@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import json
+from types import MethodType, SimpleNamespace
 
-from g3ku.runtime.api.ceo_sessions import _tool_arguments_from_turns
+from g3ku.runtime.api.ceo_sessions import _tool_arguments_text_from_turns
 from g3ku.runtime.frontdoor.turns import (
     FRONTDOOR_TURNS_MAX,
     append_frontdoor_turn,
     find_frontdoor_turn_tool,
     normalize_frontdoor_turns,
 )
+from g3ku.runtime.session_agent import RuntimeAgentSession
 
 
 def test_append_frontdoor_turn_assigns_seq_and_merges_the_same_tool_cycle() -> None:
@@ -113,6 +115,7 @@ def test_compression_boundary_splits_turns_and_survives_restart() -> None:
 
 
 def test_tool_arguments_lookup_reads_the_completed_continuity_payload() -> None:
+    raw_arguments = json.dumps({"query": "neg i", "limit": 3}, ensure_ascii=False)
     turns = append_frontdoor_turn(
         [],
         turn_id="turn-1",
@@ -122,15 +125,55 @@ def test_tool_arguments_lookup_reads_the_completed_continuity_payload() -> None:
                 "tool_call_id": "call:search",
                 "tool_name": "web_search",
                 "status": "success",
-                "arguments_text": json.dumps({"query": "neg i", "limit": 3}, ensure_ascii=False),
+                "arguments_text": raw_arguments,
             }
         ],
     )
     # 进程重启后会话没驻留：读完成态 sidecar 里的 frontdoor_turns。
     continuity = {"frontdoor_turns": json.loads(json.dumps(turns, ensure_ascii=False))}
 
-    assert _tool_arguments_from_turns(continuity.get("frontdoor_turns"), "call:search") == {
-        "query": "neg i",
-        "limit": 3,
-    }
-    assert _tool_arguments_from_turns(continuity.get("frontdoor_turns"), "call:missing") is None
+    assert _tool_arguments_text_from_turns(continuity.get("frontdoor_turns"), "call:search") == raw_arguments
+    assert _tool_arguments_text_from_turns(continuity.get("frontdoor_turns"), "call:missing") is None
+
+
+def test_tool_arguments_lookup_reports_an_empty_row_as_no_arguments() -> None:
+    turns = append_frontdoor_turn(
+        [],
+        turn_id="turn-1",
+        text="",
+        tools=[{"tool_call_id": "call:noop", "tool_name": "wait", "status": "success"}],
+    )
+
+    # 行在场、入参为空：这次调用本来就没带参数，不是「原文没了」。
+    assert _tool_arguments_text_from_turns(turns, "call:noop") == "{}"
+
+
+def test_live_tool_arguments_serve_in_flight_calls_until_the_ledger_lands() -> None:
+    agent = SimpleNamespace(_frontdoor_turns=[], _frontdoor_live_tool_arguments={})
+    agent.remember_frontdoor_live_tool_arguments = MethodType(
+        RuntimeAgentSession.remember_frontdoor_live_tool_arguments, agent
+    )
+    agent.frontdoor_live_tool_arguments = MethodType(
+        RuntimeAgentSession.frontdoor_live_tool_arguments, agent
+    )
+
+    agent.remember_frontdoor_live_tool_arguments("call:running", '{"command": "git status"}')
+    assert agent.frontdoor_live_tool_arguments("call:running") == '{"command": "git status"}'
+    assert agent.frontdoor_live_tool_arguments("call:unknown") is None
+
+    # 落账之后账本自己有原文，在飞表不再占位。
+    agent._frontdoor_turns = append_frontdoor_turn(
+        [],
+        turn_id="turn-1",
+        text="",
+        tools=[
+            {
+                "tool_call_id": "call:running",
+                "tool_name": "exec",
+                "status": "success",
+                "arguments_text": '{"command": "git status"}',
+            }
+        ],
+    )
+    agent.remember_frontdoor_live_tool_arguments("call:running", '{"command": "git status"}')
+    assert agent.frontdoor_live_tool_arguments("call:running") is None
