@@ -1396,6 +1396,11 @@ class TaskLogService:
                 or ''
             ).strip()
 
+            span_seed = 0
+            if current is not None and self._MAX_OBSERVED_SPAN_KEY not in dict(current.metadata or {}):
+                # 存量节点第一次写：把台账里的历史最大值取回来当基线，只慢这一次。
+                span_seed = int(self._store.max_observed_request_span_tokens(task_id, node_id) or 0)
+
             def _mutate(record: NodeRecord) -> NodeRecord:
                 # 行内最多留「最新一拍」的入参：这一拍的投影行要等工具执行回来才写
                 # （record_tool_result_batch），界面要在飞回合显示入参；下一拍追加时旧条目
@@ -1441,6 +1446,13 @@ class TaskLogService:
                         **dict(record.metadata or {}),
                         'latest_runtime_observed_input_truth': dict(observed_input_truth),
                     }
+                span = self._observed_request_span_tokens(observed_input_truth, delta_usage)
+                if span is not None:
+                    metadata = dict(update.get('metadata') or record.metadata or {})
+                    recorded = metadata.get(self._MAX_OBSERVED_SPAN_KEY)
+                    baseline = int(recorded) if recorded is not None else int(span_seed or 0)
+                    metadata[self._MAX_OBSERVED_SPAN_KEY] = max(baseline, span)
+                    update['metadata'] = metadata
                 if delta_usage is not None and bool(getattr(record.token_usage, 'tracked', False)):
                     update['token_usage'] = merge_token_usage_records([record.token_usage, delta_usage], tracked=True)
                     update['token_usage_by_model'] = merge_token_usage_by_model(
@@ -1536,7 +1548,8 @@ class TaskLogService:
             else:
                 self.refresh_task_view(task_id, mark_unread=True)
             if updated is not None:
-                self._maybe_fold_node_output(task_id, node_id)
+                with self._debug_track('log_service.fold_node_output_prefix'):
+                    self._maybe_fold_node_output(task_id, node_id)
             return updated
 
     def record_distribution_model_call(
@@ -1602,17 +1615,27 @@ class TaskLogService:
                 usage_attempts=usage_attempts,
             )
 
+            span_seed = 0
+            if self._MAX_OBSERVED_SPAN_KEY not in dict(current.metadata or {}):
+                span_seed = int(self._store.max_observed_request_span_tokens(task_id, node_id) or 0)
+            span = self._observed_request_span_tokens(observed_input_truth, delta_usage)
+
             def _mutate(record: NodeRecord) -> NodeRecord:
-                return record.model_copy(
-                    update={
-                        'token_usage': merge_token_usage_records([record.token_usage, delta_usage], tracked=True),
-                        'token_usage_by_model': merge_token_usage_by_model(
-                            [*list(record.token_usage_by_model or []), *delta_usage_by_model],
-                            tracked=True,
-                        ),
-                        'updated_at': changed_at,
-                    }
-                )
+                update: dict[str, Any] = {
+                    'token_usage': merge_token_usage_records([record.token_usage, delta_usage], tracked=True),
+                    'token_usage_by_model': merge_token_usage_by_model(
+                        [*list(record.token_usage_by_model or []), *delta_usage_by_model],
+                        tracked=True,
+                    ),
+                    'updated_at': changed_at,
+                }
+                if span is not None:
+                    metadata = dict(record.metadata or {})
+                    recorded = metadata.get(self._MAX_OBSERVED_SPAN_KEY)
+                    baseline = int(recorded) if recorded is not None else int(span_seed or 0)
+                    metadata[self._MAX_OBSERVED_SPAN_KEY] = max(baseline, span)
+                    update['metadata'] = metadata
+                return record.model_copy(update=update)
 
             updated = self._store.update_node(node_id, _mutate)
             self._event_writer.append_task_model_call(
@@ -3066,9 +3089,51 @@ class TaskLogService:
     def latest_task_error_log(self, task_id: str) -> TaskErrorLogRecord | None:
         return self._store.latest_task_error_log(task_id)
 
+    _MAX_OBSERVED_SPAN_KEY = 'max_observed_request_span_tokens'
+
+    @staticmethod
+    def _observed_request_span_tokens(observed_input_truth: dict[str, Any] | None, delta_usage: Any) -> int | None:
+        """这一跳的实测「有效输入 + 输出」和；缺任一格返回 None（与台账 SQL 的 NULL 语义一致）。"""
+        truth = dict(observed_input_truth or {})
+        if 'effective_input_tokens' not in truth:
+            return None
+        if delta_usage is None:
+            return None
+        output_tokens = getattr(delta_usage, 'output_tokens', None)
+        if output_tokens is None and isinstance(delta_usage, dict):
+            output_tokens = delta_usage.get('output_tokens')
+        if output_tokens is None:
+            return None
+        try:
+            return int(truth.get('effective_input_tokens') or 0) + int(output_tokens or 0)
+        except (TypeError, ValueError):
+            return None
+
     def max_observed_request_span_tokens(self, task_id: str, node_id: str) -> int:
-        """窗口观测下界：provider 超窗不报错，只能从台账的实测和里取这个数。"""
-        return self._store.max_observed_request_span_tokens(task_id, node_id)
+        """窗口观测下界：provider 超窗不报错，只能从台账的实测和里取这个数。
+
+        写侧每落一条模型调用就把这一跳的实测和并进节点 metadata 的最大值里，读侧因此不必
+        再对该节点的 `task_model_calls` 行做 JSON 全扫（实盘单次 13.7 s）。存量节点没有这一
+        格时回落到那条 SQL 并把结果回写一次，之后走快路。
+        """
+        node = self._store.get_node(node_id)
+        if node is not None:
+            recorded = dict(node.metadata or {}).get(self._MAX_OBSERVED_SPAN_KEY)
+            if recorded is not None:
+                try:
+                    return max(0, int(recorded))
+                except (TypeError, ValueError):
+                    pass
+        value = int(self._store.max_observed_request_span_tokens(task_id, node_id) or 0)
+        if node is not None and value > 0:
+            key = self._MAX_OBSERVED_SPAN_KEY
+            self._store.update_node(
+                node_id,
+                lambda record: record.model_copy(
+                    update={'metadata': {**dict(record.metadata or {}), key: value}}
+                ),
+            )
+        return value
 
     def set_node_pause_state(
         self,
