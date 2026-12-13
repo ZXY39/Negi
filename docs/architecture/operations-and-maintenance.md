@@ -476,7 +476,6 @@ Provider retry troubleshooting note:
 
 再在 worker 日志里搜 `[g3ku spawn diagnostic]` 开头的警告（列在这里的标题都是故障形状；`title=spawn_round_created_without_waiting` 是 info，它只标记"批次已创建、按设计不阻塞"，每个派发批次固定一行）：
 
-- `title=spawn_blocked_review_over_materialized_round`：已物化轮被重新评审且判为 blocked，但运行时拒绝让其终结仍存活的子/验收节点（只写 `review_decision=blocked`，不把管线状态写成 `success`）；
 - `title=spawn_entry_terminal_with_live_node`：entry 状态已是 terminal/blocked，但绑定节点仍非终态，属无效状态组合信号。
 - `title=spawn_pause_reached_settlement_lane`：某条车道把子节点的暂停当成可结清的异常送到结算面（正常形态是子节点派发 future 保持 pending、父管线原地停等）。命中说明该轮会被父节点读成"子节点失败"，而节点其实可被 resume；核对是哪个调用点绕开了派发 entry。
 - `title=spawn_supersede_left_to_owner`：新轮清扫时本进程没有这些节点的派发 entry，于是只上报、不落终态——`detail` 带 `left_node_id` / `kind` / `depth` / 清扫前的 `status` / 取代原因。读法：这条不是"节点失败了"，是"本进程说不出谁在驱动它"。要判它到底在别处跑着还是已经停了，拿该节点在 `task_model_calls` 的最后一格时间戳与 `task_commands` 里的 `resume_node` 行对照。处置由持有判决权的一方签发（`resume_node`、或按 `main-task-runtime.md`「Node-Level Pause and Recovery」落 `canceled`），运行时不代签。子树里真有执行体的那批由取消方按同一条 reason 落定，不会出现在这里。

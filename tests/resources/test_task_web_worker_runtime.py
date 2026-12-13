@@ -31,7 +31,6 @@ from main.models import (
     normalize_final_acceptance_metadata,
 )
 from main.monitoring.query_service import TaskQueryService
-from main.prompts import load_prompt
 from main.protocol import now_iso
 from main.runtime.acceptance_handshake import (
     ACCEPTANCE_HANDSHAKE_KEY,
@@ -44,7 +43,6 @@ from main.runtime.acceptance_handshake import (
     set_acceptance_handshake_state,
 )
 from main.runtime.append_notice_context import (
-    APPEND_NOTICE_CONTEXT_KEY,
     PENDING_APPEND_NOTICE_RECORDS_KEY,
     record_pending_append_notice_records,
 )
@@ -199,36 +197,8 @@ class _InjectedNoticeStageThenFinalChatBackend:
         )
 
 
-class _SpawnReviewToolCallChatBackend:
-    def __init__(self, *, arguments: dict[str, object]) -> None:
-        self.calls: list[dict[str, object]] = []
-        self._arguments = dict(arguments)
-
-    async def chat(self, **kwargs):
-        self.calls.append(dict(kwargs))
-        return LLMResponse(
-            content="",
-            tool_calls=[
-                ToolCallRequest(
-                    id="call:spawn-review",
-                    name="review_spawn_candidates",
-                    arguments=dict(self._arguments),
-                )
-            ],
-            finish_reason="tool_calls",
-        )
 
 
-class _SpawnReviewRetryChatBackend:
-    def __init__(self, *, responses: list[LLMResponse]) -> None:
-        self.calls: list[dict[str, object]] = []
-        self._responses = list(responses)
-
-    async def chat(self, **kwargs):
-        self.calls.append(dict(kwargs))
-        if not self._responses:
-            raise AssertionError("spawn review retry backend exhausted")
-        return self._responses.pop(0)
 
 
 class _SpawnReviewExceptionChatBackend:
@@ -419,25 +389,6 @@ def _publish_task_live_patch(service: MainRuntimeService, task_id: str) -> None:
 
 async def _noop_enqueue_task(_task_id: str) -> None:
     return None
-
-
-def _install_allow_all_spawn_review(service: MainRuntimeService, monkeypatch: pytest.MonkeyPatch | None = None) -> None:
-    async def _allow_all_review(*, task, parent, specs, cache_key):
-        return {
-            "reviewed_at": now_iso(),
-            "requested_specs": [
-                service.node_runner._spawn_review_requested_spec_payload(index=index, spec=spec)
-                for index, spec in enumerate(specs)
-            ],
-            "allowed_indexes": list(range(len(list(specs or [])))),
-            "blocked_specs": [],
-            "error_text": "",
-        }
-
-    if monkeypatch is not None:
-        monkeypatch.setattr(service.node_runner, "_review_spawn_batch", _allow_all_review)
-        return
-    service.node_runner._review_spawn_batch = _allow_all_review  # type: ignore[method-assign]
 
 
 def _record_enqueue_calls(target: list[str]):
@@ -4515,7 +4466,6 @@ async def test_spawn_children_allows_execution_policy_mode_divergence(tmp_path: 
         execution_mode="embedded",
     )
     service.global_scheduler.enqueue_task = _noop_enqueue_task
-    _install_allow_all_spawn_review(service, monkeypatch)
 
     try:
         record = await service.create_task(
@@ -4588,7 +4538,6 @@ async def test_spawn_children_returns_creation_receipts_without_terminal_results
         governance_store_path=tmp_path / "governance.sqlite3",
         execution_mode="web",
     )
-    _install_allow_all_spawn_review(service, monkeypatch)
     try:
         record = await _create_web_task(service)
         task = service.get_task(record.task_id)
@@ -4637,7 +4586,6 @@ async def test_spawn_children_materializes_whole_batch_before_returning(tmp_path
         governance_store_path=tmp_path / "governance.sqlite3",
         execution_mode="web",
     )
-    _install_allow_all_spawn_review(service, monkeypatch)
 
     try:
         record = await _create_web_task(service)
@@ -5091,7 +5039,6 @@ async def test_spawn_children_parent_metadata_keeps_lightweight_entries_only(tmp
         governance_store_path=tmp_path / "governance.sqlite3",
         execution_mode="web",
     )
-    _install_allow_all_spawn_review(service, monkeypatch)
 
     try:
         record = await _create_web_task(service)
@@ -5139,7 +5086,6 @@ async def test_spawn_children_parent_frame_does_not_inline_partial_results(tmp_p
         governance_store_path=tmp_path / "governance.sqlite3",
         execution_mode="web",
     )
-    _install_allow_all_spawn_review(service, monkeypatch)
 
     try:
         record = await _create_web_task(service)
@@ -5201,7 +5147,6 @@ async def test_spawn_children_binds_acceptance_and_delivers_its_verdict_later(tm
         governance_store_path=tmp_path / "governance.sqlite3",
         execution_mode="web",
     )
-    _install_allow_all_spawn_review(service, monkeypatch)
     try:
         record = await _create_web_task(service)
         root = service.get_node(record.root_node_id)
@@ -5288,7 +5233,6 @@ async def test_spawn_children_propagates_accounting_fault_without_live_nodes(tmp
         governance_store_path=tmp_path / "governance.sqlite3",
         execution_mode="web",
     )
-    _install_allow_all_spawn_review(service, monkeypatch)
     try:
         record = await _create_web_task(service)
         root = service.get_node(record.root_node_id)
@@ -5374,7 +5318,6 @@ async def test_pending_notice_wait_for_children_blocks_new_spawn_round(tmp_path:
         governance_store_path=tmp_path / "governance.sqlite3",
         execution_mode="web",
     )
-    _install_allow_all_spawn_review(service, monkeypatch)
     try:
         record = await _create_web_task(service)
         task = service.get_task(record.task_id)
@@ -5536,7 +5479,6 @@ async def test_pending_notice_wait_for_children_allows_same_round_recovery_call(
         governance_store_path=tmp_path / "governance.sqlite3",
         execution_mode="web",
     )
-    _install_allow_all_spawn_review(service, monkeypatch)
     try:
         record = await _create_web_task(service)
         task = service.get_task(record.task_id)
@@ -5606,7 +5548,6 @@ async def test_new_spawn_round_supersedes_active_old_subtree_and_preserves_termi
         governance_store_path=tmp_path / "governance.sqlite3",
         execution_mode="web",
     )
-    _install_allow_all_spawn_review(service, monkeypatch)
     try:
         record = await _create_web_task(service)
         task = service.get_task(record.task_id)
@@ -5790,7 +5731,6 @@ async def test_failed_branch_respawn_creates_new_round_and_keeps_old_failed_subt
         governance_store_path=tmp_path / "governance.sqlite3",
         execution_mode="web",
     )
-    _install_allow_all_spawn_review(service, monkeypatch)
     try:
         record = await _create_web_task(service)
         root = service.get_node(record.root_node_id)
@@ -5901,7 +5841,6 @@ async def test_duplicate_successful_spawn_reuses_completed_operation_without_new
         governance_store_path=tmp_path / "governance.sqlite3",
         execution_mode="web",
     )
-    _install_allow_all_spawn_review(service, monkeypatch)
     try:
         record = await _create_web_task(service)
         root = service.get_node(record.root_node_id)
@@ -11211,7 +11150,6 @@ async def test_startup_recovery_preserves_success_nodes_and_reuses_them_for_spaw
         execution_mode="embedded",
     )
     service.global_scheduler.enqueue_task = _noop_enqueue_task
-    _install_allow_all_spawn_review(service)
 
     try:
         record = await service.create_task("recover me", session_id="web:shared")
@@ -11290,7 +11228,6 @@ async def test_startup_recovery_preserves_success_nodes_and_reuses_them_for_spaw
     )
     started: list[str] = []
     restarted.global_scheduler.enqueue_task = _record_enqueue_calls(started)
-    _install_allow_all_spawn_review(restarted)
 
     try:
         await restarted.startup()
@@ -11367,7 +11304,6 @@ async def test_resume_waiting_children_turn_replays_incomplete_spawn_operation(t
         execution_mode="embedded",
     )
     service.global_scheduler.enqueue_task = _noop_enqueue_task
-    _install_allow_all_spawn_review(service, monkeypatch)
 
     try:
         record = await service.create_task("recover waiting children", session_id="web:shared")
@@ -11508,15 +11444,16 @@ async def test_resume_waiting_children_turn_replays_incomplete_spawn_operation(t
 
 
 @pytest.mark.asyncio
-async def test_materialized_spawn_recovery_skips_review_and_reuses_subtree(
+async def test_materialized_spawn_recovery_reuses_subtree(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Incident regression (spawn round early activation).
 
-    A materialized round whose review blocked all specs must not be re-blocked as
-    terminal success while its execution/acceptance subtree is still running.
-    Recovery must skip the review and wait for the real subtree to finish.
+    A materialized round must not be settled as terminal success while its
+    execution/acceptance subtree is still running, and the stored verdict of a
+    legacy round must not re-block or supersede it: recovery reuses the subtree
+    and waits for it to finish.
     """
     service = _build_service(tmp_path)
     try:
@@ -11572,20 +11509,6 @@ async def test_materialized_spawn_recovery_skips_review_and_reuses_subtree(
 
         service.log_service.update_node_metadata(root.node_id, _mutate)
 
-        review_calls: list[str] = []
-
-        async def _blocked_review(*, task, parent, specs, cache_key):
-            review_calls.append(str(cache_key))
-            return {
-                "reviewed_at": now_iso(),
-                "requested_specs": [],
-                "allowed_indexes": [],
-                "blocked_specs": [{"index": 0, "reason": "scope overlap", "suggestion": "merge scopes"}],
-                "error_text": "",
-            }
-
-        monkeypatch.setattr(service.node_runner, "_review_spawn_batch", _blocked_review)
-
         observed_entry_status_at_acceptance: list[str] = []
 
         async def _run_nested_node(task_id: str, node_id: str):
@@ -11621,7 +11544,6 @@ async def test_materialized_spawn_recovery_skips_review_and_reuses_subtree(
         assert len(results) == 1
         assert results[0].state == "created"
         assert results[0].acceptance_node_id == acceptance_id
-        assert review_calls == []
 
         # 恢复只负责复用已有子树；终态由调度器驱动，轮次完成度按节点行派生。
         await _run_nested_node(record.task_id, child_id)
@@ -11646,8 +11568,8 @@ async def test_resume_waiting_children_recovery_reuses_materialized_subtree(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Recovery replays the spawn call without re-reviewing or superseding the
-    materialized execution/acceptance subtree."""
+    """Recovery replays the spawn call without superseding the materialized
+    execution/acceptance subtree."""
     service = _build_service(tmp_path)
     service.global_scheduler.enqueue_task = _noop_enqueue_task
     try:
@@ -11724,17 +11646,6 @@ async def test_resume_waiting_children_recovery_reuses_materialized_subtree(
             publish_snapshot=False,
         )
 
-        async def _blocked_review(*, task, parent, specs, cache_key):
-            return {
-                "reviewed_at": now_iso(),
-                "requested_specs": [],
-                "allowed_indexes": [],
-                "blocked_specs": [{"index": 0, "reason": "scope overlap", "suggestion": "merge scopes"}],
-                "error_text": "",
-            }
-
-        monkeypatch.setattr(service.node_runner, "_review_spawn_batch", _blocked_review)
-
         async def _run_nested_node(task_id: str, node_id: str):
             target = service.store.get_node(node_id)
             assert target is not None
@@ -11783,12 +11694,12 @@ async def test_resume_waiting_children_recovery_reuses_materialized_subtree(
 
 
 @pytest.mark.asyncio
-async def test_materialized_spawn_recovery_without_review_metadata_resumes_round(
+async def test_materialized_spawn_recovery_resumes_round(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A materialized round with no persisted review must not be re-reviewed;
-    recovery resumes the existing execution subtree to a terminal state."""
+    """A materialized round resumes its existing execution subtree to a terminal
+    state instead of being materialized again."""
     service = _build_service(tmp_path)
     try:
         record = await service.create_task("recover materialized no review", session_id="web:shared")
@@ -11808,20 +11719,6 @@ async def test_materialized_spawn_recovery_without_review_metadata_resumes_round
             child_node_id=child.node_id,
         )
 
-        review_calls: list[str] = []
-
-        async def _review_and_record(*, task, parent, specs, cache_key):
-            review_calls.append(str(cache_key))
-            return {
-                "reviewed_at": now_iso(),
-                "requested_specs": [],
-                "allowed_indexes": list(range(len(list(specs or [])))),
-                "blocked_specs": [],
-                "error_text": "",
-            }
-
-        monkeypatch.setattr(service.node_runner, "_review_spawn_batch", _review_and_record)
-
         async def _finish_child(task_id: str, node_id: str):
             return service.node_runner._mark_finished(
                 task_id,
@@ -11840,7 +11737,6 @@ async def test_materialized_spawn_recovery_without_review_metadata_resumes_round
 
         assert len(results) == 1
         assert results[0].state == "created"
-        assert review_calls == []
 
         await _finish_child(record.task_id, child.node_id)
         service.node_runner.reconcile_spawn_round_completion(record.task_id)
@@ -11867,7 +11763,6 @@ async def test_stale_distribution_state_does_not_gate_waiting_children_recovery(
         execution_mode="embedded",
     )
     service.global_scheduler.enqueue_task = _noop_enqueue_task
-    _install_allow_all_spawn_review(service, monkeypatch)
 
     try:
         record = await service.create_task("recover waiting children", session_id="web:shared")
@@ -12014,7 +11909,6 @@ async def test_resume_ready_notice_does_not_preempt_waiting_children_recovery(
         execution_mode="embedded",
     )
     service.global_scheduler.enqueue_task = _noop_enqueue_task
-    _install_allow_all_spawn_review(service, monkeypatch)
 
     try:
         record = await service.create_task("recover waiting children", session_id="web:shared")
@@ -12157,7 +12051,6 @@ async def test_unmaterialized_spawn_round_bypasses_distribution_block(
         execution_mode="embedded",
     )
     service.global_scheduler.enqueue_task = _noop_enqueue_task
-    _install_allow_all_spawn_review(service, monkeypatch)
 
     try:
         record = await service.create_task("recover waiting children", session_id="web:shared")
@@ -12302,7 +12195,6 @@ async def test_resume_react_state_keeps_restored_frame_when_pending_notice_waits
         execution_mode="embedded",
     )
     service.global_scheduler.enqueue_task = _noop_enqueue_task
-    _install_allow_all_spawn_review(service, monkeypatch)
 
     try:
         record = await service.create_task("hold notice until children finish", session_id="web:shared")
@@ -12409,7 +12301,6 @@ async def test_resume_ready_pending_notice_wait_for_children_allows_waiting_chil
         execution_mode="embedded",
     )
     service.global_scheduler.enqueue_task = _noop_enqueue_task
-    _install_allow_all_spawn_review(service, monkeypatch)
 
     try:
         record = await service.create_task("recover waiting children", session_id="web:shared")
@@ -12563,7 +12454,6 @@ async def test_wait_for_children_recovery_does_not_continue_into_same_turn_model
         execution_mode="embedded",
     )
     service.global_scheduler.enqueue_task = _noop_enqueue_task
-    _install_allow_all_spawn_review(service, monkeypatch)
 
     try:
         record = await service.create_task("recovery only", session_id="web:shared")
@@ -12702,7 +12592,6 @@ async def test_wait_for_children_notice_state_clears_once_round_completes(
         execution_mode="embedded",
     )
     service.global_scheduler.enqueue_task = _noop_enqueue_task
-    _install_allow_all_spawn_review(service, monkeypatch)
 
     try:
         record = await service.create_task("clear stale resume ready", session_id="web:shared")
@@ -12811,7 +12700,6 @@ async def test_delayed_child_mailbox_is_node_pending_not_global_distribution(
         execution_mode="embedded",
     )
     service.global_scheduler.enqueue_task = _noop_enqueue_task
-    _install_allow_all_spawn_review(service, monkeypatch)
 
     try:
         record = await service.create_task("delayed mailbox", session_id="web:shared")
@@ -13145,7 +13033,6 @@ async def test_resume_pending_tool_turn_uses_recovery_check_for_verified_done_wr
         execution_mode="embedded",
     )
     service.global_scheduler.enqueue_task = _noop_enqueue_task
-    _install_allow_all_spawn_review(service)
 
     try:
         record = await service.create_task("recover write", session_id="web:shared")
@@ -13214,7 +13101,6 @@ async def test_resume_pending_tool_turn_marks_exec_round_for_model_decide_when_s
         execution_mode="embedded",
     )
     service.global_scheduler.enqueue_task = _noop_enqueue_task
-    _install_allow_all_spawn_review(service)
 
     try:
         record = await service.create_task("recover exec", session_id="web:shared")
@@ -13433,21 +13319,9 @@ async def test_run_node_short_circuits_when_task_is_already_terminal(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_spawn_children_prefilters_specs_and_preserves_result_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    backend = _SpawnReviewToolCallChatBackend(
-        arguments={
-            "allowed_indexes": [1],
-            "blocked_specs": [
-                {
-                    "index": 0,
-                    "reason": "拆分过细，偏离当前父节点目标",
-                    "suggestion": "请由父节点直接执行，或收缩为更聚焦的单一派生",
-                }
-            ],
-        }
-    )
+async def test_spawn_children_creates_every_spec_and_preserves_result_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     service = MainRuntimeService(
-        chat_backend=backend,
+        chat_backend=_DummyChatBackend(),
         workspace_root=tmp_path,
         store_path=tmp_path / "runtime.sqlite3",
         files_base_dir=tmp_path / "tasks",
@@ -13465,611 +13339,37 @@ async def test_spawn_children_prefilters_specs_and_preserves_result_order(tmp_pa
             task_id=record.task_id,
             parent_node_id=root.node_id,
             specs=[
-                SpawnChildSpec(goal="blocked branch", prompt="blocked prompt", execution_policy=_execution_policy()),
-                SpawnChildSpec(goal="allowed branch", prompt="allowed prompt", execution_policy=_execution_policy("coverage")),
+                SpawnChildSpec(goal="first branch", prompt="first prompt", execution_policy=_execution_policy()),
+                SpawnChildSpec(goal="second branch", prompt="second prompt", execution_policy=_execution_policy("coverage")),
             ],
-            call_id="spawn-review-batch",
+            call_id="spawn-batch",
         )
 
         root_after = service.get_node(root.node_id)
         assert root_after is not None
-        spawn_operation = dict((root_after.metadata or {}).get("spawn_operations") or {}).get("spawn-review-batch") or {}
+        spawn_operation = dict((root_after.metadata or {}).get("spawn_operations") or {}).get("spawn-batch") or {}
         entries = list(spawn_operation.get("entries") or [])
-        spawn_review = dict(spawn_operation.get("spawn_review") or {})
 
-        assert [item.goal for item in results] == ["blocked branch", "allowed branch"]
-        assert results[0].failure_info is None
-        assert results[0].state == "rejected"
-        assert results[0].check_result == "派生已被拦截"
-        assert results[0].review_blocked is True
-        assert results[1].review_blocked is False
-        assert results[1].state == "created"
-        assert results[1].child_node_id.startswith("node:")
-        assert "拆分过细" in results[0].node_output
-        assert "请由父节点直接执行" in results[0].node_output
+        # 评审车道已删：每个候选都按原样物化，回执顺序与入参一致。
+        assert [item.goal for item in results] == ["first branch", "second branch"]
+        assert [item.state for item in results] == ["created", "created"]
+        assert [item.review_blocked for item in results] == [False, False]
+        assert all(item.child_node_id.startswith("node:") for item in results)
         # 创建回执不携带执行结果：子节点输出由后续 child_final 送达。
-        assert results[0].node_output_summary == ""
-        assert results[1].node_output == ""
-        assert len(service.store.list_children(root.node_id)) == 1
+        assert results[0].node_output == ""
+        assert len(service.store.list_children(root.node_id)) == 2
         assert len(entries) == 2
-        assert entries[0]["review_decision"] == "blocked"
-        assert entries[0]["blocked_reason"] == "拆分过细，偏离当前父节点目标"
-        assert entries[0]["blocked_suggestion"] == "请由父节点直接执行，或收缩为更聚焦的单一派生"
-        assert entries[0]["synthetic_result_summary"] == "派生拦截：拆分过细，偏离当前父节点目标"
-        assert entries[1]["review_decision"] == "allowed"
-        assert spawn_review["allowed_indexes"] == [1]
-        assert spawn_review["blocked_specs"][0]["index"] == 0
-        assert backend.calls
+        assert all(str(entry.get("child_node_id") or "").startswith("node:") for entry in entries)
+        assert all(not str(entry.get("review_decision") or "") for entry in entries)
+        assert "spawn_review" not in spawn_operation
     finally:
         await service.close()
 
 
 @pytest.mark.asyncio
-async def test_spawn_review_request_uses_root_to_parent_path_tree_and_goals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    backend = _SpawnReviewToolCallChatBackend(
-        arguments={"allowed_indexes": [0], "blocked_specs": []}
-    )
+async def test_task_snapshot_payload_with_node_detail_includes_spawn_rounds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     service = MainRuntimeService(
-        chat_backend=backend,
-        workspace_root=tmp_path,
-        store_path=tmp_path / "runtime.sqlite3",
-        files_base_dir=tmp_path / "tasks",
-        artifact_dir=tmp_path / "artifacts",
-        governance_store_path=tmp_path / "governance.sqlite3",
-        execution_mode="embedded",
-    )
-    service.global_scheduler.enqueue_task = _noop_enqueue_task
-
-    try:
-        record = await service.create_task("spawn review path tree", session_id="web:shared", max_depth=3)
-        task = service.get_task(record.task_id)
-        root = service.get_node(record.root_node_id)
-        assert task is not None
-        assert root is not None
-
-        parent = service.node_runner._create_execution_child(
-            task=task,
-            parent=root,
-            spec=SpawnChildSpec(goal="parent branch", prompt="parent prompt", execution_policy=_execution_policy()),
-        )
-        existing_child = service.node_runner._create_execution_child(
-            task=task,
-            parent=parent,
-            spec=SpawnChildSpec(goal="existing child", prompt="existing child prompt", execution_policy=_execution_policy()),
-        )
-
-        async def _fake_run_node(task_id: str, node_id: str):
-            node = service.get_node(node_id)
-            assert node is not None
-            return service.node_runner._mark_finished(
-                task_id,
-                node_id,
-                NodeFinalResult(
-                    status="success",
-                    delivery_status="final",
-                    summary=f"{node.goal} done",
-                    answer=f"{node.goal} done",
-                    evidence=[],
-                    remaining_work=[],
-                    blocking_reason="",
-                ),
-            )
-
-        monkeypatch.setattr(service.node_runner, "run_node", _fake_run_node)
-
-        await service.node_runner._spawn_children(
-            task_id=record.task_id,
-            parent_node_id=parent.node_id,
-            specs=[SpawnChildSpec(goal="new child", prompt="new child prompt", execution_policy=_execution_policy())],
-            call_id="path-tree-review",
-        )
-
-        assert backend.calls
-        call = next(
-            candidate
-            for candidate in backend.calls
-            if len(list(candidate.get("messages") or [])) >= 2
-            and '"parent_node_id"' in str((candidate.get("messages") or [None, {}])[1].get("content") or "")
-        )
-        payload = json.loads(str(call["messages"][1]["content"]))
-        assert payload["parent_node_id"] == parent.node_id
-        assert payload["spawn_request"]["requested_specs"][0]["goal"] == "new child"
-        assert "existing child" not in payload["path_tree_text"]
-        assert "parent branch" in payload["path_tree_text"]
-        assert root.node_id in payload["path_tree_text"]
-        assert parent.node_id in payload["path_tree_text"]
-        assert existing_child.node_id not in payload["path_tree_text"]
-    finally:
-        await service.close()
-
-
-@pytest.mark.asyncio
-async def test_spawn_review_request_sends_parsed_candidate_structure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """评审车道收到的候选要展开成运行时会创建的节点集合，而不是模型入参的字面平铺。
-
-    事故 task:9b89e2cfc6a5：`acceptance_prompt` 与 `goal`/`prompt` 同级摆放时，评审模型判成
-    "验收内嵌在生成节点里、自产自销"，反过来建议把生成节点与它的验收节点排进同一批。
-    """
-    backend = _SpawnReviewToolCallChatBackend(arguments={"allowed_indexes": [0, 1], "blocked_specs": []})
-    service = MainRuntimeService(
-        chat_backend=backend,
-        workspace_root=tmp_path,
-        store_path=tmp_path / "runtime.sqlite3",
-        files_base_dir=tmp_path / "tasks",
-        artifact_dir=tmp_path / "artifacts",
-        governance_store_path=tmp_path / "governance.sqlite3",
-        execution_mode="embedded",
-    )
-    service.global_scheduler.enqueue_task = _noop_enqueue_task
-
-    try:
-        record = await service.create_task("spawn review parsed payload", session_id="web:shared", max_depth=3)
-        task = service.get_task(record.task_id)
-        root = service.get_node(record.root_node_id)
-        assert task is not None
-        assert root is not None
-
-        parent = service.node_runner._create_execution_child(
-            task=task,
-            parent=root,
-            spec=SpawnChildSpec(goal="parent branch", prompt="parent prompt", execution_policy=_execution_policy()),
-        )
-
-        async def _fake_run_node(task_id: str, node_id: str):
-            node = service.get_node(node_id)
-            assert node is not None
-            return service.node_runner._mark_finished(
-                task_id,
-                node_id,
-                NodeFinalResult(
-                    status="success",
-                    delivery_status="final",
-                    summary=f"{node.goal} done",
-                    answer=f"{node.goal} done",
-                    evidence=[],
-                    remaining_work=[],
-                    blocking_reason="",
-                ),
-            )
-
-        monkeypatch.setattr(service.node_runner, "run_node", _fake_run_node)
-
-        await service.node_runner._spawn_children(
-            task_id=record.task_id,
-            parent_node_id=parent.node_id,
-            specs=[
-                SpawnChildSpec(
-                    goal="gen branch",
-                    prompt="gen prompt",
-                    execution_policy=_execution_policy(),
-                    requires_acceptance=True,
-                    acceptance_prompt="独立核磁盘与 PNG",
-                ),
-                SpawnChildSpec(goal="plain branch", prompt="plain prompt", execution_policy=_execution_policy()),
-            ],
-            call_id="parsed-payload-review",
-        )
-
-        call = next(
-            candidate
-            for candidate in backend.calls
-            if len(list(candidate.get("messages") or [])) >= 2
-            and '"parent_node_id"' in str((candidate.get("messages") or [None, {}])[1].get("content") or "")
-        )
-        payload = json.loads(str(call["messages"][1]["content"]))
-        requested = payload["spawn_request"]["requested_specs"]
-        assert [node["node_kind"] for node in requested[0]["runtime_nodes"]] == ["execution", "acceptance"]
-        assert requested[0]["runtime_nodes"][1]["acceptance_prompt"] == "独立核磁盘与 PNG"
-        assert "acceptance_prompt" not in requested[0]
-        assert requested[1]["runtime_nodes"] == [{"node_kind": "execution"}]
-
-        # 回显给评审的 goal 必须就是真被创建出来的那条节点，否则"独立"仍是模型要靠猜的。
-        acceptance_nodes = [
-            node for node in service.list_nodes(record.task_id) if node.node_kind == 'acceptance' and node.parent_node_id != root.node_id
-        ]
-        assert [node.goal for node in acceptance_nodes] == [requested[0]["runtime_nodes"][1]["goal"]]
-
-        round_payload = dict((service.get_node(parent.node_id).metadata or {})["spawn_operations"]["parsed-payload-review"])
-        assert dict(round_payload["specs"][0])["acceptance_prompt"] == "独立核磁盘与 PNG"
-        assert "acceptance_prompt" not in dict(round_payload["spawn_review"]["requested_specs"][0])
-    finally:
-        await service.close()
-
-
-@pytest.mark.asyncio
-async def test_spawn_review_request_includes_consumed_distribution_notices(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    backend = _SpawnReviewToolCallChatBackend(
-        arguments={"allowed_indexes": [0], "blocked_specs": []}
-    )
-    service = MainRuntimeService(
-        chat_backend=backend,
-        workspace_root=tmp_path,
-        store_path=tmp_path / "runtime.sqlite3",
-        files_base_dir=tmp_path / "tasks",
-        artifact_dir=tmp_path / "artifacts",
-        governance_store_path=tmp_path / "governance.sqlite3",
-        execution_mode="embedded",
-    )
-    service.global_scheduler.enqueue_task = _noop_enqueue_task
-
-    try:
-        record = await service.create_task(
-            "female ranking task",
-            session_id="web:shared",
-            max_depth=3,
-            metadata={"core_requirement": "female characters top 20"},
-        )
-        task = service.get_task(record.task_id)
-        root = service.get_node(record.root_node_id)
-        assert task is not None
-        assert root is not None
-
-        parent = service.node_runner._create_execution_child(
-            task=task,
-            parent=root,
-            spec=SpawnChildSpec(goal="parent branch", prompt="parent prompt", execution_policy=_execution_policy()),
-        )
-        service.log_service.update_node_metadata(
-            parent.node_id,
-            lambda metadata: {
-                **dict(metadata or {}),
-                APPEND_NOTICE_CONTEXT_KEY: {
-                    "notice_records": [
-                        {
-                            "notification_id": "notif:1",
-                            "epoch_id": "epoch:1",
-                            "source_node_id": root.node_id,
-                            "message": "requirement changed to male characters top 20",
-                            "received_at": "2026-04-24T20:54:00+08:00",
-                            "consumed_at": "2026-04-24T20:54:32+08:00",
-                            "compression_stage_id": "",
-                        }
-                    ],
-                    "compression_segments": [],
-                },
-            },
-        )
-
-        async def _fake_run_node(task_id: str, node_id: str):
-            node = service.get_node(node_id)
-            assert node is not None
-            return service.node_runner._mark_finished(
-                task_id,
-                node_id,
-                NodeFinalResult(
-                    status="success",
-                    delivery_status="final",
-                    summary=f"{node.goal} done",
-                    answer=f"{node.goal} done",
-                    evidence=[],
-                    remaining_work=[],
-                    blocking_reason="",
-                ),
-            )
-
-        monkeypatch.setattr(service.node_runner, "run_node", _fake_run_node)
-
-        await service.node_runner._spawn_children(
-            task_id=record.task_id,
-            parent_node_id=parent.node_id,
-            specs=[SpawnChildSpec(goal="new child", prompt="new child prompt", execution_policy=_execution_policy())],
-            call_id="notice-aware-review",
-        )
-
-        assert backend.calls
-        call = next(
-            candidate
-            for candidate in backend.calls
-            if len(list(candidate.get("messages") or [])) >= 2
-            and '"parent_node_id"' in str((candidate.get("messages") or [None, {}])[1].get("content") or "")
-        )
-        payload = json.loads(str(call["messages"][1]["content"]))
-        assert payload["core_requirement"] == "female characters top 20"
-        assert payload["consumed_distribution_notices"] == [
-            {
-                "kind": "raw_notice_window",
-                "notice_count": 1,
-                "notices": [
-                    {
-                        "notification_id": "notif:1",
-                        "epoch_id": "epoch:1",
-                        "source_node_id": root.node_id,
-                        "message": "requirement changed to male characters top 20",
-                        "consumed_at": "2026-04-24T20:54:32+08:00",
-                    }
-                ],
-            }
-        ]
-    finally:
-        await service.close()
-
-
-@pytest.mark.asyncio
-async def test_spawn_review_request_drops_archived_notices(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """评审请求只带父节点仍然生效的通知窗口，存档台账里的旧通知不得每轮重发。"""
-    backend = _SpawnReviewToolCallChatBackend(
-        arguments={"allowed_indexes": [0], "blocked_specs": []}
-    )
-    service = MainRuntimeService(
-        chat_backend=backend,
-        workspace_root=tmp_path,
-        store_path=tmp_path / "runtime.sqlite3",
-        files_base_dir=tmp_path / "tasks",
-        artifact_dir=tmp_path / "artifacts",
-        governance_store_path=tmp_path / "governance.sqlite3",
-        execution_mode="embedded",
-    )
-    service.global_scheduler.enqueue_task = _noop_enqueue_task
-
-    try:
-        record = await service.create_task(
-            "female ranking task",
-            session_id="web:shared",
-            max_depth=3,
-            metadata={"core_requirement": "female characters top 20"},
-        )
-        task = service.get_task(record.task_id)
-        root = service.get_node(record.root_node_id)
-        assert task is not None
-        assert root is not None
-
-        parent = service.node_runner._create_execution_child(
-            task=task,
-            parent=root,
-            spec=SpawnChildSpec(goal="parent branch", prompt="parent prompt", execution_policy=_execution_policy()),
-        )
-        service.log_service.update_node_metadata(
-            parent.node_id,
-            lambda metadata: {
-                **dict(metadata or {}),
-                APPEND_NOTICE_CONTEXT_KEY: {
-                    "notice_records": [
-                        {
-                            "notification_id": f"notif:{index}",
-                            "epoch_id": "epoch:1",
-                            "source_node_id": root.node_id,
-                            "message": f"requirement {index}",
-                            "received_at": f"2026-04-24T20:5{index}:00+08:00",
-                            "consumed_at": f"2026-04-24T20:5{index}:30+08:00",
-                            "compression_stage_id": "",
-                        }
-                        for index in range(8)
-                    ],
-                    "compression_segments": [],
-                },
-            },
-        )
-
-        async def _fake_run_node(task_id: str, node_id: str):
-            node = service.get_node(node_id)
-            assert node is not None
-            return service.node_runner._mark_finished(
-                task_id,
-                node_id,
-                NodeFinalResult(
-                    status="success",
-                    delivery_status="final",
-                    summary=f"{node.goal} done",
-                    answer=f"{node.goal} done",
-                    evidence=[],
-                    remaining_work=[],
-                    blocking_reason="",
-                ),
-            )
-
-        monkeypatch.setattr(service.node_runner, "run_node", _fake_run_node)
-
-        await service.node_runner._spawn_children(
-            task_id=record.task_id,
-            parent_node_id=parent.node_id,
-            specs=[SpawnChildSpec(goal="new child", prompt="new child prompt", execution_policy=_execution_policy())],
-            call_id="archived-notice-review",
-        )
-
-        assert backend.calls
-        call = next(
-            candidate
-            for candidate in backend.calls
-            if len(list(candidate.get("messages") or [])) >= 2
-            and '"parent_node_id"' in str((candidate.get("messages") or [None, {}])[1].get("content") or "")
-        )
-        payload = json.loads(str(call["messages"][1]["content"]))
-        windows = payload["consumed_distribution_notices"]
-        assert [window["kind"] for window in windows] == ["raw_notice_window"]
-        assert [notice["notification_id"] for notice in windows[0]["notices"]] == [
-            f"notif:{index}" for index in range(3, 8)
-        ]
-    finally:
-        await service.close()
-
-
-def test_spawn_review_prompt_prioritizes_consumed_distribution_notices() -> None:
-    prompt = load_prompt("spawn_child_review.md")
-
-    assert "consumed_distribution_notices" in prompt
-    assert "优先级规则：" in prompt
-    assert "以父节点的最新分发消息为准" in prompt
-
-
-def test_spawn_review_prompt_states_parsed_structure_and_merge_template() -> None:
-    """提示词必须自己讲清物化语义，否则评审会按字段摆放位置推断"验收是否独立"。"""
-    review_prompt = load_prompt("spawn_child_review.md")
-
-    assert "runtime_nodes" in review_prompt
-    assert "自产自销" in review_prompt
-    assert "不是模型原始入参的字面拷贝" in review_prompt
-    assert "合并为一次 `spawn_child_nodes` 调用" in review_prompt
-    assert "建议必须自身合规" in review_prompt
-
-    execution_prompt = load_prompt("node_execution.md")
-
-    assert "这就是结构上独立的验收节点" in execution_prompt
-    # 措辞按 `bd5e647e6`（验收默认不开、要显式开）之后的现行文本钉：判据仍逐条按候选
-    # 走，另外必须留着"没开验收的那条分支由谁兜"——汇总前核对就是它的替代闸。
-    assert "开不开验收按候选逐条判定" in execution_prompt
-    assert "不要开验收" in execution_prompt
-    assert "汇总前核对（必做）" in execution_prompt
-    assert "把判据一次列全" in execution_prompt
-
-
-@pytest.mark.asyncio
-async def test_spawn_review_does_not_use_node_send_preflight(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    backend = _SpawnReviewToolCallChatBackend(
-        arguments={"allowed_indexes": [0], "blocked_specs": []}
-    )
-    service = MainRuntimeService(
-        chat_backend=backend,
-        workspace_root=tmp_path,
-        store_path=tmp_path / "runtime.sqlite3",
-        files_base_dir=tmp_path / "tasks",
-        artifact_dir=tmp_path / "artifacts",
-        governance_store_path=tmp_path / "governance.sqlite3",
-        execution_mode="embedded",
-    )
-    service.global_scheduler.enqueue_task = _noop_enqueue_task
-
-    try:
-        record = await service.create_task("spawn review preflight boundary", session_id="web:shared")
-        root = service.get_node(record.root_node_id)
-        assert root is not None
-
-        async def _must_not_run_inline(*args, **kwargs):
-            raise AssertionError("spawn must return creation receipts before any child runs")
-
-        monkeypatch.setattr(service.node_runner, "run_node", _must_not_run_inline)
-        monkeypatch.setattr(
-            service._react_loop,
-            "run_node_send_preflight_for_control_turn",
-            lambda **kwargs: (_ for _ in ()).throw(
-                AssertionError(f"spawn review must not use node send preflight: {kwargs!r}")
-            ),
-        )
-
-        results = await service.node_runner._spawn_children(
-            task_id=record.task_id,
-            parent_node_id=root.node_id,
-            specs=[SpawnChildSpec(goal="allowed child", prompt="allowed prompt", execution_policy=_execution_policy())],
-            call_id="spawn-review-preflight-boundary",
-        )
-
-        assert len(results) == 1
-        assert results[0].state == "created"
-        assert results[0].child_node_id.startswith("node:")
-        assert len(backend.calls) == 1
-        assert backend.calls[0].get("tool_choice") is None
-    finally:
-        await service.close()
-
-
-@pytest.mark.asyncio
-async def test_spawn_review_retries_invalid_output_and_defaults_to_block_on_exception(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    retry_backend = _SpawnReviewRetryChatBackend(
-        responses=[
-            LLMResponse(content="not-json", finish_reason="stop"),
-            LLMResponse(
-                content=json.dumps({"allowed_indexes": [0], "blocked_specs": []}),
-                finish_reason="stop",
-            ),
-        ]
-    )
-    service = MainRuntimeService(
-        chat_backend=retry_backend,
-        workspace_root=tmp_path,
-        store_path=tmp_path / "runtime.sqlite3",
-        files_base_dir=tmp_path / "tasks",
-        artifact_dir=tmp_path / "artifacts",
-        governance_store_path=tmp_path / "governance.sqlite3",
-        execution_mode="embedded",
-    )
-    service.global_scheduler.enqueue_task = _noop_enqueue_task
-
-    try:
-        record = await service.create_task("spawn review retry", session_id="web:shared")
-        root = service.get_node(record.root_node_id)
-        assert root is not None
-
-        async def _must_not_run_inline(*args, **kwargs):
-            raise AssertionError("spawn must return creation receipts before any child runs")
-
-        monkeypatch.setattr(service.node_runner, "run_node", _must_not_run_inline)
-
-        results = await service.node_runner._spawn_children(
-            task_id=record.task_id,
-            parent_node_id=root.node_id,
-            specs=[SpawnChildSpec(goal="retry child", prompt="retry prompt", execution_policy=_execution_policy())],
-            call_id="retry-review",
-        )
-
-        assert len(results) == 1
-        assert results[0].state == "created"
-        assert results[0].child_node_id.startswith("node:")
-        assert len(retry_backend.calls) == 2
-        assert retry_backend.calls[0].get("tool_choice") is None
-        second_messages = list(retry_backend.calls[1].get("messages") or [])
-        assert second_messages[-1]["role"] == "user"
-        assert "上一轮检验派生回复无效" in str(second_messages[-1]["content"] or "")
-    finally:
-        await service.close()
-
-    exception_backend = _SpawnReviewExceptionChatBackend(message="inspection chain unavailable")
-    exception_service = MainRuntimeService(
-        chat_backend=exception_backend,
-        workspace_root=tmp_path,
-        store_path=tmp_path / "runtime-2.sqlite3",
-        files_base_dir=tmp_path / "tasks-2",
-        artifact_dir=tmp_path / "artifacts-2",
-        governance_store_path=tmp_path / "governance-2.sqlite3",
-        execution_mode="embedded",
-    )
-    exception_service.global_scheduler.enqueue_task = _noop_enqueue_task
-
-    try:
-        record = await exception_service.create_task("spawn review exception", session_id="web:shared")
-        root = exception_service.get_node(record.root_node_id)
-        assert root is not None
-
-        async def _unexpected_run_node(*args, **kwargs):
-            raise AssertionError("run_node should not be called when spawn review blocks all specs")
-
-        monkeypatch.setattr(exception_service.node_runner, "run_node", _unexpected_run_node)
-
-        results = await exception_service.node_runner._spawn_children(
-            task_id=record.task_id,
-            parent_node_id=root.node_id,
-            specs=[SpawnChildSpec(goal="blocked by exception", prompt="blocked prompt", execution_policy=_execution_policy())],
-            call_id="exception-review",
-        )
-
-        root_after = exception_service.get_node(root.node_id)
-        assert root_after is not None
-        spawn_operation = dict((root_after.metadata or {}).get("spawn_operations") or {}).get("exception-review") or {}
-        spawn_review = dict(spawn_operation.get("spawn_review") or {})
-
-        assert len(results) == 1
-        assert results[0].failure_info is None
-        assert "RuntimeError: inspection chain unavailable" in results[0].node_output
-        assert len(exception_service.store.list_children(root.node_id)) == 0
-        assert "RuntimeError: inspection chain unavailable" in spawn_review["error_text"]
-    finally:
-        await exception_service.close()
-
-
-@pytest.mark.asyncio
-async def test_task_snapshot_payload_with_node_detail_includes_spawn_review_rounds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    backend = _SpawnReviewToolCallChatBackend(
-        arguments={
-            "allowed_indexes": [1],
-            "blocked_specs": [
-                {
-                    "index": 0,
-                    "reason": "信息价值不足",
-                    "suggestion": "请由父节点直接执行",
-                }
-            ],
-        }
-    )
-    service = MainRuntimeService(
-        chat_backend=backend,
+        chat_backend=_DummyChatBackend(),
         workspace_root=tmp_path,
         store_path=tmp_path / "runtime.sqlite3",
         files_base_dir=tmp_path / "tasks",
@@ -14105,10 +13405,10 @@ async def test_task_snapshot_payload_with_node_detail_includes_spawn_review_roun
             task_id=record.task_id,
             parent_node_id=root.node_id,
             specs=[
-                SpawnChildSpec(goal="blocked detail", prompt="blocked prompt", execution_policy=_execution_policy()),
-                SpawnChildSpec(goal="allowed detail", prompt="allowed prompt", execution_policy=_execution_policy()),
+                SpawnChildSpec(goal="detail one", prompt="prompt one", execution_policy=_execution_policy()),
+                SpawnChildSpec(goal="detail two", prompt="prompt two", execution_policy=_execution_policy()),
             ],
-            call_id="detail-review",
+            call_id="detail-round",
         )
 
         task_payload = service.get_task_detail_payload(record.task_id, mark_read=False)
@@ -14116,89 +13416,22 @@ async def test_task_snapshot_payload_with_node_detail_includes_spawn_review_roun
 
         assert task_payload is not None
         assert node_payload is not None
+        # 轮次不再靠评审字段入选：只有 entries 的轮次也必须投影出来。
         assert "spawn_review_rounds" in node_payload["item"]
-        assert len(node_payload["item"]["spawn_review_rounds"]) == 1
-        assert node_payload["item"]["spawn_review_rounds"][0]["round_id"] == "detail-review"
-        assert node_payload["item"]["spawn_review_rounds"][0]["blocked_specs"][0]["reason"] == "信息价值不足"
-    finally:
-        await service.close()
-
-
-@pytest.mark.asyncio
-async def test_tree_snapshot_excludes_fully_blocked_spawn_rounds_but_node_detail_keeps_spawn_review(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    backend = _SpawnReviewToolCallChatBackend(
-        arguments={
-            "allowed_indexes": [],
-            "blocked_specs": [
-                {
-                    "index": 0,
-                    "reason": "信息价值不足",
-                    "suggestion": "请由父节点直接执行",
-                },
-                {
-                    "index": 1,
-                    "reason": "拆分过细",
-                    "suggestion": "请合并为单个批次",
-                },
-            ],
-        }
-    )
-    service = MainRuntimeService(
-        chat_backend=backend,
-        workspace_root=tmp_path,
-        store_path=tmp_path / "runtime.sqlite3",
-        files_base_dir=tmp_path / "tasks",
-        artifact_dir=tmp_path / "artifacts",
-        governance_store_path=tmp_path / "governance.sqlite3",
-        execution_mode="web",
-    )
-    try:
-        record = await _create_web_task(service)
-        root = service.get_node(record.root_node_id)
-        assert root is not None
-
-        async def _fake_run_node(task_id: str, node_id: str):
-            raise AssertionError("blocked specs should not dispatch child nodes")
-
-        monkeypatch.setattr(service.node_runner, "run_node", _fake_run_node)
-
-        results = await service.node_runner._spawn_children(
-            task_id=record.task_id,
-            parent_node_id=root.node_id,
-            specs=[
-                SpawnChildSpec(goal="blocked detail 1", prompt="blocked prompt 1", execution_policy=_execution_policy()),
-                SpawnChildSpec(goal="blocked detail 2", prompt="blocked prompt 2", execution_policy=_execution_policy()),
-            ],
-            call_id="detail-review-all-blocked",
-        )
-
-        subtree = service.get_task_tree_subtree_payload(record.task_id, root.node_id)
-        node_payload = service.get_node_detail_payload(record.task_id, root.node_id, detail_level="summary")
-
-        assert [item.check_result for item in results] == ["派生已被拦截", "派生已被拦截"]
-        assert [item.review_blocked for item in results] == [True, True]
-        assert subtree is not None
-        assert node_payload is not None
-        subtree_root = subtree["nodes_by_id"][root.node_id]
-        assert subtree_root["rounds"] == []
-        assert subtree_root["default_round_id"] == ""
-        assert "spawn_review_rounds" in node_payload["item"]
-        assert len(node_payload["item"]["spawn_review_rounds"]) == 1
-        assert node_payload["item"]["spawn_review_rounds"][0]["round_id"] == "detail-review-all-blocked"
+        rounds = node_payload["item"]["spawn_review_rounds"]
+        assert len(rounds) == 1
+        assert rounds[0]["round_id"] == "detail-round"
+        assert rounds[0]["blocked_specs"] == []
+        assert len(rounds[0]["entries"]) == 2
+        assert all(str(entry["child_node_id"]).startswith("node:") for entry in rounds[0]["entries"])
     finally:
         await service.close()
 
 
 @pytest.mark.asyncio
 async def test_node_detail_includes_latest_direct_child_results(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    backend = _SpawnReviewToolCallChatBackend(
-        arguments={"allowed_indexes": [0, 1], "blocked_specs": []}
-    )
     service = MainRuntimeService(
-        chat_backend=backend,
+        chat_backend=_DummyChatBackend(),
         workspace_root=tmp_path,
         store_path=tmp_path / "runtime.sqlite3",
         files_base_dir=tmp_path / "tasks",

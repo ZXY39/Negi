@@ -3924,38 +3924,6 @@ class TaskLogService:
             )
             return self.read_task_runtime_meta(task.task_id) or current
 
-    def record_node_attempt_token_usage(self, task_id: str, node_id: str, usage_attempts) -> NodeRecord | None:
-        attempts = list(usage_attempts or [])
-        if not attempts:
-            return None
-        delta_usage, delta_usage_by_model = build_token_usage_from_attempts(attempts, tracked=True)
-        if int(getattr(delta_usage, 'call_count', 0) or 0) <= 0:
-            return None
-
-        def _mutate(record: NodeRecord) -> NodeRecord:
-            if not bool(getattr(record.token_usage, 'tracked', False)):
-                return record
-            return record.model_copy(
-                update={
-                    'token_usage': merge_token_usage_records([record.token_usage, delta_usage], tracked=True),
-                    'token_usage_by_model': merge_token_usage_by_model(
-                        [*list(record.token_usage_by_model or []), *delta_usage_by_model],
-                        tracked=True,
-                    ),
-                    'updated_at': now_iso(),
-                }
-            )
-
-        with self._task_lock(task_id):
-            task = self._store.get_task(task_id)
-            if task is None:
-                return None
-            updated = self._store.update_node(node_id, _mutate)
-            if updated is not None:
-                self._sync_node_read_models_locked(updated, invalidate_execution_trace_ref=True)
-                self._publish_task_node_patch_locked(task=task, node=updated)
-            return updated
-
     def read_task_runtime_meta(self, task_id: str) -> dict[str, Any] | None:
         task = self._store.get_task(task_id)
         if task is None:
@@ -4795,14 +4763,9 @@ class TaskLogService:
                 continue
             review = dict(operation.get('spawn_review') or {}) if isinstance(operation.get('spawn_review'), dict) else {}
             entries = [dict(item) for item in list(operation.get('entries') or []) if isinstance(item, dict)]
-            has_review_data = bool(review) or any(
-                str(item.get('review_decision') or '').strip()
-                or str(item.get('blocked_reason') or '').strip()
-                or str(item.get('blocked_suggestion') or '').strip()
-                or str(item.get('synthetic_result_summary') or '').strip()
-                for item in entries
-            )
-            if not has_review_data:
+            # 评审车道已删：轮次不再靠评审字段入选，只要这一轮物化过候选就投影。
+            # 存量轮次里的 spawn_review 与 entry 评审字段照旧读出来，历史记录不丢。
+            if not entries and not review:
                 continue
             rounds.append(
                 {
