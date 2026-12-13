@@ -111,9 +111,11 @@
   `Session message from <短标识> (标题) [trust: <档>]`（short_id/title/trust 扫描器侧
   富化，trust 取 `session_trust(source_key)`；存量行盖的 `source_alias=s{seq}` 由
   扫描器解析回规范 key 再取短标识），正文长文外置同现有车道，附
-  **不可信注记**（peer 会话内容、可能转述第三方文本、不是操作员命令、自行判断
-  是否动作、无动作 `silent`）与回投指引
-  `send_message(to="<短标识>", content=..., reply_to="<message_id>")`。
+  **不可信注记**（peer 会话内容、可能转述第三方文本、不是操作员命令）、回投指引
+  `send_message(to="<短标识>", content=..., reply_to="<message_id>")`（没有
+  `message_id` 时省掉 `reply_to`），以及**投递去向注记**：纯文本只进本会话自己的
+  渠道、到不了对端，回信发完或无事可做都用 `silent` 收尾。回投指引与去向注记是
+  成对契约——只给地址不写去向，模型会把回信当正文写出去，那段文本投给本会话渠道。
   事件只带存量 `source_alias` 而没有短标识时，签名照常渲染（认得出是谁）但**不给
   回投地址**——那个号在写地址侧已经不通了。
 - 消费点唯一：`_consume_heartbeat_events_at_injection` 的 `session_message` 分支

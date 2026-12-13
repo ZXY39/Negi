@@ -769,11 +769,20 @@ def _session_message_lines(
     )
     # 只有短标识是可寻址的会话地址；存量事件盖的 s{seq} 仍能认出是谁，但不再能投。
     if short_id and message_id:
-        lines.append(f'  Reply address: session {short_id} (signed), message {message_id}')
+        lines.append(
+            f'  To answer, send_message(to="{short_id}", content=..., reply_to="{message_id}"); '
+            "the id is signed, so use it rather than guessing."
+        )
     elif short_id:
-        lines.append(f'  Reply address: session {short_id} (signed)')
+        lines.append(f'  To answer, send_message(to="{short_id}", content=...); the id is signed.')
     else:
         lines.append("  This event carries no addressable session id, so there is no reply address here.")
+    # 只给地址不写投递去向，模型会把回信当正文写出去：那段文本进的是本会话自己的渠道。
+    lines.append(
+        "  Any plain text you output is delivered to this session's own channel as-is and never "
+        "reaches the peer session; call silent to finish once the reply is sent, or when nothing "
+        "needs a reply."
+    )
     return lines
 
 

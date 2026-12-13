@@ -585,6 +585,47 @@ def test_delivery_failure_event_tells_the_model_to_mention_or_stay_silent() -> N
     assert "mention_member" in window_bundle
 
 
+def test_session_message_tells_the_model_to_answer_through_send_message() -> None:
+    """只给回信地址不写回信动作，模型会把回信当正文写出去，那段文本进的是本会话自己的渠道。"""
+    from g3ku.heartbeat.prompt_lane import build_heartbeat_prompt_lane
+
+    lane = build_heartbeat_prompt_lane(
+        provider_model="",
+        stable_rules_text="rules",
+        events=[
+            {
+                "reason": "session_message",
+                "source_session_key": "ext:qq-official-1903529517:f8a8001865631301",
+                "source_short_id": "f8a80018",
+                "source_title": "小N",
+                "message_id": "smsg:b4fdcf8e9001",
+                "content": "22 期材料",
+            }
+        ],
+    )
+    text = str(_field(lane, "event_bundle_text"))
+    assert 'To answer, send_message(to="f8a80018", content=..., reply_to="smsg:b4fdcf8e9001")' in text
+    assert "delivered to this session's own channel as-is" in text
+    assert "never reaches the peer session" in text
+    assert "call silent to finish" in text
+
+    without_message_id = build_heartbeat_prompt_lane(
+        provider_model="",
+        stable_rules_text="rules",
+        events=[
+            {
+                "reason": "session_message",
+                "source_session_key": "ext:qq-official-1903529517:f8a8001865631301",
+                "source_short_id": "f8a80018",
+                "content": "在吗",
+            }
+        ],
+    )
+    assert 'To answer, send_message(to="f8a80018", content=...); the id is signed.' in str(
+        _field(without_message_id, "event_bundle_text")
+    )
+
+
 def test_channel_digest_reminder_points_at_the_artifact() -> None:
     from g3ku.heartbeat.prompt_lane import build_heartbeat_prompt_lane
 

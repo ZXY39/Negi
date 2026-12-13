@@ -267,8 +267,9 @@ credential, storage and target contract are owned by `external-agent-api.md`「A
   `SessionMessageScanner` 扫 `frontdoor_session_messages` 的 pending 行入队，
   dedupe key `session-message:{message_id}`，事件正文进请求体后才销账。暂停闸只在本车道：
   暂停目标不入队（行留 pending），恢复后下一拍入队；其余每条 pending 行都入队
-  并请求唤醒。渲染带运行时签名（短标识/标题/信任档）、不可信注记与回投地址
-  （`Reply address: session <短标识> (signed)`，带 `message_id` 时一并给出）；
+  并请求唤醒。渲染带运行时签名（短标识/标题/信任档）、不可信注记、回投指引
+  （`To answer, send_message(to="<短标识>", content=..., reply_to="<message_id>")`）
+  与投递去向注记（纯文本只进本会话自己的渠道，收尾调 `silent`）；
   事件只带 `source_alias`（存量 `s{seq}`）而没有短标识时不给回投地址。
   车道本体（寻址、ACL、chain/hop、名册 delta、生命周期）见
   `session-messaging.md`「唤醒矩阵与心跳车道」。
