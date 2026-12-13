@@ -2967,14 +2967,14 @@ function restoreTaskDetailViewState(
         const traceList = getTraceList();
         const messageList = getMessageList();
         const spawnReviewList = getSpawnReviewList();
-        if (detail) setElementScrollTop(U.detail, state.detailScrollTop);
+        if (detail) applyTaskListScroll(U.detail, state.detailScrollTop);
         if (trace) applyTaskListScroll(traceList, state.traceScrollTop);
         if (messages) applyTaskListScroll(messageList, state.messageScrollTop);
         if (spawnReviews) applyTaskListScroll(spawnReviewList, state.spawnReviewScrollTop);
         if (output) applyTaskListScroll(getOutputList(), state.outputScrollTop);
         if (acceptance) applyTaskListScroll(getAcceptanceList(), state.acceptanceScrollTop);
-        if (artifactList) setElementScrollTop(getArtifactList(), state.artifactListScrollTop);
-        if (artifactContent) setElementScrollTop(getArtifactContent(), state.artifactContentScrollTop);
+        if (artifactList) applyTaskListScroll(getArtifactList(), state.artifactListScrollTop);
+        if (artifactContent) applyTaskListScroll(getArtifactContent(), state.artifactContentScrollTop);
     };
     if (trace && traceItems) applyTaskTraceItemViewState(getTraceList(), state.traceItems);
     if (messages && messageItems) applyTaskTraceItemViewState(getMessageList(), state.messageItems);

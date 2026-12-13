@@ -323,6 +323,8 @@ test("重建前占位撑住高度，内容追平后撤销", async () => {
     list.offsetHeight = 1000;
     list.scrollHeight = 1000;
     list.clientHeight = 500;
+    // 撑高度只为护住滚动位置：有位置要护时才占位。
+    api.scrollElement(list, { top: 120 });
 
     api.holdTaskDetailListHeight(list);
     assert.equal(list.style.minHeight, "1000px", "重建期间高度不塌");
@@ -335,4 +337,14 @@ test("重建前占位撑住高度，内容追平后撤销", async () => {
     await sleep(40);
 
     assert.equal(list.style.minHeight, "", "内容追平后撤占位");
+});
+
+test("这一节与外层面板都没滚过时，重建前不占位", () => {
+    const api = load();
+    const list = el("DIV", "task-trace-list");
+    list.offsetHeight = 1000;
+
+    api.holdTaskDetailListHeight(list);
+
+    assert.ok(!list.style.minHeight, "没有位置要护时不读布局");
 });

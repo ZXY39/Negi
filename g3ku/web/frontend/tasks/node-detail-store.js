@@ -239,17 +239,14 @@ function applyTaskScrollTopIfReachable(host, wanted) {
     return true;
 }
 
-// 没有位置要还（首帧，或这一节从没滚过）时不读 scrollHeight/clientHeight：那两个读数
-// 会强制同步布局，而落位就排在整段重建之后，布局正脏。零目标直接写。
+// 没有位置要还（首帧，或这一节从没滚过）时什么都不做：读 scrollHeight/clientHeight 与写
+// scrollTop 都会强制同步布局，而落位就排在整段重建之后，布局正脏；这一节从没滚过，元素
+// 本来就在顶上，写下去只是白付一次整页重排。
 function applyTaskListScrollTop(host, wanted) {
     if (!(host instanceof HTMLElement)) return;
-    if (Number(wanted) > 0) {
-        applyTaskScrollTopIfReachable(host, wanted);
-        holdTaskDetailScrollTop(host, wanted);
-        return;
-    }
-    if (typeof setElementScrollTop === "function") setElementScrollTop(host, 0);
-    else host.scrollTop = 0;
+    if (!(Number(wanted) > 0)) return;
+    applyTaskScrollTopIfReachable(host, wanted);
+    holdTaskDetailScrollTop(host, wanted);
 }
 
 function cancelTaskDetailScrollHold(host) {
@@ -306,9 +303,15 @@ function holdTaskDetailScrollTop(host, wanted, { maxFrames = TASK_DETAIL_SCROLL_
 }
 
 // 重建前把列表高度撑住：innerHTML 替换那一下不塌，浏览器就没有夹取的机会。
+// 撑高度只为护住滚动位置：这一节与外层面板的偏移记录都是 0 时没有可夹取的东西，
+// 而读 offsetHeight 会强制一次整页重排（实盘一次节点打开约 250 ms 花在这上面）。
 function holdTaskDetailListHeight(host) {
     if (!(host instanceof HTMLElement)) return;
     if (Number(host.__taskListHeightHold || 0) > 0) return;
+    if (typeof recordedScrollTop === "function") {
+        const outer = typeof U !== "undefined" ? U?.detail : null;
+        if (recordedScrollTop(host) <= 0 && recordedScrollTop(outer) <= 0) return;
+    }
     const height = Number(host.offsetHeight || 0);
     if (!(height > 0)) return;
     host.__taskListHeightHold = height;
