@@ -216,15 +216,15 @@ def test_dream_config_defaults_are_disabled_and_change_thresholded() -> None:
     assert not hasattr(cfg.dream, "cluster_window_ratio")
 
 
-def test_dream_round_limit_is_fixed_at_60() -> None:
+def test_dream_round_limit_is_fixed_at_100() -> None:
     manager = _module().MemoryManager.__new__(_module().MemoryManager)
     runtime = SimpleNamespace(get_role_max_iterations=lambda role: 4)
     assert manager._memory_round_limit(runtime, batch_op="write") == 4
-    assert manager._memory_round_limit(runtime, batch_op="dream") == 60
+    assert manager._memory_round_limit(runtime, batch_op="dream") == 100
 
     fallback = SimpleNamespace(get_role_max_iterations=lambda role: 0)
     assert manager._memory_round_limit(fallback, batch_op="write") == 8
-    assert manager._memory_round_limit(fallback, batch_op="dream") == 60
+    assert manager._memory_round_limit(fallback, batch_op="dream") == 100
 
 
 @pytest.mark.asyncio
@@ -2439,5 +2439,47 @@ def test_dream_apply_prompt_renders_the_veto_reason(tmp_path: Path) -> None:
         assert "本组上一轮被你否决" in prompt
         assert "甲行还带着替代行没有的有效内容" in prompt
         assert "scope_match 填 false" in prompt
+    finally:
+        manager.close()
+
+
+@pytest.mark.asyncio
+async def test_in_flight_progress_is_readable_from_another_manager(tmp_path: Path) -> None:
+    """队列页由只读 manager 读，在飞进度必须能从盘上读到。"""
+    module = _module()
+    manager = _manager(tmp_path)
+    try:
+        _add(manager, "一条正文")
+        _paint(manager)
+        await manager._append_queue_request(
+            module.MemoryQueueRequest(
+                op="dream",
+                decision_source="self",
+                payload_text="{}",
+                created_at="2026-04-25T00:00:00+08:00",
+                request_id="dream_live",
+                status="processing",
+                processing_started_at="2026-04-25T00:00:01+08:00",
+            )
+        )
+        manager._note_live_round(["dream_live"], {"input_tokens": 10, "output_tokens": 2, "cache_read_tokens": 0})
+        manager._set_live_dream_phase(["dream_live"], phase="apply", group_index=3, group_total=13, group_id="g5")
+        assert (manager.mem_dir / "live_progress.json").exists()
+
+        reader = _module().MemoryManager(tmp_path, _cfg())
+        try:
+            page = await reader.list_queue_page(limit=5, offset=0)
+            row = next(item for item in page["items"] if item["request_id"] == "dream_live")
+            progress = row["live_progress"]
+            assert progress["rounds"] == 1
+            assert progress["usage"]["input_tokens"] == 10
+            assert progress["phase"] == "apply"
+            assert (progress["group_index"], progress["group_total"], progress["group_id"]) == (3, 13, "g5")
+            assert progress["updated_at"]
+        finally:
+            reader.close()
+
+        manager._clear_live_progress(["dream_live"])
+        assert not (manager.mem_dir / "live_progress.json").exists()
     finally:
         manager.close()

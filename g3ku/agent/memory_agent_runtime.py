@@ -365,9 +365,9 @@ _MEMORY_WINDOW_SPLIT_RATIO = 0.5
 COMPRESSIBLE_SACRIFICE_SHARE_NUM = 7
 COMPRESSIBLE_SACRIFICE_SHARE_DEN = 10
 
-# 全量 dream 一轮要扫全部常驻行并逐份读 note，固定给 60 轮工具预算（上限，不随
+# 全量 dream 一轮要扫全部常驻行并逐份读 note，固定给 100 轮工具预算（上限，不随
 # memory 角色 max_iterations 变化）；普通批次沿用后者。
-_DREAM_ROUND_LIMIT = 60
+_DREAM_ROUND_LIMIT = 100
 
 # 主动提交（操作员/CEO 点名要记的）与复核冲刷（运行时按轮次/龄/压缩/边界倒出来的）
 # 是两条车道：前者合批，后者恒单行。分类只有这一份判据。
@@ -3601,6 +3601,9 @@ class MemoryManager:
             getattr(config.queue, "failed_file", "") or "memory/failed.jsonl"
         )
         self.review_state_file = self.mem_dir / "review_state.json"
+        # In-flight batch progress mirrored to disk: the queue page is served by a read-only
+        # manager that never sees the running manager's memory.
+        self.live_progress_file = self.mem_dir / "live_progress.json"
         dream_cfg = getattr(config, "dream", None)
         self.dream_state_file = self.workspace / str(
             getattr(dream_cfg, "state_file", "") or "memory/dream_state.json"
@@ -4520,12 +4523,16 @@ class MemoryManager:
 
     async def list_queue_page(self, *, limit: int = 20, offset: int = 0) -> dict[str, Any]:
         rows = self._read_queue_requests()
+        disk_progress = self._read_live_progress_file()
         start = max(int(offset or 0), 0)
         page_size = max(int(limit or 0), 0)
         end = start + page_size
         return {
             # 只对这一页做投影：单条入队载荷实测最大 400,264 字符，整份给浏览器就是抽屉卡死的来源。
-            "items": [self._project_queue_row_for_read(asdict(item)) for item in rows[start:end]],
+            "items": [
+                self._project_queue_row_for_read(asdict(item), disk_progress=disk_progress)
+                for item in rows[start:end]
+            ],
             "total": len(rows),
             "has_more": end < len(rows),
         }
@@ -8936,16 +8943,47 @@ class MemoryManager:
                 return True
         return False
 
+    def _persist_live_progress(self) -> None:
+        """Mirror the in-flight progress to disk for readers that are not this manager."""
+        payload = {str(rid): dict(prog) for rid, prog in self._live_batch_progress.items()}
+        try:
+            if not payload:
+                self.live_progress_file.unlink(missing_ok=True)
+                return
+            self.live_progress_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.live_progress_file.with_name(self.live_progress_file.name + ".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self.live_progress_file)
+        except OSError:
+            pass
+
+    def _read_live_progress_file(self) -> dict[str, dict[str, Any]]:
+        try:
+            raw = self.live_progress_file.read_text(encoding="utf-8")
+        except OSError:
+            return {}
+        try:
+            data = json.loads(raw)
+        except Exception:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {str(key): dict(value) for key, value in data.items() if isinstance(value, dict)}
+
     def _note_live_round(self, request_ids: list[str], usage: dict[str, int]) -> None:
         for rid in {str(item or "").strip() for item in list(request_ids or []) if str(item or "").strip()}:
             prog = self._live_batch_progress.setdefault(rid, {"rounds": 0, "usage": {}})
             prog["rounds"] = int(prog.get("rounds", 0) or 0) + 1
             prog["usage"] = dict(usage or {})
+            prog["updated_at"] = self._now_iso()
+        self._persist_live_progress()
 
     def _set_live_usage(self, request_ids: list[str], usage: dict[str, int]) -> None:
         for rid in {str(item or "").strip() for item in list(request_ids or []) if str(item or "").strip()}:
             prog = self._live_batch_progress.setdefault(rid, {"rounds": 0, "usage": {}})
             prog["usage"] = dict(usage or {})
+            prog["updated_at"] = self._now_iso()
+        self._persist_live_progress()
 
     def _set_live_dream_phase(
         self,
@@ -8966,10 +9004,13 @@ class MemoryManager:
                     "group_id": str(group_id or ""),
                 }
             )
+            prog["updated_at"] = self._now_iso()
+        self._persist_live_progress()
 
     def _clear_live_progress(self, request_ids: list[str]) -> None:
         for rid in {str(item or "").strip() for item in list(request_ids or []) if str(item or "").strip()}:
             self._live_batch_progress.pop(rid, None)
+        self._persist_live_progress()
 
     def _finalize_cancelled_batch(self, batch: MemoryBatch, result: dict[str, Any], *, now_iso: str) -> dict[str, Any]:
         """An in-flight batch observed its cancel flag: record terminal, drop, no commit.
@@ -12897,7 +12938,12 @@ class MemoryManager:
                 projected["dream_scope"] = self.dream_scope_view(original_texts[0])
         return projected
 
-    def _project_queue_row_for_read(self, row: dict[str, Any]) -> dict[str, Any]:
+    def _project_queue_row_for_read(
+        self,
+        row: dict[str, Any],
+        *,
+        disk_progress: dict[str, dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         projected = dict(row)
         window = self._project_payload_for_read(str(row.get("payload_text") or ""))
         projected["payload_text"] = window["text"]
@@ -12905,7 +12951,10 @@ class MemoryManager:
         if str(row.get("op") or "").strip().lower() == "dream":
             projected["dream_scope"] = self.dream_scope_view(str(row.get("payload_text") or ""))
         if str(row.get("status") or "").strip().lower() == "processing":
-            prog = getattr(self, "_live_batch_progress", {}).get(str(row.get("request_id") or "").strip())
+            request_id = str(row.get("request_id") or "").strip()
+            prog = getattr(self, "_live_batch_progress", {}).get(request_id)
+            if not prog and disk_progress is not None:
+                prog = disk_progress.get(request_id)
             if prog:
                 projected["live_progress"] = {
                     "rounds": int(prog.get("rounds", 0) or 0),
@@ -12914,6 +12963,7 @@ class MemoryManager:
                     "group_index": int(prog.get("group_index", 0) or 0),
                     "group_total": int(prog.get("group_total", 0) or 0),
                     "group_id": str(prog.get("group_id") or ""),
+                    "updated_at": str(prog.get("updated_at") or ""),
                 }
         return projected
 
