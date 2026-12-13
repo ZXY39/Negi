@@ -459,7 +459,7 @@ function renderNoteReadList(entries) {
         const titleAttr = entry.title ? ` data-note-title="${esc(entry.title)}"` : "";
         return `
         <div class="task-trace-field task-trace-note-item${entry.failed ? " is-error" : ""}">
-            <details class="task-trace-note-details">
+            <details class="task-trace-note-details"${refAttr}>
                 <summary class="task-trace-note-summary">
                     <span class="task-trace-note-name"${refAttr}${titleAttr} title="${esc(entry.label)}">${esc(entry.label)}</span>
                 </summary>
@@ -472,6 +472,36 @@ function renderNoteReadList(entries) {
     `;
     }).join("");
     return `<div class="task-trace-note-list">${rows}</div>`;
+}
+
+// note 行的展开态账本：面板整段重写与详情列表换代都会把 <details> 换成新节点，open 随之归零。
+// 身份优先按 note ref 认（同一批里同一个 ref 可能出现多次，再叠一个出现序号），无 ref 的行退到行序。
+// 还原只搬用户放下的位置，不替用户开没点过的行。
+function noteReadRowKeys(root) {
+    const occurrences = new Map();
+    return Array.from(root?.querySelectorAll?.(".task-trace-note-details") || []).map((details, index) => {
+        const ref = String(details?.dataset?.noteRef || "").trim();
+        const base = ref ? `ref:${ref}` : `index:${index}`;
+        const seen = occurrences.get(base) || 0;
+        occurrences.set(base, seen + 1);
+        return { details, key: `${base}#${seen}` };
+    });
+}
+
+function captureNoteReadOpenKeys(root) {
+    return noteReadRowKeys(root).filter(({ details }) => details?.open === true).map(({ key }) => key);
+}
+
+function applyNoteReadOpenKeys(root, keys) {
+    if (!Array.isArray(keys) || !keys.length) return 0;
+    const wanted = new Set(keys.map((key) => String(key || "").trim()).filter(Boolean));
+    let applied = 0;
+    noteReadRowKeys(root).forEach(({ details, key }) => {
+        if (!details || details.open === true || !wanted.has(key)) return;
+        details.open = true;
+        applied += 1;
+    });
+    return applied;
 }
 
 // 句柄 → 实名的会话内缓存：同一份 note 在多次展开/重建里只解析一次。

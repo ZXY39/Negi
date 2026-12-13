@@ -26,6 +26,14 @@ function ceoToolRailRewriteHtml(element, html) {
     }
 }
 
+// 面板整段重写会换掉「读取记忆」里用户点开的 note 行：重写前按身份记账，重写后原位放回。
+function ceoToolRailRewritePanel(panel, html) {
+    const openKeys = typeof captureNoteReadOpenKeys === "function" ? captureNoteReadOpenKeys(panel) : [];
+    ceoToolRailRewriteHtml(panel, html);
+    panel.__ceoRenderedHtml = String(html || "");
+    if (openKeys.length && typeof applyNoteReadOpenKeys === "function") applyNoteReadOpenKeys(panel, openKeys);
+}
+
 function ceoToolRailDirectChildren(parent, className) {
     return Array.from(parent?.children || []).filter((child) => child?.classList?.contains?.(className));
 }
@@ -220,34 +228,32 @@ function ceoToolRailPatchPanel(panel, tool, renderRound, toolKey, toolIndex) {
         panel.dataset.toolKey = toolKey;
         changed = true;
     }
+    const renderedHtml = String(fresh.innerHTML || "");
+    // 内容没变就不碰 DOM：note 面板走不到字段级 patch（note 行没有 .task-trace-label-row），
+    // 每次工具帧刷新都会整段重写一遍，用户点开的 note 正文因此被折回去。
+    if (String(panel.__ceoRenderedHtml || "") === renderedHtml) {
+        return { changed, iconsChanged, hydrate };
+    }
     const existingFields = Array.from(panel.querySelectorAll(".task-trace-field"));
     const freshFields = Array.from(fresh.querySelectorAll(".task-trace-field"));
     if (existingFields.length !== freshFields.length) {
-        ceoToolRailRewriteHtml(panel, fresh.innerHTML);
-        panel.__ceoRenderedHtml = fresh.innerHTML;
+        ceoToolRailRewritePanel(panel, renderedHtml);
         return { changed: true, iconsChanged: true, hydrate: true };
     }
     if (!existingFields.length) {
-        const renderedHtml = String(fresh.innerHTML || "");
-        if (String(panel.__ceoRenderedHtml || "") !== renderedHtml) {
-            ceoToolRailRewriteHtml(panel, renderedHtml);
-            panel.__ceoRenderedHtml = renderedHtml;
-            changed = true;
-            hydrate = true;
-        }
-        return { changed, iconsChanged, hydrate };
+        ceoToolRailRewritePanel(panel, renderedHtml);
+        return { changed: true, iconsChanged: true, hydrate: true };
     }
     for (let index = 0; index < existingFields.length; index += 1) {
         const result = ceoToolRailPatchField(existingFields[index], freshFields[index]);
         if (!result) {
-            ceoToolRailRewriteHtml(panel, fresh.innerHTML);
-            panel.__ceoRenderedHtml = fresh.innerHTML;
+            ceoToolRailRewritePanel(panel, renderedHtml);
             return { changed: true, iconsChanged: true, hydrate: true };
         }
         changed = changed || result.changed;
         iconsChanged = iconsChanged || result.iconsChanged;
     }
-    panel.__ceoRenderedHtml = String(fresh.innerHTML || "");
+    panel.__ceoRenderedHtml = renderedHtml;
     return { changed, iconsChanged, hydrate };
 }
 

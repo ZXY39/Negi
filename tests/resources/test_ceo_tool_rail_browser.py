@@ -1150,3 +1150,69 @@ def test_keyed_rail_reorders_removes_and_falls_back_on_duplicate_identity(browse
         },
         "duplicateChips": 2,
     }
+
+
+def test_keyed_rail_keeps_opened_memory_note_rows(browser_page):
+    result = browser_page.evaluate(
+        """async () => {
+            document.getElementById('boot-shell').hidden = true;
+            document.getElementById('app-layout').classList.remove('boot-hidden');
+            U.ceoFeed.replaceChildren();
+            S.activeSessionId = 'browser-rail-note';
+            S.ceoFeedRenderSessionId = 'browser-rail-note';
+            S.ceoFeedFollowLatest = false;
+            const noteTool = (callId, notes) => ({
+                tool_call_id: callId,
+                tool_name: 'memory_note',
+                status: 'success',
+                arguments_text: JSON.stringify({ ref: Object.keys(notes)[0] }),
+                output_text: JSON.stringify({ notes }),
+            });
+            const baseNotes = { n1a2b3: '# 第一份\\n正文一', n4c5d6: '# 第二份\\n正文二' };
+            const turn = createPendingCeoTurn('user', { scrollMode: 'preserve' });
+            renderCeoTurnsIntoTurn(turn, [{ seq: 1, turn_id: 'turn-1', text: '', status: 'completed', tools: [noteTool('call-n', baseNotes)] }]);
+            turn.listEl.querySelector('[data-tool-call-id="call-n"]').click();
+            const rowsBefore = Array.from(turn.listEl.querySelectorAll('.task-trace-note-details'));
+            rowsBefore[1].open = true;
+
+            // 第一次 keyed：面板还没记下渲染产物，整段重写照旧发生，但展开态要搬回去。
+            renderCeoTurnsIntoTurn(turn, [{ seq: 1, turn_id: 'turn-1', text: '', status: 'completed', tools: [noteTool('call-n', baseNotes)] }], { mode: 'keyed' });
+            await whenTraceHydrationSettled();
+            const rowsAfterFirst = Array.from(turn.listEl.querySelectorAll('.task-trace-note-details'));
+
+            // 第二次 keyed：内容没变就不该再碰 DOM。
+            renderCeoTurnsIntoTurn(turn, [{ seq: 1, turn_id: 'turn-1', text: '', status: 'completed', tools: [noteTool('call-n', baseNotes)] }], { mode: 'keyed' });
+            await whenTraceHydrationSettled();
+            const rowsAfterSecond = Array.from(turn.listEl.querySelectorAll('.task-trace-note-details'));
+
+            // 内容真变了：重写必须发生，展开态仍要按 note 身份搬回。
+            const grownNotes = { ...baseNotes, n7e8f9: '# 第三份\\n正文三' };
+            renderCeoTurnsIntoTurn(turn, [{ seq: 1, turn_id: 'turn-1', text: '', status: 'completed', tools: [noteTool('call-n', grownNotes)] }], { mode: 'keyed' });
+            await whenTraceHydrationSettled();
+            const rowsAfterChange = Array.from(turn.listEl.querySelectorAll('.task-trace-note-details'));
+
+            return {
+                rowsBefore: rowsBefore.length,
+                panelOpen: turn.listEl.querySelector('.task-trace-round-panel').hidden === false,
+                firstPassRewrote: rowsAfterFirst[1] !== rowsBefore[1],
+                openAfterFirst: rowsAfterFirst.map((row) => row.open),
+                secondPassKeptNodes: rowsAfterSecond[1] === rowsAfterFirst[1],
+                openAfterSecond: rowsAfterSecond.map((row) => row.open),
+                changeRewrote: rowsAfterChange[1] !== rowsAfterSecond[1],
+                refsAfterChange: rowsAfterChange.map((row) => row.dataset.noteRef),
+                openAfterChange: rowsAfterChange.map((row) => row.open),
+            };
+        }"""
+    )
+
+    assert result == {
+        "rowsBefore": 2,
+        "panelOpen": True,
+        "firstPassRewrote": True,
+        "openAfterFirst": [False, True],
+        "secondPassKeptNodes": True,
+        "openAfterSecond": [False, True],
+        "changeRewrote": True,
+        "refsAfterChange": ["n1a2b3", "n4c5d6", "n7e8f9"],
+        "openAfterChange": [False, True, False],
+    }

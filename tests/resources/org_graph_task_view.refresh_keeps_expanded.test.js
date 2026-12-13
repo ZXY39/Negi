@@ -198,6 +198,13 @@ function buildStepEl(step) {
             panelEl.className = "task-trace-round-panel";
             panelEl.dataset.toolKey = panel.toolKey;
             panelEl.hidden = panel.hidden;
+            (panel.notes || []).forEach((note) => {
+                const noteEl = new StubHTMLElement("DETAILS");
+                noteEl.className = "task-trace-note-details";
+                if (note.ref) noteEl.dataset.noteRef = note.ref;
+                noteEl.open = false;
+                panelEl.appendChild(noteEl);
+            });
             host.appendChild(panelEl);
         });
         body.appendChild(host);
@@ -206,12 +213,44 @@ function buildStepEl(step) {
     return el;
 }
 
+// 卡片里还嵌着 note 行的 <details>：惰性正则会停在第一层，按配平读到本卡自己的收尾。
+function readDetailsBody(html, from) {
+    let depth = 1;
+    let index = from;
+    while (depth > 0) {
+        const openRe = /<details\b/g;
+        const closeRe = /<\/details>/g;
+        openRe.lastIndex = index;
+        closeRe.lastIndex = index;
+        const nextOpen = openRe.exec(html);
+        const nextClose = closeRe.exec(html);
+        if (!nextClose) return { body: html.slice(from), end: html.length };
+        if (nextOpen && nextOpen.index < nextClose.index) {
+            depth += 1;
+            index = nextOpen.index + nextOpen[0].length;
+            continue;
+        }
+        depth -= 1;
+        if (depth === 0) {
+            return { body: html.slice(from, nextClose.index), end: nextClose.index + nextClose[0].length };
+        }
+        index = nextClose.index + nextClose[0].length;
+    }
+    return { body: html.slice(from), end: html.length };
+}
+
 function parseStepsHtml(html) {
     const out = [];
-    const stepRe = /<details class="([^"]*)"([^>]*)>([\s\S]*?)<\/details>/g;
+    const stepRe = /<details class="([^"]*)"([^>]*)>/g;
     let match = stepRe.exec(html);
     while (match) {
-        const [, className, attrTail, body] = match;
+        const [, className, attrTail] = match;
+        const { body, end } = readDetailsBody(html, match.index + match[0].length);
+        stepRe.lastIndex = end;
+        if (!/\btask-trace-step\b/.test(className)) {
+            match = stepRe.exec(html);
+            continue;
+        }
         const step = {
             className,
             traceKey: attr(attrTail, "data-trace-key"),
@@ -241,11 +280,18 @@ function parseStepsHtml(html) {
                 });
                 chipMatch = chipRe.exec(chunk);
             }
-            const panelRe = /<section class="task-trace-round-panel([^"]*)" data-tool-key="([^"]*)"( hidden)?>/g;
+            const panelRe = /<section class="task-trace-round-panel([^"]*)" data-tool-key="([^"]*)"( hidden)?>([\s\S]*?)<\/section>/g;
             const panels = [];
             let panelMatch = panelRe.exec(chunk);
             while (panelMatch) {
-                panels.push({ toolKey: panelMatch[2], hidden: panelMatch[3] !== undefined });
+                const notes = [];
+                const noteRe = /<details class="task-trace-note-details"([^>]*)>/g;
+                let noteMatch = noteRe.exec(panelMatch[4]);
+                while (noteMatch) {
+                    notes.push({ ref: attr(noteMatch[1], "data-note-ref") });
+                    noteMatch = noteRe.exec(panelMatch[4]);
+                }
+                panels.push({ toolKey: panelMatch[2], hidden: panelMatch[3] !== undefined, notes });
                 panelMatch = panelRe.exec(chunk);
             }
             step.rounds.push({
@@ -579,4 +625,79 @@ test("节点详情头部写与会话页同款的 token 读数行", async () => {
         api.U.adTokenSummary.textContent,
         "输入 1.2k · 缓存命中 800 / 40.0% · 输出 340 · 轮数 2",
     );
+});
+
+// 「读取记忆」面板:note 行的展开态必须和卡片的开合、按轮选中的面板一样活过刷新。
+function noteTool(id, notes) {
+    return {
+        tool_call_id: id,
+        tool_name: "memory_note",
+        status: "success",
+        arguments_text: JSON.stringify({ ref: Object.keys(notes)[0] }),
+        output_text: JSON.stringify({ notes }),
+    };
+}
+
+function noteTurns(execStatus, execOutput) {
+    return [
+        turn(1, [[noteTool("call-n", { n1a2b3: "# 第一份\n正文一", n4c5d6: "# 第二份\n正文二" })]]),
+        turn(2, [[tool("call-c", "exec", execStatus, execOutput)]]),
+    ];
+}
+
+function noteRows(api, stepKey) {
+    return stepByKey(api, stepKey).querySelectorAll(".task-trace-note-details");
+}
+
+test("工具刷新后:读取记忆面板里已展开的 note 正文不被折回", async () => {
+    const client = makeClient((nodeId) => detailPayload(nodeId, noteTurns("success", "done")));
+    const api = loadApp({ apiClient: client });
+    api.S.currentTaskId = "t1";
+    api.S.selectedNodeId = "n1";
+    api.S.taskNodeDetails = { n1: detailPayload("n1", noteTurns("running", "")) };
+    await api.showAgent({ node_id: "n1", title: "n1", state: "in_progress" }, { preserveViewState: false });
+
+    // 用户:点开「读取记忆」面板,展开其中第二行 note 正文。
+    openChip(api, "turn:1", "turn:1", "turn:1:tool:call-n");
+    assert.equal(noteRows(api, "turn:1").length, 2, "读取记忆面板必须渲染出两行 note");
+    noteRows(api, "turn:1")[1].open = true;
+
+    // 另一轮的工具刷新:整张列表按新签名换代重建。
+    await refresh(api, client, { node_id: "n1", state: "in_progress" }, { preserveViewState: true, forceRefresh: true });
+
+    assert.deepEqual(noteRows(api, "turn:1").map((row) => row.open), [false, true],
+        "刷新后必须仍停在用户点开的那一行,没点过的行不能被顺手打开");
+});
+
+test("读取记忆的展开态穿过视图态归一与存档", async () => {
+    const client = makeClient((nodeId) => detailPayload(nodeId, noteTurns("success", "done")));
+    const api = loadApp({ apiClient: client });
+    api.S.currentTaskId = "t1";
+    api.S.selectedNodeId = "n1";
+    api.S.taskNodeDetails = { n1: detailPayload("n1", noteTurns("running", "")) };
+    await api.showAgent({ node_id: "n1", title: "n1", state: "in_progress" }, { preserveViewState: false });
+
+    openChip(api, "turn:1", "turn:1", "turn:1:tool:call-n");
+    noteRows(api, "turn:1")[1].open = true;
+    // 存档要过一遍归一:note 账本不在归一后的字段里,切走再切回就只剩默认档。
+    api.stashTaskDetailViewState({ nodeId: "n1" });
+    assert.equal(
+        JSON.stringify(
+            api.normalizeTaskDetailViewState(api.S.taskDetailViewStates["t1::n1"]).traceItems
+                .flatMap((item) => item.noteOpenKeys),
+        ),
+        JSON.stringify(["ref:n4c5d6#0"]),
+        "note 展开账本必须穿过归一",
+    );
+
+    api.S.selectedNodeId = "n2";
+    api.S.taskNodeDetails = {};
+    await refresh(api, client, { node_id: "n2", state: "in_progress" }, { preserveViewState: false });
+
+    api.S.selectedNodeId = "n1";
+    api.S.taskNodeDetails = { n1: detailPayload("n1", noteTurns("success", "done")) };
+    await refresh(api, client, { node_id: "n1", state: "in_progress" }, { preserveViewState: false });
+
+    assert.deepEqual(noteRows(api, "turn:1").map((row) => row.open), [false, true],
+        "切回来时用户展开的 note 正文必须按存档回来");
 });

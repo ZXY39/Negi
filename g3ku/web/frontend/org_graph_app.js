@@ -2687,6 +2687,10 @@ function normalizeTaskDetailViewState(value) {
             // 唯一能把选中态放回正确那一轮的依据：只留 activeToolKey 时还原器会把它
             // 兜到第一轮上，于是用户展开的工具面板在刷新后换轮、等于被折掉。
             roundActiveToolKeys: normalizeRoundActiveToolKeys(item?.roundActiveToolKeys),
+            // 「读取记忆」面板里用户点开的 note 行：整段换代会换掉 <details>，这份账本把它放回原位。
+            noteOpenKeys: (Array.isArray(item?.noteOpenKeys) ? item.noteOpenKeys : [])
+                .map((key) => String(key || "").trim())
+                .filter(Boolean),
             scrolls: normalizeNestedScrolls(item?.scrolls),
         }))
         : []);
@@ -2828,6 +2832,7 @@ function captureTraceSectionViewState(host) {
                     if (roundKey && activeToolKey) acc[roundKey] = activeToolKey;
                     return acc;
                 }, {}),
+                noteOpenKeys: typeof captureNoteReadOpenKeys === "function" ? captureNoteReadOpenKeys(step) : [],
                 scrolls,
             };
         })
@@ -2899,6 +2904,7 @@ function applyTaskTraceItemViewState(traceList, traceItems) {
                 setTraceRoundActiveTool(roundHost, persistedToolKey || fallbackToolKey);
             });
         }
+        if (typeof applyNoteReadOpenKeys === "function") applyNoteReadOpenKeys(step, traceState?.noteOpenKeys);
         applyTraceStepNestedScroll(step, traceState, traceKey);
     });
 }
