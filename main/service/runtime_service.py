@@ -1606,7 +1606,7 @@ class MainRuntimeService:
         if paused:
             lines.append(
                 'This node is paused, so the notice is only filed here: nothing woke up. '
-                'It reaches the model when the operator resumes this node.'
+                'It reaches you when the operator resumes this node.'
             )
         if recurring:
             lines.append(

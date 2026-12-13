@@ -43,7 +43,7 @@ class RecoveryCheckEngine:
                 expected_tool_status="interrupted",
                 lost_result_summary=(
                     "The previous exec/shell attempt may have produced external side effects. "
-                    "The model must verify whether the previous side effect already completed before retrying."
+                    "You must verify whether the previous side effect already completed before retrying."
                 ),
             )
         if rerun_safe:
@@ -59,7 +59,7 @@ class RecoveryCheckEngine:
             expected_tool_status="interrupted",
             lost_result_summary=(
                 f"The interrupted {normalized_tool_name or 'tool'} call carries no rerun-safe declaration. "
-                "Its side effect may already have landed before the shutdown, so the model must verify the "
+                "Its side effect may already have landed before the shutdown, so you must verify the "
                 "target state before repeating the call."
             ),
         )
@@ -86,7 +86,7 @@ class RecoveryCheckEngine:
                 expected_tool_status="interrupted",
                 lost_result_summary=(
                     "The previous patch proposal may already have been applied or partially applied. "
-                    "The model must verify the target state before retrying."
+                    "You must verify the target state before retrying."
                 ),
             )
         return RecoveryCheckResult(
@@ -94,7 +94,7 @@ class RecoveryCheckEngine:
             expected_tool_status="interrupted",
             lost_result_summary=(
                 "The interrupted filesystem mutation could not be classified safely. "
-                "The model must verify the current target state before retrying."
+                "You must verify the current target state before retrying."
             ),
         )
 
