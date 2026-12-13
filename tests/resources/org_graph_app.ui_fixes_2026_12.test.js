@@ -291,6 +291,22 @@ test("CSS 合同：插话与发送按钮的图标同尺寸、与文字同一行�
     assert.match(cssRule("#ceo-interject-btn"), /font-size:\s*13px/);
 });
 
+test("CSS 合同：助手回复不装盒，特异性压过 V2 气泡层", () => {
+    // V2 气泡规则是 `.message .msg-content.msg-content`（三个类）。回复不装盒若只写
+    // `.message.system .msg-content` 就与它同档，而 V2 在文件更后面，按顺序赢——回复
+    // 会重新长出圆角外框（2026-12-13 内部轮状态条样式退役时踩到过）。
+    const body = cssRule(".message.system .msg-content.msg-content");
+    assert.match(body, /border:\s*0/, "回复还被画着边框");
+    assert.match(body, /padding:\s*0/, "回复还带着内边距");
+    assert.match(body, /background:\s*transparent/, "回复还带着底色");
+    // 单档选择器不许再出现：它一定输给 V2。
+    assert.equal(
+        new RegExp("(^|\\n)\\.message\\.system \\.msg-content \\{").test(CSS),
+        false,
+        "还有单档回复规则会输给 V2 气泡层",
+    );
+});
+
 test("CSS 合同：滚动条、工具栏高度、文件窗口宽度与模型字号", () => {
     // 在飞条带与账本条带共用这一组滚动条规则（合并选择器）：默认不画，悬停/聚焦才显形。
     assert.match(CSS, /\.task-trace-round-strip,\n\.task-trace-live-strip \{\n\s*scrollbar-width: none;/);

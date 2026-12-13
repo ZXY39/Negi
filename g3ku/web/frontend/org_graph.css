@@ -3576,23 +3576,19 @@ textarea {
     gap: 0;
 }
 
-/* 模型回复不再装进气泡：正文直接印在会话面上并占满整列（左右只剩 feed 自己的 12px 内缩）。
+/* 模型回复不装盒：正文直接印在会话面上并占满整列（左右只剩 feed 自己的 12px 内缩）。
    用户消息仍保留盒子；阶段轨道是另一个盒子，不受这条影响。 */
-/* 模型回复不装盒：本表在后，不补一条同档规则的话 V2 的盒子会把基础层顶回去。 */
-.message.system .msg-content {
-    padding: 0;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-}
-
-.message.system .msg-content {
+/* 模型回复不装盒：V2 气泡层是 `.message .msg-content.msg-content`（三个类），这条也
+   必须是同档双类——只写 `.message.system .msg-content` 会与它同特异性，而 V2 在文件
+   更后面，回复就会重新长出圆角外框（2026-12-13 内部轮状态条样式退役、` :not() ` 被
+   一并删掉后踩到过）。四类压三类，与文件顺序无关。 */
+.message.system .msg-content.msg-content {
     width: 100%;
     max-width: 100%;
     padding: 0;
     border: 0;
     border-radius: 0;
-    background-color: transparent;
+    background: transparent;
     box-shadow: none;
 }
 
