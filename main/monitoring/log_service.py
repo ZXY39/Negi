@@ -244,6 +244,14 @@ class TaskLogService:
         self._trace_externalize_thread: threading.Thread | None = None
         # 轨迹输入的版本号：同步段每作废一次 ref 就 +1，后台回写前比对，不匹配就丢弃。
         self._trace_input_generations: dict[tuple[str, str], int] = {}
+        # 节点 output 前缀折叠同理不在调用线程上做：一次折叠是前缀 artifact 的整体重写
+        # （实盘 6,825 条 ≈ 400 ms，随历史线性变贵），追加只管入队。
+        self._output_fold_guard = threading.Lock()
+        self._output_fold_queue: queue.Queue[tuple[str, str] | None] = queue.Queue()
+        self._output_fold_pending: set[tuple[str, str]] = set()
+        self._output_fold_idle = threading.Event()
+        self._output_fold_idle.set()
+        self._output_fold_thread: threading.Thread | None = None
 
     def add_live_snapshot_publisher(self, publisher: Callable[[TaskRecord, dict[str, Any], bool], None]) -> None:
         if callable(publisher):
@@ -305,12 +313,20 @@ class TaskLogService:
         for task_id in pending_task_ids:
             self.flush_live_patch_history(task_id)
         self._stop_trace_externalize_worker()
+        self._stop_output_fold_worker()
 
     def _stop_trace_externalize_worker(self) -> None:
         thread = self._trace_externalize_thread
         if thread is None:
             return
         self._trace_externalize_queue.put(None)
+        thread.join(timeout=5.0)
+
+    def _stop_output_fold_worker(self) -> None:
+        thread = self._output_fold_thread
+        if thread is None:
+            return
+        self._output_fold_queue.put(None)
         thread.join(timeout=5.0)
 
     def discard_task_caches(self, task_id: str) -> None:
@@ -1547,8 +1563,7 @@ class TaskLogService:
             else:
                 self.refresh_task_view(task_id, mark_unread=True)
             if updated is not None:
-                with self._debug_track('log_service.fold_node_output_prefix'):
-                    self._maybe_fold_node_output(task_id, node_id)
+                self._enqueue_node_output_fold(task_id, node_id, updated)
             return updated
 
     def record_distribution_model_call(
@@ -3722,22 +3737,87 @@ class TaskLogService:
     _OUTPUT_TAIL_MAX_CHARS = 512_000
     _OUTPUT_TAIL_KEEP_ENTRIES = 32
 
-    def _maybe_fold_node_output(self, task_id: str, node_id: str) -> None:
-        """尾部超阈值时把旧条目折进前缀单例 artifact。
+    def _node_output_fold_due(self, node: NodeRecord) -> bool:
+        tail = list(getattr(node, 'output', None) or [])
+        if len(tail) > self._OUTPUT_TAIL_MAX_ENTRIES:
+            return True
+        return sum(len(str(getattr(entry, 'content', '') or '')) for entry in tail) > self._OUTPUT_TAIL_MAX_CHARS
 
-        必须在 `update_node` 的 mutator 之外调用：mutator 跑在 store 写线程里，在里面
-        再进写路径（写 artifact）会自己等自己。写失败就保持全量行内，下一次追加再试。
+    def _enqueue_node_output_fold(self, task_id: str, node_id: str, node: NodeRecord | None) -> None:
+        """尾部超阈值才排队；队里同一个节点最多出现一次。
+
+        折叠是一次前缀 artifact 的整体重写（实盘 6,825 条 ≈ 400 ms，随历史线性变贵），
+        不占调用线程：追加只管入队，后台作业按当时的节点行现读现算。
         """
+        if node is None or not self._node_output_fold_due(node):
+            return
+        key = (str(task_id or '').strip(), str(node_id or '').strip())
+        if not key[0] or not key[1]:
+            return
+        with self._output_fold_guard:
+            if key in self._output_fold_pending:
+                return
+            self._output_fold_pending.add(key)
+            self._output_fold_idle.clear()
+        thread = self._output_fold_thread
+        if thread is None or not thread.is_alive():
+            thread = threading.Thread(
+                target=self._node_output_fold_loop,
+                name='node-output-fold',
+                daemon=True,
+            )
+            self._output_fold_thread = thread
+            thread.start()
+        self._output_fold_queue.put(key)
+
+    def _node_output_fold_loop(self) -> None:
+        while True:
+            key = self._output_fold_queue.get()
+            if key is None:
+                return
+            try:
+                with self._debug_track('log_service.node_output_fold_job'):
+                    self._run_node_output_fold_job(key[0], key[1])
+            except Exception:
+                logger.warning('node output fold job failed: task={} node={}', key[0], key[1], exc_info=True)
+            finally:
+                with self._output_fold_guard:
+                    self._output_fold_pending.discard(key)
+                    if not self._output_fold_pending:
+                        self._output_fold_idle.set()
+
+    def _externalize_output_prefix(self, task_id: str, node_id: str, prefix: list[NodeOutputEntry]) -> str:
         store = self._content_store
         if store is None:
+            return ''
+        try:
+            envelope = store.maybe_externalize_text(
+                [entry.model_dump(mode='json') for entry in prefix],
+                runtime={'task_id': task_id, 'node_id': node_id},
+                display_name=f'node-output-entries:{node_id}',
+                source_kind='node_output_entries',
+                mime_type='application/json',
+                force=True,
+            )
+        except Exception:
+            logger.warning('node output prefix externalization failed; keeping entries inline: task={} node={}', task_id, node_id, exc_info=True)
+            return ''
+        return str(getattr(envelope, 'ref', '') or '').strip() if envelope is not None else ''
+
+    def _run_node_output_fold_job(self, task_id: str, node_id: str) -> None:
+        """把行内尾部的旧条目折进前缀单例 artifact。
+
+        写 artifact 必须在 `update_node` 的 mutator 之外：mutator 跑在 store 写线程里，
+        在里面再进写路径会自己等自己。写失败就保持全量行内，下一次追加再排队。
+        """
+        if self._content_store is None:
             return
         node = self._store.get_node(node_id)
         if node is None or str(node.task_id or '').strip() != str(task_id or '').strip():
             return
+        if not self._node_output_fold_due(node):
+            return
         tail = list(getattr(node, 'output', None) or [])
-        if len(tail) <= self._OUTPUT_TAIL_MAX_ENTRIES:
-            if sum(len(str(getattr(entry, 'content', '') or '')) for entry in tail) <= self._OUTPUT_TAIL_MAX_CHARS:
-                return
         keep = min(len(tail), self._OUTPUT_TAIL_KEEP_ENTRIES)
         folded = [self._entry_without_arguments(entry) for entry in tail[: len(tail) - keep]]
         if not folded:
@@ -3751,39 +3831,39 @@ class TaskLogService:
                 task_id, node_id,
             )
             return
-        prefix = [*existing_prefix, *folded]
-        try:
-            envelope = store.maybe_externalize_text(
-                [entry.model_dump(mode='json') for entry in prefix],
-                runtime={'task_id': task_id, 'node_id': node_id},
-                display_name=f'node-output-entries:{node_id}',
-                source_kind='node_output_entries',
-                mime_type='application/json',
-                force=True,
-            )
-        except Exception:
-            logger.warning('node output prefix externalization failed; keeping entries inline: task={} node={}', task_id, node_id, exc_info=True)
-            return
-        ref = str(getattr(envelope, 'ref', '') or '').strip() if envelope is not None else ''
+        ref = self._externalize_output_prefix(task_id, node_id, [*existing_prefix, *folded])
         if not ref:
             return
-        snapshot_seqs = [int(getattr(entry, 'seq', 0) or 0) for entry in tail]
         folded_count = len(folded)
+        folded_seqs = [int(getattr(entry, 'seq', 0) or 0) for entry in tail[:folded_count]]
+        applied = False
 
         def _apply(record: NodeRecord) -> NodeRecord:
-            current_seqs = [int(getattr(entry, 'seq', 0) or 0) for entry in list(record.output or [])]
-            if current_seqs != snapshot_seqs:
-                # 行在折叠途中被改过：这份前缀就不是"全量"了，保持行内全量等下一次追加再折。
+            nonlocal applied
+            current = list(record.output or [])
+            # 后台作业期间行内只会在尾部变长：只要要折的那一段还在开头就能折。
+            current_seqs = [int(getattr(entry, 'seq', 0) or 0) for entry in current[:folded_count]]
+            if current_seqs != folded_seqs:
                 return record
+            applied = True
             return record.model_copy(
                 update={
-                    'output': list(record.output or [])[len(record.output or []) - keep:],
+                    'output': current[folded_count:],
                     'output_ref': ref,
                     'output_prefix_count': int(getattr(record, 'output_prefix_count', 0) or 0) + folded_count,
                 }
             )
 
         self._store.update_node(node_id, _apply)
+        if not applied:
+            # 行内那一段变了：单例 artifact 已经换成新前缀，把它恢复成折叠前的样子，
+            # 否则读口会把同一批条目读两遍。
+            self._externalize_output_prefix(task_id, node_id, existing_prefix)
+            logger.warning('node output fold rejected by the row guard; prefix restored: task={} node={}', task_id, node_id)
+
+    def flush_node_output_fold(self, timeout: float = 30.0) -> bool:
+        """等后台折叠作业排空（关停与测试用）。返回是否在超时前排空。"""
+        return bool(self._output_fold_idle.wait(timeout=max(0.0, float(timeout or 0.0))))
 
     def capture_retry_resume_snapshot(self, task_id: str, node_id: str, *, failure_reason: str = '') -> dict[str, Any] | None:
         with self._task_lock(task_id):
