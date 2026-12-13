@@ -1311,8 +1311,11 @@ class SQLiteTaskStore:
         """启动/对账车道的窄读：只取判据要用的标量，不把整任务节点行建成 NodeRecord。
 
         四条启动恢复车道共用（`_resume_task_paused_nodes` / `_reconcile_orphan_in_progress_nodes` /
-        `_subtree_node_ids` / `resend_lost_abnormal_pause_escalations`）：它们只看父子关系、
-        节点类型、状态、两个暂停位与派生归属键。json1 不可用时回落整行读，形状保持一致。
+        `_subtree_node_ids` / `resend_lost_abnormal_pause_escalations`），外加 `_enter_wait` 的关系判定
+        与 `_notify_node_waiters` 的点名反查：它们只看父子关系、节点类型、状态、两个暂停位、
+        `pause_reason` / `failure_reason`、派生归属键与停靠声明键（`node_wait_targets` /
+        `node_wait_note` / `accepted_node_id`，与 `wait_graph.NODE_WAIT_TARGETS_KEY`、
+        `NodeRunner.NODE_WAIT_NOTE_KEY` 同值）。json1 不可用时回落整行读，形状保持一致。
         """
         normalized = str(task_id or '').strip()
         try:
@@ -1324,11 +1327,23 @@ class SQLiteTaskStore:
                 "json_extract(payload_json, '$.pause_reason') AS pause_reason, "
                 "json_extract(payload_json, '$.failure_reason') AS failure_reason, "
                 "json_extract(payload_json, '$.metadata.spawn_owner_kind') AS spawn_owner_kind, "
-                "json_extract(payload_json, '$.metadata.spawn_owner_round_id') AS spawn_owner_round_id "
+                "json_extract(payload_json, '$.metadata.spawn_owner_round_id') AS spawn_owner_round_id, "
+                "json_extract(payload_json, '$.metadata.node_wait_targets') AS wait_targets, "
+                "json_extract(payload_json, '$.metadata.node_wait_note') AS wait_note, "
+                "json_extract(payload_json, '$.metadata.accepted_node_id') AS accepted_node_id "
                 'FROM nodes WHERE task_id = ? ORDER BY created_at ASC, node_id ASC',
                 (normalized,),
             )
-            return [dict(row) for row in rows]
+            rows = [dict(row) for row in rows]
+            for row in rows:
+                # json_extract 对数组返回 JSON 文本，不是 Python list。
+                value = row.get('wait_targets')
+                if isinstance(value, str):
+                    try:
+                        row['wait_targets'] = json.loads(value)
+                    except Exception:
+                        row['wait_targets'] = []
+            return rows
         except sqlite3.OperationalError:
             return [
                 {
@@ -1343,6 +1358,9 @@ class SQLiteTaskStore:
                     'failure_reason': node.failure_reason,
                     'spawn_owner_kind': (node.metadata or {}).get('spawn_owner_kind'),
                     'spawn_owner_round_id': (node.metadata or {}).get('spawn_owner_round_id'),
+                    'wait_targets': (node.metadata or {}).get('node_wait_targets'),
+                    'wait_note': (node.metadata or {}).get('node_wait_note'),
+                    'accepted_node_id': (node.metadata or {}).get('accepted_node_id'),
                 }
                 for node in list(self.list_nodes(normalized) or [])
             ]

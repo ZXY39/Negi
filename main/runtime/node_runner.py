@@ -10,6 +10,7 @@ import traceback
 from collections import deque
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 
 from loguru import logger
@@ -3004,6 +3005,37 @@ class NodeRunner:
         except Exception:
             return []
 
+    @staticmethod
+    def _relationship_view(row: dict[str, Any]) -> SimpleNamespace:
+        """关系判定的轻量节点视图：`node_relationships` 只读 node_id / parent_node_id /
+        node_kind / status 与 `metadata.accepted_node_id`，停靠解析不需要整行 NodeRecord。"""
+        return SimpleNamespace(
+            node_id=str(row.get('node_id') or '').strip(),
+            parent_node_id=str(row.get('parent_node_id') or '').strip(),
+            node_kind=str(row.get('node_kind') or '').strip().lower(),
+            status=str(row.get('status') or '').strip(),
+            metadata={'accepted_node_id': str(row.get('accepted_node_id') or '').strip()},
+        )
+
+    def _relationship_rows(self, task_id: str) -> list[dict[str, Any]]:
+        """窄读优先；store 没有那个口（桩件与旧实现）时回落整行读。"""
+        reader = getattr(self._store, 'list_node_reconcile_projections', None)
+        if callable(reader):
+            try:
+                return list(reader(task_id) or [])
+            except Exception:
+                pass
+        return [
+            {
+                'node_id': item.node_id,
+                'parent_node_id': item.parent_node_id,
+                'node_kind': item.node_kind,
+                'status': item.status,
+                'accepted_node_id': (item.metadata or {}).get('accepted_node_id'),
+            }
+            for item in list(self._store.list_nodes(task_id) or [])
+        ]
+
     def _direct_child_records(self, task_id: str, node_id: str) -> list[NodeRecord]:
         return [
             item
@@ -3388,8 +3420,8 @@ class NodeRunner:
         waits_on_tool = wants_tool_wait(waiting_for)
         if waiting_for:
             node_map = {
-                str(item.node_id or '').strip(): item
-                for item in list(self._store.list_nodes(task_id) or [])
+                str(row.get('node_id') or '').strip(): self._relationship_view(row)
+                for row in self._relationship_rows(task_id)
             }
             targets, external, problems = resolve_wait_targets(
                 waiter=node,

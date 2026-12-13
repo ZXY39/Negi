@@ -51,7 +51,13 @@ def test_projection_matches_every_field_the_lanes_read(tmp_path: Path) -> None:
         _node(
             'node:child', parent='node:root', depth=1, status='in_progress',
             is_paused=True, pause_requested=False, pause_reason='task',
-            metadata={'spawn_owner_kind': 'child', 'spawn_owner_round_id': 'round:1'},
+            metadata={
+                'spawn_owner_kind': 'child',
+                'spawn_owner_round_id': 'round:1',
+                'node_wait_targets': ['node:other'],
+                'node_wait_note': '等它',
+                'accepted_node_id': 'node:accepted',
+            },
         ),
         _node(
             'node:errored', parent='node:root', depth=1, status='in_progress',
@@ -79,3 +85,8 @@ def test_projection_matches_every_field_the_lanes_read(tmp_path: Path) -> None:
         assert str(row['failure_reason'] or '') == str(node.failure_reason or '')
         assert str(row['spawn_owner_kind'] or '') == str((node.metadata or {}).get('spawn_owner_kind') or '')
         assert str(row['spawn_owner_round_id'] or '') == str((node.metadata or {}).get('spawn_owner_round_id') or '')
+        assert str(row['wait_note'] or '') == str((node.metadata or {}).get('node_wait_note') or '')
+        assert str(row['accepted_node_id'] or '') == str((node.metadata or {}).get('accepted_node_id') or '')
+        assert [str(item or '') for item in list(row['wait_targets'] or [])] == [
+            str(item or '') for item in list((node.metadata or {}).get('node_wait_targets') or [])
+        ]

@@ -228,7 +228,6 @@ from main.runtime.node_watchdog import NodeWatchdog
 from main.runtime.react_loop import ReActToolLoop
 from main.runtime.task_actor_service import TaskActorService
 from main.runtime.tool_pressure_monitor import WorkerPressureMonitor
-from main.runtime.wait_graph import NODE_WAIT_TARGETS_KEY
 from main.service.event_registry import TaskEventRegistry
 from main.service.task_distribution_error_callback import (
     TASK_DISTRIBUTION_ERROR_CALLBACK_PATH,
@@ -8226,6 +8225,24 @@ class MainRuntimeService:
         return False
 
 
+    def _waiter_rows(self, task_id: str) -> list[dict[str, Any]]:
+        """点名反查的窄读优先；store 没有那个口（桩件与旧实现）时回落整行读。"""
+        reader = getattr(self.store, 'list_node_reconcile_projections', None)
+        if callable(reader):
+            try:
+                return list(reader(task_id) or [])
+            except Exception:
+                pass
+        return [
+            {
+                'node_id': item.node_id,
+                'status': item.status,
+                'wait_targets': (item.metadata or {}).get('node_wait_targets'),
+                'wait_note': (item.metadata or {}).get('node_wait_note'),
+            }
+            for item in list(self.store.list_nodes(task_id) or [])
+        ]
+
     async def _notify_node_waiters(
         self,
         *,
@@ -8251,28 +8268,26 @@ class MainRuntimeService:
         gone_id = str(gone_node_id or '').strip()
         if not gone_id:
             return []
-        wait_note_key = str(getattr(self.node_runner, 'NODE_WAIT_NOTE_KEY', 'node_wait_note'))
         try:
-            records = list(self.store.list_nodes(normalized_task_id) or [])
+            records = self._waiter_rows(normalized_task_id)
         except Exception as exc:  # noqa: BLE001 - 反查失败不得打断终态/暂停写入道
             logger.warning('waiter lookup failed: task={} error={!r}', normalized_task_id, exc)
             return []
         results: list[dict[str, Any]] = []
         skip = {str(item or '').strip() for item in set(skip_node_ids or set())}
         for record in records:
-            waiter_id = str(getattr(record, 'node_id', '') or '').strip()
+            waiter_id = str(record.get('node_id') or '').strip()
             if not waiter_id or waiter_id == gone_id or waiter_id in skip:
                 continue
-            if str(getattr(record, 'status', '') or '').strip().lower() in {'success', 'failed'}:
+            if str(record.get('status') or '').strip().lower() in {'success', 'failed'}:
                 continue
-            metadata = record.metadata if isinstance(getattr(record, 'metadata', None), dict) else {}
             targets = [
                 str(item or '').strip()
-                for item in list((metadata or {}).get(NODE_WAIT_TARGETS_KEY) or [])
+                for item in list(record.get('wait_targets') or [])
             ]
             if gone_id not in targets:
                 continue
-            note = str((metadata or {}).get(wait_note_key) or '').strip()
+            note = str(record.get('wait_note') or '').strip()
             body = self._waiter_gone_message(
                 note=note,
                 goal=goal or gone_id,
