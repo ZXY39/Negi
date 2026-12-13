@@ -394,6 +394,7 @@ class TaskQueryService:
         node_id: str,
         runtime_node: NodeRecord | None,
         session_id: str = '',
+        node_titles: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
         metadata = dict(runtime_node.metadata or {}) if runtime_node is not None and isinstance(runtime_node.metadata, dict) else {}
         append_notice_context = self._log_service.read_node_notice_context(node_id)
@@ -422,10 +423,7 @@ class TaskQueryService:
             or notification_is_acceptance_verdict(item)
             or notification_is_wait_graph_notice(item)
         }
-        node_titles = {
-            str(item.node_id or '').strip(): str(item.title or item.node_id or '').strip()
-            for item in list(self._store.list_task_nodes(task_id) or [])
-        }
+        node_titles = node_titles if node_titles is not None else self._task_node_titles(task_id)
         # 同一 epoch 会落在多条消息上（一轮分发给多个来源节点的场景除外），
         # deliveries 按 (epoch_id, source_node_id) 备忘录化：每条消息一次台账读
         # 的 N+1 在消息多的节点上叠加得很快，且 settle 窄口每 2.5s 都走这里。
@@ -579,23 +577,28 @@ class TaskQueryService:
         )
         return entries
 
-    def _node_sent_message_list(self, *, task_id: str, node_id: str) -> list[dict[str, Any]]:
+    def _task_node_titles(self, task_id: str) -> dict[str, str]:
+        """节点 id → 标题：收信人/派生目标那一栏的显示名，两份消息列表共用一次读。"""
+        return {
+            str(item.node_id or '').strip(): str(item.title or item.node_id or '').strip()
+            for item in list(self._store.list_task_nodes(task_id) or [])
+        }
+
+    def _node_sent_message_list(self, *, task_id: str, node_id: str, node_titles: dict[str, str] | None = None) -> list[dict[str, Any]]:
         """本节点发出的消息：通知台账里 `source_node_id=本节点` 的行，加上前门收件箱台账里本节点的行。
 
-        `node_id` 列是收件人，发送方只在 payload 里，所以这里按任务读一次再过滤；
-        节点详情是低频页，一次任务级读取可接受（(task_id) 索引见建表段）。
+        `node_id` 列是收信人，发送方只在 payload 里，所以发送方下推到 SQL
+        （`list_task_notifications_from_source`）——整任务读一遍再在 Python 里过滤，实盘是
+        2,401 行里挑 937 行，每开一次节点详情都为别人的通知付解析钱。
         节点→前门走 `deliver_frontdoor_message`，只落 `frontdoor_node_messages`、不写通知台账，
         所以这里必须并第二本账，否则节点对前门的发言在发出列表里没有落点。
         """
         normalized_node_id = str(node_id or '').strip()
         if not normalized_node_id:
             return []
-        node_titles = {
-            str(item.node_id or '').strip(): str(item.title or item.node_id or '').strip()
-            for item in list(self._store.list_task_nodes(task_id) or [])
-        }
+        node_titles = node_titles if node_titles is not None else self._task_node_titles(task_id)
         entries: list[dict[str, Any]] = []
-        for item in list(self._store.list_task_notifications(task_id) or []):
+        for item in list(self._store.list_task_notifications_from_source(task_id, normalized_node_id) or []):
             if str(item.source_node_id or '').strip() != normalized_node_id:
                 continue
             target_node_id = str(item.node_id or '').strip()
@@ -1674,15 +1677,18 @@ class TaskQueryService:
                 runtime_node=runtime_node,
                 payload=payload,
             )
+        node_titles = self._task_node_titles(task_id)
         message_list = self._node_message_list(
             task_id=task_id,
             node_id=node_id,
             runtime_node=runtime_node,
             session_id=str(getattr(task, 'session_id', '') or '').strip(),
+            node_titles=node_titles,
         )
         sent_message_list = self._node_sent_message_list(
             task_id=task_id,
             node_id=node_id,
+            node_titles=node_titles,
         )
         # 两份列表都是新→旧；随包只带最近 `NODE_DETAIL_MESSAGE_WINDOW` 条，全量条数
         # 另走 `*_total`，更早的由 `/message-page` 按 notification_id 游标现取。
@@ -1931,15 +1937,18 @@ class TaskQueryService:
             return None
         if runtime_node is not None and str(runtime_node.task_id or '').strip() != task.task_id:
             runtime_node = None
+        node_titles = self._task_node_titles(task.task_id)
         message_list = self._node_message_list(
             task_id=task.task_id,
             node_id=node_id,
             runtime_node=runtime_node,
             session_id=str(getattr(task, 'session_id', '') or '').strip(),
+            node_titles=node_titles,
         )
         sent_message_list = self._node_sent_message_list(
             task_id=task.task_id,
             node_id=node_id,
+            node_titles=node_titles,
         )
         return {
             'node_id': node_id,

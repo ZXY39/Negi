@@ -3757,6 +3757,24 @@ class SQLiteTaskStore:
         )
         return [self._parse(row['payload_json'], TaskNodeNotification) for row in rows]
 
+    def list_task_notifications_from_source(self, task_id: str, source_node_id: str) -> list[TaskNodeNotification]:
+        """整任务通知台账里**由某节点发出**的那部分（发出侧读口）。
+
+        `node_id` 列是收信人，发送方只在 payload 里，所以过去是整任务读一遍再在 Python 里
+        过滤：实盘一个任务 2,401 行、其中 836 行属于该节点，等于每开一次节点详情都为别人的
+        通知付一次解析钱。发送方按 `json_extract` 下推到 SQL，语义不变（空发送方不匹配任何行）。
+        """
+        normalized_source = str(source_node_id or '').strip()
+        if not normalized_source:
+            return []
+        rows = self._fetchall(
+            "SELECT payload_json FROM task_node_notifications WHERE task_id = ? "
+            "AND COALESCE(json_extract(payload_json, '$.source_node_id'), '') = ? "
+            'ORDER BY created_at ASC, notification_id ASC',
+            (str(task_id or '').strip(), normalized_source),
+        )
+        return [self._parse(row['payload_json'], TaskNodeNotification) for row in rows]
+
     def list_held_task_node_notifications(self) -> list[TaskNodeNotification]:
         """All currently held child_final rows (wait_all_children batches)."""
         rows = self._fetchall(
