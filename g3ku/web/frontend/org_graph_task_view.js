@@ -1935,7 +1935,7 @@ function maybeShowTaskRecoveryNoticeToast() {
 function renderArtifacts() {
     if (!U.artifactList) return;
     const visibleFiles = getFileChangesForSelectedNode();
-    const emptyText = S.selectedNodeId ? "This node has no tracked file changes yet." : "Select a node to view file changes.";
+    const emptyText = S.selectedNodeId ? "This node has no tracked file changes" : "Select a node to view file changes";
     U.artifactList.replaceChildren();
     if (!visibleFiles.length) {
         U.artifactList.innerHTML = `<div class="empty-state" style="padding: 10px;">${esc(emptyText)}</div>`;
@@ -2346,4 +2346,3 @@ function applyTaskPayload(payload) {
     // renderTree 自己会让路，由 loadTaskTreeSnapshot 收尾时统一渲染）。
     if (treeOwnedByTask) renderTree();
 }
-

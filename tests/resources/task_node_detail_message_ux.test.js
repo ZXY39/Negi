@@ -101,6 +101,96 @@ test("空态盒的高度与圆角、非空列表的落指沟保持原档", () =>
     }
 });
 
+// 历史错误记录与文件（工件）两区原先各自为政：前者容器自带 8px 内边距 + 底色卡片，
+// 后者通栏且没有封顶。用户口径是这两区的单条内容与消息列表、派生记录同宽、位置对齐，
+// 并且都要有内部滚动。
+test("历史错误记录与文件两区与消息列表同口径：落指沟、滚动条槽、10.5 条封顶", () => {
+    for (const selector of ["#ad-error-history.node-error-history", "#artifact-list.artifact-list"]) {
+        const body = cssBody(selector);
+        assert.match(body, /padding-left:\s*24px/, `${selector} 没让出行框口径的左侧落指沟`);
+        assert.match(body, /padding-right:\s*24px/, `${selector} 没让出行框口径的右侧落指沟`);
+        assert.match(body, /scrollbar-gutter:\s*stable/, `${selector} 没固定预留滚动条槽`);
+        assert.match(body, /overflow-y:\s*auto/, `${selector} 没有内部滚动`);
+        assert.match(
+            body,
+            /max-height:\s*calc\(10\.5 \* 48px \+ 10 \* var\(--space-3\)\)/,
+            `${selector} 的封顶档位与消息列表不一致`,
+        );
+    }
+    // 宿主上的内联封顶优先级更高，留着会让 CSS 档位失效。
+    assert.doesNotMatch(
+        ORG_HTML,
+        /id="ad-error-history"[^>]*max-height/,
+        "历史错误记录还挂着内联 max-height，CSS 封顶不生效",
+    );
+
+    // 两区为空时同样让出落指沟与滚动条槽，占位文字与四个列表同一中轴。
+    for (const selector of [
+        "#ad-error-history.node-error-history:has(> .empty-state)",
+        "#artifact-list.artifact-list:has(> .empty-state)",
+    ]) {
+        const body = cssBody(selector);
+        assert.match(body, /padding-left:\s*0/, `${selector} 空态仍占着左落指沟`);
+        assert.match(body, /padding-right:\s*0/, `${selector} 空态仍占着右落指沟`);
+        assert.match(body, /scrollbar-gutter:\s*auto/, `${selector} 空态仍预留滚动条槽`);
+    }
+});
+
+// 用户口径：占位条去掉边框，只保留内部的无内容提示；提示结尾统一不带句号。
+test("节点详情空态只留文案：不画边框与底色，文案结尾不带句号", () => {
+    const body = cssBody("#agent-detail-view .empty-state");
+    assert.match(body, /border-color:\s*transparent/, "空态还画着边框");
+    assert.match(body, /background:\s*none/, "空态还留着底色");
+
+    for (const text of [
+        "当前节点暂无消息。",
+        "当前节点暂无发出消息。",
+        "当前节点暂无派生记录。",
+        "本轮无派生节点。",
+        "暂无执行流程。",
+        "暂无历史错误。",
+        "请先选择节点。",
+    ]) {
+        assert.ok(!DETAIL_CODE.includes(text), `node-detail.js 的「${text}」还带句号`);
+    }
+
+    // 节点详情整段（#agent-detail-view 到 task-node-empty 之前）里的空态都不许以「。」收尾。
+    const detailBlock = ORG_HTML.slice(
+        ORG_HTML.indexOf('id="agent-detail-view"'),
+        ORG_HTML.indexOf('id="task-node-empty"'),
+    );
+    assert.ok(detailBlock.length > 0, "没切到节点详情段");
+    assert.doesNotMatch(
+        detailBlock,
+        /class="empty-state[^"]*"[^>]*>[^<]*。</,
+        "节点详情里还有空态文案以句号收尾",
+    );
+});
+
+// 用户口径：没有内容的部分直接隐藏，不常驻占位条。
+test("空区整段隐藏：没内容的列表段不出现，消息列表只藏空列表", () => {
+    for (const host of ["#ad-spawn-reviews", "#ad-output", "#ad-check"]) {
+        const selector = `#agent-detail-view .agent-detail-section:has(> ${host} > .task-trace-list > .empty-state)`;
+        assert.match(cssBody(selector), /display:\s*none/, `${host} 没内容时没有整段隐藏`);
+    }
+    for (const host of ["#ad-error-history", "#artifact-list"]) {
+        const selector = `#agent-detail-view .agent-detail-section:has(> ${host} > .empty-state)`;
+        assert.match(cssBody(selector), /display:\s*none/, `${host} 没内容时没有整段隐藏`);
+    }
+
+    // 消息列表整段要留着（发送框在标题行），只藏空列表本身。
+    assert.match(
+        cssBody("#agent-detail-view #ad-messages > .task-trace-list:has(> .empty-state)"),
+        /display:\s*none/,
+        "消息列表的空占位没藏掉",
+    );
+    assert.equal(
+        cssBodiesOf("#agent-detail-view .agent-detail-section:has(> #ad-messages > .task-trace-list > .empty-state)").length,
+        0,
+        "消息列表整段被藏了，发送框会一起消失",
+    );
+});
+
 test("Fork / 编辑按钮的字号与图标跟随阅读字号档位", () => {
     // 同一行的读数（.msg-meta / .ceo-turn-usage）都乘 --reading-font-scale；按钮写死
     // 0.76rem 就会在放大档位里缩成小字，与它旁边的「完成于 …」脱节。
