@@ -2702,7 +2702,7 @@ def test_create_agent_runner_sync_allows_finalize_to_extend_existing_actual_requ
     assert session._frontdoor_actual_tool_schema_hash == "tool-hash-current"
 
 
-def test_create_agent_runner_sync_blocks_internal_only_heartbeat_baseline_regression() -> None:
+def test_create_agent_runner_sync_blocks_internal_only_cron_baseline_regression() -> None:
     session = SimpleNamespace(
         _frontdoor_request_body_messages=[
             {"role": "system", "content": "SYSTEM"},
@@ -2734,15 +2734,15 @@ def test_create_agent_runner_sync_blocks_internal_only_heartbeat_baseline_regres
         state={
             "compression_state": {"status": "", "text": "", "source": "", "needs_recheck": False},
             "semantic_context_state": {},
-            "heartbeat_internal": True,
+            "cron_internal": True,
             "frontdoor_request_body_messages": [
                 {
                     "role": "system",
-                    "content": "This is a background heartbeat. Do not explain internal mechanics.",
+                    "content": "你接收到了之前你定时的任务，如下：",
                 },
                 {
                     "role": "user",
-                    "content": "This is a background heartbeat. Do not explain internal mechanics.\n\n## EVENT BUNDLE",
+                    "content": "[CRON INTERNAL EVENT]\n- 定时任务到点",
                 },
             ],
             "frontdoor_actual_request_path": "D:/tmp/heartbeat-request.json",
@@ -2774,7 +2774,7 @@ def test_create_agent_runner_sync_blocks_internal_only_heartbeat_baseline_regres
     assert continuity_syncs == []
 
 
-def test_create_agent_runner_sync_allows_appending_legitimate_heartbeat_continuation() -> None:
+def test_create_agent_runner_sync_allows_appending_legitimate_cron_continuation() -> None:
     session = SimpleNamespace(
         _frontdoor_request_body_messages=[
             {"role": "system", "content": "SYSTEM"},
@@ -2807,16 +2807,16 @@ def test_create_agent_runner_sync_allows_appending_legitimate_heartbeat_continua
         {"role": "assistant", "content": "original assistant answer"},
         {
             "role": "system",
-            "content": "This is a background heartbeat. Do not explain internal mechanics.",
+            "content": "你接收到了之前你定时的任务，如下：",
         },
-        {"role": "user", "content": "## EVENT BUNDLE\n- task completed"},
+        {"role": "user", "content": "[CRON INTERNAL EVENT]\n- 定时任务到点"},
     ]
 
     runner._sync_runtime_session_frontdoor_state(
         state={
             "compression_state": {"status": "", "text": "", "source": "", "needs_recheck": False},
             "semantic_context_state": {},
-            "heartbeat_internal": True,
+            "cron_internal": True,
             "frontdoor_request_body_messages": list(updated_baseline),
             "frontdoor_actual_request_path": "D:/tmp/heartbeat-request.json",
             "frontdoor_actual_request_history": [
