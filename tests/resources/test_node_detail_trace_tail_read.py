@@ -124,6 +124,15 @@ class _Store:
     def count_task_node_tool_results(self, task_id, node_id):
         return len(self._rows)
 
+    def get_task_node_tool_result_order_index(self, task_id, node_id, tool_call_id):
+        for row in self._rows:
+            if str(row.tool_call_id or '') == str(tool_call_id or ''):
+                return int(row.order_index)
+        return None
+
+    def count_task_node_tool_results_before(self, task_id, node_id, order_index):
+        return sum(1 for row in self._rows if int(row.order_index) < int(order_index))
+
     def list_task_node_tool_results_range(self, task_id, node_id, *, offset: int, limit: int):
         self.range_calls.append((int(offset), int(limit)))
         return list(self._rows[offset: offset + limit])
@@ -189,6 +198,40 @@ def test_full_detail_window_reads_only_the_tail_rows() -> None:
     )
     assert len(detail.execution_trace['turns'][-1]['tools']) == 2
     assert store.range_calls[0][0] < TURN_COUNT * 2 - window * 2, '偏移落在窗口起点之前（减了余量）'
+
+
+def test_history_gap_does_not_turn_every_tool_into_running() -> None:
+    """output 历史有缺口（折叠丢段）时，窗口仍按真实行位置取页。
+
+    条目只剩最近这 250 轮，而工具结果行仍是从第 1 轮起的全部 1,000 行：按「窗口之前有多少条
+    条目」估偏移会落在 36 行处，取回的那一页与窗口完全不相交，位置判据又分不出前后，于是返回
+    空结果集——窗口里每个工具步都被画成在飞。锚点按 call id 主键查真实行位置，不受缺口影响。
+    """
+    turn_count = 500
+    surviving = 250
+    entries = [_entry(seq) for seq in range(turn_count - surviving + 1, turn_count + 1)]
+    rows: list[TaskProjectionToolResultRecord] = []
+    order = 0
+    for seq in range(1, turn_count + 1):
+        for index in (0, 1):
+            order += 1
+            rows.append(_tool_result(seq, index, order))
+    store = _Store(entries, rows)
+    service = TaskQueryService(store=store, file_store=None, log_service=_LogService())
+    service._node_message_list = lambda **kwargs: []  # type: ignore[assignment]
+    service._node_sent_message_list = lambda **kwargs: []  # type: ignore[assignment]
+    service._node_acceptance_history = lambda **kwargs: ([], [])  # type: ignore[assignment]
+
+    detail = service.get_node_detail(TASK_ID, NODE_ID, detail_level='full')
+
+    statuses = [
+        str(tool.get('status'))
+        for turn in list(detail.execution_trace['turns'] or [])
+        for tool in list(turn.get('tools') or [])
+    ]
+    assert statuses, '窗口里应当有工具步'
+    assert set(statuses) == {'success'}, '缺口节点上的工具步不得全停在 running'
+    assert store.full_reads == 0, '锚点取页仍不该付整表读'
 
 
 def test_tail_lane_matches_the_full_resolve_lane() -> None:

@@ -5874,6 +5874,36 @@ class SQLiteTaskStore:
         )
         return int(row['n'] or 0) if row else 0
 
+    def get_task_node_tool_result_order_index(self, task_id: str, node_id: str, tool_call_id: str) -> int | None:
+        """某次调用在整表里的行位置——尾部直取车道的锚点。
+
+        尾部直取过去按「窗口之前那些 output 条目的工具调用数」估偏移，而 output 历史有缺口
+        （折叠丢段、压缩裁剪）的节点上，条目数与行数不再对齐，估算会落在离真实位置上万行的
+        地方。表主键就是 `(task_id, node_id, tool_call_id)`，查一次就是一次主键查找。
+        """
+        normalized_call_id = str(tool_call_id or '').strip()
+        if not normalized_call_id:
+            return None
+        row = self._fetchone(
+            'SELECT order_index FROM task_node_tool_results WHERE task_id = ? AND node_id = ? AND tool_call_id = ?',
+            (str(task_id or '').strip(), str(node_id or '').strip(), normalized_call_id),
+        )
+        if row is None or row['order_index'] is None:
+            return None
+        return int(row['order_index'])
+
+    def count_task_node_tool_results_before(self, task_id: str, node_id: str, order_index: int) -> int:
+        """`order_index` 之前的行数——把锚点行位置换算成整表读的行偏移。
+
+        只走 `idx_task_node_tool_results_task_node_order`，不碰正文；`order_index` 连续时它就是
+        `order_index - 1`，有缺行时也仍然精确。
+        """
+        row = self._fetchone(
+            'SELECT COUNT(*) AS n FROM task_node_tool_results WHERE task_id = ? AND node_id = ? AND order_index < ?',
+            (str(task_id or '').strip(), str(node_id or '').strip(), int(order_index)),
+        )
+        return int(row['n'] or 0) if row else 0
+
     def list_task_node_tool_results_range(
         self,
         task_id: str,

@@ -95,6 +95,9 @@ NODE_DETAIL_TRACE_HYDRATED_TAIL_TURNS = 2
 # 初始余量 64 已经够;上限只是别让它无限翻倍。
 _TAIL_READ_INITIAL_SLACK = 64
 _TAIL_READ_MAX_SLACK = 4096
+# 锚点最多试切片开头这么多个 call id:开头的调用可能还没落账(在飞),往后探几个就能落到
+# 已落账的那一行上;一个都查不到就不猜,回落整表读。
+_TAIL_READ_ANCHOR_PROBES = 8
 # 只有超过这么多轮才走尾部直取:小节点整表读本来就便宜,不值得多一次校验往返。
 _TAIL_READ_MIN_TURNS = 200
 # 任务快照 root_node 带的轨迹尾巴轮数:看门狗只读最后 3 条工具行,带上最近这几轮
@@ -394,7 +397,6 @@ class TaskQueryService:
         node_id: str,
         runtime_node: NodeRecord | None,
         session_id: str = '',
-        node_titles: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
         metadata = dict(runtime_node.metadata or {}) if runtime_node is not None and isinstance(runtime_node.metadata, dict) else {}
         append_notice_context = self._log_service.read_node_notice_context(node_id)
@@ -423,7 +425,7 @@ class TaskQueryService:
             or notification_is_acceptance_verdict(item)
             or notification_is_wait_graph_notice(item)
         }
-        node_titles = node_titles if node_titles is not None else self._task_node_titles(task_id)
+        node_titles = self._task_node_titles(task_id)
         # 同一 epoch 会落在多条消息上（一轮分发给多个来源节点的场景除外），
         # deliveries 按 (epoch_id, source_node_id) 备忘录化：每条消息一次台账读
         # 的 N+1 在消息多的节点上叠加得很快，且 settle 窄口每 2.5s 都走这里。
@@ -578,13 +580,13 @@ class TaskQueryService:
         return entries
 
     def _task_node_titles(self, task_id: str) -> dict[str, str]:
-        """节点 id → 标题：收信人/派生目标那一栏的显示名，两份消息列表共用一次读。"""
+        """节点 id → 标题：收信人/派生目标那一栏的显示名。"""
         return {
             str(item.node_id or '').strip(): str(item.title or item.node_id or '').strip()
             for item in list(self._store.list_task_nodes(task_id) or [])
         }
 
-    def _node_sent_message_list(self, *, task_id: str, node_id: str, node_titles: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    def _node_sent_message_list(self, *, task_id: str, node_id: str) -> list[dict[str, Any]]:
         """本节点发出的消息：通知台账里 `source_node_id=本节点` 的行，加上前门收件箱台账里本节点的行。
 
         `node_id` 列是收信人，发送方只在 payload 里，所以发送方下推到 SQL
@@ -596,7 +598,7 @@ class TaskQueryService:
         normalized_node_id = str(node_id or '').strip()
         if not normalized_node_id:
             return []
-        node_titles = node_titles if node_titles is not None else self._task_node_titles(task_id)
+        node_titles = self._task_node_titles(task_id)
         entries: list[dict[str, Any]] = []
         for item in list(self._store.list_task_notifications_from_source(task_id, normalized_node_id) or []):
             if str(item.source_node_id or '').strip() != normalized_node_id:
@@ -1518,9 +1520,6 @@ class TaskQueryService:
                 task_id=task_id,
                 node=runtime_node,
                 entries=tail_entries,
-                entries_before=self._output_entries_tool_call_count(
-                    entries[: len(entries) - len(tail_entries)]
-                ),
             )
             if sliced is None:
                 # 尾部直取覆盖不成立时回落整份解析再切片：宁可付一次整表读，
@@ -1677,18 +1676,15 @@ class TaskQueryService:
                 runtime_node=runtime_node,
                 payload=payload,
             )
-        node_titles = self._task_node_titles(task_id)
         message_list = self._node_message_list(
             task_id=task_id,
             node_id=node_id,
             runtime_node=runtime_node,
             session_id=str(getattr(task, 'session_id', '') or '').strip(),
-            node_titles=node_titles,
         )
         sent_message_list = self._node_sent_message_list(
             task_id=task_id,
             node_id=node_id,
-            node_titles=node_titles,
         )
         # 两份列表都是新→旧；随包只带最近 `NODE_DETAIL_MESSAGE_WINDOW` 条，全量条数
         # 另走 `*_total`，更早的由 `/message-page` 按 notification_id 游标现取。
@@ -1873,7 +1869,6 @@ class TaskQueryService:
                     task_id=task.task_id,
                     node=runtime_node,
                     entries=entries[start:end],
-                    entries_before=self._output_entries_tool_call_count(entries[:start]),
                 )
                 if sliced is not None:
                     turns = [turn for turn in list(sliced.get('turns') or []) if isinstance(turn, dict)]
@@ -1937,18 +1932,15 @@ class TaskQueryService:
             return None
         if runtime_node is not None and str(runtime_node.task_id or '').strip() != task.task_id:
             runtime_node = None
-        node_titles = self._task_node_titles(task.task_id)
         message_list = self._node_message_list(
             task_id=task.task_id,
             node_id=node_id,
             runtime_node=runtime_node,
             session_id=str(getattr(task, 'session_id', '') or '').strip(),
-            node_titles=node_titles,
         )
         sent_message_list = self._node_sent_message_list(
             task_id=task.task_id,
             node_id=node_id,
-            node_titles=node_titles,
         )
         return {
             'node_id': node_id,
@@ -2328,7 +2320,6 @@ class TaskQueryService:
                     task_id=task_id,
                     node=runtime_node,
                     entries=tail,
-                    entries_before=self._output_entries_tool_call_count(head),
                 )
                 if sliced is not None:
                     turns = [turn for turn in list(sliced.get('turns') or []) if isinstance(turn, dict)]
@@ -2356,22 +2347,26 @@ class TaskQueryService:
         task_id: str,
         node_id: str,
         entries: list[Any],
-        entries_before: int,
     ) -> list[Any] | None:
         """按 output 切片取它引用的工具结果行——尾部直取，不整表读。
 
-        `entries_before` 是切片之前那些 output 条目的工具调用数。行位置与调用顺序在
-        实盘上零逆序（7,234 次调用 / 7,233 行，`order_index` 连续且单调），所以切片
-        引用的那些行在表里是**一段连续区间** `[p, q]`。缺行（在飞调用还没落账）让 `p`
-        更靠前，运行时补写的行让它更靠后，所以按估算减余量取一页，再用**位置**判覆盖：
+        行位置与调用顺序在实盘上零逆序（`order_index` 连续且单调），所以切片引用的那些行在表里
+        是**一段连续区间** `[p, q]`。起点**不估**：按切片第一个已落账的 call id 做主键查拿真实
+        `order_index`，再换成行偏移起页——output 历史有缺口（折叠丢段）的节点上，「窗口之前有多少
+        条条目」与行数不再对齐，按条目数估偏移会落在离真实位置上万行的地方（实盘一个丢了前
+        11,898 条条目的节点：估算偏移 190，真实位置 12,631）。缺行（在飞调用还没落账）让 `p`
+        更靠前，运行时补写的行让它更靠后，所以减余量取一页后仍用**位置**判覆盖：
 
         - 起点够靠前 ⇔ 偏移已经是 0，或取回的第一行不属于切片（那一行必然在 `p` 之前）；
-        - 终点够靠后 ⇔ 这一页已经取到表尾，或取回的最后一行不属于切片（必然在 `q` 之后）。
+        - 终点够靠后 ⇔ 这一页已经取到表尾，或取回的最后一行不属于切片（必然在 `q` 之后）；
+        - **命中 0 不算覆盖**：整页与切片不相交时上面两条同时成立，却分不出这一页在切片前面还是
+          后面——那种情况下返回空结果集，会把切片里每一个工具步都画成在飞。
 
-        两条都成立时切片引用的行全部落在这一页里，缺行就是真的没有行——**不能**按
-        「每个 call id 都要有一行」判覆盖，那会把在飞调用误读成没取够（实盘根节点
+        前两条都成立且至少命中一行时，切片引用的行全部落在这一页里，缺行就是真的没有行——
+        **不能**按「每个 call id 都要有一行」判覆盖，那会把在飞调用误读成没取够（实盘根节点
         7,234 次调用 / 7,233 行，就是这样把尾部直取打回整表读 0.86 s 的）。
-        覆盖不成立就把余量翻四倍重取，到上限返回 None 由调用方回落整表读。
+        锚点查不到（切片开头的调用都还没落账）或覆盖不成立就把余量翻四倍重取，到上限返回 None
+        由调用方回落整表读。
         """
         call_ids: list[str] = []
         for entry in entries:
@@ -2383,9 +2378,17 @@ class TaskQueryService:
             return []
         wanted = set(call_ids)
         total = self._store.count_task_node_tool_results(task_id, node_id)
+        anchor_order_index = None
+        for call_id in call_ids[:_TAIL_READ_ANCHOR_PROBES]:
+            anchor_order_index = self._store.get_task_node_tool_result_order_index(task_id, node_id, call_id)
+            if anchor_order_index is not None:
+                break
+        if anchor_order_index is None:
+            return None
+        anchor_offset = self._store.count_task_node_tool_results_before(task_id, node_id, anchor_order_index)
         slack = _TAIL_READ_INITIAL_SLACK
         while slack <= _TAIL_READ_MAX_SLACK:
-            offset = max(0, int(entries_before) - slack)
+            offset = max(0, anchor_offset - slack)
             rows = self._store.list_task_node_tool_results_range(
                 task_id,
                 node_id,
@@ -2401,21 +2404,15 @@ class TaskQueryService:
                     by_id[call_id] = row
             if len(by_id) == len(wanted):
                 return [by_id[call_id] for call_id in call_ids if call_id in by_id]
-            first_id = str(getattr(rows[0], 'tool_call_id', '') or '').strip()
-            last_id = str(getattr(rows[-1], 'tool_call_id', '') or '').strip()
-            start_covered = offset == 0 or first_id not in wanted
-            end_covered = (offset + len(rows)) >= total or last_id not in wanted
-            if start_covered and end_covered:
-                return [by_id[call_id] for call_id in call_ids if call_id in by_id]
+            if by_id:
+                first_id = str(getattr(rows[0], 'tool_call_id', '') or '').strip()
+                last_id = str(getattr(rows[-1], 'tool_call_id', '') or '').strip()
+                start_covered = offset == 0 or first_id not in wanted
+                end_covered = (offset + len(rows)) >= total or last_id not in wanted
+                if start_covered and end_covered:
+                    return [by_id[call_id] for call_id in call_ids if call_id in by_id]
             slack *= 4
         return None
-
-    @staticmethod
-    def _output_entries_tool_call_count(entries: Iterable[Any]) -> int:
-        total = 0
-        for entry in entries:
-            total += len(list(getattr(entry, 'tool_calls', None) or []))
-        return total
 
     def _execution_trace_for_output_slice(
         self,
@@ -2423,12 +2420,11 @@ class TaskQueryService:
         task_id: str,
         node: NodeRecord,
         entries: list[Any],
-        entries_before: int,
     ) -> dict[str, Any] | None:
         """只为 `entries` 这几轮现造轨迹；工具结果只取它们引用的那几行。
 
-        切片是"最近 N 轮"时行位置落在表尾，`entries_before` 直接就是取数偏移的上界；
-        切片在中间时（分页口往前翻）同样成立，只是那一页要多带一点余量。
+        行位置由切片自己的锚点定（见 `_tool_results_for_output_slice`），切片在表尾还是在中段
+        （分页口往前翻）都走同一条道。
         运行时补写的独立工具步不在任何一轮里，与窗口口径一致地被排除——现有
         `_window_full_execution_trace` 本来就把扁平 `tool_steps` 收敛到窗口内轮次
         引用的 call id。
@@ -2437,7 +2433,6 @@ class TaskQueryService:
             task_id=task_id,
             node_id=node.node_id,
             entries=entries,
-            entries_before=entries_before,
         )
         if rows is None:
             return None
