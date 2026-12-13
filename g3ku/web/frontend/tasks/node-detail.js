@@ -2086,7 +2086,7 @@ function buildSpawnReviewTraceSteps(rounds = [], childResults = []) {
             sideHtml: viewTreeHtml,
             bodyHtml: nodeItems
                 ? `<div class="spawn-node-list">${nodeItems}</div>`
-                : '<div class="empty-state task-trace-empty">本轮无派生节点。</div>',
+                : '<div class="empty-state task-trace-empty">本轮无派生节点</div>',
         };
     });
 }
@@ -2170,7 +2170,7 @@ function renderMessageList(node, { viewState = null } = {}) {
     const preservedScrollTop = Number(effectiveViewState?.messageScrollTop || 0);
     const { mode: messageMode, total: totalMessages, shown: shownMessages, hasMore: hasMoreMessages, loading: loadingMoreMessages, steps: stepDescriptors } = activeTaskMessageListSteps(node);
     const isOutbox = messageMode === "outbox";
-    const emptyText = isOutbox ? "当前节点暂无发出消息。" : "当前节点暂无消息。";
+    const emptyText = isOutbox ? "当前节点暂无发出消息" : "当前节点暂无消息";
     const steps = stepDescriptors.map((step, index) => renderTraceStep({
         ...step,
         open: resolveTraceStepOpenState(
@@ -2260,7 +2260,7 @@ function renderSpawnReviewTrace(node, { viewState = null } = {}) {
         holdTaskDetailListHeight(traceList);
         traceList.innerHTML = steps.length
             ? steps.join("")
-            : '<div class="empty-state task-trace-empty">当前节点暂无派生记录。</div>';
+            : '<div class="empty-state task-trace-empty">当前节点暂无派生记录</div>';
         traceList.dataset.renderSignature = renderSignature;
         traceList.dataset.renderNodeId = renderNodeId;
         releaseTaskDetailListHeight(traceList);
@@ -2713,7 +2713,7 @@ function renderExecutionTrace(node, { viewState = null } = {}) {
         const rowsHtml = [earlierRowHtml, ...steps].filter(Boolean).join("");
         holdTaskDetailListHeight(traceList);
         traceList.innerHTML = rowsHtml
-            || '<div class="empty-state task-trace-empty">暂无执行流程。</div>';
+            || '<div class="empty-state task-trace-empty">暂无执行流程</div>';
         traceList.dataset.renderSignature = renderSignature;
         traceList.dataset.renderNodeId = renderNodeId;
         releaseTaskDetailListHeight(traceList);
@@ -2935,7 +2935,7 @@ function paintTaskNodeErrorHistory(items) {
     if (!U.adErrorHistory) return false;
     const rows = Array.isArray(items) ? items : [];
     if (!rows.length) {
-        U.adErrorHistory.innerHTML = '<div class="empty-state">暂无历史错误。</div>';
+        U.adErrorHistory.innerHTML = '<div class="empty-state">暂无历史错误</div>';
         return false;
     }
     // 时间与日志页同一渲染口径：浏览器本地时区 YYYY-MM-DD HH:mm:ss，不直接展示后端 ISO。
@@ -2952,7 +2952,7 @@ async function renderNodeErrorHistory(node, { force = false } = {}) {
     const nodeId = String(node?.node_id || "").trim();
     const taskId = String(S.currentTaskId || "").trim();
     if (!nodeId || !taskId) {
-        U.adErrorHistory.innerHTML = '<div class="empty-state">请先选择节点。</div>';
+        U.adErrorHistory.innerHTML = '<div class="empty-state">请先选择节点</div>';
         return false;
     }
     if (!S.taskNodeErrorHistories) S.taskNodeErrorHistories = {};

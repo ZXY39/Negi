@@ -21534,6 +21534,27 @@ a.artifact-item-link:focus-visible {
     scrollbar-gutter: auto;
 }
 
+/* 历史错误记录 / 文件两区与上面四个列表同一口径：同样的左右 24px 落指沟、常驻滚动条槽、
+   10.5 条封顶内滚。容器不再自带底色卡片——去掉底色后行框直接落在消息行那条左右边界上
+   （用户口径：这两区的单条内容要和消息列表、派生记录一样宽、位置对齐）。 */
+#ad-error-history.node-error-history,
+#artifact-list.artifact-list {
+    max-height: calc(10.5 * 48px + 10 * var(--space-3));
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+    padding-left: 24px;
+    padding-right: 24px;
+    background: none;
+}
+
+/* 空态与四个列表同一条口径：占位条横跨整段，文字居中在段中轴上。 */
+#ad-error-history.node-error-history:has(> .empty-state),
+#artifact-list.artifact-list:has(> .empty-state) {
+    padding-left: 0;
+    padding-right: 0;
+    scrollbar-gutter: auto;
+}
+
 /* 空态框五处同一口径：72px 高、14px 圆角（.task-trace-empty 基础档是 96px / 16px）。
    提交输出 / 验收结果改成折叠行后与消息列表并排，空态框必须与消息列表那个同高，
    宽由上面的落指沟给出——「暂无提交输出」「暂无验收结果」「当前节点暂无消息」
@@ -21545,6 +21566,13 @@ a.artifact-item-link:focus-visible {
 #ad-check .task-trace-list > .task-trace-empty {
     min-height: 72px;
     border-radius: 14px;
+}
+
+/* 空态只留文案：节点详情里的占位条不画边框与底色，只剩居中的无内容提示
+   （用户口径：去掉占位条的框，保留内部文案）。高度仍占住，区内高度不跳。 */
+#agent-detail-view .empty-state {
+    border-color: transparent;
+    background: none;
 }
 
 #ad-input .task-trace-step,

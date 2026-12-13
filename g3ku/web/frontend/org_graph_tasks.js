@@ -1473,7 +1473,7 @@ function resetTaskView() {
     if (U.tdStatusPill) U.tdStatusPill.dataset.status = "unknown";
     U.feedTitle.textContent = "Node Details";
     if (U.adOutput) U.adOutput.textContent = "暂无提交输出";
-    if (U.adFlow) U.adFlow.innerHTML = '<div class="empty-state task-trace-empty">选择任务树中的节点后，这里会显示执行流程。</div>';
+    if (U.adFlow) U.adFlow.innerHTML = '<div class="empty-state task-trace-empty">选择任务树中的节点后，这里会显示执行流程</div>';
     if (U.adAcceptance) U.adAcceptance.textContent = "暂无验收结果";
     if (U.adTokenSummary) U.adTokenSummary.textContent = "";
     if (U.nodeEmpty) U.nodeEmpty.style.display = "block";
@@ -2273,4 +2273,3 @@ function applyTaskHallSearchResult(query, taskIds, truncated, error) {
     S.taskGridSignature = "";
     if (taskListViewVisible()) renderTasks();
 }
-
