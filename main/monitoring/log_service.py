@@ -3273,6 +3273,9 @@ class TaskLogService:
 
     def _drop_inline_notice_ledger(self, node_id: str) -> None:
         """存量行迁走：节点行里那份台账删掉（不动 `updated_at`，不制造投影陈旧）。"""
+        checker = getattr(self._store, 'node_has_inline_notice_ledger', None)
+        if callable(checker) and not checker(node_id):
+            return
         node = self._store.get_node(node_id)
         if node is None or APPEND_NOTICE_CONTEXT_KEY not in dict(node.metadata or {}):
             return

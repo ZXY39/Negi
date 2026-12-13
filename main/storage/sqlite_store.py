@@ -1491,6 +1491,15 @@ class SQLiteTaskStore:
             'node_id',
         )
 
+    def node_has_inline_notice_ledger(self, node_id: str) -> bool:
+        """节点行里是否还留着没迁走的通知台账；窄读，不解析整行。"""
+        row = self._fetchone(
+            "SELECT 1 AS hit FROM nodes WHERE node_id = ? "
+            "AND json_extract(payload_json, '$.metadata.append_notice_context') IS NOT NULL",
+            (str(node_id or '').strip(),),
+        )
+        return row is not None
+
     def delete_nodes(self, node_ids: list[str]) -> None:
         normalized_ids = [str(node_id or '').strip() for node_id in list(node_ids or []) if str(node_id or '').strip()]
         if not normalized_ids:

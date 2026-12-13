@@ -112,6 +112,19 @@ def test_writing_the_ledger_leaves_the_node_row_untouched(tmp_path: Path) -> Non
     assert side_row is not None
     assert [item['notification_id'] for item in list(side_row.get('notice_records') or [])] == ['notif:1']
 
+    # 已迁走的节点再写一次台账：仍不碰节点行。
+    log_service.update_node_notice_context(
+        NODE_ID,
+        lambda current: record_consumed_notifications(
+            current,
+            notifications=[_notice('notif:2', '第二条')],
+            consumed_at='2026-10-02T12:00:00+08:00',
+            merged_at='2026-10-02T12:00:00+08:00',
+        ),
+    )
+    assert str(store.get_node(NODE_ID).updated_at or '') == updated_at
+    assert store.node_has_inline_notice_ledger(NODE_ID) is False
+
 
 def test_side_table_keeps_compression_segments(tmp_path: Path) -> None:
     store = _store(tmp_path)
