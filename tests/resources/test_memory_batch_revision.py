@@ -103,7 +103,7 @@ def test_resubmitting_replaces_the_preview_and_lands_the_last_batch(tmp_path: Pa
         assert second["status"] == "batch_previewed"
         assert second["replaced_previous"] is True
         assert second["preview"]["status"] == "built", second
-        assert "voided" in second["next_step"]
+        assert "no memory_apply_confirm needed" in second["next_step"], second["next_step"]
 
         confirmed = tools["memory_apply_confirm"].invoke({})
         assert confirmed["status"] == "batch_confirmed"
@@ -132,12 +132,34 @@ def test_resubmitting_voids_the_confirmation_given_to_the_previous_preview(tmp_p
         tools = _tools(manager, session)
 
         tools["memory_apply_batch"].invoke(
-            {"rewrites": [{"line": 1, "content": "新正文一", "minimal_memory": "新->一"}]}
+            {
+                "deletes": [
+                    {
+                        "line": 1,
+                        "reason": "与第 2 行讲同一件事",
+                        "authority_basis": "duplicate",
+                        "scope_match": True,
+                        "replacement_line": 2,
+                        "evidence": "两行同 scope 同触发",
+                    }
+                ]
+            }
         )
         assert tools["memory_apply_confirm"].invoke({})["status"] == "batch_confirmed"
 
         tools["memory_apply_batch"].invoke(
-            {"rewrites": [{"line": 2, "content": "新正文二", "minimal_memory": "新->二"}]}
+            {
+                "deletes": [
+                    {
+                        "line": 2,
+                        "reason": "与第 1 行讲同一件事",
+                        "authority_basis": "duplicate",
+                        "scope_match": True,
+                        "replacement_line": 1,
+                        "evidence": "两行同 scope 同触发",
+                    }
+                ]
+            }
         )
         assert session.confirm_count == 0, "重交之后旧确认必须作废，否则没读过的批次会直接落地"
 
@@ -148,6 +170,114 @@ def test_resubmitting_voids_the_confirmation_given_to_the_previous_preview(tmp_p
                 before_text=manager.snapshot_text(),
                 session=session,
             )
+    finally:
+        manager.close()
+
+
+def test_adds_and_rewrites_land_without_confirm(tmp_path: Path) -> None:
+    """纯新增与改写提交即落地：漏调 confirm 不再让整批重跑。"""
+    manager = _manager(tmp_path)
+    try:
+        _add(manager, body="旧正文一", minimal="旧->一")
+        _paint(manager)
+        session = _session(manager)
+        tools = _tools(manager, session)
+
+        staged = tools["memory_apply_batch"].invoke(
+            {
+                "rewrites": [{"line": 1, "content": "新正文一", "minimal_memory": "新->一"}],
+                "adds": [
+                    {
+                        "content": "新增正文内容一二",
+                        "minimal_memory": "新增->正文",
+                        "decision_source": "self",
+                    }
+                ],
+            }
+        )
+        assert staged["ok"] is True, staged
+        assert session.confirm_count == 0
+        assert session.batch_needs_confirm() is False
+
+        validated = manager._validate_candidate_state(
+            batch=_batch(manager),
+            before_text=manager.snapshot_text(),
+            session=session,
+        )
+        assert validated is not None
+    finally:
+        manager.close()
+
+
+def test_deletes_still_need_confirm(tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    try:
+        _add(manager, body="旧正文一", minimal="旧->一")
+        _add(manager, body="旧正文二", minimal="旧->二")
+        _paint(manager)
+        session = _session(manager)
+        tools = _tools(manager, session)
+
+        staged = tools["memory_apply_batch"].invoke(
+            {
+                "deletes": [
+                    {
+                        "line": 2,
+                        "reason": "与第 1 行讲同一件事",
+                        "authority_basis": "duplicate",
+                        "scope_match": True,
+                        "replacement_line": 1,
+                        "evidence": "两行同 scope 同触发",
+                    }
+                ]
+            }
+        )
+        assert staged["ok"] is True, staged
+        assert session.batch_needs_confirm() is True
+
+        mod = _module()
+        with pytest.raises(mod._MemoryAgentValidationError, match="memory_apply_confirm is required"):
+            manager._validate_candidate_state(
+                batch=_batch(manager),
+                before_text=manager.snapshot_text(),
+                session=session,
+            )
+    finally:
+        manager.close()
+
+
+def test_staged_adds_and_rewrites_are_already_terminal(tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    try:
+        _add(manager, body="旧正文一", minimal="旧->一")
+        _paint(manager)
+        session = _session(manager)
+        tools = _tools(manager, session)
+
+        staged = tools["memory_apply_batch"].invoke(
+            {"rewrites": [{"line": 1, "content": "新正文一", "minimal_memory": "新->一"}]}
+        )
+        assert staged["ok"] is True, staged
+
+        mod = _module()
+        envelope = {"ok": True, "tool": "memory_apply_batch", "result": staged}
+        assert mod.MemoryManager._memory_batch_is_final(session, [envelope], consolidation=False) is True
+    finally:
+        manager.close()
+
+
+def test_delete_reason_pairing_is_a_warning_not_a_refusal(tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    try:
+        _add(manager, body="旧正文一", minimal="旧->一")
+        _add(manager, body="旧正文二", minimal="旧->二")
+        _paint(manager)
+        session = _session(manager)
+
+        staged = session.apply_batch(deletes=[2])
+        assert staged.get("ok") is True, staged
+        warnings = [str(item) for item in list(staged.get("warnings") or [])]
+        assert any("delete reason" in item for item in warnings), staged
     finally:
         manager.close()
 

@@ -1053,16 +1053,35 @@ class _MemoryToolSession:
             or list(payload.get("note_section_updates") or [])
         )
 
+    def batch_needs_confirm(self) -> bool:
+        """True when the staged batch removes or overwrites content no later read recovers.
+
+        Adds and row rewrites land without the preview -> confirm round: a rewrite keeps its
+        previous body in the ledger, and an add only appends. Deletes, category deletes and
+        every note write replace or remove existing content, so they still go through the
+        read-back gate.
+        """
+        payload = dict(self.applied_batch or {})
+        return bool(
+            list(payload.get("deletes") or [])
+            or list(payload.get("category_deletes") or [])
+            or dict(payload.get("note_upserts") or {})
+            or dict(payload.get("note_edits") or {})
+            or list(payload.get("note_section_updates") or [])
+        )
+
     def confirm_batch(self) -> dict[str, Any]:
-        """Commit gate: a batch that changes memories or notes only lands after this call.
+        """Commit gate for batches that remove or overwrite existing content.
 
         The model reads its own edit back as a line diff before it commits, so a wrong
         line number is caught here instead of becoming a legal write to the wrong memory.
-        Note-only batches (note_upserts / note_edits) are mutating batches too - their
-        read-back lives in the preview's `notes_changed` summary. A zero-change batch
-        (noop_reason / already_satisfied) skips the round entirely - there is nothing to
-        review. Resubmitting stages a new payload and clears this flag, so the diff the
-        model confirmed is always the diff that lands.
+        Deletes, category deletes and note-only batches (note_upserts / note_edits /
+        note_section_updates - their read-back lives in the preview's `notes_changed`
+        summary) are the batches that need it. Adds and row rewrites keep their previous
+        body in the ledger and land without this call. A zero-change batch (noop_reason /
+        already_satisfied) skips the round entirely - there is nothing to review.
+        Resubmitting stages a new payload and clears this flag, so the diff the model
+        confirmed is always the diff that lands.
         """
         if not isinstance(self.applied_batch, dict):
             return {"ok": False, "errors": {"batch": "stage a batch before confirming"}}
@@ -1100,6 +1119,7 @@ class _MemoryToolSession:
         normalized_category_deletes: list[str] = []
         budget_rows: list[dict[str, Any]] = []
         budget_warnings: list[str] = []
+        shape_warnings: list[str] = []
 
         def price(entry: str, content: str, note_ref: str) -> None:
             """Charge one staged body against the resident-line budget, once per entry."""
@@ -1310,9 +1330,12 @@ class _MemoryToolSession:
             delete_lines = set(normalized_deletes)
             reason_lines = {item["line"] for item in normalized_delete_reasons}
             if delete_lines != reason_lines:
-                errors["delete_reasons"] = "every deleted line must have exactly one matching delete reason"
+                shape_warnings.append(
+                    "every deleted line should have exactly one matching delete reason: "
+                    f"deleted lines {sorted(delete_lines)} vs reason lines {sorted(reason_lines)}"
+                )
             if normalized_delete_reasons and not delete_lines:
-                errors["delete_reasons"] = "delete_reasons may not be used without deletes"
+                shape_warnings.append("delete_reasons were supplied without deletes")
 
         raw_note_upserts = dict(note_upserts or {})
         if not isinstance(raw_note_upserts, dict):
@@ -1526,7 +1549,7 @@ class _MemoryToolSession:
 
         if errors:
             result: dict[str, Any] = {"ok": False, "errors": errors}
-            warnings = [*self._correction_warnings(), *budget_warnings]
+            warnings = [*self._correction_warnings(), *budget_warnings, *shape_warnings]
             if warnings:
                 result["warnings"] = warnings
             return result
@@ -1551,7 +1574,7 @@ class _MemoryToolSession:
             "already_satisfied": normalized_already_satisfied,
         }
         result = {"ok": True, "status": "batch_staged", "entry_budget": budget_rows}
-        warnings = [*self._correction_warnings(), *budget_warnings]
+        warnings = [*self._correction_warnings(), *budget_warnings, *shape_warnings]
         if warnings:
             result["warnings"] = warnings
         return result
@@ -5812,8 +5835,9 @@ class MemoryManager:
 
         Asking the model for one more hop after the commit gate passed bought nothing: the
         batch verdict downstream is read from the staged session, and that closing hop's
-        text has no consumer. A staged-but-unconfirmed preview is NOT final - the confirm
-        gate is the only place a wrong line number is still catchable.
+        text has no consumer. A staged preview that still needs the confirm gate is NOT
+        final - that gate is the only place a wrong line number is still catchable. Adds
+        and row rewrites need no confirm, so staging them is already the final state.
         """
         for envelope in results:
             if not isinstance(envelope, dict) or not envelope.get("ok"):
@@ -5832,8 +5856,8 @@ class MemoryManager:
                 return True
             if (
                 tool == "memory_apply_batch"
-                and inner.get("status") == "batch_staged"
-                and not session.batch_has_mutation()
+                and inner.get("status") in {"batch_staged", "batch_previewed"}
+                and not session.batch_needs_confirm()
             ):
                 return True
         return False
@@ -9442,7 +9466,9 @@ class MemoryManager:
 
             Submitting again replaces the staged batch and voids its confirmation: use that
             to correct a preview you do not accept, then read the new diff and confirm that
-            one. Only the last submission can land, and it still needs `memory_apply_confirm`.
+            one. Only the last submission can land. A batch that deletes rows or writes
+            notes still needs `memory_apply_confirm`; adds and row rewrites land as soon as
+            they are staged.
 
             `category_deletes` removes a whole section of the consolidation navigation at the
             end of the block: pass the `(note: ...)` token shown beside that section (the real
@@ -9456,7 +9482,7 @@ class MemoryManager:
             `new_text` deletes that line or section.
             Both are batch mutations: the preview summarizes them under `notes_changed` and
             `note_edit_preview` (per-op match, anchor scope, candidates, and resulting note
-            size), and they land only after `memory_apply_confirm`, same as memory-row changes.
+            size), and they land only after `memory_apply_confirm`.
 
             `note_section_updates` declares paragraph authority: each item names a ref and
             exactly one of section_id/section_key, then sets unknown/active/superseded.
@@ -9508,21 +9534,27 @@ class MemoryManager:
                     )
                 session.previewed = True
                 staged["replaced_previous"] = replaced_previous
-                staged["next_step"] = (
-                    "this preview replaced the earlier one and voided its confirmation; "
-                    "re-read the diff, then call memory_apply_confirm() once"
-                    if replaced_previous
-                    else "read the preview; if it is what you meant, call memory_apply_confirm() once"
-                )
+                if session.batch_needs_confirm():
+                    staged["next_step"] = (
+                        "this preview replaced the earlier one and voided its confirmation; "
+                        "re-read the diff, then call memory_apply_confirm() once"
+                        if replaced_previous
+                        else "read the preview; if it is what you meant, call memory_apply_confirm() once"
+                    )
+                else:
+                    staged["next_step"] = (
+                        "this batch only adds or rewrites rows, so it lands as staged; "
+                        "no memory_apply_confirm needed"
+                    )
             return staged
 
         def memory_apply_confirm() -> dict[str, Any]:
             """Land the staged batch after reviewing its preview. Call once.
 
-            Every mutating batch needs this - memory rows (adds / rewrites / deletes /
-            category_deletes) and note writes (note_upserts / note_edits) alike. Only a
-            batch that changes nothing (noop_reason / already_satisfied) has already
-            landed and needs no confirmation.
+            Required for every batch that removes or overwrites existing content: deletes,
+            category_deletes, note_upserts, note_edits and note_section_updates. Adds and
+            row rewrites land as soon as they are staged, and a batch that changes nothing
+            (noop_reason / already_satisfied) never needs this call.
             """
 
             return session.confirm_batch()
@@ -11021,10 +11053,10 @@ class MemoryManager:
         # The gate sits on the commit side, not inside the builder: the builder is also how a
         # preview is produced, and a preview is precisely what has to be computable before any
         # confirmation exists.
-        if session.batch_has_mutation() and not session.confirm_count:
+        if session.batch_needs_confirm() and not session.confirm_count:
             raise _MemoryAgentValidationError(
-                "memory_apply_confirm is required: a batch that changes memories lands only after the model "
-                "has read back the preview diff it was handed"
+                "memory_apply_confirm is required: a batch that deletes rows or writes notes lands only after "
+                "the model has read back the preview diff it was handed"
             )
         try:
             return self._build_validated_write_from_apply_batch(

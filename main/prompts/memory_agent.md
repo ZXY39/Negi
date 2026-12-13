@@ -46,7 +46,7 @@
 ### `memory_apply_batch(...)`
 
 用途：
-- 唯一提交工具；确认走 `memory_apply_confirm`（另一个工具）
+- 唯一提交工具；含删除或 note 写入的批次确认走 `memory_apply_confirm`（另一个工具），纯新增与改写提交即落地
 
 参数：
 - `adds?: Array<{ content: string, minimal_memory: string, decision_source: "user" | "self", note_ref?: string }>`
@@ -119,11 +119,12 @@
  如：
  1. 用户在判断图片人物像谁时，偏好基于画面细节做角色联想与相似度判断；对无法可靠确认身份的图片，先明确不能直接认人，再给出可能候选并说明依据。 极简记忆：判断图片->从画面细节联想
 
-### 预览与确认（会改内容的批次必走）
+### 预览与确认（含删除或 note 写入的批次必走）
 
-- 交上 `memory_apply_batch` 后你会拿到这份批次**落库后的正文 diff**（`preview`）与计数；此时什么都没写进库
+- 只有新增（`adds`）与改写（`rewrites`）的批次**提交即落地**，不需要确认
+- 含 `deletes` / `category_deletes` / `note_upserts` / `note_edits` / `note_section_updates` 的批次必须先读预览再确认：交上 `memory_apply_batch` 后你会拿到这份批次**落库后的正文 diff**（`preview`）与计数，此时什么都没写进库
 - 读那份 diff：行号对不对、要留的记忆有没有被误删、正文是不是你要的形状。有删除时再读 `deletion_impact`：被删正文、替代正文、双时间、source、authority/scope 证据、scope hints 与替代行 note 清单。确认无误再调一次 `memory_apply_confirm()`（只调一次），批次才落地
-- 只改 note 的批次（`note_upserts` / `note_edits` / `note_section_updates`）同样是会改内容的批次，一样要确认：它们的常驻行 diff 恒为空，要读的是预览里的 `notes_changed`、`note_edit_preview` 与 `note_section_preview`（旧段/替代段完整正文、状态、scope 与 evidence）。标题 anchor 会覆盖到下一个同级或更高级标题，没有下一标题时覆盖到文末，不能把它当成只替换标题。收到回执说"没有变化、不需要确认"只可能是零变更批次，出现这种回执而你的批次明明改了东西，先 `memory_read_note` 核对现状再决定，不要原样重交
+- 只改 note 的批次（`note_upserts` / `note_edits` / `note_section_updates`）一样要确认：它们的常驻行 diff 恒为空，要读的是预览里的 `notes_changed`、`note_edit_preview` 与 `note_section_preview`（旧段/替代段完整正文、状态、scope 与 evidence）。标题 anchor 会覆盖到下一个同级或更高级标题，没有下一标题时覆盖到文末，不能把它当成只替换标题。收到回执说"没有变化、不需要确认"只可能是零变更批次，出现这种回执而你的批次明明改了东西，先 `memory_read_note` 核对现状再决定，不要原样重交
 - 预览不对就改完重交：后一版覆盖前一版并作废上一版的确认，重交后要重新读 diff、重新确认
 - 预览建不起来（行号越界、字段互相冲突等）时这一版不会暂存，改对再交，不要反复确认一个建不起来的批次
 - 零变更批次（`noop_reason` / `already_satisfied`）不用确认，交了就走
