@@ -57,21 +57,34 @@ function cssBodiesOf(selector) {
     return cssBlocks().get(selector) || [];
 }
 
-// 用户实拍：派生记录的空态盒比同区的行框左右各宽出一截。根因是
-// `:has(> .task-trace-empty)` 把五处列表的 24px 落指沟按空态归零——空态因此吃满
-// 列表全宽，行框却只占内容宽（左右各让 24px）。现在统一成「空态盒宽 = 同区行框宽」：
-// 落指沟任何状态都保留，空态作为列表的直接子元素自然缩进到与行框同一条左右边界。
+// 用户实拍：四个区没内容时，空态占位条比同区其他内容块（输入提示卡、历史错误记录卡）
+// 左右各短一截。根因是空态作为列表的直接子元素，被左右 24px 落指沟 + 12px 滚动条槽
+// 往里缩——空态这一刻没有行框要对指，这两道沟只是把占位条挤窄。
+// 现在分两档：列表为空时让出这两道沟（占位条横跨整段），有内容时照旧保留（行框口径
+// 与内层滚动条的落指间距不变）。执行流程那条列表嵌在 .task-flow-box 卡片里，不参与。
 const DETAIL_LIST_HOSTS = ["#ad-input", "#ad-messages", "#ad-spawn-reviews", "#ad-output", "#ad-check"];
+const DETAIL_FULLWIDTH_EMPTY_HOSTS = ["#ad-messages", "#ad-spawn-reviews", "#ad-output", "#ad-check"];
 
-test("空态盒与同区行框同宽：落指沟不再按空态归零，五处一致", () => {
+test("空态占位条横跨整段：列表为空时让出落指沟与滚动条槽", () => {
+    for (const host of DETAIL_FULLWIDTH_EMPTY_HOSTS) {
+        const emptyListBody = cssBody(`${host} .task-trace-list:has(> .task-trace-empty)`);
+        assert.match(emptyListBody, /padding-left:\s*0/, `${host} 空态仍占着左侧落指沟`);
+        assert.match(emptyListBody, /padding-right:\s*0/, `${host} 空态仍占着右侧落指沟`);
+        // 空列表没有滚动条，稳定槽那 12px 只会让右边比左边多缩一截。
+        assert.match(emptyListBody, /scrollbar-gutter:\s*auto/, `${host} 空态仍固定预留滚动条槽`);
+    }
+
+    // 执行流程的空态跟着流程卡走，不拉满卡片。
+    assert.equal(
+        cssBodiesOf("#ad-input .task-trace-list:has(> .task-trace-empty)").length,
+        0,
+        "#ad-input 的流程卡内列表不该被空态拉满",
+    );
+});
+
+test("空态盒的高度与圆角、非空列表的落指沟保持原档", () => {
     for (const host of DETAIL_LIST_HOSTS) {
-        assert.equal(
-            cssBodiesOf(`${host} .task-trace-list:has(> .task-trace-empty)`).length,
-            0,
-            `${host} 仍在按空态把列表的落指沟归零`,
-        );
-
-        // 空态缩进只靠列表 padding：它自己不许用外边距 / 独立左右内边距改宽度。
+        // 宽度只由列表的沟给出：空态自己不许用外边距 / 独立左右内边距改宽度。
         const emptyBody = cssBody(`${host} .task-trace-list > .task-trace-empty`);
         assert.doesNotMatch(emptyBody, /margin(-left|-right|-inline)?:\s*[^0]/, `${host} 空态用外边距改宽度`);
         assert.doesNotMatch(emptyBody, /padding(-left|-right)?:\s*[^0]/, `${host} 空态用内边距改宽度`);
@@ -79,8 +92,8 @@ test("空态盒与同区行框同宽：落指沟不再按空态归零，五处�
         assert.match(emptyBody, /min-height:\s*72px/, `${host} 空态高度没跟输出框对齐`);
         assert.match(emptyBody, /border-radius:\s*14px/, `${host} 空态圆角没跟输出框对齐`);
 
-        // 列表本身：左右 24px 落指沟 + 始终预留滚动条槽。后者是「空态与行框左右边差 0」
-        // 在列表已经内滚时仍然成立的前提——不留槽时行框会被滚动条挤窄 12px。
+        // 有内容时列表仍是左右 24px 落指沟 + 始终预留滚动条槽：行框不被滚动条挤窄，
+        // 相邻两条滚动条之间也才有间距。
         const listBody = cssBody(`${host} .task-trace-list`);
         assert.match(listBody, /padding-left:\s*24px/, `${host} 的列表没收窄到行框口径`);
         assert.match(listBody, /padding-right:\s*24px/, `${host} 的列表没收窄到行框口径`);

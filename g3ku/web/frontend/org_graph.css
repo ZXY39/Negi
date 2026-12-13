@@ -21520,10 +21520,19 @@ a.artifact-item-link:focus-visible {
     scrollbar-gutter: stable;
 }
 
-/* 空态盒宽 = 同区非空行框宽：空态是列表的直接子元素，靠上面那层左右 24px 落指沟
-   缩进到与行框同一条左右边界（真机 getBoundingClientRect 左右边差 0px）。
-   不要再按 :has(> .task-trace-empty) 把列表 padding 归零——归零后空态吃满列表全宽，
-   比同区行框左右各宽 24px（用户实拍：派生记录的空态比上下行框各宽出一截）。 */
+/* 空态占位条横跨整段：四个列表没内容时，占位条左右边界要与同区其他内容块（输入提示卡、
+   历史错误记录卡）一致。空态是列表的直接子元素，默认吃到左右 24px 落指沟 + 12px 滚动条
+   槽的缩进（右侧还比左侧多缩一截），整体比别的块短一截（用户实拍：四个没内容的占位条
+   偏短）。空态这一刻没有行框要对指，这两道沟没有对象，让出去；有内容时按上面那档保留。
+   执行流程的空态嵌在 .task-flow-box 卡片里、跟着卡走，不在这一档。 */
+#ad-messages .task-trace-list:has(> .task-trace-empty),
+#ad-spawn-reviews .task-trace-list:has(> .task-trace-empty),
+#ad-output .task-trace-list:has(> .task-trace-empty),
+#ad-check .task-trace-list:has(> .task-trace-empty) {
+    padding-left: 0;
+    padding-right: 0;
+    scrollbar-gutter: auto;
+}
 
 /* 空态框五处同一口径：72px 高、14px 圆角（.task-trace-empty 基础档是 96px / 16px）。
    提交输出 / 验收结果改成折叠行后与消息列表并排，空态框必须与消息列表那个同高，

@@ -6118,8 +6118,10 @@ def test_detail_boxes_are_line_capped_and_outputs_share_row_walls() -> None:
     assert "task-output-shell" not in html
     assert ".task-output-copy" not in css
     assert ".task-output-shell" not in css
-    # 空态盒与同区行框同宽：列表落指沟不再按空态归零（`:has(> .task-trace-empty)` 规则已删），
-    # 空态靠列表 padding 缩进到行框口径，列表同时固定预留滚动条槽，内滚时也不偏。
+    # 空态占位条横跨整段：四个列表为空时让出 24px 落指沟与 12px 滚动条槽，占位条与同区
+    # 其他内容块（输入提示卡、历史错误记录卡）左右同宽；有内容时列表照旧保留这两道沟，
+    # 行框与内层滚动条之间才有落指间距。执行流程的列表嵌在流程卡里，不参与这一档。
+    fullwidth_hosts = ("#ad-messages", "#ad-spawn-reviews", "#ad-output", "#ad-check")
     for host in ("#ad-input", "#ad-messages", "#ad-spawn-reviews", "#ad-output", "#ad-check"):
         list_bodies = [
             match.group("body")
@@ -6133,11 +6135,21 @@ def test_detail_boxes_are_line_capped_and_outputs_share_row_walls() -> None:
             and "scrollbar-gutter: stable" in body
             for body in list_bodies
         ), f"{host} 的列表需保留 24px 落指沟并固定预留滚动条槽"
-        assert not [
-            match.group("sel")
+        empty_rule_bodies = [
+            match.group("body")
             for match in re.finditer(r"(?P<sel>[^{}]+)\{(?P<body>[^{}]*)\}", css)
             if f"{host} .task-trace-list:has(> .task-trace-empty)" in match.group("sel")
-        ], f"{host} 仍在按空态把落指沟归零"
+        ]
+        if host in fullwidth_hosts:
+            assert empty_rule_bodies, f"{host} 空态时没让出落指沟，占位条会比同区其他块短"
+            assert all(
+                "padding-left: 0" in body
+                and "padding-right: 0" in body
+                and "scrollbar-gutter: auto" in body
+                for body in empty_rule_bodies
+            ), f"{host} 空态仍缩在落指沟与滚动条槽里"
+        else:
+            assert not empty_rule_bodies, f"{host} 的流程卡内列表不该被空态拉满"
     # 初始提示词独立成框；执行流程总框是可折叠 details，标题行放节点用量。
     assert 'id="ad-initial-prompt"' in html
     assert 'id="task-flow-box" class="task-flow-box"' in html
