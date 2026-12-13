@@ -57,7 +57,8 @@ def test_silent_survives_every_lane_state() -> None:
     states = [
         {'tool_names': ['exec'], 'provider_tool_names': ['exec']},
         {'tool_names': [], 'provider_tool_names': []},
-        {'tool_names': ['exec'], 'heartbeat_internal': True},
+        # 心跳唤醒回合：事件走通知节，这只是一个空正文的普通回合，没有任何内部标记。
+        {'tool_names': [], 'provider_tool_names': [], 'user_input': {'content': '', 'metadata': {}}},
         {'tool_names': ['exec'], 'cron_internal': True},
         {'tool_names': ['submit_final_result']},
         {'tool_names': ['exec', 'load_tool_context'], 'frontdoor_turn_usage': {'input_tokens': 10}},
@@ -184,17 +185,19 @@ def test_silence_rules_state_which_turn_they_govern() -> None:
     silent"）在基线中距用户那句「大体结论是什么」只有 3 条消息，模型照它调了 silent，
     而它自己写的 reason 是"用户在问结论，我应该基于任务结果给出摘要"；用户只回了一个
     「？」之后才翻案。append-only 基线里没有别的东西标记这段指令已过期，所以只能由措辞
-    自己划界。这三处各钉一句，缺任何一处都留一个无人治理的窗口。
+    自己划界。
+
+    心跳规则块已整条删除：事件束改由 `[RUNTIME_NOTICE]` 的一节随请求体注入，那一节必须
+    自带"这不是用户输入"的界线；面向用户轮的护栏仍然只住在 `ceo_frontdoor.md`。
     """
     root = Path(__file__).resolve().parents[2]
-    rules = (root / 'g3ku' / 'runtime' / 'prompts' / 'heartbeat_rules.md').read_text(encoding='utf-8')
+    # 独立的稳定规则提示词文件已随之删除：不再有第二处能写"本轮怎么收尾"的家。
+    assert not (root / 'g3ku' / 'runtime' / 'prompts' / 'heartbeat_rules.md').exists()
+    lane = (root / 'g3ku' / 'heartbeat' / 'prompt_lane.py').read_text(encoding='utf-8')
     frontdoor = (root / 'g3ku' / 'runtime' / 'prompts' / 'ceo_frontdoor.md').read_text(encoding='utf-8')
-    preamble = (root / 'g3ku' / 'heartbeat' / 'session_service.py').read_text(encoding='utf-8')
 
-    assert '只适用于本轮携带事件束的那一次唤醒' in rules
-    # 事件束标记本身不许出现在规则块里：稳定规则文本是按该标记 partition 出来的，
-    # 写进去会把后面的规则整段切掉（实盘踩过一次）。
-    assert '[SESSION EVENTS]' not in rules
-    assert 'govern this event turn only' in preamble
+    # 事件束正文自界：明确"不是用户输入"，静默指令因此只治理这一批后台事件。
+    assert '以下是后台事件，不是用户输入。' in lane
+    assert '最后调用 silent 收尾' in lane
     assert '用户在提问时必须正常回答' in frontdoor
     assert '不要用静默省略本应给出的答复' in frontdoor

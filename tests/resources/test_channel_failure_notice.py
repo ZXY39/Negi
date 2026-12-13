@@ -112,8 +112,8 @@ async def test_channel_memory_error_publishes_the_memory_line(tmp_path: Path) ->
 
 
 @pytest.mark.asyncio
-async def test_channel_internal_turn_failure_also_publishes(tmp_path: Path) -> None:
-    """cron/heartbeat lanes share the terminal branch, so they are covered too."""
+async def test_channel_wake_turn_failure_also_publishes(tmp_path: Path) -> None:
+    """心跳唤醒起的是空正文普通回合：它失败同样要走终端分支，不能只在网页转录里留一行。"""
     bus = _FakeBus()
     session = RuntimeAgentSession(
         _make_loop(tmp_path, _RaisingRunner(RuntimeError("quota exhausted")), bus),
@@ -123,12 +123,7 @@ async def test_channel_internal_turn_failure_also_publishes(tmp_path: Path) -> N
     )
 
     with pytest.raises(RuntimeError):
-        await session.prompt(
-            UserInputMessage(
-                content="内部提醒",
-                metadata={"heartbeat_internal": True, "heartbeat_reason": "wake"},
-            )
-        )
+        await session.prompt(UserInputMessage(content="", metadata={}))
 
     assert _outbound_bodies(bus) == [("ext", "这一轮处理失败：quota exhausted")]
 

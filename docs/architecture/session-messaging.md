@@ -106,7 +106,7 @@
   不变（别的车道照常唤醒暂停会话）。
 - 事件 reason=`session_message`，source=`session_link`，dedupe key
   `session-message:{message_id}`；队列在飞 + 已注入两层 dedupe，转录
-  `injected_heartbeat_event_keys` 跨重启防重。
+  已注入键存在通知台账 `heartbeat_event_keys_delivered`（随连续性侧车落盘）跨重启防重。
 - 渲染（`prompt_lane._session_message_lines`）：签名头
   `Session message from <短标识> (标题) [trust: <档>]`（short_id/title/trust 扫描器侧
   富化，trust 取 `session_trust(source_key)`；存量行盖的 `source_alias=s{seq}` 由
@@ -172,7 +172,7 @@
   `legal_targets` 里的短标识才是当前可达集。
 - 发了消息对方没醒：按链读——信箱行是不是 pending（`frontdoor_session_messages`）
   → 目标是不是暂停（驻留状态或暂停侧车，暂停闸设计内不唤醒）→ 扫描器节拍是否在跑
-  → 队列 dedupe 是否已注入（`injected_heartbeat_event_keys`）。
+  → 通知台账是否已注入（`heartbeat_event_keys_delivered`）。
 - 名册里没有新关联的会话：头部只在压缩边界重印；两次重印之间看
   `[RUNTIME_NOTICE]` 的 session links 节有没有宣布。游标 `session_link_cursor`
   已 initialized 且 known 含该短标识 = 已宣布过，不重播。

@@ -330,11 +330,11 @@ async def _persist(agent, *, user_input, user_text, assistant_text, internal_sou
     )
 
 
-def test_internal_turn_completion_retires_consumed_pending_rows():
-    """回归：心跳/cron 回合在 prepare 阶段消费排队的 follow-up，完成路径必须把接走过的
-    那几条 pending 行退役；留在 pending 的行会被下一次会话重建按 `_rehydrate_queued_follow_ups`
-    当作从未回答的提问重新投喂。实盘一条渠道会话因此把 9 条跨 10 天的旧消息并成一个批次
-    重答了一遍，并且顶掉了当轮真正要回答的那条。
+def test_wake_turn_completion_retires_consumed_pending_rows():
+    """回归：唤醒回合（心跳改成的空正文普通回合）在 prepare 阶段消费排队的 follow-up，
+    完成路径必须把接走过的那几条 pending 行退役；留在 pending 的行会被下一次会话重建按
+    `_rehydrate_queued_follow_ups` 当作从未回答的提问重新投喂。实盘一条渠道会话因此把
+    9 条跨 10 天的旧消息并成一个批次重答了一遍，并且顶掉了当轮真正要回答的那条。
 
     同一轮里那条**没被接走**的 pending 行必须留在 pending——它才是 10-23 收紧判据要保的
     对象，两条放在一起互为对照臂。
@@ -345,28 +345,40 @@ def test_internal_turn_completion_retires_consumed_pending_rows():
     untouched = _pending_record("与本批无关的一条提问", turn_id="turn-orphan")
     session = _FakePersistedSession([consumed, untouched])
     agent = _build_drained_agent(session)
-    heartbeat_input = UserInputMessage(
-        content="This is a background heartbeat.",
-        metadata={"heartbeat_internal": True, "_transcript_turn_id": "turn-hb"},
-    )
+    wake_input = UserInputMessage(content="", metadata={"_transcript_turn_id": "turn-wake"})
     _prepare_agent_for_turn(
         agent,
-        turn_id="turn-hb",
-        batch_inputs=[heartbeat_input, _drained_into_this_turn(consumed)],
+        turn_id="turn-wake",
+        batch_inputs=[wake_input, _drained_into_this_turn(consumed)],
     )
 
     asyncio.run(
         _persist(
             agent,
-            user_input=heartbeat_input,
-            user_text="This is a background heartbeat.",
+            user_input=wake_input,
+            user_text="",
             assistant_text="",
-            internal_source="heartbeat",
+            internal_source=None,
         )
     )
 
-    assert session.messages[0]["metadata"]["_transcript_state"] == _TRANSCRIPT_STATE_COMPLETED
-    assert session.messages[1]["metadata"]["_transcript_state"] == _TRANSCRIPT_STATE_PENDING
+    def _row_by_turn(turn_id: str) -> dict:
+        return next(
+            message
+            for message in session.messages
+            if isinstance(message, dict)
+            and str((message.get("metadata") or {}).get("_transcript_turn_id") or "").strip() == turn_id
+        )
+
+    assert _row_by_turn("turn-queued")["metadata"]["_transcript_state"] == _TRANSCRIPT_STATE_COMPLETED
+    assert _row_by_turn("turn-orphan")["metadata"]["_transcript_state"] == _TRANSCRIPT_STATE_PENDING
+    # 唤醒回合是空正文普通回合：它自己没有可见用户行可落。
+    assert not any(
+        isinstance(message, dict)
+        and message.get("role") == "user"
+        and str((message.get("metadata") or {}).get("_transcript_turn_id") or "").strip() == "turn-wake"
+        for message in session.messages
+    )
 
 
 def test_pending_rows_still_held_by_live_queue_survive_completion():

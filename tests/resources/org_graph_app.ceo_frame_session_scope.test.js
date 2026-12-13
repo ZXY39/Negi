@@ -16,7 +16,6 @@ const VISIBLE_TURN_FRAMES = [
     "ceo.snapshot.usage",
     "ceo.agent.tool",
     "ceo.error",
-    "ceo.internal.ack",
     "ceo.reasoning.delta",
     "ceo.reply.delta",
     "ceo.reply.final",

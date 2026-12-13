@@ -184,7 +184,7 @@ async def test_rehydrate_skips_the_batch_the_current_turn_is_answering(
 
 
 @pytest.mark.asyncio
-async def test_later_internal_turn_does_not_retire_an_orphan_pending_user_row(
+async def test_later_wake_turn_does_not_retire_an_orphan_pending_user_row(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -216,19 +216,15 @@ async def test_later_internal_turn_does_not_retire_an_orphan_pending_user_row(
     ] == ["被取消的那条提问"]
     session._state.queued_follow_up_messages.clear()
 
-    heartbeat_reply = _AnswerRunner("心跳回合只看自己的事件束。")
-    loop.multi_agent_runner = heartbeat_reply
-    await session.prompt(
-        UserInputMessage(
-            content="This is a background heartbeat.",
-            metadata={"heartbeat_internal": True, "heartbeat_reason": "task_terminal"},
-        )
-    )
+    # 心跳唤醒起的是空正文普通回合：它自己的批次里没有那条孤儿提问。
+    wake_reply = _AnswerRunner("唤醒回合只看自己的事件束。")
+    loop.multi_agent_runner = wake_reply
+    await session.prompt(UserInputMessage(content="", metadata={}))
 
     messages = SessionManager(tmp_path).get_or_create("web:ceo-orphan-retire").messages
     orphan = _row_by_text(messages, "被取消的那条提问")
     assert orphan["metadata"]["_transcript_state"] == "pending"
-    assert "被取消的那条提问" not in heartbeat_reply.seen
+    assert "被取消的那条提问" not in wake_reply.seen
 
 
 @pytest.mark.asyncio

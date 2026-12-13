@@ -104,7 +104,8 @@ class TestResidentExposure:
         states = [
             {'tool_names': ['exec'], 'provider_tool_names': ['exec']},
             {'tool_names': [], 'provider_tool_names': []},
-            {'tool_names': ['exec'], 'heartbeat_internal': True},
+            # 心跳唤醒回合：事件走通知节，这只是一个空正文的普通回合，没有任何内部标记。
+            {'tool_names': [], 'provider_tool_names': [], 'user_input': {'content': '', 'metadata': {}}},
             {'tool_names': ['exec'], 'cron_internal': True},
             {},
         ]

@@ -138,19 +138,19 @@ def test_ceo_snapshot_orders_interrupted_turn_before_the_follow_up() -> None:
 
 
 def test_ceo_snapshot_keeps_anchorless_interrupted_row_in_place() -> None:
-    """心跳提问行被快照过滤后，收尾行不能被追加到 feed 尾部。"""
+    """内部提问行被快照过滤后，收尾行不能被追加到 feed 尾部。"""
     snapshot = websocket_ceo._build_ceo_snapshot(
         [
             {
                 "role": "user",
-                "content": "[SESSION EVENTS]",
-                "metadata": {"heartbeat_internal": True, "_transcript_turn_id": "t-hb"},
+                "content": "[CRON INTERNAL EVENT]",
+                "metadata": {"cron_internal": True, "_transcript_turn_id": "t-cron"},
             },
             {"role": "user", "content": "中途补充", "metadata": {"_transcript_turn_id": "t-user"}},
             {
                 "role": "assistant",
                 "content": "已回执工作群",
-                "turn_id": "t-hb",
+                "turn_id": "t-cron",
                 "metadata": {"silent_reply": True, "follow_up_interrupt": True},
             },
             {"role": "assistant", "content": "后续回复", "turn_id": "t-user"},
@@ -160,7 +160,7 @@ def test_ceo_snapshot_keeps_anchorless_interrupted_row_in_place() -> None:
 
     assert [(item["role"], item.get("turn_id")) for item in snapshot] == [
         ("user", "t-user"),
-        ("assistant", "t-hb"),
+        ("assistant", "t-cron"),
         ("assistant", "t-user"),
     ]
 
@@ -1808,7 +1808,6 @@ async def test_ceo_frontdoor_finalize_turn_persists_direct_reply_into_checkpoint
             ],
             "final_output": "plain answer",
             "route_kind": "direct_reply",
-            "heartbeat_internal": False,
             "query_text": "plain question",
         }
     )
@@ -2075,7 +2074,6 @@ async def test_ceo_frontdoor_finalize_turn_returns_stage_only_updates(tmp_path) 
             "messages": messages,
             "final_output": "final answer",
             "route_kind": "direct_reply",
-            "heartbeat_internal": False,
             "query_text": "question three",
         }
     )
@@ -2442,7 +2440,6 @@ async def test_graph_finalize_turn_ignores_stale_summary_fields_on_direct_reply(
             "messages": [{"role": "user", "content": f"message {idx}"} for idx in range(6)],
             "final_output": "final answer",
             "route_kind": "direct_reply",
-            "heartbeat_internal": False,
             "query_text": "message 5",
             "summary_payload": {"stable_facts": ["old fact"]},
             "summary_model_key": "summary-model",
@@ -2518,31 +2515,31 @@ def _internal_prompt_message(role: str, content: str, kind: str, *, state: str =
             "internal_prompt_kind": kind,
             "prompt_visible": True,
             "ui_visible": False,
-            "source": "heartbeat",
+            "source": "cron",
             "_transcript_state": state,
         },
     }
 
 
 def test_fold_internal_prompt_history_collapses_duplicates_keeping_last() -> None:
-    rule = "This is a background heartbeat. # Heartbeat Rules"
-    bundle_a = "[SESSION EVENTS] node:aaaa error A"
-    bundle_b = "[SESSION EVENTS] node:bbbb error B"
+    rule = "你接收到了之前你定时的任务，如下：\n当前定时任务 ID：job-1"
+    bundle_a = '[CRON INTERNAL EVENT]\n{"cron_job_id":"job-1","run":1}'
+    bundle_b = '[CRON INTERNAL EVENT]\n{"cron_job_id":"job-1","run":2}'
     messages: list[dict] = []
     for _ in range(4):
-        messages.append(_internal_prompt_message("system", rule, "heartbeat_rule"))
-        messages.append(_internal_prompt_message("user", bundle_a, "heartbeat_event_bundle"))
+        messages.append(_internal_prompt_message("system", rule, "cron_rule"))
+        messages.append(_internal_prompt_message("user", bundle_a, "cron_event_bundle"))
     messages.append({"role": "assistant", "content": "我恢复了节点", "metadata": {}})
     for _ in range(5):
-        messages.append(_internal_prompt_message("system", rule, "heartbeat_rule"))
-        messages.append(_internal_prompt_message("user", bundle_b, "heartbeat_event_bundle"))
+        messages.append(_internal_prompt_message("system", rule, "cron_rule"))
+        messages.append(_internal_prompt_message("user", bundle_b, "cron_event_bundle"))
 
     folded = web_ceo_sessions.fold_internal_prompt_history(messages)
 
     kinds = [m["metadata"].get("internal_prompt_kind") for m in folded if m.get("metadata")]
     # 9 份相同规则折叠为 1；两种不同事件束各保留最后一份；助手消息原样保留
-    assert kinds.count("heartbeat_rule") == 1
-    assert kinds.count("heartbeat_event_bundle") == 2
+    assert kinds.count("cron_rule") == 1
+    assert kinds.count("cron_event_bundle") == 2
     assert sum(1 for m in folded if m["role"] == "assistant") == 1
     # keep-last：最新事件（bundle_b）位于末尾，当前轮提示词不被前移
     assert folded[-1]["content"] == bundle_b
@@ -2572,27 +2569,31 @@ def test_fold_internal_prompt_history_recognizes_cron_prefixes_without_metadata(
 
 
 def test_is_prompt_visible_message_excludes_discarded_state() -> None:
-    discarded = _internal_prompt_message("user", "[SESSION EVENTS] stale", "heartbeat_event_bundle", state="discarded")
-    completed = _internal_prompt_message("user", "[SESSION EVENTS] live", "heartbeat_event_bundle", state="completed")
+    discarded = _internal_prompt_message(
+        "user", '[CRON INTERNAL EVENT]\n{"stale":1}', "cron_event_bundle", state="discarded"
+    )
+    completed = _internal_prompt_message(
+        "user", '[CRON INTERNAL EVENT]\n{"live":1}', "cron_event_bundle", state="completed"
+    )
     assert web_ceo_sessions.is_prompt_visible_message(discarded) is False
     assert web_ceo_sessions.is_prompt_visible_message(completed) is True
 
 
 def test_prompt_history_messages_drops_discarded_and_folds_internal_prompts() -> None:
-    rule = "This is a background heartbeat. # Heartbeat Rules"
-    live_bundle = "[SESSION EVENTS] node:live error"
-    stale_bundle = "[SESSION EVENTS] node:stale error"
+    rule = "你接收到了之前你定时的任务，如下：\n当前定时任务 ID：job-1"
+    live_bundle = '[CRON INTERNAL EVENT]\n{"cron_job_id":"job-1","run":2}'
+    stale_bundle = '[CRON INTERNAL EVENT]\n{"cron_job_id":"job-1","run":1}'
     session = SimpleNamespace(messages=[
         # 失败回合：规则 + 事件束被翻成 discarded，应整体排除
-        _internal_prompt_message("system", rule, "heartbeat_rule", state="discarded"),
-        _internal_prompt_message("user", stale_bundle, "heartbeat_event_bundle", state="discarded"),
+        _internal_prompt_message("system", rule, "cron_rule", state="discarded"),
+        _internal_prompt_message("user", stale_bundle, "cron_event_bundle", state="discarded"),
         # 成功回合：规则 + 事件束 completed，应保留并折叠
-        _internal_prompt_message("system", rule, "heartbeat_rule"),
-        _internal_prompt_message("user", live_bundle, "heartbeat_event_bundle"),
+        _internal_prompt_message("system", rule, "cron_rule"),
+        _internal_prompt_message("user", live_bundle, "cron_event_bundle"),
         {"role": "assistant", "content": "处理完成", "metadata": {}},
         # 又一次成功回合：相同规则/事件束，折叠后只留最后一份
-        _internal_prompt_message("system", rule, "heartbeat_rule"),
-        _internal_prompt_message("user", live_bundle, "heartbeat_event_bundle"),
+        _internal_prompt_message("system", rule, "cron_rule"),
+        _internal_prompt_message("user", live_bundle, "cron_event_bundle"),
     ])
 
     history = web_ceo_sessions.prompt_history_messages(session)
@@ -2604,39 +2605,38 @@ def test_prompt_history_messages_drops_discarded_and_folds_internal_prompts() ->
     assert "处理完成" in contents  # 助手消息保留
 
 
-def test_fold_recognizes_baseline_messages_without_metadata() -> None:
-    """续跑基线只存 {role, content}（无 metadata），折叠须按内容标记识别内部提示词。
+def test_fold_no_longer_recognizes_heartbeat_prefixes_without_metadata() -> None:
+    """心跳不再注入内部提示词行：事件束改由 `[RUNTIME_NOTICE]` 通知节装配。
 
-    这是 warm 路径堆积的修复点：基线每个请求都从 request_messages 提交（含失败回合），
-    provider 长期不可用、同一事件每轮重投时，若不在基线折叠则 bundle 线性堆积。
+    因此续跑基线里的心跳前缀文本不再被按内容标记识别成内部提示词，也就不再被折叠。
     """
     rule = "This is a background heartbeat. Do not explain internal mechanics.\n# Heartbeat Rules"
     bundle = "[SESSION EVENTS]\n## EVENT BUNDLE\n- Task X (task:t) has a node paused after an error"
     msgs: list[dict] = []
     for _ in range(5):
-        # 新生产者的规则行也落在 user 上——折叠按内容标记识别，角色不得参与判据
         msgs.append({"role": "user", "content": rule})
         msgs.append({"role": "user", "content": bundle})
     msgs.append({"role": "assistant", "content": "处理完成"})
 
     folded = web_ceo_sessions.fold_internal_prompt_history(msgs)
-    assert sum(1 for m in folded if str(m.get("content") or "").startswith("This is a background heartbeat")) == 1
-    assert sum(1 for m in folded if str(m.get("content") or "").startswith("[SESSION EVENTS]")) == 1
+    assert len(folded) == len(msgs)
+    assert sum(1 for m in folded if str(m.get("content") or "").startswith("This is a background heartbeat")) == 5
+    assert sum(1 for m in folded if str(m.get("content") or "").startswith("[SESSION EVENTS]")) == 5
     assert sum(1 for m in folded if m["role"] == "assistant") == 1  # 助手消息保留
 
 
 def test_trailing_turn_record_skips_rule_rows_not_event_bundles() -> None:
     """内部规则行落在 user 之后不得冒充"本轮用户回合"。
 
-    心跳规则/cron 提醒正文现在是 user 角色，"末位是不是本轮 user"的三个判据
+    cron 提醒正文现在是 user 角色，"末位是不是本轮 user"的三个判据
     （_history_has_current_user / _transcript_has_current_user / 继承路径的追加闸门）
     都会把它当成本轮内容，于是本轮事件束永不追加——模型收不到触发它的那件事。
     事件束行确实代表本轮内容，同回合重投时仍要由它挡住重复追加。
     """
-    rule_row = {"role": "user", "content": "heartbeat stable rules",
-                "metadata": {"internal_prompt_kind": "heartbeat_rule"}}
-    bundle_row = {"role": "user", "content": "[SESSION EVENTS] bundle",
-                  "metadata": {"internal_prompt_kind": "heartbeat_event_bundle"}}
+    rule_row = {"role": "user", "content": "你接收到了之前你定时的任务，如下：\n当前定时任务 ID：job-1",
+                "metadata": {"internal_prompt_kind": "cron_rule"}}
+    bundle_row = {"role": "user", "content": '[CRON INTERNAL EVENT]\n{"cron_job_id":"job-1"}',
+                  "metadata": {"internal_prompt_kind": "cron_event_bundle"}}
 
     assert web_ceo_sessions.trailing_turn_record(
         [{"role": "system", "content": "head"},
@@ -2668,31 +2668,30 @@ def test_fold_does_not_collapse_ordinary_user_messages() -> None:
 def _warm_loop_bundle_messages(messages):
     return [
         m for m in messages
-        if m.get("role") == "user" and str(m.get("content") or "").lstrip().startswith("[SESSION EVENTS]")
+        if m.get("role") == "user" and str(m.get("content") or "").lstrip().startswith("[CRON INTERNAL EVENT]")
     ]
 
 
 def _warm_loop_rule_messages(messages):
     return [
         m for m in messages
-        if str(m.get("content") or "").lstrip().startswith("This is a background heartbeat")
+        if str(m.get("content") or "").lstrip().startswith("你接收到了之前你定时的任务，如下：")
     ]
 
 
-def test_warm_path_baseline_bundle_count_stays_bounded_across_failed_heartbeats() -> None:
-    """集成：模拟 provider 永久不可用、同一节点事件连续 10 轮重投（每轮模型调用失败）。
+def test_warm_path_baseline_bundle_count_stays_bounded_across_failed_cron_turns() -> None:
+    """集成：模拟 provider 永久不可用、同一定时事件连续 10 轮重投（每轮模型调用失败）。
 
-    warm 路径的累积循环：每轮请求体 = 上一轮续跑基线（checkpoint）+ 本轮注入（heartbeat
-    规则 system + 事件束 user），随后 _persist_frontdoor_actual_request 在**每个请求**
+    warm 路径的累积循环：每轮请求体 = 上一轮续跑基线（checkpoint）+ 本轮注入（cron
+    规则 user + 事件束 user），随后 _persist_frontdoor_actual_request 在**每个请求**
     （含失败回合）把请求体经 _durable_frontdoor_request_body_messages 提交回基线。
     折叠按内容标记识别（基线无 metadata），同一事件的 bundle 不应随轮数增长。
     """
     helpers = ceo_runtime_ops.CeoFrontDoorRuntimeOps
-    rule = "This is a background heartbeat.\n# Heartbeat Rules"
+    rule = "你接收到了之前你定时的任务，如下：\n当前定时任务 ID：job-1"
     bundle = (
-        "[SESSION EVENTS]\n## EVENT BUNDLE\n"
-        "- Task 日报 (task:26e64d1dc8b3) has a node paused after an error\n"
-        "  Node: node:85b3119ce0ac\n  Error: RateLimitError: 429"
+        '[CRON INTERNAL EVENT]\n{"cron_job_id":"job-1",'
+        '"reminder_text":"日报任务","delivery_index":2}'
     )
 
     baseline: list[dict] = []
@@ -2718,9 +2717,9 @@ def test_warm_path_baseline_bundle_count_stays_bounded_across_failed_heartbeats(
 def test_warm_path_baseline_keeps_distinct_events_but_collapses_redispatches() -> None:
     """不同事件（内容不同）各自保留最后一份；同一事件重复重投折叠到 1 份，不混叠。"""
     helpers = ceo_runtime_ops.CeoFrontDoorRuntimeOps
-    rule = "This is a background heartbeat."
-    bundle_a = "[SESSION EVENTS]\n## EVENT BUNDLE\n- node A error: 429 quota"
-    bundle_b = "[SESSION EVENTS]\n## EVENT BUNDLE\n- node B error: 400 bad request"
+    rule = "你接收到了之前你定时的任务，如下：\n当前定时任务 ID：job-1"
+    bundle_a = '[CRON INTERNAL EVENT]\n{"cron_job_id":"job-1","reminder_text":"A"}'
+    bundle_b = '[CRON INTERNAL EVENT]\n{"cron_job_id":"job-2","reminder_text":"B"}'
 
     baseline: list[dict] = []
     # 事件 A 连续重投 3 次（同一内容）→ 折叠到 1

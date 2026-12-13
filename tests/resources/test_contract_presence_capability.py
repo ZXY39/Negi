@@ -442,15 +442,24 @@ def test_frontdoor_three_compute_points_agree() -> None:
 
 
 def test_frontdoor_internal_rounds_apply_same_filter() -> None:
-    """§4.4 内部轮继承的 callable 也必须过同一在场判据。"""
+    """§4.4 内部轮继承的 callable 也必须过同一在场判据。
+
+    内部车道只剩 cron；心跳唤醒回合是空正文的普通回合（事件走 `[RUNTIME_NOTICE]`），
+    它与 cron 内部轮都必须过同一在场判据。
+    """
     ops = _ops()
-    for flag in ("heartbeat_internal", "cron_internal"):
+    lanes = (
+        {"cron_internal": True},
+        # 唤醒回合：没有任何内部标记，只有一个空正文的用户输入。
+        {"user_input": {"content": "", "metadata": {}}},
+    )
+    for lane in lanes:
         assert TOOL_ID not in ops._frontdoor_callable_tool_names_for_state(
-            {**_frontdoor_state(messages=[]), flag: True}
-        ), flag
+            {**_frontdoor_state(messages=[]), **lane}
+        ), lane
         assert TOOL_ID in ops._frontdoor_callable_tool_names_for_state(
-            {**_frontdoor_state(messages=[_loader_message()]), flag: True}
-        ), flag
+            {**_frontdoor_state(messages=[_loader_message()]), **lane}
+        ), lane
 
 
 def test_frontdoor_absent_tool_stays_in_the_candidate_view() -> None:

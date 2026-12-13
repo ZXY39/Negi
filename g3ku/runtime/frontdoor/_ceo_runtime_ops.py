@@ -1228,7 +1228,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
 
         正常失败时用户消息已经在失败请求的请求体（基线）里，这里只补错误通知；
         prepare 期就失败、基线还没写进这条消息时，用户消息与通知一起补。锚点是转录里
-        `_transcript_state=failed` 的用户行，所以心跳/cron 内部回合的错误不会进来。
+        `_transcript_state=failed` 的用户行，所以 cron 内部回合的错误不会进来。
         幂等：通知正文带 `turn_id`；冷启动路径已经带原始错误行时按原文判重。
 
         寿命界：只对账晚于最后一次完成压缩的失败轮。判重靠"文本不在当前种子里"，
@@ -3079,7 +3079,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         请求体里经 `_merge_prompt_batch_sibling_contents` 合并（内容块列表、同块
         去重），逐条与合并文本都可能对不上，此时按位置兜底：整段 body 里最后一条
         既非内部提示词、也非 mid-insert 通知的 user 行就是当前回合的输入，它已落
-        进保留尾时锚点本就保住，不重复保护。内部轮（心跳/cron）批次为空，按内部
+        进保留尾时锚点本就保住，不重复保护。内部轮（cron）批次为空，按内部
         提示词种子判据（前缀识别，基线行无 metadata）每种保护最后一条。每个保护
         目标只取待压缩区间里最后一次出现的那一行——远古重复输入不会被拽出压缩区。
         """
@@ -5388,7 +5388,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
     def _frontdoor_bundle_recommit_boundary(self, *, session: Any, state: CeoGraphState) -> bool:
         """`tools[]` 与 skill 头部名单共用的唯一重新提交点：压缩 + 沙箱档位切换。
 
-        换车道**不**重印：心跳/定时内部轮与外部轮共用同一份冻结名单，一次车道切换
+        换车道**不**重印：定时内部轮与外部轮共用同一份冻结名单，一次车道切换
         不该把身后整段正文的缓存打掉（用户决策，保缓存命中）。内部轮的工具面收窄由
         执行准入承担（派发字典 ∩ 当轮治理可见集），声明面保持冻结；skill 名单同理，
         全量名单跨车道共享。同一档位内改受限工具白名单也不重印：收回/放行由尾部
@@ -9434,7 +9434,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                 inherited_internal_contract_state.get("frontdoor_selection_debug") or {}
             )
             inherited_tool_names = list(inherited_internal_contract_state.get("tool_names") or [])
-            # 内部轮（心跳 / cron）继承上一轮的 callable 与候选，继承的那份同样要过在场判据
+            # 内部轮（cron）继承上一轮的 callable 与候选，继承的那份同样要过在场判据
             # （FIX_PLAN §2.3 末条）：压缩把正文摘掉的那一跳，内部轮不能照旧调用无契约的工具，
             # 也不能把不在场的名字留在 inherited 的 tool_names 行里。
             # 请求视图取 builder 真正会用的那一份：有续跑种子就用种子，没有才回到检查点消息。
@@ -9471,7 +9471,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             )
             messages = self._prompt_message_records(request_body_seed_messages)
             has_current_turn_user_content = bool(self._content_text(current_turn_user_content).strip())
-            # 末位是不是本轮用户回合：内部规则行（心跳规则/cron 提醒正文）现在落在 user
+            # 末位是不是本轮用户回合：内部规则行（cron 提醒正文）现在落在 user
             # 角色上，必须先跳过它，否则本轮事件束被当成"已在历史里"、永不追加。
             _trailing_record = trailing_turn_record(messages)
             _trailing_is_user = bool(_trailing_record) and str(_trailing_record.get("role") or "").strip().lower() == "user"
@@ -9620,7 +9620,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                     content=current_turn_user_content,
                 )
             has_current_turn_user_content = bool(self._content_text(current_turn_user_content).strip())
-            # 末位是不是本轮用户回合：内部规则行（心跳规则/cron 提醒正文）现在落在 user
+            # 末位是不是本轮用户回合：内部规则行（cron 提醒正文）现在落在 user
             # 角色上，必须先跳过它，否则本轮事件束被当成"已在历史里"、永不追加。
             _trailing_record = trailing_turn_record(messages)
             _trailing_is_user = bool(_trailing_record) and str(_trailing_record.get("role") or "").strip().lower() == "user"
@@ -10871,7 +10871,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                     "next_step": "call_model",
                 }
             # 二次仍然只想不写：不再替它编一条交付物。空正文交给 `_graph_finalize_turn`
-            # 的既有规则处置（用户轮→静默），这颗标记让心跳直接落固定文案、不再自开修复轮。
+            # 的既有规则处置（用户轮→静默），这颗标记让本轮直接落固定文案、不自开修复轮。
             return {
                 "final_output": "",
                 "route_kind": self._route_kind_for_turn(
@@ -11618,7 +11618,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             )
         route_kind = str(state.get("route_kind") or "direct_reply")
         # 静默回合不再在此处把 final_output 清零：清零会吞掉 silent_reply 信号，落盘侧
-        # 就分不出"本轮静默"和"本轮真的没输出"，心跳修复循环还会把合法静默判成无效空
+        # 就分不出"本轮静默"和"本轮真的没输出"，修复循环还会把合法静默判成无效空
         # 回复、连撞上限后发出误导性的"连续失败"兜底文案。改为保留原文并把 silent_reply
         # 显式写回 result，由 session_agent 经回填通道读取；基线回填与回合收尾统一按
         # visible_output 判断，确保正文不会同文两份。

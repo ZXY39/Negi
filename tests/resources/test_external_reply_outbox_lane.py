@@ -91,7 +91,6 @@ async def test_reply_without_route_key_stays_live_only():
 async def test_silent_and_empty_replies_never_enter_the_ledger():
     relay = _relay(external_key=ROUTE)
     await relay(AgentEvent(type="message_end", payload={"text": "心跳 ack", "silent_reply": True}))
-    await relay(AgentEvent(type="message_end", payload={"text": "内部事件", "heartbeat_internal": True}))
     await relay(AgentEvent(type="message_end", payload={"text": "   "}))
 
     assert get_session_event_hub(SESSION).replay(0) == []

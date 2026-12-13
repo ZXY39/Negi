@@ -72,7 +72,7 @@ def trim_turn_usage_cache(usage: Any) -> None:
         return
     for stale_turn_id in list(usage)[: len(usage) - _TURN_USAGE_MEMORY_ENTRIES]:
         usage.pop(stale_turn_id, None)
-# 回合失败时把本轮已落盘的内部提示词（心跳/cron 的规则 system + 事件束 user）翻成
+# 回合失败时把本轮已落盘的内部提示词（cron 的规则 system + 事件束 user）翻成
 # discarded，使其退出后续可重放上下文。这些消息在模型调用前就写盘（见
 # _persist_internal_prompt_messages），失败回合若不回收会在每一轮请求体里反复堆积
 # （实测单会话累积到占上下文 38.8%）。原始 jsonl 行保留，仅改 metadata 状态。
@@ -114,7 +114,7 @@ _TASK_ID_PATTERN = re.compile(r"task:[A-Za-z0-9][\w:-]*")
 
 @dataclass(slots=True)
 class InternalPromptInjectionResult:
-    """心跳/cron 内部提示词是否已经进入会话上下文。
+    """cron 内部提示词是否已经进入会话上下文。
 
     ``event_bundle_added`` 是内存上下文的事实：模型下一跳会看到它。``persisted``
     只表示转录写盘成功；写盘失败不回滚内存注入，否则重试会叠第二份事件束。
@@ -1400,7 +1400,7 @@ class RuntimeAgentSession:
 
     def _ensure_user_turn_id(self, user_input: UserInputMessage, *, reuse_active: bool = True) -> str:
         metadata = dict(user_input.metadata or {})
-        # 心跳 / cron 是独立回合，不继承可见轮的 active id：两轮共用一个 turn_id 会把
+        # cron 是独立回合，不继承可见轮的 active id：两轮共用一个 turn_id 会把
         # 上一轮的正文与工具并进本轮的 turns 账本（frontdoor_turns 按 turn_id 切片），
         # 网页按 turn 画轨道时就会把上一轮的中途输出与工具再重复画一遍。续跑轮复用
         # 续跑轮由唤醒侧把被截断回合的 id 写进输入元数据显式认领。
@@ -1469,7 +1469,7 @@ class RuntimeAgentSession:
     def _current_turn_id(self, prompt: Any | None = None) -> str:
         current = self._last_prompt if prompt is None else prompt
         if isinstance(current, UserInputMessage):
-            # 内部轮（心跳/cron）与可见轮同一套判据，见 `_ensure_user_turn_id`。
+            # 内部轮（cron）与可见轮同一套判据，见 `_ensure_user_turn_id`。
             return self._ensure_user_turn_id(current)
         return str(self._active_turn_id or "").strip()
 
@@ -1770,7 +1770,7 @@ class RuntimeAgentSession:
         ——这条提问就此同时失去回答与重投资格。孤儿 pending 行的终态只能由真正回答它的
         那一轮授予。
 
-        主要漏点是内部（心跳/cron）回合：它在 prepare 阶段清空批次上下文，完成时又
+        主要漏点是内部（cron）回合：它在 prepare 阶段清空批次上下文，完成时又
         整段跳过用户行回写，于是它中途消费的 follow-up 行永远停在 pending。补充消息
         现在只在回合开始时被接走（工具边界不再并进同轮），所以接走它的那一轮一定把
         它带在 `_active_user_batch_inputs` 里，这条车道仍然覆盖得到。
@@ -1915,7 +1915,7 @@ class RuntimeAgentSession:
         *,
         preserve_kinds: set[str] | frozenset[str] | None = None,
     ) -> int:
-        """把指定 turn 的内部提示词消息（心跳/cron 规则 system + 事件束 user）翻成 discarded。
+        """把指定 turn 的内部提示词消息（cron 规则 system + 事件束 user）翻成 discarded。
 
         这些消息在模型调用前就由 `_persist_internal_prompt_messages` 以 completed 落盘；
         回合失败时若不回收，会在之后每一轮请求体里反复堆积。翻成 discarded 后
@@ -3898,7 +3898,7 @@ class RuntimeAgentSession:
                     self._complete_lingering_paused_user_messages(persisted_session)
             if retire_lingering_transcript_rows:
                 # 排队行的退役对用户可见与内部回合都要做：上面整段被 internal 分支跳过，
-                # 而心跳/cron 回合同样会在 prepare 阶段消费排队的 follow-up。
+                # 而 cron 回合同样会在 prepare 阶段消费排队的 follow-up。
                 self._retire_consumed_pending_user_messages(persisted_session)
             assistant_payload: dict[str, Any] = {}
             compression = self._compression_snapshot()
@@ -3999,7 +3999,7 @@ class RuntimeAgentSession:
             self._loop.sessions.save(persisted_session)
             if self._state.session_key.startswith("web:"):
                 # 写盘即发布：目录补丁不再依赖「谁开过页面谁盯着」，后台回合
-                # （渠道 / 心跳 / cron / 审批续跑）跑完也要让未读角标亮起来。
+                # （渠道 / 唤醒回合 / cron / 审批续跑）跑完也要让未读角标亮起来。
                 from g3ku.runtime.ceo_catalog_publish import publish_ceo_session_patch
 
                 publish_ceo_session_patch(self._state.session_key)
@@ -4555,7 +4555,7 @@ class RuntimeAgentSession:
                 if internal_source is None:
                     # 接回不能只长在会话重建上：同进程里失败回合留下的 pending 行没有
                     # 第二个读者。放在可见用户回合分支，是为了让待重投的输入不会被
-                    # 心跳/cron 认领（内部回合走的不是这条路）。队列非空时自身短路。
+                    # cron 认领（内部回合走的不是这条路）。队列非空时自身短路。
                     self._rehydrate_queued_follow_ups()
                     await self._persist_pending_user_messages(
                         user_inputs=self._current_user_batch_inputs(user_input),
@@ -4772,7 +4772,7 @@ class RuntimeAgentSession:
                     assistant_metadata=assistant_metadata,
                     promote_user_transcript_rows=False,
                 )
-                # 失败回合：回收本轮已落盘的内部提示词（心跳/cron 规则 system + 事件束
+                # 失败回合：回收本轮已落盘的内部提示词（cron 规则 system + 事件束
                 # user），翻成 discarded 使其退出后续可重放上下文，避免反复堆积。助手错误
                 # 行不带 internal_prompt_kind，不会被误伤；jsonl 原始行保留以备审计。
                 if persisted_session is not None and internal_source is not None:

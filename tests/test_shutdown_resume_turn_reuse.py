@@ -3,6 +3,9 @@
 回归的实盘症状：会话 `web:ceo-86b77d402872` 在 2026-10-04 23:26 被「重启」截断后，
 同一个阶段在网页上画成两个气泡（6/10 已闭合 + 10/10 转圈），因为续跑轮拿到了新的
 turn_id 并另起了一行助手回复。
+
+新契约：续跑轮不再由会话侧认领，唤醒把被截断回合的 id 写进**空正文普通回合**的输入
+metadata（`_transcript_turn_id`），会话照这份 metadata 落回同一回合。
 """
 
 from __future__ import annotations
@@ -10,7 +13,6 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-import g3ku.runtime.web_ceo_sessions as web_ceo_sessions
 from g3ku.core.messages import UserInputMessage
 from g3ku.runtime.session_agent import (
     _TRANSCRIPT_STATE_COMPLETED,
@@ -88,15 +90,12 @@ def _archive_row(*, turn_id):
     return row
 
 
-def _heartbeat_input(reason, *, turn_id=""):
-    metadata = {
-        "heartbeat_internal": True,
-        "heartbeat_reason": reason,
-        "history_visibility": "internal_event",
-    }
+def _wake_input(*, turn_id: str = "") -> UserInputMessage:
+    """心跳唤醒起的是空正文普通回合；续跑轮由唤醒侧把被截断回合的 id 写进 metadata。"""
+    metadata: dict[str, object] = {}
     if turn_id:
         metadata[_TRANSCRIPT_TURN_ID_KEY] = turn_id
-    return UserInputMessage(content="[SESSION EVENTS]", metadata=metadata)
+    return UserInputMessage(content="", metadata=metadata)
 
 
 def test_resumable_turn_id_comes_from_the_tail_archive_row():
@@ -119,38 +118,20 @@ def test_resumable_turn_id_is_dropped_once_anything_answered_after_it():
     assert agent._find_resumable_paused_archive_turn_id(session) == ""
 
 
-def test_resume_adopts_the_interrupted_turn_only_for_a_pure_shutdown_resume_bundle():
+def test_wake_input_claims_the_interrupted_turn_id_from_its_metadata():
+    """续跑轮的 turn_id 由唤醒写进输入 metadata 认领，不再由会话侧从归档行推断。"""
     session = _FakePersistedSession([_paused_user_row("重做一个视频", turn_id="T1"), _archive_row(turn_id="T1")])
     agent = _build_agent(session)
 
-    assert agent._adopt_interrupted_turn_id_for_resume(_heartbeat_input("task_terminal")) == ""
-    assert agent._active_turn_id is None
-    # 与终态/失速事件混成一束时答的不是用户那条提问，不许认领。
-    assert agent._adopt_interrupted_turn_id_for_resume(_heartbeat_input("mixed")) == ""
-    assert agent._active_turn_id is None
-
-    assert agent._adopt_interrupted_turn_id_for_resume(_heartbeat_input("shutdown_resume")) == "T1"
+    claimed = agent._ensure_user_turn_id(_wake_input(turn_id="T1"))
+    assert claimed == "T1"
     assert agent._active_turn_id == "T1"
-    # 已有在飞回合时不抢：认领只发生在停机后重建的第一个续跑轮。
-    agent._active_turn_id = "T9"
-    assert agent._adopt_interrupted_turn_id_for_resume(_heartbeat_input("shutdown_resume")) == ""
 
-
-def test_resume_seeds_usage_from_the_interrupted_turn_artifacts(monkeypatch):
-    session = _FakePersistedSession([_paused_user_row("重做一个视频", turn_id="T1"), _archive_row(turn_id="T1")])
-    agent = _build_agent(session)
-    monkeypatch.setattr(
-        web_ceo_sessions,
-        "read_session_turn_token_usage",
-        lambda session_id: {"T1": {"input_tokens": 63290, "output_tokens": 6819, "cache_hit_tokens": 262912, "call_count": 6}},
-    )
-
-    agent._adopt_interrupted_turn_id_for_resume(_heartbeat_input("shutdown_resume"))
-
-    # 累加器重启即空；不接回截断前那几跳，续跑气泡的数字会比暂停气泡那行还小。
-    assert agent._frontdoor_turn_usage["T1"]["input_tokens"] == 63290
-
-
+    # 没写认领的输入起新回合：尾部那条归档行不再被自动接走。
+    agent._active_turn_id = None
+    fresh = agent._ensure_user_turn_id(_wake_input())
+    assert fresh and fresh != "T1"
+    assert agent._active_turn_id == fresh
 
 
 def test_resume_turn_replaces_the_archive_row_instead_of_appending_a_second_one():
@@ -159,7 +140,7 @@ def test_resume_turn_replaces_the_archive_row_instead_of_appending_a_second_one(
     agent._frontdoor_turn_usage = {
         "T1": {"input_tokens": 99786, "output_tokens": 26377, "cache_hit_tokens": 988928, "call_count": 17}
     }
-    user_input = _heartbeat_input("shutdown_resume", turn_id="T1")
+    user_input = _wake_input(turn_id="T1")
 
     asyncio.run(
         agent._persist_turn_transcript(
@@ -167,7 +148,7 @@ def test_resume_turn_replaces_the_archive_row_instead_of_appending_a_second_one(
             user_text="",
             assistant_text="新视频任务已派发，正在后台执行",
             interaction_flow=[],
-            internal_source="heartbeat",
+            internal_source=None,
             route_kind="direct_reply",
         )
     )
@@ -184,7 +165,7 @@ def test_resume_turn_replaces_the_archive_row_instead_of_appending_a_second_one(
 def test_a_normal_turn_still_appends_when_no_archive_row_is_waiting():
     session = _FakePersistedSession([_paused_user_row("重做一个视频", turn_id="T1")])
     agent = _build_agent(session)
-    user_input = _heartbeat_input("task_terminal", turn_id="T2")
+    user_input = _wake_input(turn_id="T2")
 
     asyncio.run(
         agent._persist_turn_transcript(
@@ -192,7 +173,7 @@ def test_a_normal_turn_still_appends_when_no_archive_row_is_waiting():
             user_text="",
             assistant_text="任务已完成",
             interaction_flow=[],
-            internal_source="heartbeat",
+            internal_source=None,
             route_kind="direct_reply",
         )
     )

@@ -10,6 +10,7 @@ from g3ku.runtime.frontdoor import prompt_cache_contract
 from g3ku.runtime.frontdoor.ceo_runner import CeoFrontDoorRunner
 from g3ku.runtime.frontdoor.state_models import CeoRuntimeContext, initial_persistent_state
 from g3ku.runtime.frontdoor.tool_contract import split_pinned_contract_from_system_text
+from g3ku.runtime.skill_roster_notice import clear_skill_roster_notice_stores
 
 
 def _without_pinned_head(messages):
@@ -529,7 +530,6 @@ async def test_finalize_turn_appends_visible_output_for_self_execute_route() -> 
         ],
         "frontdoor_history_shrink_reason": "",
         "frontdoor_canonical_context": {"active_stage_id": "", "transition_required": False, "stages": []},
-        "heartbeat_internal": False,
         "cron_internal": False,
     }
 
@@ -542,18 +542,18 @@ async def test_finalize_turn_appends_visible_output_for_self_execute_route() -> 
 
 
 @pytest.mark.asyncio
-async def test_finalize_turn_appends_visible_heartbeat_reply_to_baseline() -> None:
-    # 回归：心跳 task_terminal 等内部回合产生的真实用户可见回复，必须像普通回合一样
-    # 进入 frontdoor_request_body_messages，否则下一轮上下文中模型会"失忆"。
+async def test_finalize_turn_appends_visible_wake_turn_reply_to_baseline() -> None:
+    # 回归：唤醒回合（心跳改成的空正文普通回合）产生的真实用户可见回复，必须像普通回合
+    # 一样进入 frontdoor_request_body_messages，否则下一轮上下文中模型会"失忆"。
     runner = CeoFrontDoorRunner(loop=_loop_with_session("web:shared"))
     visible_reply = "8/30 日报已收尾完成，落盘到 artifact:artifact:87386a520c68 可复查"
     state = {
-        "query_text": "continue",
+        "query_text": "",
         "route_kind": "direct_reply",
         "final_output": visible_reply,
         "messages": [
             {"role": "system", "content": "SYSTEM"},
-            {"role": "user", "content": "This is a background heartbeat. Do not explain internal mechanics."},
+            {"role": "user", "content": "[RUNTIME_NOTICE]\n[SESSION EVENTS]\n## EVENT BUNDLE"},
         ],
         "frontdoor_request_body_messages": [
             {"role": "system", "content": "SYSTEM"},
@@ -562,7 +562,6 @@ async def test_finalize_turn_appends_visible_heartbeat_reply_to_baseline() -> No
         ],
         "frontdoor_history_shrink_reason": "stage_compaction",
         "frontdoor_canonical_context": {"active_stage_id": "", "transition_required": False, "stages": []},
-        "heartbeat_internal": True,
     }
 
     finalized = await runner._graph_finalize_turn(state)
@@ -574,8 +573,8 @@ async def test_finalize_turn_appends_visible_heartbeat_reply_to_baseline() -> No
 
 
 @pytest.mark.asyncio
-async def test_finalize_turn_does_not_append_silent_heartbeat_ack_to_baseline() -> None:
-    # 空输出的内部 ACK 是 live-only 例外，不得污染跨回合基线。
+async def test_finalize_turn_does_not_append_empty_cron_internal_ack_to_baseline() -> None:
+    # 空输出的内部 ACK 是 live-only 例外，不得污染跨回合基线（判据只剩 cron）。
     runner = CeoFrontDoorRunner(loop=_loop_with_session("web:shared"))
     state = {
         "query_text": "continue",
@@ -583,7 +582,7 @@ async def test_finalize_turn_does_not_append_silent_heartbeat_ack_to_baseline() 
         "final_output": "",
         "messages": [
             {"role": "system", "content": "SYSTEM"},
-            {"role": "user", "content": "This is a background heartbeat. Do not explain internal mechanics."},
+            {"role": "user", "content": "你接收到了之前你定时的任务，如下：\n当前定时任务 ID：job-1"},
         ],
         "frontdoor_request_body_messages": [
             {"role": "system", "content": "SYSTEM"},
@@ -592,7 +591,7 @@ async def test_finalize_turn_does_not_append_silent_heartbeat_ack_to_baseline() 
         ],
         "frontdoor_history_shrink_reason": "",
         "frontdoor_canonical_context": {"active_stage_id": "", "transition_required": False, "stages": []},
-        "heartbeat_internal": True,
+        "cron_internal": True,
     }
 
     finalized = await runner._graph_finalize_turn(state)
@@ -603,11 +602,12 @@ async def test_finalize_turn_does_not_append_silent_heartbeat_ack_to_baseline() 
 
 
 @pytest.mark.asyncio
-async def test_finalize_turn_does_not_append_empty_heartbeat_output_to_baseline() -> None:
-    # 内部回合空输出（保持静默）不追加空 assistant 记录。
+async def test_finalize_turn_does_not_append_empty_wake_turn_output_to_baseline() -> None:
+    # 唤醒回合空输出（保持静默）不追加空 assistant 记录：空正文一律转静默，不再有
+    # 心跳专属的"空输出不转静默"分支。
     runner = CeoFrontDoorRunner(loop=_loop_with_session("web:shared"))
     state = {
-        "query_text": "continue",
+        "query_text": "",
         "route_kind": "direct_reply",
         "final_output": "",
         "messages": [
@@ -620,11 +620,11 @@ async def test_finalize_turn_does_not_append_empty_heartbeat_output_to_baseline(
         ],
         "frontdoor_history_shrink_reason": "",
         "frontdoor_canonical_context": {"active_stage_id": "", "transition_required": False, "stages": []},
-        "heartbeat_internal": True,
     }
 
     finalized = await runner._graph_finalize_turn(state)
 
+    assert finalized["silent_reply"] is True
     assert finalized["frontdoor_request_body_messages"] == [
         *state["frontdoor_request_body_messages"],
     ]
@@ -633,21 +633,20 @@ async def test_finalize_turn_does_not_append_empty_heartbeat_output_to_baseline(
 @pytest.mark.asyncio
 async def test_finalize_turn_passes_tool_silent_signal_through_for_session_agent() -> None:
     # 回归（原为文本哨兵版）：静默信号必须在 finalize 层原样写回 state，供 run_turn
-    # 透传给 session_agent 落痕迹。此前此处把 final_output 清零会吞掉静默信号，心跳
-    # 修复循环把合法静默误判成"无效空回复"，连续撞上限后向用户发出误导性的
-    # "连续失败"兜底文案（任务结果本来正常）。判据现已换成 `silent` 工具，这条
+    # 透传给 session_agent 落痕迹。此前此处把 final_output 清零会吞掉静默信号，
+    # 调用方把合法静默误判成"无效空回复"。判据现已换成 `silent` 工具，这条
     # 不变量不变：静默回合的正文不能被当成空回复。
     runner = CeoFrontDoorRunner(loop=_loop_with_session("web:shared"))
     accompanying = "这份 CSV 已在 17:49 那轮汇报过，本轮不再外发。"
     state = {
-        "query_text": "continue",
+        "query_text": "",
         "route_kind": "direct_reply",
         "final_output": accompanying,
         "silent_reply": True,
         "silent_reason": "已被 task:9771d6c5469d 覆盖",
         "messages": [
             {"role": "system", "content": "SYSTEM"},
-            {"role": "user", "content": "This is a background heartbeat. Do not explain internal mechanics."},
+            {"role": "user", "content": "[RUNTIME_NOTICE]\n[SESSION EVENTS]\n## EVENT BUNDLE"},
             {
                 "role": "assistant",
                 "content": accompanying,
@@ -668,7 +667,6 @@ async def test_finalize_turn_passes_tool_silent_signal_through_for_session_agent
         ],
         "frontdoor_history_shrink_reason": "",
         "frontdoor_canonical_context": {"active_stage_id": "", "transition_required": False, "stages": []},
-        "heartbeat_internal": True,
     }
 
     finalized = await runner._graph_finalize_turn(state)
@@ -1193,9 +1191,10 @@ async def test_prepare_turn_allows_shorter_context_with_pending_token_compressio
 
 
 @pytest.mark.asyncio
-async def test_prepare_turn_heartbeat_continues_previous_request_body_and_appends_hidden_messages(
+async def test_prepare_turn_wake_turn_continues_previous_request_body_without_internal_seed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """唤醒回合是空正文普通回合：续跑基线照旧继承，但不再注入任何内部种子行。"""
     session_key = "web:shared"
     loop = _loop_with_session(session_key)
     runner = CeoFrontDoorRunner(loop=loop)
@@ -1262,42 +1261,72 @@ async def test_prepare_turn_heartbeat_continues_previous_request_body_and_append
     )
 
     prepared = await runner._graph_prepare_turn(
-        initial_persistent_state(
-            user_input={
-                "content": "## EVENT BUNDLE\n- task completed",
-                "metadata": {
-                    "heartbeat_internal": True,
-                    "heartbeat_reason": "task_terminal",
-                    "heartbeat_stable_rules_text": "HEARTBEAT STABLE RULES",
-                    "heartbeat_event_bundle_text": "## EVENT BUNDLE\n- task completed",
-                },
-            }
-        ),
+        initial_persistent_state(user_input={"content": "", "metadata": {}}),
         runtime=runtime,
     )
 
-    assert prepared["heartbeat_internal"] is True
+    # 心跳专属的 state 字段已删除；内部种子行只剩 cron 一条车道。
+    assert "heartbeat_internal" not in prepared
+    assert captured["builder_kwargs"]["internal_seed_messages"] == []
+    assert captured["builder_kwargs"]["user_content"] == ""
     builder_seed = list(captured["builder_kwargs"]["request_body_seed_messages"])
-    assert [message["role"] for message in builder_seed] == ["system", "user", "assistant", "user"]
-    assert builder_seed[:3] == existing_baseline
-    assert builder_seed[3] == {
-        "role": "user",
-        "content": "HEARTBEAT STABLE RULES",
-        "metadata": {
-            "source": "heartbeat",
-            "prompt_visible": True,
-            "ui_visible": False,
-            "internal_prompt_kind": "heartbeat_rule",
-        },
-    }
+    assert builder_seed == existing_baseline
     assert [(item["role"], item["content"]) for item in _without_pinned_head(prepared["messages"])] == [
         ("system", "SYSTEM"),
         ("user", "u1"),
         ("assistant", "a1"),
-        ("user", "HEARTBEAT STABLE RULES"),
-        ("user", "## EVENT BUNDLE\n- task completed"),
+        ("user", ""),
     ]
     assert prepared["frontdoor_request_body_messages"] == prepared["messages"]
+
+
+@pytest.mark.asyncio
+async def test_apply_frontdoor_notice_delivers_pending_heartbeat_events_as_a_notice_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """心跳事件不再起内部回合：它作为 `[RUNTIME_NOTICE]` 里的一节装配进请求体。"""
+    from g3ku.heartbeat import notice_bridge
+    from g3ku.runtime import skill_roster_notice as _notice_lane
+
+    clear_skill_roster_notice_stores()
+    monkeypatch.setattr(ceo_runtime_ops, "current_project_environment", lambda workspace_root=None: {})
+    session_key = "web:shared"
+    runner = CeoFrontDoorRunner(loop=_loop_with_session(session_key))
+
+    consumed: list[dict] = []
+    event_text = "[SESSION EVENTS]\n## EVENT BUNDLE\n- Task demo completed"
+    notice_bridge.register(
+        pending_reader=lambda key: {"text": event_text, "keys": ["task-terminal:demo"], "events": []}
+        if str(key or "").strip() == session_key
+        else None,
+        consumed_sink=lambda key, payload: consumed.append({"key": key, "payload": dict(payload)}),
+    )
+    try:
+        base_messages = [
+            {"role": "system", "content": "SYSTEM"},
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "a1"},
+        ]
+        delivered = runner._apply_frontdoor_skill_roster_notice(
+            list(base_messages),
+            session_key=session_key,
+            state={},
+            persona_adopted_digest="",
+        )
+    finally:
+        notice_bridge.clear()
+        clear_skill_roster_notice_stores()
+
+    assert len(delivered) == len(base_messages) + 1
+    notice = delivered[-1]
+    assert notice["role"] == "user"
+    assert str(notice.get("content") or "").startswith(_notice_lane.RUNTIME_NOTICE_MARKER)
+    assert event_text in str(notice.get("content") or "")
+    # 通知排在 live 请求尾部：当前轮 user 之后、turn-only 之前。
+    assert delivered[:-1] == base_messages
+    # 正文已进请求体 → 事件在这里销账，下一跳不再重复投递。
+    assert [item["key"] for item in consumed] == [session_key]
+    assert consumed[0]["payload"]["keys"] == ["task-terminal:demo"]
 
 
 @pytest.mark.asyncio

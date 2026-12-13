@@ -777,7 +777,12 @@ def _resume_event() -> object:
     )
 
 
-def test_heartbeat_stable_rules_instruct_resume_not_heartbeat_ok(tmp_path: Path) -> None:
+def test_shutdown_resume_bundle_only_reminds_and_never_mandates_a_visible_reply(tmp_path: Path) -> None:
+    """停机续跑的事件束只"描述发生了什么 + 提醒继续处理"。
+
+    旧契约在这里强制模型给一条用户可见回复，答不上来就进修复轮；新契约把处置交回
+    模型：束里只有事实行与一句提醒，机器不再规定回复形状。
+    """
     from g3ku.heartbeat.prompt_lane import build_heartbeat_prompt_lane
 
     service = WebSessionHeartbeatService(
@@ -789,23 +794,65 @@ def test_heartbeat_stable_rules_instruct_resume_not_heartbeat_ok(tmp_path: Path)
         reply_notifier=None,
     )
     events = [_resume_event()]
-    prompt = service._build_heartbeat_stable_rules(events)
-
-    assert "shutdown_resume" in prompt
-    assert "always end with a user-visible reply" in prompt
-    # 事件正文的活载体在 prompt_lane：`_build_heartbeat_stable_rules` 只产稳定规则段，
-    # 束体由 build_heartbeat_prompt_lane 生成，模型实际看到的是后者。
     bundle = build_heartbeat_prompt_lane(
         provider_model="test",
         stable_rules_text="",
         events=[{"reason": "shutdown_resume", "session_id": "web:shared"}],
     ).event_bundle_text
-    assert "Complete the user's previously interrupted request" in bundle
-    assert service._events_require_visible_reply(events) is True
-    # 文本哨兵已删：现在只有空输出算无效，任何实际文本（含旧哨兵字面串）都算正常回复。
-    assert service._visible_reply_requires_repair("HEARTBEAT_OK") is False
-    assert service._visible_reply_requires_repair("已经处理完了") is False
-    assert service._visible_reply_requires_repair("   ") is True
+
+    assert "Session resumed automatically after the project process restarted" in bundle
+    assert "Complete the user's previously interrupted request now." in bundle
+    # 没有"必须给可见回复"的机器强制，也不带任何稳定规则段。
+    assert "user-visible reply" not in bundle
+    # 束里那条事件仍然是 shutdown_resume，不是被当成终态渲染。
+    assert events[0].reason == "shutdown_resume"
+
+    # 内部回合那一族已删：这条车道上不再有稳定规则、强制可见回复与修复轮。
+    for removed in (
+        "_build_heartbeat_user_input",
+        "_build_heartbeat_stable_rules",
+        "_events_require_visible_reply",
+        "_visible_reply_requires_repair",
+        "_fixed_visible_reply_error_text",
+        "_internal_ack_label",
+    ):
+        assert not hasattr(service, removed), removed
+
+
+def test_resume_turn_id_is_claimed_only_for_a_pure_shutdown_resume_bundle(tmp_path: Path) -> None:
+    """只有整束都是 shutdown_resume 时，唤醒才把被截断回合的 id 写进输入 metadata。"""
+    from g3ku.heartbeat.session_events import SessionHeartbeatEventQueue
+
+    service = WebSessionHeartbeatService(
+        workspace=tmp_path,
+        agent=None,
+        runtime_manager=None,
+        main_task_service=None,
+        session_manager=None,
+        reply_notifier=None,
+    )
+    resume = _resume_event()
+    terminal = SessionHeartbeatEventQueue().enqueue(
+        session_id="web:shared",
+        source="main_runtime",
+        reason="task_terminal",
+        dedupe_key="task-terminal:task:x:success",
+        payload={"task_id": "task:x", "status": "success"},
+    )
+    assert resume is not None and terminal is not None
+
+    class _Session:
+        @staticmethod
+        def _find_resumable_paused_archive_turn_id(_persisted):
+            return "T1"
+
+    session = _Session()
+    persisted = SimpleNamespace(messages=[])
+
+    assert service._resume_turn_id_for_events(session, persisted, [resume]) == "T1"
+    # 混束不认领：答的不是用户那条被截断的提问。
+    assert service._resume_turn_id_for_events(session, persisted, [resume, terminal]) == ""
+    assert service._resume_turn_id_for_events(session, persisted, [terminal]) == ""
 
 
 def test_heartbeat_enqueue_shutdown_resume_requests_wake_when_started(monkeypatch, tmp_path: Path) -> None:

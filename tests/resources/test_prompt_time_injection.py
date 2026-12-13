@@ -100,12 +100,26 @@ class TestUserMessageProjectionDecoration:
     def test_skips_internal_messages(self) -> None:
         record = {
             "role": "user",
+            "content": "[CRON INTERNAL EVENT] ...",
+            "timestamp": "2026-09-05T10:38:39.123456",
+            "metadata": {"cron_internal": True},
+        }
+        entry = self._builder()._history_message(record)
+        assert MESSAGE_ARRIVAL_TIME_MARKER not in entry["content"]
+
+    def test_heartbeat_marked_rows_are_no_longer_internal(self) -> None:
+        """心跳不再起内部回合：它的事件束改走 `[RUNTIME_NOTICE]` 通知节。
+
+        因此 `heartbeat_internal` 不再是内部判据，投影装饰按普通用户消息处理。
+        """
+        record = {
+            "role": "user",
             "content": "[SESSION EVENTS] ...",
             "timestamp": "2026-09-05T10:38:39.123456",
             "metadata": {"heartbeat_internal": True},
         }
         entry = self._builder()._history_message(record)
-        assert MESSAGE_ARRIVAL_TIME_MARKER not in entry["content"]
+        assert MESSAGE_ARRIVAL_TIME_MARKER in entry["content"]
 
     def test_skips_non_user_roles(self) -> None:
         record = {

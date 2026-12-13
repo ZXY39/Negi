@@ -287,9 +287,9 @@ def _log_external_reply_skip(
 
     这两条 return 在 `record_outbound_message` 与 `hub.publish("reply.final")` 之前，所以
     账本里不会有任何行：调用方看到的只是 `no_final_written`，事后既分不清"模型自己静默"
-    "心跳内部轮"还是"正文被整段判成内部回声"，也分不清"从没写过"与"写过没被 ack"。
+    "静默回合"还是"正文被整段判成内部回声"，也分不清"从没写过"与"写过没被 ack"。
     `raw_chars` 给的是进 sanitize 之前的正文长度，非 0 而 reason 是 sanitized_empty 就说明
-    是洗空的。有人正等这句（订阅者 > 0）时按 INFO，没人等时留 DEBUG——静默轮与心跳轮
+    是洗空的。有人正等这句（订阅者 > 0）时按 INFO，没人等时留 DEBUG——静默轮
     本来就大量存在，按 INFO 会把这条读数淹掉。
     """
     waiting = int(hub.subscriber_count() or 0)

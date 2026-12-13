@@ -279,25 +279,34 @@ async def test_runtime_agent_session_prompt_records_internal_turn_visible_surfac
         )
         return RuntimeAgentSession(loop, session_key="web:shared", channel="web", chat_id="shared"), memory_manager
 
-    # Internal turn with a visible reply: recorded without the hidden event bundle.
-    runtime_session, memory_manager = _build_session(_ScriptedRunner("visible heartbeat reply"))
-    heartbeat_input = UserInputMessage(
+    # 内部轮（cron）带可见回复：记忆审阅只记助手正文，不记隐藏的内部提示词。
+    runtime_session, memory_manager = _build_session(_ScriptedRunner("visible cron reply"))
+    cron_input = UserInputMessage(
         content=hidden_bundle_text,
-        metadata={"heartbeat_internal": True},
+        metadata={"cron_internal": True, "cron_job_id": "job-1"},
     )
-    result = await runtime_session.prompt(heartbeat_input)
+    result = await runtime_session.prompt(cron_input)
 
-    assert result.output == "visible heartbeat reply"
+    assert result.output == "visible cron reply"
     assert len(memory_manager.calls) == 1
     assert memory_manager.calls[0]["user_messages"] == []
-    assert memory_manager.calls[0]["assistant_text"] == "visible heartbeat reply"
+    assert memory_manager.calls[0]["assistant_text"] == "visible cron reply"
     assert hidden_bundle_text not in str(memory_manager.calls[0])
+
+    # 唤醒回合（心跳改成的空正文普通回合）：按批次输入算可见用户文本，自然是空列表。
+    wake_session, wake_memory_manager = _build_session(_ScriptedRunner("visible wake reply"))
+    wake_result = await wake_session.prompt(UserInputMessage(content=""))
+
+    assert wake_result.output == "visible wake reply"
+    assert len(wake_memory_manager.calls) == 1
+    assert wake_memory_manager.calls[0]["user_messages"] == []
+    assert wake_memory_manager.calls[0]["assistant_text"] == "visible wake reply"
 
     # Silent internal turn: nothing is recorded.
     silent_session, silent_memory_manager = _build_session(_ScriptedRunner("这段留在上下文里", silent=True))
     silent_input = UserInputMessage(
         content=hidden_bundle_text,
-        metadata={"heartbeat_internal": True},
+        metadata={"cron_internal": True, "cron_job_id": "job-1"},
     )
     silent_result = await silent_session.prompt(silent_input)
 
@@ -407,9 +416,9 @@ async def test_ceo_frontdoor_runner_ends_turn_on_silent_tool_without_second_call
     # 回归（原为文本哨兵版）：模型调 `silent` 收尾时，run_turn 必须把正文原样返回给
     # session_agent，并把 silent 信号回填到 session（由后者归一化为
     # RunResult(output=正文, is_silent_reply=True)）。两点各自防一次真实事故：
-    # finalize 层清零会吞掉信号 → 心跳修复循环把合法静默判成"无效空回复"并发
-    # "连续失败"兜底文案；而批次跑完不回模型，是因为要求模型"说话才能不说"
-    # 正是旧文案车道 0 次成功的根源。backend.calls == 1 就是这条终态边的证据。
+    # finalize 层清零会吞掉信号 → 调用方把合法静默误判成"无效空回复"；而批次跑完不回
+    # 模型，是因为要求模型"说话才能不说"正是旧文案车道 0 次成功的根源。
+    # backend.calls == 1 就是这条终态边的证据。
     async def _noop_ready() -> None:
         return None
 
@@ -480,7 +489,8 @@ async def test_ceo_frontdoor_runner_ends_turn_on_silent_tool_without_second_call
     )
 
     output = await runner.run_turn(
-        user_input=SimpleNamespace(content="", metadata={"heartbeat_internal": True}),
+        # 唤醒回合：空正文的普通回合，不再带任何心跳内部标记。
+        user_input=SimpleNamespace(content="", metadata={}),
         session=session,
     )
 

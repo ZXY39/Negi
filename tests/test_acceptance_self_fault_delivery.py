@@ -233,7 +233,9 @@ def test_prompt_lane_renders_acceptance_role_and_inspected_node() -> None:
     assert 'not a verdict on the inspected node' in text
     assert f'Inspected node: {CHILD} [in_progress], handshake=waiting_acceptance' in text
     assert 'Final acceptance: no' in text
-    assert 'Do not fail the verifier node itself' in text
+    # 事件正文只留事实行：处置指引已清，不再替模型预写"该判谁失败"。
+    assert 'Do not fail the verifier node itself' not in text
+    assert verifier_recovery_exits(final_acceptance=False) not in text
 
 
 @pytest.mark.asyncio
@@ -370,12 +372,14 @@ def _acceptance_event_text(*, final_acceptance: bool) -> str:
 
 @pytest.mark.asyncio
 async def test_verifier_exits_are_stated_once_per_tier(tmp_path: Path) -> None:
-    """出口清单只有一份事实源：回执 hint、事件束那行、工具契约文案按同一措辞分档。
+    """出口清单只有一份事实源：回执 hint 与工具契约文案按同一措辞分档。
 
     这条守卫的措辞以前抄在四处，改一处就留下三份真相（实盘见过 hint 只剩
     "判被验节点失败"、工具契约还写着"或取消任务"）。现在两处生成串都调
-    `verifier_recovery_exits`，工具契约与心跳规则由本用例钉住同一份清单：
-    子验收节点没有"取消任务"这一档，根最终验收节点必须有。
+    `verifier_recovery_exits`，工具契约由本用例钉住同一份清单：子验收节点没有
+    "取消任务"这一档，根最终验收节点必须有。
+
+    心跳事件束不再复述这份清单：正文只留事实行，处置交给拿到回执 hint 的人判断。
     """
     child_clause = verifier_recovery_exits(final_acceptance=False)
     final_clause = verifier_recovery_exits(final_acceptance=True)
@@ -404,13 +408,9 @@ async def test_verifier_exits_are_stated_once_per_tier(tmp_path: Path) -> None:
     finally:
         await service.close()
 
-    assert child_clause in _acceptance_event_text(final_acceptance=False)
-    assert final_clause in _acceptance_event_text(final_acceptance=True)
+    assert child_clause not in _acceptance_event_text(final_acceptance=False)
+    assert final_clause not in _acceptance_event_text(final_acceptance=True)
 
     skill = _flat((Path(__file__).resolve().parents[1] / "tools" / "manage_task_nodes_cn" / "toolskills" / "SKILL.md").read_text(encoding="utf-8"))
     assert child_clause in skill
     assert final_clause in skill
-
-    rules = (Path(__file__).resolve().parents[1] / "g3ku" / "runtime" / "prompts" / "heartbeat_rules.md").read_text(encoding="utf-8")
-    assert "子验收节点" not in rules
-    assert "这条事件自带的出口那一行" in rules

@@ -3,6 +3,9 @@
 实盘里模型唯一能数出"第 5 次"的办法是数上下文里的副本；把旧副本折掉之后那条路不成立，
 所以序号必须由注入侧从任务运行元数据算出来并印进束里。锚点一变就是新一次静默窗口，
 计数从 1 重起——锚点与计数成对存放，不需要单独的清零通路。
+
+新契约下"注入"发生在前门装配那一处：渲染（`heartbeat_notice_payload`）只读数，落账发生在
+通知真正进请求体之后的销账（`heartbeat_notice_consumed`）。
 """
 
 from __future__ import annotations
@@ -14,11 +17,24 @@ from types import SimpleNamespace
 import pytest
 
 from g3ku.core.messages import UserInputMessage
+from g3ku.heartbeat import notice_bridge
 from g3ku.heartbeat.prompt_lane import _task_stall_lines
 from g3ku.heartbeat.session_events import SessionHeartbeatEventQueue
 from g3ku.heartbeat.session_service import WebSessionHeartbeatService
+from g3ku.runtime import skill_roster_notice
 from g3ku.session.manager import SessionManager
+from main.protocol import now_iso
 from main.service.runtime_service import MainRuntimeService
+
+
+@pytest.fixture(autouse=True)
+def _isolated_notice_ledgers():
+    """通知台账与桥接回调都是进程级单例，用例之间必须从空开始。"""
+    skill_roster_notice.clear_skill_roster_notice_stores()
+    notice_bridge.clear()
+    yield
+    notice_bridge.clear()
+    skill_roster_notice.clear_skill_roster_notice_stores()
 
 
 class _DummyChatBackend:
@@ -27,37 +43,38 @@ class _DummyChatBackend:
 
 
 class _FakeHeartbeatSession:
-    def __init__(self, *, output: str = "") -> None:
+    """普通回合替身：`prompt` 里照前门那处唯一装配点做通知节装配 + 销账。"""
+
+    def __init__(self, *, output: str = "", session_key: str = "") -> None:
         self.state = SimpleNamespace(status="idle", is_running=False)
         self.prompts: list[UserInputMessage] = []
-        self._listeners = set()
+        self.notice_messages: list[dict] = []
         self._output = output
+        self._session_key = str(session_key or "")
 
     def subscribe(self, listener):
-        self._listeners.add(listener)
+        _ = listener
 
         def _unsubscribe() -> None:
-            self._listeners.discard(listener)
+            return None
 
         return _unsubscribe
 
     async def prompt(self, user_message, persist_transcript: bool = False) -> SimpleNamespace:
         _ = persist_transcript
         self.prompts.append(user_message)
-        return SimpleNamespace(output=self._output)
-
-    async def prompt_heartbeat(self, user_message, *, on_injected=None, already_injected: bool = False):
-        """有注入边界的替身：消费点（`_on_injected`）只有走这条道才会被调用。
-
-        旧替身 `prompt()` 走的是兼容分支（`session_service.py:1901-1903`），
-        它不会通知注入成功，所以送达计数在那条路上永远不落账。
-        """
-        _ = already_injected
-        self.prompts.append(user_message)
-        result = SimpleNamespace(output=self._output, is_silent_reply=bool(self._output == ""))
-        if callable(on_injected):
-            await on_injected(result)
-        return result
+        payload = notice_bridge.pending_events(self._session_key)
+        if payload is not None:
+            message, _ = skill_roster_notice.deliver_for_scope(
+                skill_roster_notice.session_scope_key(self._session_key),
+                [],
+                now=now_iso(),
+                heartbeat_events=payload,
+            )
+            if message is not None:
+                self.notice_messages.append(dict(message))
+                notice_bridge.mark_consumed(self._session_key, payload)
+        return SimpleNamespace(output=self._output, is_silent_reply=bool(self._output == ""))
 
 
 class _RuntimeManager:
@@ -152,12 +169,12 @@ async def test_delivery_index_rises_in_the_same_window_and_restarts_with_a_new_a
 
 @pytest.mark.asyncio
 async def test_injected_stall_bundle_prints_the_delivery_reading(tmp_path: Path) -> None:
-    """车道出口的束体里必须带 `Delivery:` 那行，落账发生在注入之后。"""
+    """通知节里的束体必须带 `Delivery:` 那行，落账发生在注入之后。"""
     session_id = "web:ceo-print"
     session_manager = SessionManager(tmp_path)
     persisted = session_manager.get_or_create(session_id)
     session_manager.save(persisted)
-    live_session = _FakeHeartbeatSession()
+    live_session = _FakeHeartbeatSession(session_key=session_id)
     service = _service(tmp_path)
     service.global_scheduler.enqueue_task = _noop_enqueue_task
     try:
@@ -175,6 +192,11 @@ async def test_injected_stall_bundle_prints_the_delivery_reading(tmp_path: Path)
             main_task_service=service,
             session_manager=session_manager,
         )
+        heartbeat._started = True
+        notice_bridge.register(
+            pending_reader=heartbeat.heartbeat_notice_payload,
+            consumed_sink=heartbeat.heartbeat_notice_consumed,
+        )
         heartbeat.enqueue_task_stall_payload(
             service.build_task_stall_payload(
                 record.task_id,
@@ -182,12 +204,22 @@ async def test_injected_stall_bundle_prints_the_delivery_reading(tmp_path: Path)
                 last_visible_output_at=anchor,
             )
         )
-        heartbeat._started = True
+
+        # 渲染阶段只读数：台账此刻还是空的。
+        rendered = heartbeat.heartbeat_notice_payload(session_id)
+        assert rendered is not None
+        assert "Delivery: 1 notice(s) for this silent window" in str(rendered.get("text") or "")
+        meta = service.log_service.read_task_runtime_meta(record.task_id) or {}
+        assert int(meta.get("stall_delivery_count") or 0) == 0
 
         await heartbeat._run_session(session_id)
 
-        prompt = str(live_session.prompts[0].content)
-        assert "Delivery: 1 notice(s) for this silent window" in prompt
+        # 唤醒起的是空正文普通回合；束体随通知节进请求体，销账在那里发生。
+        assert str(live_session.prompts[0].content) == ""
+        assert len(live_session.notice_messages) == 1
+        notice_text = str(live_session.notice_messages[0].get("content") or "")
+        assert notice_text.startswith(skill_roster_notice.RUNTIME_NOTICE_MARKER)
+        assert "Delivery: 1 notice(s) for this silent window" in notice_text
         meta = service.log_service.read_task_runtime_meta(record.task_id) or {}
         assert int(meta.get("stall_delivery_count") or 0) == 1
         assert str(meta.get("stall_notice_anchor") or "") == anchor

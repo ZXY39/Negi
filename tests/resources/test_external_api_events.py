@@ -150,23 +150,15 @@ def test_relay_omits_usage_when_event_carries_none():
     assert "usage" not in final
 
 
-def test_relay_skips_internal_ack_message_end():
-    session_key = "ext:test-bridge:ack"
-    relay = make_session_event_relay(session_key, turn_id="t1")
-
-    import asyncio
-
-    asyncio.run(relay(AgentEvent(type="message_end", payload={"heartbeat_internal": True, "text": ""})))
-    assert get_session_event_hub(session_key).replay(0) == []
-
-
 def test_relay_logs_reply_skip_with_attributable_reading():
     """两条"不投递"的早退各留一行读数，且按有没有人在等分档。
 
     这两条 return 在账本登记与 hub 发布之前，所以账本里连行都没有，调用方只能看到
-    `no_final_written`——事后分不清"模型静默""心跳内部轮"与"正文被整段判成内部回声"。
-    `reason` / `raw_chars` / `waiting` 三项就是那三种情况的区分；没人等时留 DEBUG，
-    有人正等这句时抬到 INFO（静默轮与心跳轮大量存在，全按 INFO 就淹了）。
+    `no_final_written`——事后分不清"模型静默"与"正文被整段判成内部回声"。
+    `reason` / `raw_chars` / `waiting` 三项就是那两种情况的区分；没人等时留 DEBUG，
+    有人正等这句时抬到 INFO（静默轮大量存在，全按 INFO 就淹了）。
+
+    心跳内部轮那一档已删：唤醒回合是普通回合，`message_end` 不再带内部轮标记。
     """
     import re
 
@@ -181,15 +173,9 @@ def test_relay_logs_reply_skip_with_attributable_reading():
         return [item for item in records if "external reply skipped" in str(item["message"])]
 
     try:
-        heartbeat_raw = ""
-        asyncio.run(
-            relay(AgentEvent(type="message_end", payload={"heartbeat_internal": True, "text": heartbeat_raw}))
-        )
-        assert skipped()[-1]["level"].name == "DEBUG"
-        assert f"reason=heartbeat_internal raw_chars={len(heartbeat_raw)} waiting=0" in str(skipped()[-1]["message"])
-
         silent_raw = "这句不该投递"
         asyncio.run(relay(AgentEvent(type="message_end", payload={"silent_reply": True, "text": silent_raw})))
+        assert skipped()[-1]["level"].name == "DEBUG"
         assert f"reason=silent_reply raw_chars={len(silent_raw)} waiting=0" in str(skipped()[-1]["message"])
 
         # 整段都是内部回声：正文非空、洗完全空——这一档必须与"模型静默"分开，否则只能靠猜。
@@ -213,6 +199,26 @@ def test_relay_logs_reply_skip_with_attributable_reading():
             hub.unsubscribe(queue)
     finally:
         logger.remove(sink_id)
+
+
+def test_relay_delivers_a_wake_turn_reply_like_any_other_turn():
+    """唤醒回合是普通回合：有可见正文就照常投递，不存在内部轮早退或机器 ACK。"""
+    session_key = "ext:test-bridge:wake"
+    relay = make_session_event_relay(session_key, turn_id="t5")
+
+    asyncio.run(
+        relay(
+            AgentEvent(
+                type="message_end",
+                payload={"turn_id": "t5", "text": "续跑完成：视频已重新派发", "source": "user"},
+            )
+        )
+    )
+
+    events = get_session_event_hub(session_key).replay(0)
+    assert [event["type"] for event in events] == ["reply.final"]
+    assert events[0]["text"] == "续跑完成：视频已重新派发"
+    assert events[0]["source"] == "user"
 
 
 def test_relay_message_end_extracts_local_file_attachments(tmp_path, monkeypatch):

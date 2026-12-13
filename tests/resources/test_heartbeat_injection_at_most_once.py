@@ -1,17 +1,38 @@
+"""心跳事件经通知节注入、且只注入一次。
+
+新契约：心跳不再起内部回合。事件由前门每跳装配进 `[RUNTIME_NOTICE]` 的一节
+（`notice_bridge.pending_events` → `skill_roster_notice.deliver_for_scope`），通知消息
+真正装配出来之后才 `notice_bridge.mark_consumed` 销账；心跳自己只保留"会话空闲时起一个
+空正文普通回合"的能力。"已注入"去重键存在通知台账
+（`heartbeat_event_keys_delivered`），随连续性侧车落盘，重启不重投。
+"""
+
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from g3ku.core.messages import UserInputMessage
+from g3ku.heartbeat import notice_bridge
 from g3ku.heartbeat.session_service import WebSessionHeartbeatService
-from g3ku.runtime.session_agent import InternalPromptInjectionError, RuntimeAgentSession
-from g3ku.runtime.web_ceo_sessions import injected_heartbeat_event_keys
+from g3ku.runtime import skill_roster_notice
+from g3ku.runtime.session_agent import RuntimeAgentSession
+from main.protocol import now_iso
 
 KEY = "ext:qq-official-1903529517:f8a8001865631301"
+SCOPE = skill_roster_notice.session_scope_key(KEY)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_notice_ledgers():
+    """通知台账与桥接回调都是进程级单例，用例之间必须从空开始。"""
+    skill_roster_notice.clear_skill_roster_notice_stores()
+    notice_bridge.clear()
+    yield
+    notice_bridge.clear()
+    skill_roster_notice.clear_skill_roster_notice_stores()
 
 
 class _FakeStore:
@@ -44,6 +65,18 @@ class _FakeStore:
     def mark_shutdown_pause_entry_consumed(self, *, kind: str, ref_id: str) -> bool:
         self.shutdown_marks.append((str(kind), str(ref_id)))
         return True
+
+
+class _FakeRegistry:
+    def __init__(self) -> None:
+        self.published: list[tuple[str, str, dict]] = []
+
+    def next_ceo_seq(self, session_id: str) -> int:
+        _ = session_id
+        return len(self.published) + 1
+
+    def publish_ceo(self, session_id: str, envelope: dict) -> None:
+        self.published.append((str(session_id), str(envelope.get("type") or ""), dict(envelope)))
 
 
 class _FakePersistedSession:
@@ -89,115 +122,83 @@ class _FakeRuntimeManager:
         return self._session
 
 
-class _InjectThenBoomSession:
-    """模拟真实 prompt_heartbeat：先注入、回调消费，再让模型调用失败。"""
+class _FrontdoorTurnSession:
+    """普通回合替身：`prompt` 里照前门那处唯一装配点做通知节装配 + 销账。
 
-    def __init__(self, persisted: _FakePersistedSession) -> None:
-        self.state = SimpleNamespace(status="idle", is_running=False)
-        self.prompt_calls = 0
-        self._persisted = persisted
+    `assemble=False` 模拟"回合没走到装配"（模型链在请求体成型前就失败）。
+    """
+
+    def __init__(
+        self,
+        *,
+        output: str = "",
+        is_silent_reply: bool = False,
+        assemble: bool = True,
+        fail_after_assembly: bool = False,
+        state: SimpleNamespace | None = None,
+        inbound_hold: str = "",
+    ) -> None:
+        self.state = state or SimpleNamespace(status="idle", is_running=False)
+        self.prompts: list[UserInputMessage] = []
+        self.persist_transcript_flags: list[bool] = []
+        self.notice_messages: list[dict] = []
+        self._output = output
+        self._is_silent_reply = is_silent_reply
+        self._assemble = assemble
+        self._fail_after_assembly = fail_after_assembly
+        self._inbound_hold = inbound_hold
+
+    def frontdoor_inbound_hold(self) -> str:
+        return self._inbound_hold
 
     def subscribe(self, relay) -> object:
         _ = relay
         return lambda: None
 
-    async def prompt_heartbeat(self, user_input, *, on_injected=None, already_injected=False):
-        assert not already_injected
-        self.prompt_calls += 1
-        metadata = dict(getattr(user_input, "metadata", None) or {})
-        keys = list(metadata.get("heartbeat_event_dedupe_keys") or [])
-        self._persisted.add_message(
-            "user",
-            str(getattr(user_input, "content", "") or ""),
-            metadata={
-                "internal_prompt_kind": "heartbeat_event_bundle",
-                "prompt_visible": True,
-                "ui_visible": False,
-                "heartbeat_event_dedupe_keys": keys,
-            },
-        )
-        if callable(on_injected):
-            await on_injected(
-                SimpleNamespace(
-                    event_bundle_added=True,
-                    event_bundle_already_present=False,
-                    persisted=True,
-                    event_dedupe_keys=tuple(keys),
+    async def prompt(self, user_input, *, persist_transcript: bool = True) -> SimpleNamespace:
+        self.prompts.append(user_input)
+        self.persist_transcript_flags.append(bool(persist_transcript))
+        if self._assemble:
+            payload = notice_bridge.pending_events(KEY)
+            if payload is not None:
+                message, _ = skill_roster_notice.deliver_for_scope(
+                    SCOPE,
+                    [],
+                    now=now_iso(),
+                    heartbeat_events=payload,
                 )
-            )
-        raise RuntimeError("model chain failed after injection")
+                if message is not None:
+                    self.notice_messages.append(dict(message))
+                    notice_bridge.mark_consumed(KEY, payload)
+        if self._fail_after_assembly:
+            raise RuntimeError("model chain failed after injection")
+        return SimpleNamespace(output=self._output, is_silent_reply=self._is_silent_reply)
 
 
-class _RepairSession:
-    """首次注入后返回空正文，repair 跳不再注入、直接给出可见回复。"""
-
-    def __init__(self, persisted: _FakePersistedSession) -> None:
-        self.state = SimpleNamespace(status="idle", is_running=False)
-        self.prompt_calls = 0
-        self.already_injected_calls = 0
-        self._persisted = persisted
-
-    def subscribe(self, relay) -> object:
-        _ = relay
-        return lambda: None
-
-    async def prompt_heartbeat(self, user_input, *, on_injected=None, already_injected=False):
-        self.prompt_calls += 1
-        if already_injected:
-            self.already_injected_calls += 1
-            return SimpleNamespace(output="最终可见回复")
-        metadata = dict(getattr(user_input, "metadata", None) or {})
-        keys = list(metadata.get("heartbeat_event_dedupe_keys") or [])
-        self._persisted.add_message(
-            "user",
-            str(getattr(user_input, "content", "") or ""),
-            metadata={
-                "internal_prompt_kind": "heartbeat_event_bundle",
-                "prompt_visible": True,
-                "ui_visible": False,
-                "heartbeat_event_dedupe_keys": keys,
-            },
-        )
-        if callable(on_injected):
-            await on_injected(
-                SimpleNamespace(
-                    event_bundle_added=True,
-                    event_bundle_already_present=False,
-                    persisted=True,
-                    event_dedupe_keys=tuple(keys),
-                )
-            )
-        return SimpleNamespace(output="")
-
-
-class _InjectFailsSession:
-    """模拟注入失败：事件束没有进入上下文，服务应保留事件重试。"""
-
-    def __init__(self) -> None:
-        self.state = SimpleNamespace(status="idle", is_running=False)
-        self.prompt_calls = 0
-
-    def subscribe(self, relay) -> object:
-        _ = relay
-        return lambda: None
-
-    async def prompt_heartbeat(self, user_input, *, on_injected=None, already_injected=False):
-        _ = user_input, on_injected, already_injected
-        self.prompt_calls += 1
-        raise InternalPromptInjectionError("injection failed")
-
-
-def _build_service(tmp_path: Path, session, persisted: _FakePersistedSession, store: _FakeStore):
+def _build_service(
+    tmp_path: Path,
+    session,
+    persisted: _FakePersistedSession,
+    store: _FakeStore,
+    *,
+    registry: _FakeRegistry | None = None,
+    reply_notifier=None,
+) -> WebSessionHeartbeatService:
     path = tmp_path / "session.jsonl"
     path.write_text("", encoding="utf-8")
     service = WebSessionHeartbeatService(
         workspace=tmp_path,
         agent=SimpleNamespace(),
         runtime_manager=_FakeRuntimeManager(session),
-        main_task_service=SimpleNamespace(registry=None, store=store),
+        main_task_service=SimpleNamespace(registry=registry, store=store),
         session_manager=_FakeSessionManager(persisted, path),
+        reply_notifier=reply_notifier,
     )
     service._started = True
+    notice_bridge.register(
+        pending_reader=service.heartbeat_notice_payload,
+        consumed_sink=service.heartbeat_notice_consumed,
+    )
     return service
 
 
@@ -213,30 +214,75 @@ def _enqueue(service: WebSessionHeartbeatService, *, reason: str, dedupe_key: st
     return event
 
 
-def _bundle_messages(persisted: _FakePersistedSession) -> list[dict]:
-    return [
-        message
-        for message in persisted.messages
-        if (message.get("metadata") or {}).get("internal_prompt_kind") == "heartbeat_event_bundle"
-    ]
+def _delivered_keys() -> list[str]:
+    return list(
+        skill_roster_notice.notice_context_for(SCOPE).get("heartbeat_event_keys_delivered") or []
+    )
 
 
-def test_injection_success_then_model_failure_does_not_redeliver(tmp_path: Path) -> None:
+TERMINAL_KEY = "task-terminal:task:x:success:2026-11-01T17:03:47+08:00"
+TERMINAL_PAYLOAD = {"task_id": "task:x", "status": "success", "brief": "done"}
+
+
+async def test_wake_starts_an_empty_ordinary_turn_and_injects_events_as_a_notice_section(
+    tmp_path: Path,
+) -> None:
     persisted = _FakePersistedSession()
     store = _FakeStore()
-    session = _InjectThenBoomSession(persisted)
+    registry = _FakeRegistry()
+    session = _FrontdoorTurnSession(output="")
+    service = _build_service(tmp_path, session, persisted, store, registry=registry)
+    event = _enqueue(
+        service,
+        reason="task_terminal",
+        dedupe_key=TERMINAL_KEY,
+        payload=TERMINAL_PAYLOAD,
+    )
+
+    assert await service._run_session(KEY) is None
+
+    # 唤醒起的是空正文普通回合：事件正文不在 prompt 里，由通知节带进请求体。
+    assert len(session.prompts) == 1
+    wake_input = session.prompts[0]
+    assert isinstance(wake_input, UserInputMessage)
+    assert wake_input.content == ""
+    assert session.persist_transcript_flags == [True]
+    assert "heartbeat_internal" not in dict(wake_input.metadata or {})
+    assert "heartbeat_event_dedupe_keys" not in dict(wake_input.metadata or {})
+
+    assert len(session.notice_messages) == 1
+    notice = session.notice_messages[0]
+    assert str(notice.get("role") or "") == "user"
+    content = str(notice.get("content") or "")
+    assert content.startswith(skill_roster_notice.RUNTIME_NOTICE_MARKER)
+    assert "task:x" in content
+    assert "以下是后台事件，不是用户输入" in content
+
+    # 装配成功即销账：队列、outbox、台账一次到位。
+    assert service._events.peek_ready(KEY) == []
+    assert store.terminal_acks == [event.dedupe_key]
+    assert _delivered_keys() == [event.dedupe_key]
+    # 唤醒层不再自己发帧：助手行与 final 帧由普通回合收尾落。
+    assert registry.published == []
+
+
+async def test_model_failure_after_injection_does_not_redeliver(tmp_path: Path) -> None:
+    persisted = _FakePersistedSession()
+    store = _FakeStore()
+    session = _FrontdoorTurnSession(fail_after_assembly=True)
     service = _build_service(tmp_path, session, persisted, store)
     event = _enqueue(
         service,
         reason="task_terminal",
-        dedupe_key="task-terminal:task:x:success:2026-11-01T17:03:47+08:00",
-        payload={"task_id": "task:x", "status": "success", "brief": "done"},
+        dedupe_key=TERMINAL_KEY,
+        payload=TERMINAL_PAYLOAD,
     )
 
-    first_delay = asyncio.run(service._run_session(KEY))
+    assert await service._run_session(KEY) is None
 
-    assert session.prompt_calls == 1
-    assert len(_bundle_messages(persisted)) == 1
+    assert len(session.prompts) == 1
+    assert len(session.notice_messages) == 1
+    # 事件已被装配带走：模型失败不回到注入点重投，也不进退避计数。
     assert service._events.peek_ready(KEY) == []
     assert service._events.enqueue(
         session_id=KEY,
@@ -246,61 +292,329 @@ def test_injection_success_then_model_failure_does_not_redeliver(tmp_path: Path)
         payload=event.payload,
     ) is None
     assert store.terminal_acks == [event.dedupe_key]
-    assert persisted.metadata.get("handled_terminal_dedupe_keys") == [event.dedupe_key]
+    assert _delivered_keys() == [event.dedupe_key]
     assert service._non_node_error_failure_streaks == {}
-    assert first_delay is None
 
-    # 同一事件不会再有第二回合。模型失败不回到注入点，也不叠第二份事件束。
-    assert asyncio.run(service._run_session(KEY)) is None
-    assert session.prompt_calls == 1
-    assert len(_bundle_messages(persisted)) == 1
+    # 同一事件不会再有第二回合。
+    assert await service._run_session(KEY) is None
+    assert len(session.prompts) == 1
+    assert len(session.notice_messages) == 1
 
 
-def test_repair_turn_reuses_injected_bundle_without_second_injection(tmp_path: Path) -> None:
+async def test_failure_before_delivery_backs_off_only_the_still_queued_events(
+    tmp_path: Path,
+) -> None:
     persisted = _FakePersistedSession()
     store = _FakeStore()
-    session = _RepairSession(persisted)
+    session = _FrontdoorTurnSession(assemble=False, fail_after_assembly=True)
     service = _build_service(tmp_path, session, persisted, store)
     _enqueue(
         service,
         reason="task_terminal",
-        dedupe_key="task-terminal:task:x:success:2026-11-01T17:03:47+08:00",
-        payload={"task_id": "task:x", "status": "success", "brief": "done"},
+        dedupe_key=TERMINAL_KEY,
+        payload=TERMINAL_PAYLOAD,
     )
 
-    assert asyncio.run(service._run_session(KEY)) is None
+    delay = await service._run_session(KEY)
 
-    assert session.prompt_calls == 2
-    assert session.already_injected_calls == 1
-    assert len(_bundle_messages(persisted)) == 1
-    assert store.terminal_acks == ["task-terminal:task:x:success:2026-11-01T17:03:47+08:00"]
-    assistant_messages = [m for m in persisted.messages if m.get("role") == "assistant"]
-    assert assistant_messages
-    assert assistant_messages[-1]["content"] == "最终可见回复"
-
-
-def test_injection_failure_keeps_event_and_does_not_mark_source(tmp_path: Path) -> None:
-    persisted = _FakePersistedSession()
-    store = _FakeStore()
-    session = _InjectFailsSession()
-    service = _build_service(tmp_path, session, persisted, store)
-    _enqueue(
-        service,
-        reason="task_terminal",
-        dedupe_key="task-terminal:task:x:success:2026-11-01T17:03:47+08:00",
-        payload={"task_id": "task:x", "status": "success", "brief": "done"},
-    )
-
-    delay = asyncio.run(service._run_session(KEY))
-
-    assert session.prompt_calls == 1
-    assert _bundle_messages(persisted) == []
-    assert store.terminal_acks == []
-    assert service._events.peek_ready(KEY) != []
+    # 事件没进上下文：留在队列、源表不销账，按非 node_error 有界退避重投。
     assert delay == 60.0
-    assert service._non_node_error_failure_streaks[
-        (KEY, ("task_terminal",))
-    ] == 1
+    assert len(session.prompts) == 1
+    assert session.notice_messages == []
+    assert service._events.peek_ready(KEY) != []
+    assert store.terminal_acks == []
+    assert _delivered_keys() == []
+    assert service._non_node_error_failure_streaks[(KEY, ("task_terminal",))] == 1
+
+
+async def test_node_error_failure_before_delivery_keeps_the_node_backoff(tmp_path: Path) -> None:
+    persisted = _FakePersistedSession()
+    store = _FakeStore()
+    session = _FrontdoorTurnSession(assemble=False, fail_after_assembly=True)
+    service = _build_service(tmp_path, session, persisted, store)
+    _enqueue(
+        service,
+        reason="task_node_error",
+        dedupe_key="node-error:task:x:node:n:34",
+        payload={
+            "task_id": "task:x",
+            "node_id": "node:n",
+            "node_title": "node n",
+            "pause_row_id": 34,
+            "error_text": "boom",
+        },
+    )
+
+    delay = await service._run_session(KEY)
+
+    # node_error 不出队：按 node 持久计数 + 退避，源表 pause 行不销账。
+    assert delay == 60.0
+    assert service._events.peek_ready(KEY) != []
+    assert store.node_marks == []
+    assert _delivered_keys() == []
+
+
+async def test_node_error_injection_success_does_not_retry_or_escalate(tmp_path: Path) -> None:
+    persisted = _FakePersistedSession()
+    store = _FakeStore()
+    registry = _FakeRegistry()
+    session = _FrontdoorTurnSession(fail_after_assembly=True)
+    service = _build_service(tmp_path, session, persisted, store, registry=registry)
+    event = _enqueue(
+        service,
+        reason="task_node_error",
+        dedupe_key="node-error:task:x:node:n:34",
+        payload={
+            "task_id": "task:x",
+            "node_id": "node:n",
+            "node_title": "node n",
+            "pause_row_id": 34,
+            "error_text": "boom",
+        },
+    )
+
+    await service._run_session(KEY)
+
+    assert len(session.prompts) == 1
+    assert store.node_marks == [34]
+    assert service._events.peek_ready(KEY) == []
+    assert service._task_node_error_failure_streaks == {}
+    assert service._non_node_error_failure_streaks == {}
+    assert _delivered_keys() == [event.dedupe_key]
+    # 升级通知只在"没投出去却连续失败"时由运行时兜底发；已注入后不再发。
+    assert registry.published == []
+
+
+@pytest.mark.parametrize(
+    ("state", "inbound_hold"),
+    [
+        (SimpleNamespace(status="idle", is_running=True), ""),
+        (SimpleNamespace(status="running", is_running=False), ""),
+        (SimpleNamespace(status="idle", is_running=False), "manual_compression"),
+    ],
+)
+async def test_busy_session_keeps_events_for_the_next_hop(
+    tmp_path: Path,
+    state: SimpleNamespace,
+    inbound_hold: str,
+) -> None:
+    persisted = _FakePersistedSession()
+    store = _FakeStore()
+    session = _FrontdoorTurnSession(state=state, inbound_hold=inbound_hold)
+    service = _build_service(tmp_path, session, persisted, store)
+    _enqueue(
+        service,
+        reason="task_terminal",
+        dedupe_key=TERMINAL_KEY,
+        payload=TERMINAL_PAYLOAD,
+    )
+
+    delay = await service._run_session(KEY)
+
+    # 会话在跑就不起回合：事件留队列，由这一回合的下一跳通知装配带走。
+    assert session.prompts == []
+    assert service._events.peek_ready(KEY) != []
+    assert store.terminal_acks == []
+    assert _delivered_keys() == []
+    assert delay == 1.0
+
+
+async def test_already_delivered_key_is_silently_consumed_without_a_model_turn(
+    tmp_path: Path,
+) -> None:
+    persisted = _FakePersistedSession()
+    store = _FakeStore()
+    session = _FrontdoorTurnSession()
+    service = _build_service(tmp_path, session, persisted, store)
+    skill_roster_notice.set_notice_context(
+        SCOPE,
+        {"heartbeat_event_keys_delivered": ["frontdoor-node-message:m1"]},
+    )
+    _enqueue(
+        service,
+        reason="frontdoor_node_message",
+        dedupe_key="frontdoor-node-message:m1",
+        payload={"message_id": "m1"},
+    )
+
+    assert await service._run_session(KEY) is None
+
+    # 已注入过的去重键在这里静默销账，不进上下文第二次，也不跑模型。
+    assert session.prompts == []
+    assert service._events.peek_ready(KEY) == []
+    assert store.frontdoor_marks == ["m1"]
+
+
+async def test_restored_notice_ledger_does_not_redeliver_after_a_restart(tmp_path: Path) -> None:
+    """台账随连续性侧车落盘：进程内表清空、只把侧车载荷灌回来，同一事件也不重投。"""
+    persisted = _FakePersistedSession()
+    store = _FakeStore()
+    session = _FrontdoorTurnSession()
+    service = _build_service(tmp_path, session, persisted, store)
+    _enqueue(
+        service,
+        reason="task_terminal",
+        dedupe_key=TERMINAL_KEY,
+        payload=TERMINAL_PAYLOAD,
+    )
+    await service._run_session(KEY)
+    assert _delivered_keys() == [TERMINAL_KEY]
+
+    sidecar_payload = skill_roster_notice.notice_context_for(SCOPE)
+    skill_roster_notice.clear_skill_roster_notice_stores()
+    skill_roster_notice.set_notice_context(SCOPE, sidecar_payload)
+
+    # 新进程：事件队列是空的，源表重放把同一个去重键再入队一次。
+    restarted_store = _FakeStore()
+    restarted_session = _FrontdoorTurnSession()
+    restarted = _build_service(tmp_path, restarted_session, persisted, restarted_store)
+    _enqueue(
+        restarted,
+        reason="task_terminal",
+        dedupe_key=TERMINAL_KEY,
+        payload=TERMINAL_PAYLOAD,
+    )
+
+    assert await restarted._run_session(KEY) is None
+
+    assert restarted_session.prompts == []
+    assert restarted_session.notice_messages == []
+    assert restarted._events.peek_ready(KEY) == []
+    # 源表照样销账（否则 outbox 会一直重放同一条）。
+    assert restarted_store.terminal_acks == [TERMINAL_KEY]
+
+
+async def test_previous_shutdown_cycle_bundle_does_not_swallow_the_next_wake(
+    tmp_path: Path,
+) -> None:
+    """shutdown_resume 的去重键按台账行分期：上一轮已注入的束不能让本轮唤醒静默作废。
+
+    实盘 2026-12-08：会话在 11-08 已被关机唤醒过一次，转录里留着恒定键
+    `shutdown-resume:<key>` 的事件束；再次重启时注入前查重把新事件当成"已注入"，
+    直接消费台账行、不跑模型，会话停在「已暂停」。台账只按去重键认，新周期必须照常起回合。
+    """
+    persisted = _FakePersistedSession()
+    store = _FakeStore()
+    session = _FrontdoorTurnSession()
+    service = _build_service(tmp_path, session, persisted, store)
+    skill_roster_notice.set_notice_context(
+        SCOPE,
+        {"heartbeat_event_keys_delivered": [f"shutdown-resume:{KEY}:2026-11-08T22:52:16+08:00"]},
+    )
+    _enqueue(
+        service,
+        reason="shutdown_resume",
+        dedupe_key=f"shutdown-resume:{KEY}:2026-12-08T00:38:55+08:00",
+        payload={"session_id": KEY, "event_reason": "shutdown_resume"},
+    )
+
+    await service._run_session(KEY)
+
+    assert len(session.prompts) == 1
+    assert len(session.notice_messages) == 1
+    assert service._events.peek_ready(KEY) == []
+    assert store.shutdown_marks == [("session", KEY)]
+    assert _delivered_keys() == [
+        f"shutdown-resume:{KEY}:2026-11-08T22:52:16+08:00",
+        f"shutdown-resume:{KEY}:2026-12-08T00:38:55+08:00",
+    ]
+
+
+async def test_silent_turn_neither_notifies_the_channel_nor_publishes_an_ack(
+    tmp_path: Path,
+) -> None:
+    persisted = _FakePersistedSession()
+    store = _FakeStore()
+    registry = _FakeRegistry()
+    notified: list[tuple[str, str]] = []
+
+    async def _notifier(session_id: str, text: str) -> None:
+        notified.append((str(session_id), str(text)))
+
+    session = _FrontdoorTurnSession(output="", is_silent_reply=True)
+    service = _build_service(
+        tmp_path, session, persisted, store, registry=registry, reply_notifier=_notifier
+    )
+    _enqueue(
+        service,
+        reason="task_terminal",
+        dedupe_key=TERMINAL_KEY,
+        payload=TERMINAL_PAYLOAD,
+    )
+
+    assert await service._run_session(KEY) is None
+
+    # 静默回合不推渠道、不补机器 ACK、也不起修复轮。
+    assert notified == []
+    assert registry.published == []
+    assert len(session.prompts) == 1
+
+
+async def test_visible_turn_notifies_the_channel_without_publishing_heartbeat_frames(
+    tmp_path: Path,
+) -> None:
+    persisted = _FakePersistedSession()
+    store = _FakeStore()
+    registry = _FakeRegistry()
+    notified: list[tuple[str, str]] = []
+
+    async def _notifier(session_id: str, text: str) -> None:
+        notified.append((str(session_id), str(text)))
+
+    session = _FrontdoorTurnSession(output="任务已完成")
+    service = _build_service(
+        tmp_path, session, persisted, store, registry=registry, reply_notifier=_notifier
+    )
+    _enqueue(
+        service,
+        reason="task_terminal",
+        dedupe_key=TERMINAL_KEY,
+        payload=TERMINAL_PAYLOAD,
+    )
+
+    assert await service._run_session(KEY) is None
+
+    # 唤醒回合没有入站方在等回复：这里只补渠道投递；助手行/角标/目录补丁归普通回合。
+    assert notified == [(KEY, "任务已完成")]
+    assert registry.published == []
+    assert persisted.messages == []
+
+
+async def test_delivery_failure_bundle_has_no_machine_gate(tmp_path: Path) -> None:
+    """纯 delivery_failure 束不再被机器闸门挡掉渠道回复，由模型自己 silent 收尾。"""
+    persisted = _FakePersistedSession()
+    store = _FakeStore()
+    registry = _FakeRegistry()
+    notified: list[tuple[str, str]] = []
+
+    async def _notifier(session_id: str, text: str) -> None:
+        notified.append((str(session_id), str(text)))
+
+    session = _FrontdoorTurnSession(output="已收到，改用被动窗口提醒你")
+    service = _build_service(
+        tmp_path, session, persisted, store, registry=registry, reply_notifier=_notifier
+    )
+    _enqueue(
+        service,
+        reason="delivery_failure",
+        dedupe_key="delivery-failure:obx-1",
+        payload={
+            "session_id": KEY,
+            "outbox_id": "obx-1",
+            "kind": "active_denied",
+            "external_key": KEY,
+        },
+    )
+
+    assert await service._run_session(KEY) is None
+
+    assert len(session.prompts) == 1
+    assert len(session.notice_messages) == 1
+    content = str(session.notice_messages[0].get("content") or "")
+    assert "权限类失败不要反复重试" in content
+    assert "最后调用 silent 收尾" in content
+    # 机器闸门已删：模型给了可见正文就照常投递渠道。
+    assert notified == [(KEY, "已收到，改用被动窗口提醒你")]
 
 
 @pytest.mark.parametrize(
@@ -371,7 +685,7 @@ def test_consume_at_injection_marks_every_source_once(
 ) -> None:
     persisted = _FakePersistedSession()
     store = _FakeStore()
-    service = _build_service(tmp_path, _InjectFailsSession(), persisted, store)
+    service = _build_service(tmp_path, _FrontdoorTurnSession(), persisted, store)
     event = _enqueue(service, reason=reason, dedupe_key=dedupe_key, payload=payload)
 
     service._consume_heartbeat_events_at_injection(KEY, [event], persisted)
@@ -399,118 +713,84 @@ def test_consume_at_injection_marks_every_source_once(
         assert store.stall_acks == []
 
 
-def test_attachment_failure_does_not_suppress_the_channel_reply() -> None:
-    """附件失败与投递失败是两条 reason：前者正文已送达，模型必须还能回话/重发。"""
-    assert WebSessionHeartbeatService._events_are_delivery_failure_only(
-        [SimpleNamespace(reason="delivery_failure")]
+def test_removed_heartbeat_mechanisms_are_gone() -> None:
+    """内部回合那一族已删：不再有内部输入构造、强制可见回复、修复轮与机器 ACK。"""
+    for name in (
+        "_build_heartbeat_user_input",
+        "_build_heartbeat_stable_rules",
+        "_events_require_visible_reply",
+        "_events_are_delivery_failure_only",
+        "_internal_ack_label",
+        "_clear_preserved_inflight_turn",
+        "_split_handled_terminal_events",
+        "_consume_handled_terminal_events",
+        "_merge_handled_terminal_keys",
+        "_normalize_handled_terminal_keys",
+        "_handled_terminal_keys_from_session",
+        "_adopt_interrupted_turn_id_for_resume",
+        "prompt_heartbeat",
+    ):
+        assert not hasattr(WebSessionHeartbeatService, name), name
+    assert not hasattr(RuntimeAgentSession, "prompt_heartbeat")
+
+
+async def test_notice_bridge_registers_on_start_and_clears_on_stop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _NoopScanner:
+        def __init__(self, **kwargs) -> None:
+            _ = kwargs
+
+        async def start(self) -> None:
+            return None
+
+        async def stop(self) -> None:
+            return None
+
+    monkeypatch.setattr("g3ku.heartbeat.node_error_scanner.NodeErrorScanner", _NoopScanner)
+    monkeypatch.setattr(
+        "g3ku.heartbeat.frontdoor_message_scanner.FrontdoorMessageScanner", _NoopScanner
     )
-    assert not WebSessionHeartbeatService._events_are_delivery_failure_only(
-        [SimpleNamespace(reason="attachment_failure")]
+    monkeypatch.setattr(
+        "g3ku.heartbeat.session_message_scanner.SessionMessageScanner", _NoopScanner
     )
-    assert not WebSessionHeartbeatService._events_are_delivery_failure_only(
-        [
-            SimpleNamespace(reason="attachment_failure"),
-            SimpleNamespace(reason="delivery_failure"),
-        ]
-    )
-
-
-def test_already_injected_event_is_consumed_without_a_model_turn(tmp_path: Path) -> None:
-    persisted = _FakePersistedSession()
-    persisted.add_message(
-        "user",
-        "old bundle",
-        metadata={
-            "internal_prompt_kind": "heartbeat_event_bundle",
-            "prompt_visible": True,
-            "ui_visible": False,
-            "heartbeat_event_dedupe_keys": ["frontdoor-node-message:m1"],
-        },
-    )
-    store = _FakeStore()
-    session = _InjectThenBoomSession(persisted)
-    service = _build_service(tmp_path, session, persisted, store)
-    _enqueue(
-        service,
-        reason="frontdoor_node_message",
-        dedupe_key="frontdoor-node-message:m1",
-        payload={"message_id": "m1"},
-    )
-
-    assert asyncio.run(service._run_session(KEY)) is None
-
-    assert session.prompt_calls == 0
-    assert len(_bundle_messages(persisted)) == 1
-    assert service._events.peek_ready(KEY) == []
-    assert store.frontdoor_marks == ["m1"]
-
-
-def test_previous_shutdown_cycle_bundle_does_not_swallow_the_next_wake(tmp_path: Path) -> None:
-    """shutdown_resume 的去重键按台账行分期：上一轮已注入的束不能让本轮唤醒静默作废。
-
-    实盘 2026-12-08：会话在 11-08 已被关机唤醒过一次，转录里留着恒定键
-    `shutdown-resume:<key>` 的事件束；再次重启时注入前查重把新事件当成"已注入"，
-    直接消费台账行、不跑模型，会话停在「已暂停」。
-    """
-    persisted = _FakePersistedSession()
-    persisted.add_message(
-        "user",
-        "previous shutdown bundle",
-        metadata={
-            "internal_prompt_kind": "heartbeat_event_bundle",
-            "prompt_visible": True,
-            "ui_visible": False,
-            "heartbeat_event_dedupe_keys": [f"shutdown-resume:{KEY}:2026-11-08T22:52:16+08:00"],
-        },
-    )
-    store = _FakeStore()
-    session = _InjectThenBoomSession(persisted)
-    service = _build_service(tmp_path, session, persisted, store)
-    _enqueue(
-        service,
-        reason="shutdown_resume",
-        dedupe_key=f"shutdown-resume:{KEY}:2026-12-08T00:38:55+08:00",
-        payload={"session_id": KEY, "event_reason": "shutdown_resume"},
+    monkeypatch.setattr(
+        "g3ku.heartbeat.session_service.SessionOwnedProcessScanner", _NoopScanner
     )
 
-    asyncio.run(service._run_session(KEY))
-
-    assert session.prompt_calls == 1
-    assert len(_bundle_messages(persisted)) == 2
-    assert service._events.peek_ready(KEY) == []
-    assert store.shutdown_marks == [("session", KEY)]
-
-
-def test_node_error_injection_success_does_not_retry_or_escalate(tmp_path: Path) -> None:
     persisted = _FakePersistedSession()
     store = _FakeStore()
-    session = _InjectThenBoomSession(persisted)
-    service = _build_service(tmp_path, session, persisted, store)
-    event = _enqueue(
-        service,
-        reason="task_node_error",
-        dedupe_key="node-error:task:x:node:n:34",
-        payload={
-            "task_id": "task:x",
-            "node_id": "node:n",
-            "node_title": "node n",
-            "pause_row_id": 34,
-            "error_text": "boom",
-        },
+    path = tmp_path / "session.jsonl"
+    path.write_text("", encoding="utf-8")
+    service = WebSessionHeartbeatService(
+        workspace=tmp_path,
+        agent=SimpleNamespace(),
+        runtime_manager=_FakeRuntimeManager(_FrontdoorTurnSession()),
+        main_task_service=SimpleNamespace(registry=None, store=store),
+        session_manager=_FakeSessionManager(persisted, path),
     )
 
-    asyncio.run(service._run_session(KEY))
+    assert notice_bridge.pending_events(KEY) is None
+    await service.start()
+    try:
+        _enqueue(
+            service,
+            reason="task_terminal",
+            dedupe_key=TERMINAL_KEY,
+            payload=TERMINAL_PAYLOAD,
+        )
+        payload = notice_bridge.pending_events(KEY)
+        assert payload is not None
+        assert payload["keys"] == [TERMINAL_KEY]
+        assert "task:x" in str(payload.get("text") or "")
+    finally:
+        await service.stop()
 
-    assert session.prompt_calls == 1
-    assert store.node_marks == [34]
-    assert service._events.peek_ready(KEY) == []
-    assert service._task_node_error_failure_streaks == {}
-    assert service._non_node_error_failure_streaks == {}
-    assert len(_bundle_messages(persisted)) == 1
-    assert event.dedupe_key not in (persisted.metadata.get("handled_terminal_dedupe_keys") or [])
+    assert notice_bridge.pending_events(KEY) is None
 
 
-def _build_session_agent(persisted: _FakePersistedSession):
+def _build_session_agent(persisted: _FakePersistedSession) -> RuntimeAgentSession:
     class _Sessions:
         def __init__(self) -> None:
             self.saves = 0
@@ -523,96 +803,51 @@ def _build_session_agent(persisted: _FakePersistedSession):
             _ = session
             self.saves += 1
 
-    class _Agent(RuntimeAgentSession):
-        async def _prompt_locked(self, user_input, **kwargs):
-            _ = user_input
-            self.locked_calls += 1
-            self.locked_kwargs = dict(kwargs)
-            return SimpleNamespace(output="ok")
-
-    agent = object.__new__(_Agent)
+    agent = object.__new__(RuntimeAgentSession)
     agent._loop = SimpleNamespace(sessions=_Sessions())
     agent._state = SimpleNamespace(session_key=KEY)
     agent._active_turn_id = None
-    agent._turn_lock = asyncio.Lock()
-    agent.locked_calls = 0
-    agent.locked_kwargs = {}
     return agent
 
 
-def _heartbeat_input(*, text: str = "bundle", keys: list[str] | None = None) -> UserInputMessage:
+def _heartbeat_metadata_input() -> UserInputMessage:
     return UserInputMessage(
-        content=text,
+        content="bundle",
         metadata={
             "heartbeat_internal": True,
             "heartbeat_stable_rules_text": "rules",
-            "heartbeat_event_bundle_text": text,
-            "heartbeat_event_dedupe_keys": list(keys or ["k1"]),
+            "heartbeat_event_bundle_text": "bundle",
+            "heartbeat_event_dedupe_keys": ["k1"],
         },
     )
 
 
-def test_session_agent_injection_result_is_idempotent_and_keeps_one_bundle() -> None:
-    persisted = _FakePersistedSession()
-    agent = _build_session_agent(persisted)
-    injected = []
+def test_heartbeat_metadata_is_no_longer_an_internal_prompt_source() -> None:
+    """`heartbeat_internal` 分支已删：心跳唤醒是普通回合，走可见用户回合那条道。"""
+    agent = _build_session_agent(_FakePersistedSession())
 
-    result = asyncio.run(
-        agent.prompt_heartbeat(
-            _heartbeat_input(),
-            on_injected=lambda value: _collect(injected, value),
-        )
+    assert agent._internal_prompt_source(_heartbeat_metadata_input()) is None
+    assert agent._internal_prompt_source(UserInputMessage(content="", metadata={})) is None
+    assert (
+        agent._internal_prompt_source(UserInputMessage(content="", metadata={"cron_internal": True}))
+        == "cron"
     )
 
-    assert result.output == "ok"
-    assert len(injected) == 1
-    assert injected[0].event_bundle_added is True
-    assert agent.locked_kwargs.get("internal_prompt_already_persisted") is True
-    assert agent.locked_kwargs.get("preserve_internal_event_bundle") is True
-    assert len(_bundle_messages(persisted)) == 1
-    assert len([m for m in persisted.messages if (m.get("metadata") or {}).get("internal_prompt_kind") == "heartbeat_rule"]) == 1
 
-    second = asyncio.run(
-        agent._persist_internal_prompt_messages(
-            user_input=_heartbeat_input(),
-            internal_source="heartbeat",
-        )
-    )
-    assert second is not None
-    assert second.event_bundle_already_present is True
-    assert second.event_bundle_added is False
-    assert len(_bundle_messages(persisted)) == 1
-
-    # 同一 key 再注入：只认已存在，不加第二份；repair 路径不再注入、不再回调。
-    agent.locked_calls = 0
-    asyncio.run(agent.prompt_heartbeat(_heartbeat_input(), already_injected=True))
-    assert agent.locked_calls == 1
-    assert len(_bundle_messages(persisted)) == 1
-
-
-def test_session_agent_prompt_heartbeat_raises_before_model_when_not_injected() -> None:
+async def test_persist_internal_prompt_messages_only_handles_cron() -> None:
     persisted = _FakePersistedSession()
     agent = _build_session_agent(persisted)
-    injected = []
 
-    with pytest.raises(InternalPromptInjectionError):
-        asyncio.run(
-            agent.prompt_heartbeat(
-                _heartbeat_input(text=""),
-                on_injected=lambda value: _collect(injected, value),
-            )
-        )
+    result = await agent._persist_internal_prompt_messages(
+        user_input=_heartbeat_metadata_input(),
+        internal_source="heartbeat",
+    )
 
-    assert injected == []
-    assert agent.locked_calls == 0
-    assert _bundle_messages(persisted) == []
+    assert result is None
+    assert persisted.messages == []
 
 
-async def _collect(target: list, value) -> None:
-    target.append(value)
-
-
-def test_failed_heartbeat_turn_preserves_event_bundle_but_discards_rules() -> None:
+def test_discard_internal_prompt_messages_leaves_heartbeat_rows_alone() -> None:
     persisted = _FakePersistedSession()
     agent = _build_session_agent(persisted)
     persisted.add_message(
@@ -641,7 +876,19 @@ def test_failed_heartbeat_turn_preserves_event_bundle_but_discards_rules() -> No
         preserve_kinds={"heartbeat_event_bundle"},
     )
 
-    assert flipped == 1
-    assert (persisted.messages[0].get("metadata") or {}).get("_transcript_state") == "discarded"
-    assert (persisted.messages[1].get("metadata") or {}).get("_transcript_state") != "discarded"
-    assert injected_heartbeat_event_keys(persisted) == {"k1"}
+    # 心跳内部提示词不再落盘，也就不在回收名单里；cron 那两族仍会被翻成 discarded。
+    assert flipped == 0
+    assert (persisted.messages[0].get("metadata") or {}).get("_transcript_state") is None
+    assert (persisted.messages[1].get("metadata") or {}).get("_transcript_state") is None
+
+    persisted.add_message(
+        "user",
+        "cron rules",
+        metadata={
+            "internal_prompt_kind": "cron_rule",
+            "_transcript_turn_id": "t2",
+            "prompt_visible": True,
+        },
+    )
+    assert agent._discard_internal_prompt_messages(persisted, "t2") == 1
+    assert (persisted.messages[2].get("metadata") or {}).get("_transcript_state") == "discarded"

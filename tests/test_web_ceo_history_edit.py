@@ -31,7 +31,7 @@ def _assistant(turn_id: str, content: str = "a", **metadata) -> dict:
 
 
 def _internal_user(turn_id: str) -> dict:
-    return _user(turn_id, "internal", heartbeat_internal=True, ui_visible=False)
+    return _user(turn_id, "internal", cron_internal=True, ui_visible=False)
 
 
 # ---------- resolve_truncation_boundary ----------
@@ -64,8 +64,8 @@ def test_boundary_expands_user_run_and_requires_run_first():
 
 
 def test_boundary_crosses_internal_rows_to_last_user_turn():
-    # 内部轮不写边界快照：锚点跨过心跳的内部 user 行与可见回复，回到 t1。
-    messages = [_user("t1"), _internal_user("h1"), _assistant("h1", source="heartbeat"), _user("t2")]
+    # 内部轮不写边界快照：锚点跨过 cron 的内部 user 行与可见回复，回到 t1。
+    messages = [_user("t1"), _internal_user("h1"), _assistant("h1", source="cron"), _user("t2")]
     resolution = resolve_truncation_boundary(messages, "t2", available_boundary_turn_ids={"t1"})
     assert resolution.boundary_index == 3
     assert resolution.eligible is True
@@ -158,11 +158,11 @@ def test_gates_dispatch_in_own_region_blocks_only_while_unfinished():
 
 
 def test_gates_echo_rows_are_not_dispatch_points():
-    # 心跳回复顺口提到的任务号（已在 t1 的回复里出现过）不建立新派发。
+    # cron 内部回复顺口提到的任务号（已在 t1 的回复里出现过）不建立新派发。
     messages = [
         _user("t1"),
         _assistant("t1", task_ids=["task:x"]),
-        _assistant("h1", source="heartbeat", task_ids=["task:x"]),
+        _assistant("h1", source="cron", task_ids=["task:x"]),
         _user("t2"),
         _assistant("t2"),
         _user("t3"),
@@ -177,12 +177,12 @@ def test_gates_echo_rows_are_not_dispatch_points():
 
 
 def test_gates_dispatch_recorded_after_internal_reply_still_counts():
-    # 派发记录可以在心跳回复之后才落进转录：它仍属被点击消息自己的区间。
+    # 派发记录可以在 cron 内部回复之后才落进转录：它仍属被点击消息自己的区间。
     messages = [
         _user("t1"),
         _assistant("t1"),
         _user("t2"),
-        _assistant("h1", source="heartbeat"),
+        _assistant("h1", source="cron"),
         _assistant("t2", task_ids=["task:x"]),
     ]
     gates = compute_edit_fork_gates(

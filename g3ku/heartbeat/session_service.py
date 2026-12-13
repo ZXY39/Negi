@@ -1516,7 +1516,7 @@ class WebSessionHeartbeatService:
                 session.updated_at = datetime.now()
             reply_already_persisted = True
             # 同 turn 同正文的覆盖只是重写同一行，不是「一条新回复」；正文真变了
-            # （心跳修复轮重写）才算，未读角标也就该亮。
+            # （升级通知重写）才算，未读角标也就该亮。
             reply_seq_changed = previous_text != next_text
         if reply_seq_changed:
             try:

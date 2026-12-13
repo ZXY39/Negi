@@ -8,7 +8,9 @@ from types import SimpleNamespace
 import pytest
 
 from g3ku.core.messages import UserInputMessage
+from g3ku.heartbeat import notice_bridge
 from g3ku.heartbeat.session_service import WebSessionHeartbeatService
+from g3ku.runtime import skill_roster_notice
 from g3ku.session.manager import SessionManager
 from main.protocol import now_iso
 from main.service.runtime_service import MainRuntimeService
@@ -25,6 +27,17 @@ from main.service.task_stall_notifier import (
     running_tool_deadline,
     stall_bucket_minutes,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolated_notice_ledgers():
+    """通知台账与桥接回调都是进程级单例，用例之间必须从空开始。"""
+    skill_roster_notice.clear_skill_roster_notice_stores()
+    notice_bridge.clear()
+    yield
+    notice_bridge.clear()
+    skill_roster_notice.clear_skill_roster_notice_stores()
+
 
 
 class _DummyChatBackend:
@@ -55,24 +68,47 @@ class _RuntimeManager:
 
 
 class _FakeHeartbeatSession:
-    def __init__(self, *, output: str = "") -> None:
+    """普通回合替身：`prompt` 里照前门那处唯一装配点做通知节装配 + 销账。"""
+
+    def __init__(self, *, output: str = "", session_key: str = "") -> None:
         self.state = SimpleNamespace(status="idle", is_running=False)
         self.prompts: list[UserInputMessage] = []
-        self._listeners = set()
+        self.notice_messages: list[dict] = []
         self._output = output
+        self._session_key = str(session_key or "")
 
     def subscribe(self, listener):
-        self._listeners.add(listener)
+        _ = listener
 
         def _unsubscribe() -> None:
-            self._listeners.discard(listener)
+            return None
 
         return _unsubscribe
 
     async def prompt(self, user_message, persist_transcript: bool = False) -> SimpleNamespace:
         _ = persist_transcript
         self.prompts.append(user_message)
+        payload = notice_bridge.pending_events(self._session_key)
+        if payload is not None:
+            message, _ = skill_roster_notice.deliver_for_scope(
+                skill_roster_notice.session_scope_key(self._session_key),
+                [],
+                now=now_iso(),
+                heartbeat_events=payload,
+            )
+            if message is not None:
+                self.notice_messages.append(dict(message))
+                notice_bridge.mark_consumed(self._session_key, payload)
         return SimpleNamespace(output=self._output)
+
+
+def _wire_notice_bridge(service: WebSessionHeartbeatService) -> WebSessionHeartbeatService:
+    service._started = True
+    notice_bridge.register(
+        pending_reader=service.heartbeat_notice_payload,
+        consumed_sink=service.heartbeat_notice_consumed,
+    )
+    return service
 
 
 class _Registry:
@@ -157,12 +193,12 @@ async def test_task_stall_notifier_emits_and_resets_after_visible_output(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_task_stall_heartbeat_prompt_includes_diagnostics_and_actions(tmp_path: Path) -> None:
+async def test_task_stall_notice_section_includes_the_diagnostics(tmp_path: Path) -> None:
     session_id = "web:ceo-stall"
     session_manager = SessionManager(tmp_path)
     persisted = session_manager.get_or_create(session_id)
     session_manager.save(persisted)
-    live_session = _FakeHeartbeatSession()
+    live_session = _FakeHeartbeatSession(session_key=session_id)
     service = MainRuntimeService(
         chat_backend=_DummyChatBackend(),
         workspace_root=tmp_path,
@@ -179,12 +215,14 @@ async def test_task_stall_heartbeat_prompt_includes_diagnostics_and_actions(tmp_
         last_visible_output_at="2026-03-24T00:00:00+00:00",
         last_stall_notice_bucket_minutes=10,
     )
-    heartbeat = WebSessionHeartbeatService(
-        workspace=tmp_path,
-        agent=SimpleNamespace(tool_execution_manager=None),
-        runtime_manager=_RuntimeManager(live_session),
-        main_task_service=service,
-        session_manager=session_manager,
+    heartbeat = _wire_notice_bridge(
+        WebSessionHeartbeatService(
+            workspace=tmp_path,
+            agent=SimpleNamespace(tool_execution_manager=None),
+            runtime_manager=_RuntimeManager(live_session),
+            main_task_service=service,
+            session_manager=session_manager,
+        )
     )
     heartbeat.enqueue_task_stall_payload(
         service.build_task_stall_payload(
@@ -193,66 +231,74 @@ async def test_task_stall_heartbeat_prompt_includes_diagnostics_and_actions(tmp_
             last_visible_output_at="2026-03-24T00:00:00+00:00",
         )
     )
-    heartbeat._started = True
 
     next_delay = await heartbeat._run_session(session_id)
 
     assert next_delay is None
     assert len(live_session.prompts) == 1
-    prompt = str(live_session.prompts[0].content)
-    assert "suspected_stall" in prompt
-    assert "task_progress(task_id)" in prompt
-    assert "Perf in stall window" in prompt
-    assert "stop_tool_execution" not in prompt  # 该工具进不了前门 exposure，提示词不许承诺
-    assert task.task_id in prompt
-    assert "may be stalled" in prompt
+    # 唤醒起的是空正文普通回合；停滞束随 `[RUNTIME_NOTICE]` 的一节进请求体。
+    assert str(live_session.prompts[0].content) == ""
+    assert len(live_session.notice_messages) == 1
+    notice_text = str(live_session.notice_messages[0].get("content") or "")
+    assert notice_text.startswith(skill_roster_notice.RUNTIME_NOTICE_MARKER)
+    assert "suspected_stall" in notice_text
+    assert "Perf in stall window" in notice_text
+    assert "stop_tool_execution" not in notice_text  # 该工具进不了前门 exposure，正文不许承诺
+    assert task.task_id in notice_text
+    assert "may be stalled" in notice_text
+    assert heartbeat._events.peek_ready(session_id) == []
     await service.close()
 
 
-def test_task_stall_guidance_names_the_exits_that_end_the_repetition(tmp_path: Path) -> None:
-    """停滞轮要自带「重投怎么停」：节点级处置与向用户汇报都不算停。
+def test_task_stall_bundle_carries_facts_only_and_no_disposition_guidance(tmp_path: Path) -> None:
+    """停滞束只留事实行：处置指引已从 prompt_lane 清空，由拿到这些数的人自己判断。
 
-    实盘同一条会话收到五条停滞束。前三条里会话按规则做了 resume、keep_paused，也给用户写了
-    长正文，重投照旧；束里那一行还把两小时前的截止时间说成「仍在截止时间内」，读起来像「节点
-    合法在忙，不用处置」。于是"已经管过了"与"还会再来"之间的账只能靠猜。这一段就是猜不出来的
-    那句判据。
+    旧契约在稳定规则段里教模型「重投怎么停」（`action=pause/fail/success`、
+    `subtree_not_fully_paused`、`task_progress(task_id)` 等）。内部回合删除后那条稳定规则段
+    整体没了；事件束头部只留一句通用提醒：无需告知用户时用 silent 收尾。
     """
-    from g3ku.heartbeat.session_events import SessionHeartbeatEventQueue
+    from g3ku.heartbeat.prompt_lane import build_heartbeat_prompt_lane
 
-    service = WebSessionHeartbeatService(
-        workspace=tmp_path,
-        agent=None,
-        runtime_manager=None,
-        main_task_service=None,
-        session_manager=None,
-        reply_notifier=None,
+    event = {
+        "event_reason": "task_stall",
+        "task_id": "task:abcd",
+        "title": "guidance",
+        "reason": "suspected_stall",
+        "stalled_minutes": 20,
+        "bucket_minutes": 20,
+        "last_visible_output_at": "2026-11-02T09:33:36+00:00",
+        "brief_text": "b",
+        "latest_node_summary": "n",
+        "runtime_summary_excerpt": "r",
+        "delivery_index": 2,
+    }
+    lane = build_heartbeat_prompt_lane(
+        provider_model="",
+        stable_rules_text="",
+        events=[event],
     )
-    event = SessionHeartbeatEventQueue().enqueue(
-        session_id="web:ceo-stall-guidance",
-        source="main_runtime",
-        reason="task_stall",
-        dedupe_key="task-stall:task:abcd:20:2026-11-02T09:33:36+00:00",
-        payload={
-            "task_id": "task:abcd",
-            "title": "guidance",
-            "reason": "suspected_stall",
-            "stalled_minutes": 20,
-            "bucket_minutes": 20,
-        },
-        delay_seconds=0.0,
-    )
+    text = str(lane.event_bundle_text)
 
-    prompt = service._build_heartbeat_stable_rules([event])
-
-    assert "only a task-level state stops it" in prompt
-    assert "keep_paused on nodes and replying to the user both leave that count" in prompt
-    assert "the bundle's `Delivery` line counts" in prompt
-    assert "action=pause" in prompt
-    assert "action=fail" in prompt
-    assert "action=success" in prompt
-    assert "subtree_not_fully_paused" in prompt
-    # 模型侧的动作面只有 resume/keep_paused/fail/success/pause，没有 cancel 工具，提示词不许点名它
-    assert "or cancel the task" not in prompt
+    # 事实行照旧在。
+    assert "- Task guidance (task:abcd) may be stalled" in text
+    assert "Reason: suspected_stall" in text
+    assert "Silent for: 20 min" in text
+    assert "Trigger bucket: 20 min" in text
+    assert "Delivery: 2 notice(s) for this silent window" in text
+    assert "Silence measured from: " in text
+    # 头部那句通用提醒。
+    assert "以下是后台事件，不是用户输入" in text
+    assert "最后调用 silent 收尾" in text
+    # 处置指引一条都不剩。
+    assert "only a task-level state stops it" not in text
+    assert "keep_paused on nodes" not in text
+    assert "the bundle's `Delivery` line counts" not in text
+    assert "action=pause" not in text
+    assert "action=fail" not in text
+    assert "action=success" not in text
+    assert "subtree_not_fully_paused" not in text
+    assert "task_progress(" not in text
+    assert "or cancel the task" not in text
 
 
 @pytest.mark.asyncio
@@ -268,7 +314,7 @@ async def test_task_stall_bundle_prints_the_anchor_it_measures_and_past_tenses_t
     session_manager = SessionManager(tmp_path)
     persisted = session_manager.get_or_create(session_id)
     session_manager.save(persisted)
-    live_session = _FakeHeartbeatSession()
+    live_session = _FakeHeartbeatSession(session_key=session_id)
     service = MainRuntimeService(
         chat_backend=_DummyChatBackend(),
         workspace_root=tmp_path,
@@ -306,12 +352,14 @@ async def test_task_stall_bundle_prints_the_anchor_it_measures_and_past_tenses_t
             ],
         },
     )
-    heartbeat = WebSessionHeartbeatService(
-        workspace=tmp_path,
-        agent=SimpleNamespace(tool_execution_manager=None),
-        runtime_manager=_RuntimeManager(live_session),
-        main_task_service=service,
-        session_manager=session_manager,
+    heartbeat = _wire_notice_bridge(
+        WebSessionHeartbeatService(
+            workspace=tmp_path,
+            agent=SimpleNamespace(tool_execution_manager=None),
+            runtime_manager=_RuntimeManager(live_session),
+            main_task_service=service,
+            session_manager=session_manager,
+        )
     )
     heartbeat.enqueue_task_stall_payload(
         service.build_task_stall_payload(
@@ -320,12 +368,13 @@ async def test_task_stall_bundle_prints_the_anchor_it_measures_and_past_tenses_t
             last_visible_output_at=visible_at,
         )
     )
-    heartbeat._started = True
 
     await heartbeat._run_session(session_id)
 
     assert len(live_session.prompts) == 1
-    prompt = str(live_session.prompts[0].content)
+    assert str(live_session.prompts[0].content) == ""
+    assert len(live_session.notice_messages) == 1
+    prompt = str(live_session.notice_messages[0].get("content") or "")
     assert "Silence measured from:" in prompt
     assert "Last visible output at:" not in prompt
     anchor_text = prompt.split("Silence measured from: ", 1)[1].splitlines()[0].strip()

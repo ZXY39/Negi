@@ -26,7 +26,10 @@ import pytest
 from g3ku.agent.tools.base import Tool
 from g3ku.runtime.frontdoor import _ceo_create_agent_impl as create_agent_impl
 from g3ku.runtime.frontdoor import _ceo_runtime_ops as ceo_runtime_ops
-from g3ku.runtime.frontdoor.state_models import initial_persistent_state
+from g3ku.runtime.frontdoor.state_models import (
+    CeoPersistentState,
+    initial_persistent_state,
+)
 from g3ku.runtime.session_agent import RuntimeAgentSession
 from g3ku.runtime.web_ceo_sessions import is_prompt_visible_message, is_ui_visible_message
 from main.runtime.internal_tools import SilentTool
@@ -167,7 +170,6 @@ async def test_finalize_carries_the_tool_signal_and_does_not_duplicate_the_text(
                 {"role": "tool", "tool_call_id": "c1", "content": '{"silenced": true}'},
             ],
             "frontdoor_request_body_messages": [],
-            "heartbeat_internal": True,
         }
     )
     result = await runner._graph_finalize_turn(state)
@@ -195,7 +197,6 @@ async def test_legacy_text_sentinel_no_longer_silences_but_is_scrubbed() -> None
             "route_kind": "direct_reply",
             "messages": [{"role": "user", "content": "x"}],
             "frontdoor_request_body_messages": [],
-            "heartbeat_internal": True,
         }
     )
     result = await runner._graph_finalize_turn(state)
@@ -272,11 +273,31 @@ async def test_pure_legacy_sentinel_reply_lands_in_the_same_silent_lane() -> Non
 
 
 @pytest.mark.asyncio
-async def test_heartbeat_internal_empty_turn_keeps_its_own_lane() -> None:
-    """内部回合有自己的修复车道与上限文案，A 不越界去改它。"""
-    result = await _finalize("", heartbeat_internal=True)
-    assert result["silent_reply"] is False
+async def test_heartbeat_wake_turn_has_no_private_silent_lane() -> None:
+    """心跳唤醒回合是普通回合：不再有"内部空输出不转静默"的专属车道。
+
+    旧机制给 `heartbeat_internal` 留了一条不转静默的修复车道（文案 + 重试上限）。心跳事件
+    现在由 `[RUNTIME_NOTICE]` 注入、唤醒只起一个空正文普通回合，所以这条车道整体删除：
+    空输出与任何其它普通回合一样是静默，机器不替模型编造回复。
+    """
+    result = await _finalize("")
+    assert result["silent_reply"] is True
     assert result["final_output"] == ""
+    assert result["silent_reason"] == "模型未给出可见正文"
+
+    # 存量状态里还带着 `heartbeat_internal` 键：它已经不再被任何分支读取。
+    legacy = await _finalize("", heartbeat_internal=True)
+    assert legacy["silent_reply"] is True
+    assert legacy["final_output"] == ""
+    assert legacy["silent_reason"] == "模型未给出可见正文"
+
+
+def test_heartbeat_internal_key_is_gone_from_the_state_model() -> None:
+    state = dict(initial_persistent_state(user_input={"content": "x", "metadata": {}}))
+    assert "heartbeat_internal" not in state
+    assert "heartbeat_internal" not in CeoPersistentState.__annotations__
+    # cron 内部轮照旧：它仍有一条自己的车道。
+    assert "cron_internal" in CeoPersistentState.__annotations__
 
 
 def test_no_fabricated_visible_reply_text_survives_in_production_sources() -> None:
@@ -301,8 +322,9 @@ def test_tool_silent_trace_row_is_visible_to_model_and_hidden_from_delivery() ->
     legacy = {"role": "assistant", "content": "", "metadata": {"prompt_visible": False, "ui_visible": True, "silent_reply": True}}
     assert is_prompt_visible_message(tool_trace) is True
     assert is_prompt_visible_message(legacy) is False
-    # 投递侧不看转录，只看 message_end 上的 silent_reply flag（见 heartbeat :1783 与
-    # external_events），所以 ui_visible=True 不等于会外发。
+    # 投递侧不看转录，只看 message_end 上的 silent_reply flag（见 external_events；
+    # `heartbeat_internal` 那个跳过理由已随心跳内部车道一并删除），所以 ui_visible=True
+    # 不等于会外发。
     assert is_ui_visible_message(tool_trace) is True
 
 

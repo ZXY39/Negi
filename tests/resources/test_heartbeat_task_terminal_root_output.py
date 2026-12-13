@@ -4,15 +4,28 @@ from types import SimpleNamespace
 
 import pytest
 
-from g3ku.core.events import AgentEvent
 from g3ku.core.messages import UserInputMessage
+from g3ku.heartbeat import notice_bridge
 from g3ku.heartbeat.prompt_lane import build_heartbeat_prompt_lane
 from g3ku.heartbeat.session_service import WebSessionHeartbeatService
+from g3ku.runtime import skill_roster_notice
 from g3ku.session.manager import SessionManager
+from main.protocol import now_iso
 from main.service.task_terminal_callback import (
     build_task_terminal_payload,
     enrich_task_terminal_payload,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolated_notice_ledgers():
+    """通知台账与桥接回调都是进程级单例，用例之间必须从空开始。"""
+    skill_roster_notice.clear_skill_roster_notice_stores()
+    notice_bridge.clear()
+    yield
+    notice_bridge.clear()
+    skill_roster_notice.clear_skill_roster_notice_stores()
+
 
 
 class _Registry:
@@ -75,44 +88,43 @@ class _RuntimeManager:
 
 
 class _FakeHeartbeatSession:
-    def __init__(self, *, outputs: list[str] | tuple[str, ...]) -> None:
+    """普通回合替身：`prompt` 里照前门那处唯一装配点做通知节装配 + 销账。
+
+    心跳唤醒起的是空正文普通回合，事件正文由通知节进请求体，所以替身必须自己走一遍
+    `pending_events → deliver_for_scope → mark_consumed`，否则事件会一直留在队列里。
+    """
+
+    def __init__(self, *, outputs: list[str] | tuple[str, ...], session_key: str = "") -> None:
         self.state = SimpleNamespace(status="idle", is_running=False)
         self.prompts: list[UserInputMessage] = []
         self.persist_transcript_flags: list[bool] = []
-        self._listeners = set()
+        self.notice_messages: list[dict] = []
         self._outputs = [str(item or "") for item in list(outputs)]
-        self.turn_id = "turn-heartbeat-root-output"
+        self._session_key = str(session_key or "")
 
     def subscribe(self, listener):
-        self._listeners.add(listener)
+        _ = listener
 
         def _unsubscribe() -> None:
-            self._listeners.discard(listener)
+            return None
 
         return _unsubscribe
-
-    async def _emit(self, event_type: str, **payload) -> None:
-        event = AgentEvent(type=event_type, timestamp="2026-03-18T12:00:00", payload=payload)
-        for listener in list(self._listeners):
-            result = listener(event)
-            if hasattr(result, "__await__"):
-                await result
 
     async def prompt(self, user_message, persist_transcript: bool = False) -> SimpleNamespace:
         self.persist_transcript_flags.append(bool(persist_transcript))
         self.prompts.append(user_message)
-        output = self._outputs.pop(0) if self._outputs else ""
-        heartbeat_reason = str((getattr(user_message, "metadata", None) or {}).get("heartbeat_reason") or "").strip()
-        if output:
-            await self._emit(
-                "message_end",
-                role="assistant",
-                text=str(output),
-                source="heartbeat",
-                heartbeat_internal=True,
-                heartbeat_reason=heartbeat_reason,
-                turn_id=self.turn_id,
+        payload = notice_bridge.pending_events(self._session_key)
+        if payload is not None:
+            message, _ = skill_roster_notice.deliver_for_scope(
+                skill_roster_notice.session_scope_key(self._session_key),
+                [],
+                now=now_iso(),
+                heartbeat_events=payload,
             )
+            if message is not None:
+                self.notice_messages.append(dict(message))
+                notice_bridge.mark_consumed(self._session_key, payload)
+        output = self._outputs.pop(0) if self._outputs else ""
         return SimpleNamespace(output=output)
 
 
@@ -128,6 +140,29 @@ def _task_detail(*, node_id: str, node_kind: str, final_output: str, final_outpu
             "failure_reason": failure_reason,
         }
     }
+
+
+def _heartbeat_service(
+    tmp_path,
+    *,
+    session_id: str,
+    live_session,
+    task_service,
+    session_manager,
+) -> WebSessionHeartbeatService:
+    service = WebSessionHeartbeatService(
+        workspace=tmp_path,
+        agent=SimpleNamespace(tool_execution_manager=None),
+        runtime_manager=_RuntimeManager(live_session),
+        main_task_service=task_service,
+        session_manager=session_manager,
+    )
+    service._started = True
+    notice_bridge.register(
+        pending_reader=service.heartbeat_notice_payload,
+        consumed_sink=service.heartbeat_notice_consumed,
+    )
+    return service
 
 
 def test_enrich_task_terminal_payload_keeps_root_output_when_acceptance_failed() -> None:
@@ -267,7 +302,7 @@ async def test_web_session_heartbeat_includes_root_output_when_acceptance_failed
     session_manager = SessionManager(tmp_path)
     persisted = session_manager.get_or_create(session_id)
     session_manager.save(persisted)
-    live_session = _FakeHeartbeatSession(outputs=["", "I have read both the acceptance failure and the execution deliverable."])
+    live_session = _FakeHeartbeatSession(outputs=[""], session_key=session_id)
     task_service = _TaskService()
     task_id = "task:demo-acceptance-output"
     task_service.tasks[task_id] = SimpleNamespace(
@@ -301,11 +336,11 @@ async def test_web_session_heartbeat_includes_root_output_when_acceptance_failed
         check_result="acceptance failed",
         failure_reason="Acceptance Failure: evidence mismatch",
     )
-    service = WebSessionHeartbeatService(
-        workspace=tmp_path,
-        agent=SimpleNamespace(tool_execution_manager=None),
-        runtime_manager=_RuntimeManager(live_session),
-        main_task_service=task_service,
+    service = _heartbeat_service(
+        tmp_path,
+        session_id=session_id,
+        live_session=live_session,
+        task_service=task_service,
         session_manager=session_manager,
     )
 
@@ -322,24 +357,27 @@ async def test_web_session_heartbeat_includes_root_output_when_acceptance_failed
         }
     )
     assert accepted is True
-    service._started = True
 
     next_delay = await service._run_session(session_id)
 
     assert next_delay is None
-    prompt_text = str(live_session.prompts[0].content)
-    assert "Result output: Acceptance node full output" in prompt_text
-    assert "Execution output: Root node full output" in prompt_text
-    assert "Execution output ref: artifact:artifact:root-output" in prompt_text
+    # 唤醒起的是空正文普通回合；事件正文随 `[RUNTIME_NOTICE]` 的一节进请求体。
+    assert str(live_session.prompts[0].content) == ""
+    assert len(live_session.notice_messages) == 1
+    notice_text = str(live_session.notice_messages[0].get("content") or "")
+    assert notice_text.startswith(skill_roster_notice.RUNTIME_NOTICE_MARKER)
+    assert "Result output: Acceptance node full output" in notice_text
+    assert "Execution output: Root node full output" in notice_text
+    assert "Execution output ref: artifact:artifact:root-output" in notice_text
+    assert service._events.peek_ready(session_id) == []
 
 
 async def test_task_terminal_silent_turn_skips_delivery_and_ack(tmp_path) -> None:
     """模型调 `silent` 工具收尾（runtime 归一化为 output=''+is_silent_reply）时：不投递渠道、
-    不触发修复循环、不落兜底文案，也不再补一条 `ceo.internal.ack`。
+    不落兜底文案，也不再补一条 `ceo.internal.ack`。
 
-    网页侧这一轮的痕迹由 WS 的 final 帧（带 `silent_reply`）渲染成折叠「静默消息」行；
-    唤醒层再发 ack 会让同一轮出现两行，且与刷新后的画法打架。ack 车道只剩"空输出且本轮
-    不强制可见回复"那种机器侧兜底——模型没做静默决定时才有。
+    新契约下唤醒起的是空正文普通回合：助手行、未读角标、目录补丁与 WS 的 final 帧都由普通
+    回合收尾落，唤醒层只补渠道投递。机器 ACK 车道已整体删除——静默回合没有第二行可发。
 
     原先这条测的是文本哨兵 `[G3KU_SILENT]`，该判据已在 P4 随文案出口一并删除；
     "哨兵只许整行精确匹配、绝不子串命中"这条约束改由
@@ -354,11 +392,22 @@ async def test_task_terminal_silent_turn_skips_delivery_and_ack(tmp_path) -> Non
         async def prompt(self, user_message, persist_transcript: bool = False) -> SimpleNamespace:
             self.persist_transcript_flags.append(bool(persist_transcript))
             self.prompts.append(user_message)
+            payload = notice_bridge.pending_events(self._session_key)
+            if payload is not None:
+                message, _ = skill_roster_notice.deliver_for_scope(
+                    skill_roster_notice.session_scope_key(self._session_key),
+                    [],
+                    now=now_iso(),
+                    heartbeat_events=payload,
+                )
+                if message is not None:
+                    self.notice_messages.append(dict(message))
+                    notice_bridge.mark_consumed(self._session_key, payload)
             if self._outputs:
                 self._outputs.pop(0)
             return SimpleNamespace(output="", is_silent_reply=True)
 
-    live_session = _SilentReplySession(outputs=[""])
+    live_session = _SilentReplySession(outputs=[""], session_key=session_id)
     task_service = _TaskService()
     task_id = "task:demo-silent-reply"
     task_service.tasks[task_id] = SimpleNamespace(
@@ -369,12 +418,23 @@ async def test_task_terminal_silent_turn_skips_delivery_and_ack(tmp_path) -> Non
         final_output_ref="",
         failure_reason="",
     )
+    notified: list[tuple[str, str]] = []
+
+    async def _notifier(key: str, text: str) -> None:
+        notified.append((str(key), str(text)))
+
     service = WebSessionHeartbeatService(
         workspace=tmp_path,
         agent=SimpleNamespace(tool_execution_manager=None),
         runtime_manager=_RuntimeManager(live_session),
         main_task_service=task_service,
         session_manager=session_manager,
+        reply_notifier=_notifier,
+    )
+    service._started = True
+    notice_bridge.register(
+        pending_reader=service.heartbeat_notice_payload,
+        consumed_sink=service.heartbeat_notice_consumed,
     )
     accepted = service.enqueue_task_terminal_payload(
         {
@@ -389,7 +449,6 @@ async def test_task_terminal_silent_turn_skips_delivery_and_ack(tmp_path) -> Non
         }
     )
     assert accepted is True
-    service._started = True
 
     next_delay = await service._run_session(session_id)
 
@@ -397,7 +456,11 @@ async def test_task_terminal_silent_turn_skips_delivery_and_ack(tmp_path) -> Non
     published_types = [env.get("type") for _, env in task_service.registry.published]
     assert "ceo.reply.final" not in published_types
     assert "ceo.internal.ack" not in published_types
-    # 静默 token 不走修复循环（只发生首次那一次 prompt）
+    # 静默回合不推渠道；唤醒层也不再有任何机器侧兜底帧。
+    assert notified == []
+    # 事件照常经通知节注入并销账，唤醒层不起第二回合。
+    assert len(live_session.notice_messages) == 1
+    assert service._events.peek_ready(session_id) == []
     assert len(live_session.prompts) == 1
 
 
@@ -518,31 +581,23 @@ def test_normalize_task_terminal_payload_preserves_worker_supplements() -> None:
 
 
 @pytest.mark.asyncio
-async def test_heartbeat_reply_renders_sticker_marker_for_transcript_and_web_frame(
-    tmp_path, monkeypatch
+async def test_heartbeat_wake_no_longer_owns_the_transcript_row_or_the_final_frame(
+    tmp_path,
 ) -> None:
-    """心跳回复有两个用户可见面：转录行与 `ceo.reply.final` 帧。
+    """唤醒层的成功路径不再落助手行、也不再自己发 `ceo.reply.final`。
 
-    实盘（2026-10-29 03:24）两处都原样带着 `[[sticker:...]]`：落盘走
-    `_persist_assistant_reply`（没有普通回合的 `render_marker_images`），帧由
-    heartbeat 自己发布、绕过了 socket 的 `message_end` 渲染路。
+    新契约下唤醒起的是空正文普通回合：转录行、未读角标、目录补丁与贴纸渲染都归普通回合
+    收尾（`_persist_turn_transcript` + socket 的 `message_end` 渲染路），唤醒层只补渠道
+    投递——那一轮没有入站方在等这条回复。
     """
-    # 已编号的文件在 registry 引导时保留编号；未编号的会被改名成下一个空位。
-    category = tmp_path / "stickers" / "atri" / "happy"
-    category.mkdir(parents=True)
-    (category / "001.png").write_bytes(b"\x89PNG-fake")
-    monkeypatch.setattr("g3ku.stickers.catalog.stickers_root", lambda: tmp_path / "stickers")
-    # 缩略图 staging 落 tmp：假 PNG 会让 PIL 失败并回落成原 markdown，真实数据根不该被写。
-    monkeypatch.setattr(
-        "g3ku.runtime.api.ceo_media.upload_dir_for_session",
-        lambda session_id, **kwargs: tmp_path / "uploads",
-    )
-
     session_id = "web:ceo-heartbeat-sticker-reply"
     session_manager = SessionManager(tmp_path)
     persisted = session_manager.get_or_create(session_id)
     session_manager.save(persisted)
-    live_session = _FakeHeartbeatSession(outputs=["任务完成\n[[sticker:atri/happy]]"])
+    live_session = _FakeHeartbeatSession(
+        outputs=["任务完成\n[[sticker:atri/happy]]"],
+        session_key=session_id,
+    )
     task_service = _TaskService()
     task_id = "task:demo-sticker-reply"
     task_service.tasks[task_id] = SimpleNamespace(
@@ -553,12 +608,23 @@ async def test_heartbeat_reply_renders_sticker_marker_for_transcript_and_web_fra
         final_output_ref="",
         failure_reason="",
     )
+    notified: list[tuple[str, str]] = []
+
+    async def _notifier(key: str, text: str) -> None:
+        notified.append((str(key), str(text)))
+
     service = WebSessionHeartbeatService(
         workspace=tmp_path,
         agent=SimpleNamespace(tool_execution_manager=None),
         runtime_manager=_RuntimeManager(live_session),
         main_task_service=task_service,
         session_manager=session_manager,
+        reply_notifier=_notifier,
+    )
+    service._started = True
+    notice_bridge.register(
+        pending_reader=service.heartbeat_notice_payload,
+        consumed_sink=service.heartbeat_notice_consumed,
     )
     accepted = service.enqueue_task_terminal_payload(
         {
@@ -573,22 +639,63 @@ async def test_heartbeat_reply_renders_sticker_marker_for_transcript_and_web_fra
         }
     )
     assert accepted is True
-    service._started = True
 
     next_delay = await service._run_session(session_id)
 
     assert next_delay is None
-    row = SessionManager(tmp_path).get_or_create(session_id).messages[-1]
-    row_text = str(row.get("content") or "")
-    assert "[[sticker:" not in row_text
-    assert "001.png" in row_text
+    # 唤醒层一个字节都不往转录里写、不发 final 帧；贴纸渲染归普通回合。
+    assert SessionManager(tmp_path).get_or_create(session_id).messages == []
+    assert [env.get("type") for _, env in task_service.registry.published] == []
+    # 渠道投递照常，且送的是模型原文（贴纸标记的渲染不在唤醒层）。
+    assert notified == [(session_id, "任务完成\n[[sticker:atri/happy]]")]
 
+
+@pytest.mark.asyncio
+async def test_node_error_escalation_still_publishes_a_visible_frame(tmp_path) -> None:
+    """连续失败跨入升级时，运行时仍直接落一条可见说明——不依赖模型是否响应。"""
+    session_id = "web:ceo-heartbeat-node-error-escalation"
+    session_manager = SessionManager(tmp_path)
+    persisted = session_manager.get_or_create(session_id)
+    session_manager.save(persisted)
+    task_service = _TaskService()
+    notified: list[tuple[str, str]] = []
+
+    async def _notifier(key: str, text: str) -> None:
+        notified.append((str(key), str(text)))
+
+    service = WebSessionHeartbeatService(
+        workspace=tmp_path,
+        agent=SimpleNamespace(tool_execution_manager=None),
+        runtime_manager=_RuntimeManager(_FakeHeartbeatSession(outputs=[], session_key=session_id)),
+        main_task_service=task_service,
+        session_manager=session_manager,
+        reply_notifier=_notifier,
+    )
+    service._started = True
+    event = service._events.enqueue(
+        session_id=session_id,
+        source="main_runtime",
+        reason="task_node_error",
+        dedupe_key="node-error:task:x:node:n:34",
+        payload={
+            "task_id": "task:x",
+            "node_id": "node:n",
+            "node_title": "node n",
+            "pause_row_id": 34,
+        },
+    )
+    assert event is not None
+
+    await service._emit_node_error_escalation(session_id, [event], persisted, "turn-escalation")
+
+    row = SessionManager(tmp_path).get_or_create(session_id).messages[-1]
+    assert str(row.get("role") or "") == "assistant"
+    assert "node n" in str(row.get("content") or "")
     frames = [
         envelope
         for _, envelope in task_service.registry.published
         if envelope.get("type") == "ceo.reply.final"
     ]
     assert frames
-    frame_text = str(dict(frames[-1].get("data") or {}).get("text") or "")
-    assert "[[sticker:" not in frame_text
-    assert "001.png" in frame_text
+    assert "node n" in str(dict(frames[-1].get("data") or {}).get("text") or "")
+    assert notified and notified[0][0] == session_id

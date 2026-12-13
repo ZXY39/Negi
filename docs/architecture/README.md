@@ -107,7 +107,7 @@ Start here when you are new to the repository or when a change crosses subsystem
 - 渠道附件在回合进行中露出 `Channel attachments:` 路径清单、刷新后才成缩略图，或缩略图取不到字节 → `web-and-admin.md`「Attachment Bubble Rendering Contract」（单一作者与三条显示道）
 - A config refresh disrupts an in-flight turn → `config-and-models.md`「配置热刷新」
 - 改了负载均衡组的每成员重试次数或往组里加成员，正在重试的那一发照旧跑旧预算/判组耗尽 → `config-and-models.md`「模型链变更何时作用于在途回合」
-- Same task result pushed to the channel multiple times → `heartbeat-system.md`「Task Terminal Repair Contract」
+- Same task result pushed to the channel multiple times → `heartbeat-system.md`「Task Terminal Delivery」
 - 模型用 `exec background=true` 起的进程跑完了却没人接着处理，会话右上角那一行悄悄消失 → `heartbeat-system.md`「Tool Job Heartbeat Events」+ `runtime-overview.md`「Frontdoor Tool Job Handoff」（归属条目就是"谁来交代结果"的令牌）
 - Channel/bridge reply emits `## Runtime Tool Contract` or other internal context text -> `runtime-overview.md`「frontdoor 与任务运行时的关系」(回显守卫) + `external-agent-api.md` (outbound sanitize contract)
 - 工具上一轮还直接执行、这一轮调用它只交回契约不产出结果，名字却仍留在 `tools[]` 上（既不在 `denied_tools`、也不在 `undeclared_candidates`）→ 它的 toolskill 契约块被 `token_compression` 移出了上下文，按"契约不在 ⇒ 那一跳先交回契约"处理，下一跳起照旧可调；判据与唯一载体见 `tool-hydration-and-callable-chain.md`「契约在场与 callable」，读数是 `tool_contract_presence`
@@ -207,7 +207,7 @@ Start here when you are new to the repository or when a change crosses subsystem
 - 同一份 heartbeat 规则 / event bundle 在请求体里重复多份、token 逐轮线性上涨而对话无实质推进、或模型被已 success 节点的过期暂停通知误导 → `context-and-cache-troubleshooting.md`「heartbeat / cron 上下文残骸」
 - 新增一类运行时中途插入消息、要判断某条消息在哪个阶段被剥 / 是否跨压缩存活、或同一份通知叠了两份 → `context-and-cache-troubleshooting.md`「中途插入消息的家族、位置与生命周期」
 - 重启后停靠根节点被重跑、根下出现两颗同标题最终验收、或 `enter_wait` 之后突然新建验收节点 → `main-task-runtime.md`「验收节点：提前创建、激活与握手重派发」+「Node-Level Pause and Recovery」
-- 项目一启动会话就自动回一条几小时前的旧任务结果、或某个任务结果迟迟没汇报却也没报错 → `heartbeat-system.md`「Task Terminal Repair Contract」（终态 outbox 投递耐久性与 `abandoned` 留痕）+ `operations-and-maintenance.md`「会话无回复」
+- 项目一启动会话就自动回一条几小时前的旧任务结果、或某个任务结果迟迟没汇报却也没报错 → `heartbeat-system.md`「Task Terminal Delivery」（终态 outbox 投递耐久性与 `abandoned` 留痕）+ `operations-and-maintenance.md`「会话无回复」
 - 会话该静默却发话、或该发话却整轮无声；模型写了像哨兵的文本却没静默 → `runtime-overview.md`「3.3 静默回复（`silent` 工具）」+ `web-and-admin.md`「CEO Turn Silent Reply Contract」
 - 新增常驻内置控制工具后模型从不使用它、或调用即报错 → `tool-and-skill-system.md`「3.1.1 为什么"常驻"需要独立机制」
 - 某工具这一轮报 `tool not available`，而名字仍挂在 `tools[]` 里 → 那是权限收回或资源下架（`denied_tools` 应当点名它），不是契约不在场；契约不在场的形态不报错，而是那一跳交回契约。两条判据与读数见 `tool-hydration-and-callable-chain.md`「契约在场与 callable」+ `context-and-cache-troubleshooting.md`「节点侧排查要点」
@@ -238,7 +238,7 @@ Start here when you are new to the repository or when a change crosses subsystem
 - 入站到首个 provider 请求发出耗时异常 → `context-and-cache-troubleshooting.md`「Prompt Cache Family 与 Actual Request」
 - 会话/节点疑似卡在 provider 退避重试，但界面没有重试次数与错误信息；或回合长时间不出新内容而连接没断（分不清"退避等待中"与"上游只滴分片不给载荷"） → `runtime-overview.md`「Chat provider 超时与重试边界」+ `web-and-admin.md`「Model Retry Visibility UI Contract」
 - 点开会话一直停在 Loading（WebSocket 连上了却一帧不来），而会话列表/任务接口都正常 → `web-and-admin.md`「Local Startup And Launcher Contract」
-- 渠道/会话收到英文 "The turn completed without visible assistant text…"，或回合以「这一轮处理失败：响应流未正常终止」结束，或 `task_terminal` 心跳只交出「系统在整理该结果时连续失败」那句成句 → `runtime-overview.md`「Chat provider 超时与重试边界」（空响应、只想不写、未终止流三条车道与 `finish_reason_seen` 日志锚点）+ `heartbeat-system.md`「Task Terminal Repair Contract」
+- 渠道/会话收到英文 "The turn completed without visible assistant text…"，或回合以「这一轮处理失败：响应流未正常终止」结束 → `runtime-overview.md`「Chat provider 超时与重试边界」（空响应、只想不写、未终止流三条车道与 `finish_reason_seen` 日志锚点）
 - `temp/tasks/` 出现大量无主 `task_*` 目录（目录数远超任务数）→ `operations-and-maintenance.md`「关键状态文件与目录」+ `runtime-overview.md`「任务侧」
 - 临时文件散落在工作区根目录（`.tmp_*` / `tmp_*`、命令重定向落盘），或正式交付物没进默认交付落点 → `runtime-overview.md`「任务侧」+ `tool-and-skill-system.md`「Model Path Anchoring Contract」
 - 直接编辑 `skills/` 或 `tools/` 下的文件后注册表不认（新 skill 看不到、改过的正文仍以旧内容参与）→ `tool-and-skill-system.md`「资源目录代检查与语义目录新鲜度」

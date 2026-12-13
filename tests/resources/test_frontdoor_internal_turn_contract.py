@@ -1,24 +1,33 @@
-"""内部轮（心跳 / 定时）在冻结宽面下的收窄语义复核（交接文档「待实现项 2」）。
+"""内部车道只剩 cron；心跳事件改由 `[RUNTIME_NOTICE]` 的一节随请求体注入。
 
 复核结论落成断言：
 
 1. **车道切换不重印**：`_frontdoor_bundle_recommit_boundary` 只看压缩 / 手动压缩标记，
-   内部轮（`heartbeat_internal` / `cron_internal`）不是重印理由——外部轮钉住的
-   `tools[]` 与 skill 全量名单跨车道共享，一次车道切换不得顶掉身后前缀。
+   内部轮（现在只有 `cron_internal`）不是重印理由——外部轮钉住的 `tools[]` 与 skill
+   全量名单跨车道共享，一次车道切换不得顶掉身后前缀。
 2. **收窄落在执行侧**：内部轮 state 里的 `provider_tool_names` 保持冻结声明面不动，而
    `_frontdoor_dispatch_tool_names`（派发/准入的名字源）按当轮治理可见集收窄——
    "看得见但调不动"是内部轮的预期形态，不是 bug。
 3. **skill 同理**：头部名单冻结（看得见），`load_skill_context_v2` 每次调用按治理实时
    可见集裁决（调不动 → 三态回执），不读内部轮继承下来的 `rbac_visible_skill_ids` 快照。
+4. **心跳不再是一条车道**：`heartbeat_internal` 已从 state 模型、种子行、契约继承分支与
+   回归守卫里整体删除；事件经 `g3ku/heartbeat/notice_bridge` 交给通知节，通知真正装配
+   成功后才销账。
 """
 
 from __future__ import annotations
 
+import inspect
 from types import SimpleNamespace
 
 import pytest
 
+from g3ku.heartbeat import notice_bridge
 from g3ku.runtime.frontdoor._ceo_runtime_ops import CeoFrontDoorRuntimeOps
+from g3ku.runtime.frontdoor.state_models import (
+    CeoPersistentState,
+    initial_persistent_state,
+)
 from g3ku.runtime.frontdoor.tool_contract import (
     clear_pinned_contract_stores,
     skill_roster_epoch_for,
@@ -26,7 +35,14 @@ from g3ku.runtime.frontdoor.tool_contract import (
 from g3ku.runtime.session_agent import (
     PENDING_PROVIDER_BUNDLE_RECOMMIT_ATTR,
 )
-from g3ku.runtime.skill_roster_notice import clear_skill_roster_notice_stores
+from g3ku.runtime.skill_roster_notice import (
+    build_notice_message,
+    clear_skill_roster_notice_stores,
+    deliver_for_scope,
+    normalize_skill_roster_notice_context,
+    notice_context_for,
+    session_scope_key,
+)
 from main.service.runtime_service import MainRuntimeService
 
 
@@ -34,27 +50,31 @@ from main.service.runtime_service import MainRuntimeService
 def _isolate_process_stores():
     clear_pinned_contract_stores()
     clear_skill_roster_notice_stores()
+    notice_bridge.clear()
     yield
     clear_pinned_contract_stores()
     clear_skill_roster_notice_stores()
+    notice_bridge.clear()
 
 
 def _ops() -> CeoFrontDoorRuntimeOps:
     return CeoFrontDoorRuntimeOps(loop=SimpleNamespace())
 
 
+# -- 1. 车道切换不是重印理由 ------------------------------------------------
+
+
 def test_lane_switch_is_not_a_recommit_boundary() -> None:
-    """心跳/定时内部轮不是重印理由：epoch 不动，冻结的头部与 tools[] 继续复用。"""
+    """cron 内部轮不是重印理由：epoch 不动，冻结的头部与 tools[] 继续复用。
+
+    心跳唤醒回合是普通回合（没有任何内部标记），它与 cron 内部轮都不该被当成边界。
+    """
     ops = _ops()
     session = SimpleNamespace()
     session_key = "web:shared"
     epoch_before = skill_roster_epoch_for(session, session_key=session_key)
 
-    for lane_flags in (
-        {"heartbeat_internal": True},
-        {"cron_internal": True},
-        {"heartbeat_internal": True, "cron_internal": True},
-    ):
+    for lane_flags in ({}, {"cron_internal": True}):
         state = {"session_key": session_key, **lane_flags}
         assert ops._frontdoor_bundle_recommit_boundary(session=session, state=state) is False
         assert skill_roster_epoch_for(session, session_key=session_key) == epoch_before
@@ -62,19 +82,22 @@ def test_lane_switch_is_not_a_recommit_boundary() -> None:
     # 对照：压缩挂的待重印标记仍然成立，且与 epoch 同源递增
     setattr(session, PENDING_PROVIDER_BUNDLE_RECOMMIT_ATTR, True)
     assert ops._frontdoor_bundle_recommit_boundary(
-        session=session, state={"session_key": session_key, "heartbeat_internal": True}
+        session=session, state={"session_key": session_key, "cron_internal": True}
     ) is True
     assert skill_roster_epoch_for(session, session_key=session_key) == epoch_before + 1
     # 标记是一次性的：同回合再问不再重印
     assert ops._frontdoor_bundle_recommit_boundary(
-        session=session, state={"session_key": session_key, "heartbeat_internal": True}
+        session=session, state={"session_key": session_key, "cron_internal": True}
     ) is False
+
+
+# -- 2. 声明面冻结、派发面按治理可见集收窄 ----------------------------------
 
 
 def _internal_turn_state() -> dict:
     return {
         "session_key": "web:shared",
-        "heartbeat_internal": True,
+        "cron_internal": True,
         # 声明面：外部轮钉住的那份，跨车道原样继承
         "provider_tool_names": ["exec", "web_fetch", "filesystem_write", "filesystem_stat"],
         "tool_names": ["exec", "web_fetch", "filesystem_write", "filesystem_stat"],
@@ -160,6 +183,9 @@ def test_inline_compression_raises_the_one_shot_recommit_marker() -> None:
     assert ops._frontdoor_bundle_recommit_boundary(session=session, state=state) is False
 
 
+# -- 3. skill 读按治理实时可见集裁决 ----------------------------------------
+
+
 def test_internal_turn_skill_read_is_narrowed_by_live_governed_set() -> None:
     """头部名单冻结（看得见），load 按治理实时可见集裁决（调不动 → skill_not_permitted）。"""
     record = SimpleNamespace(skill_id="frozen-in-head", skill_doc_path="", display_name="Frozen")
@@ -179,3 +205,178 @@ def test_internal_turn_skill_read_is_narrowed_by_live_governed_set() -> None:
 
     assert payload["ok"] is False
     assert payload["error"] == "skill_not_permitted"
+
+
+# -- 4. 心跳内部车道已整条删除 ----------------------------------------------
+
+
+def test_heartbeat_internal_lane_is_gone_from_the_state_model() -> None:
+    assert "heartbeat_internal" not in CeoPersistentState.__annotations__
+    assert "heartbeat_internal" not in initial_persistent_state(user_input={"content": "x", "metadata": {}})
+    # cron 车道原样保留
+    assert "cron_internal" in CeoPersistentState.__annotations__
+
+
+def test_heartbeat_metadata_seeds_no_hidden_internal_prompt_rows() -> None:
+    """心跳规则行 / 事件束不再落盘，也不再顶替当前用户内容。"""
+    seed_messages = CeoFrontDoorRuntimeOps._internal_prompt_seed_messages(
+        metadata={
+            "heartbeat_internal": True,
+            "heartbeat_stable_rules_text": "This is a background heartbeat.",
+            "heartbeat_event_bundle_text": "[SESSION EVENTS]\n后台任务已完成。",
+        }
+    )
+    assert seed_messages == []
+
+
+def test_cron_metadata_still_seeds_its_internal_prompt_rows() -> None:
+    """对照臂：cron 内部轮照旧落规则行与事件束行（心跳那条种子行已整体删除）。"""
+    seed_messages = CeoFrontDoorRuntimeOps._internal_prompt_seed_messages(
+        metadata={
+            "cron_internal": True,
+            "cron_job_id": "job-1",
+            "cron_reminder_text": "把日报发出去",
+        }
+    )
+    assert [str(item.get("role") or "") for item in seed_messages] == ["user", "user"]
+    assert "你接收到了之前你定时的任务" in str(seed_messages[0].get("content") or "")
+    assert str(seed_messages[0]["metadata"].get("internal_prompt_kind")) == "cron_rule"
+    assert "把日报发出去" in str(seed_messages[1].get("content") or "")
+    assert str(seed_messages[1]["metadata"].get("internal_prompt_kind")) == "cron_event_bundle"
+
+
+def test_regression_guard_only_guards_cron() -> None:
+    """回归守卫改名并只认 cron：心跳标记不再让普通回合被误判成"内部只剩标记"。"""
+    signature = inspect.signature(CeoFrontDoorRuntimeOps._looks_like_internal_only_regression)
+    assert "heartbeat_internal" not in signature.parameters
+    assert signature.parameters["cron_internal"].default is inspect.Parameter.empty
+
+    heartbeat_candidate = [
+        {"role": "user", "content": "This is a background heartbeat.\n\n## EVENT BUNDLE"},
+        {"role": "user", "content": "[SESSION EVENTS]\n后台任务已完成。"},
+    ]
+    reference = [
+        {"role": "user", "content": "用户上一轮的真实提问，写得足够长以便让候选更短时被判为回退。"},
+        {"role": "assistant", "content": "上一轮的完整回答正文，同样足够长。"},
+        *heartbeat_candidate,
+    ]
+    # 唤醒回合不是内部轮：即使候选里带心跳标记、也比参考短，也不判回退。
+    assert (
+        CeoFrontDoorRuntimeOps._looks_like_internal_only_regression(
+            candidate_messages=heartbeat_candidate,
+            reference_messages=reference,
+            shrink_reason="",
+            cron_internal=False,
+        )
+        is False
+    )
+
+
+# -- 5. 心跳事件经通知节注入，装配成功后才销账 ------------------------------
+
+
+def _heartbeat_payload(text: str = "[SESSION EVENTS]\n后台任务已完成。", key: str = "task:1") -> dict:
+    return {"text": text, "keys": [key], "events": [SimpleNamespace(event_id="e1", dedupe_key=key)]}
+
+
+def _notice_ops() -> CeoFrontDoorRuntimeOps:
+    ops = object.__new__(CeoFrontDoorRuntimeOps)
+    ops._loop = SimpleNamespace()
+    ops._frontdoor_contract_notice_sections = lambda *_args, **_kwargs: {}
+    return ops
+
+
+def test_pending_heartbeat_events_become_a_notice_section_and_are_then_consumed() -> None:
+    """每跳问一次桥：事件进通知最后一节，通知真正装配出来之后才销账。"""
+    session_key = "web:heartbeat-notice"
+    consumed: list[tuple[str, dict]] = []
+    payload = _heartbeat_payload()
+    notice_bridge.register(
+        pending_reader=lambda key: payload if key == session_key else None,
+        consumed_sink=lambda key, item: consumed.append((key, item)),
+    )
+    ops = _notice_ops()
+    base = [{"role": "user", "content": "用户这一轮的问题"}]
+
+    assembled = ops._apply_frontdoor_skill_roster_notice(base, session_key=session_key)
+
+    notices = [
+        item for item in assembled if str(item.get("content") or "").startswith("[RUNTIME_NOTICE]")
+    ]
+    assert len(notices) == 1
+    body = str(notices[0]["content"])
+    assert "[SESSION EVENTS]" in body
+    assert "后台任务已完成。" in body
+    assert body.endswith("后台任务已完成。")
+    assert consumed == [(session_key, payload)]
+    # 去重键随连续性侧车落盘，下一跳不会再投第二次。
+    delivered = notice_context_for(session_scope_key(session_key)).get("heartbeat_event_keys_delivered")
+    assert list(delivered or []) == ["task:1"]
+
+
+def test_events_are_not_consumed_when_nothing_is_assembled() -> None:
+    """没有可投的事件 ⇒ 通知不装配、也不销账（销账只发生在正文进请求体之后）。"""
+    session_key = "web:heartbeat-notice-empty"
+    consumed: list[tuple[str, dict]] = []
+    notice_bridge.register(
+        pending_reader=lambda _key: None,
+        consumed_sink=lambda key, item: consumed.append((key, item)),
+    )
+    ops = _notice_ops()
+    base = [{"role": "user", "content": "用户这一轮的问题"}]
+
+    assert ops._apply_frontdoor_skill_roster_notice(base, session_key=session_key) == base
+    assert consumed == []
+
+
+def test_heartbeat_section_is_the_last_section_of_the_notice() -> None:
+    """后台事件排在通知最后：模型"以最新通知为准"落在下一次判断上。"""
+    message = build_notice_message(
+        [],
+        memory_text="### memory delta",
+        heartbeat_text="[SESSION EVENTS]\n后台任务已完成。",
+    )
+    assert message is not None
+    body = str(message["content"])
+    assert body.startswith("[RUNTIME_NOTICE]")
+    assert body.endswith("[SESSION EVENTS]\n后台任务已完成。")
+    assert body.index("### memory delta") < body.index("[SESSION EVENTS]")
+
+
+def test_heartbeat_events_alone_are_enough_to_deliver_a_notice() -> None:
+    """只有心跳事件、没有别的新增项时也必须投一条，否则事件进不了请求体。"""
+    clear_skill_roster_notice_stores()
+    scope = "session:web:heartbeat-only"
+
+    message, delivered = deliver_for_scope(
+        scope,
+        [],
+        now="2026-12-13T00:00:00+08:00",
+        heartbeat_events=_heartbeat_payload(key="task:2"),
+    )
+
+    assert delivered == []
+    assert message is not None
+    assert "后台任务已完成。" in str(message["content"])
+    assert list(notice_context_for(scope).get("heartbeat_event_keys_delivered") or []) == ["task:2"]
+
+
+def test_delivered_event_keys_are_bounded_and_deduped_in_the_sidecar() -> None:
+    normalized = normalize_skill_roster_notice_context(
+        {"heartbeat_event_keys_delivered": ["a", " ", "a", "b", 3]}
+    )
+    assert normalized["heartbeat_event_keys_delivered"] == ["a", "b", "3"]
+
+    clear_skill_roster_notice_stores()
+    scope = "session:web:heartbeat-bounded"
+    for index in range(300):
+        deliver_for_scope(
+            scope,
+            [],
+            now="2026-12-13T00:00:00+08:00",
+            heartbeat_events=_heartbeat_payload(key=f"task:{index}"),
+        )
+    delivered = list(notice_context_for(scope).get("heartbeat_event_keys_delivered") or [])
+    assert len(delivered) == 256
+    assert delivered[0] == "task:44"
+    assert delivered[-1] == "task:299"

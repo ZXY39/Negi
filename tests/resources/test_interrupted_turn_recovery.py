@@ -110,7 +110,6 @@ def test_assistant_reply_finishes_the_row_without_recovery(tmp_path):
         "assistant",
         "already answered",
         turn_id="turn-1",
-        metadata={"source": "heartbeat"},
     )
     manager.save(persisted)
     write_inflight_turn_snapshot(
@@ -144,49 +143,57 @@ def test_manual_pause_context_is_not_treated_as_crash(tmp_path):
     assert persisted.messages[0]["metadata"]["_transcript_state"] == "pending"
 
 
-def test_interrupted_turn_id_is_adopted_only_for_single_reason_bundle(tmp_path):
+def test_wake_input_claims_the_interrupted_turn_id_from_its_metadata(tmp_path):
+    """续跑 id 由唤醒写进输入 metadata 认领；会话侧不再按束内容自行推断。"""
     manager = _manager(tmp_path)
     _seed(manager, "web:crash", [_user_row("turn-1", "primary request", state="interrupted")])
 
     session = _session(manager)
-    # 内部提示词持久化先给本条心跳输入生成了一个内部 turn_id；恢复车道可以覆盖它。
-    session._active_turn_id = "generated-internal"
-    single = UserInputMessage(
-        content="[SESSION EVENTS]",
+    wake = UserInputMessage(
+        content="",
         metadata={
-            "heartbeat_internal": True,
-            "heartbeat_reason": "turn_interrupted",
             "turn_interrupted_turn_id": "turn-1",
-            "_transcript_turn_id": "generated-internal",
+            "_transcript_turn_id": "turn-1",
         },
     )
-    assert session._adopt_interrupted_turn_id_for_resume(single) == "turn-1"
+
+    assert session._ensure_user_turn_id(wake) == "turn-1"
     assert session._active_turn_id == "turn-1"
-    assert single.metadata["_transcript_turn_id"] == "turn-1"
+    assert wake.metadata["_transcript_turn_id"] == "turn-1"
 
-    session._active_turn_id = "generated-internal"
-    mixed = UserInputMessage(
-        content="[SESSION EVENTS]",
-        metadata={
-            "heartbeat_internal": True,
-            "heartbeat_reason": "mixed",
-            "turn_interrupted_turn_id": "turn-1",
-            "_transcript_turn_id": "generated-internal",
-        },
-    )
-    assert session._adopt_interrupted_turn_id_for_resume(mixed) == ""
 
-    session._active_turn_id = "real-running-turn"
-    blocked = UserInputMessage(
-        content="[SESSION EVENTS]",
-        metadata={
-            "heartbeat_internal": True,
-            "heartbeat_reason": "turn_interrupted",
-            "turn_interrupted_turn_id": "turn-1",
-            "_transcript_turn_id": "generated-internal",
-        },
+def test_only_a_pure_turn_interrupted_bundle_claims_a_turn_id():
+    """整束只有 turn_interrupted 时才认领被打断那一回合；混束不认领。"""
+    from g3ku.heartbeat.session_events import SessionHeartbeatEventQueue
+    from g3ku.heartbeat.session_service import WebSessionHeartbeatService
+
+    queue = SessionHeartbeatEventQueue()
+    interrupted = queue.enqueue(
+        session_id="web:crash",
+        source="main_runtime",
+        reason="turn_interrupted",
+        dedupe_key="turn-interrupted:web:crash:turn-1",
+        payload={"turn_id": "turn-1", "last_activity_at": "2026-12-08T00:38:55+08:00"},
     )
-    assert session._adopt_interrupted_turn_id_for_resume(blocked) == ""
+    terminal = queue.enqueue(
+        session_id="web:crash",
+        source="main_runtime",
+        reason="task_terminal",
+        dedupe_key="task-terminal:task:x:success",
+        payload={"task_id": "task:x", "status": "success"},
+    )
+    assert interrupted is not None and terminal is not None
+
+    assert (
+        WebSessionHeartbeatService._resume_turn_id_for_events(None, None, [interrupted]) == "turn-1"
+    )
+    assert (
+        WebSessionHeartbeatService._resume_turn_id_for_events(
+            None, None, [interrupted, terminal]
+        )
+        == ""
+    )
+    assert WebSessionHeartbeatService._resume_turn_id_for_events(None, None, [terminal]) == ""
 
 
 def test_completion_marks_interrupted_row_completed(tmp_path):
@@ -228,19 +235,19 @@ async def test_recovery_turn_transcript_completes_interrupted_row(tmp_path):
         {"status": "running", "turn_id": "turn-1", "frontdoor_turns": []},
     )
     session = _session(manager)
-    session._active_turn_id = "turn-1"
 
+    # 唤醒起的是空正文普通回合：续跑 id 与被截断回合 id 都由输入 metadata 认领。
     await session._persist_turn_transcript(
-        user_input=UserInputMessage(content="primary request"),
-        user_text="primary request",
+        user_input=UserInputMessage(
+            content="",
+            metadata={"_transcript_turn_id": "turn-1", "turn_interrupted_turn_id": "turn-1"},
+        ),
+        user_text="",
         assistant_text="continued and finished",
         interaction_flow=[],
-        internal_source="heartbeat",
+        internal_source=None,
         route_kind="",
-        assistant_metadata={
-            "source": "heartbeat",
-            "turn_interrupted_turn_id": "turn-1",
-        },
+        assistant_metadata={"turn_interrupted_turn_id": "turn-1"},
     )
 
     persisted = manager.get_or_create("web:crash")
