@@ -15,7 +15,7 @@
 #>
 param(
     [string]$Dir = (Join-Path $env:USERPROFILE 'Negi'),
-    [string]$Ref = 'v1.12.6',
+    [string]$Ref = 'v1.12.7',
     [switch]$NoStart,
     [switch]$Upgrade,
     [switch]$NoPath,
