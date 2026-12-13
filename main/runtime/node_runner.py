@@ -5289,14 +5289,13 @@ class NodeRunner:
                 'status': str(node.status or ''),
                 'goal': self._trim_diagnostic_text(node.goal, max_chars=400),
                 'prompt': self._trim_diagnostic_text(node.prompt, max_chars=1600),
-                'recent_text': NodeRunner._spawn_review_recent_text(node),
+                'recent_text': self._spawn_review_recent_text(node),
             }
             for node in path_nodes
         ]
 
-    @staticmethod
-    def _spawn_review_recent_text(node: Any) -> str:
-        for entry in reversed(list(getattr(node, 'output', None) or [])):
+    def _spawn_review_recent_text(self, node: Any) -> str:
+        for entry in reversed(self._log_service.resolve_node_output_entries(node)):
             text = str(getattr(entry, 'content', '') or '').strip()
             if text:
                 return ' '.join(text.split())[:120]

@@ -1503,7 +1503,7 @@ class TaskQueryService:
         runtime_node = self._store.get_node(node_id)
         if runtime_node is not None and str(runtime_node.task_id or '').strip() != task_id:
             runtime_node = None
-        entries = list(getattr(runtime_node, 'output', None) or []) if runtime_node is not None else []
+        entries = self._node_output_entries(runtime_node)
         tail_entries = entries[-_SNAPSHOT_ROOT_TRACE_TAIL_TURNS:]
         trace_summary: dict[str, Any] = {}
         if runtime_node is not None and tail_entries:
@@ -1793,12 +1793,12 @@ class TaskQueryService:
             # 底部「最新思考」那一行要正文：账本里每一轮都有全文，轨迹只带读数，
             # 读侧在这里补最近一轮。摘要只在轨迹没带回合时兜底（前端优先读轨迹），
             # 所以也只在那时才构造——full 档其余情况这一份会被 runtime_service 丢掉。
-            attach_latest_thinking_text(execution_trace, runtime_node)
+            attach_latest_thinking_text(execution_trace, self._node_with_full_output(runtime_node))
             if not list(execution_trace.get('turns') or []):
                 execution_trace_summary = self._sanitize_execution_trace_summary(
                     build_execution_trace_summary(execution_trace)
                 )
-                attach_latest_thinking_text(execution_trace_summary, runtime_node)
+                attach_latest_thinking_text(execution_trace_summary, self._node_with_full_output(runtime_node))
             final_output_full = self._resolve_detail_text(detail.final_output, detail.final_output_ref)
             if final_output_full:
                 detail.final_output = final_output_full
@@ -1849,7 +1849,7 @@ class TaskQueryService:
         payload = dict(detail_record.payload or {})
         normalized_limit = min(max(1, int(limit or 200)), _NODE_DETAIL_TRACE_PAGE_MAX_TURNS)
         anchor = int(before_seq or 0)
-        entries = list(getattr(runtime_node, 'output', None) or []) if runtime_node is not None else []
+        entries = self._node_output_entries(runtime_node)
         total = len(entries)
         if runtime_node is not None and total > max(normalized_limit, _TAIL_READ_MIN_TURNS):
             seqs = [self._output_entry_seq(entry, index) for index, entry in enumerate(entries, start=1)]
@@ -2284,7 +2284,7 @@ class TaskQueryService:
         轮数不超过窗口、或尾部直取校验不通过时，回落原有的整份解析再切片。
         """
         window_turns = NODE_DETAIL_TRACE_TURN_WINDOW
-        entries = list(getattr(runtime_node, 'output', None) or []) if runtime_node is not None else []
+        entries = self._node_output_entries(runtime_node)
         if runtime_node is not None and len(entries) > max(window_turns, _TAIL_READ_MIN_TURNS):
             head, tail = entries[:-window_turns], entries[-window_turns:]
             if all(self._output_entry_seq(entry, index) > 0 for index, entry in enumerate(tail, start=1)):
@@ -3593,47 +3593,6 @@ class TaskQueryService:
             label = f'{label},错误:{int(error_count)}'
         return f'{label})'
 
-    def _latest_node(self, nodes: list[NodeRecord]) -> LatestTaskNodeOutput | None:
-        if not nodes:
-            return None
-        with_output = [node for node in nodes if self._node_output_text(node).strip()]
-        target = max(with_output or nodes, key=lambda item: (str(item.updated_at or ''), str(item.created_at or ''), str(item.node_id or '')))
-        return LatestTaskNodeOutput(
-            node_id=target.node_id,
-            parent_node_id=target.parent_node_id,
-            depth=int(target.depth or 0),
-            status=target.status,
-            title=target.goal or target.node_id,
-            updated_at=str(target.updated_at or ''),
-            output=self._node_output_text(target),
-            output_ref=self._node_output_ref(target),
-        )
-
-    @staticmethod
-    def _node_output_text(node: NodeRecord) -> str:
-        final_output = str(node.final_output or '').strip()
-        if final_output:
-            return final_output
-        for entry in reversed(list(node.output or [])):
-            content = str(entry.content or '').strip()
-            if content:
-                return content
-        failure_reason = str(node.failure_reason or '').strip()
-        if failure_reason:
-            return failure_reason
-        return ''
-
-    @staticmethod
-    def _node_output_ref(node: NodeRecord) -> str:
-        final_ref = str(getattr(node, 'final_output_ref', '') or '').strip()
-        if final_ref:
-            return final_ref
-        for entry in reversed(list(node.output or [])):
-            content_ref = str(getattr(entry, 'content_ref', '') or '').strip()
-            if content_ref:
-                return content_ref
-        return ''
-
     def _serialize_node(self, node: NodeRecord) -> dict[str, object]:
         final_output = str(node.final_output or '')
         acceptance_result = str(node.check_result or '')
@@ -3647,8 +3606,8 @@ class TaskQueryService:
             'status': node.status,
             'goal': str(node.goal or ''),
             'title': str(node.goal or node.node_id),
-            'output': self._node_output_text(node),
-            'output_ref': self._node_output_ref(node),
+            'output': self._log_service.node_output_text(node),
+            'output_ref': self._log_service.node_output_ref(node),
             'check_result': acceptance_result,
             'check_result_ref': str(node.check_result_ref or ''),
             'final_output': final_output,
@@ -3666,11 +3625,26 @@ class TaskQueryService:
             },
         }
 
+    def _node_output_entries(self, node: NodeRecord | None) -> list[Any]:
+        """节点 output 的全量条目（行内只留尾部，前缀在 artifact 里）。"""
+        if node is None:
+            return []
+        return self._log_service.resolve_node_output_entries(node)
+
+    def _node_with_full_output(self, node: NodeRecord | None) -> NodeRecord | None:
+        if node is None:
+            return None
+        return node.model_copy(update={'output': self._node_output_entries(node)})
+
     def _execution_trace(self, node: NodeRecord) -> dict[str, object]:
         frame = self._log_service.read_runtime_frame_payload(node.task_id, node.node_id)
         live_tool_calls = [dict(item) for item in list((frame or {}).get('tool_calls') or []) if isinstance(item, dict)]
         tool_results = list(self._store.list_task_node_tool_results(node.task_id, node.node_id) or [])
-        return build_execution_trace(node, tool_results=tool_results, live_tool_calls=live_tool_calls)
+        return build_execution_trace(
+            self._node_with_full_output(node) or node,
+            tool_results=tool_results,
+            live_tool_calls=live_tool_calls,
+        )
     @staticmethod
     def _coerce_elapsed_seconds(value: Any) -> float | None:
         try:

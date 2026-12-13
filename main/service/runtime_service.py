@@ -12885,8 +12885,9 @@ class MainRuntimeService:
         """纯判定：该 artifact 是否属于终态后必须保留的核心内容。"""
         kind = str(getattr(record, 'kind', '') or '').strip()
         # node_input 是 `nodes.input` 外置后的唯一正文副本（行内只剩 envelope 摘要），
-        # 删掉就等于把已交付节点的输入正文一起清没——终态后节点详情与恢复取证仍要读它。
-        if kind in {'patch', 'final_output', 'node_input'}:
+        # node_output_entries 是 `nodes.output` 折出去的前缀条目（行内只留尾部），
+        # 删掉就等于把已交付节点的输入正文 / 历史轮一起清没——终态后节点详情与恢复取证仍要读它。
+        if kind in {'patch', 'final_output', 'node_input', 'node_output_entries'}:
             return True
         final_ref = str(getattr(task, 'final_output_ref', '') or '').strip() if task is not None else ''
         if final_ref:

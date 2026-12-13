@@ -133,6 +133,9 @@ class _LogService:
     def resolve_node_input_text(self, runtime_node):
         return ''
 
+    def resolve_node_output_entries(self, node):
+        return list(getattr(node, 'output', None) or [])
+
     def resolve_content_ref(self, ref):
         return f'full:{ref}'
 

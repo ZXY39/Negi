@@ -3333,7 +3333,7 @@ class ReActToolLoop:
 
     def _pending_tool_turn_content(self, *, node, pending_tool_calls: list[dict[str, Any]]) -> str:
         pending_ids = [str(item.get('id') or '').strip() for item in list(pending_tool_calls or []) if str(item.get('id') or '').strip()]
-        for entry in reversed(list(getattr(node, 'output', []) or [])):
+        for entry in reversed(self._log_service.resolve_node_output_entries(node)):
             entry_tool_calls = [
                 str(item.get('id') or '').strip()
                 for item in list(getattr(entry, 'tool_calls', []) or [])
@@ -3367,7 +3367,7 @@ class ReActToolLoop:
             for item in list(pending_tool_calls or [])
             if str(item.get('id') or '').strip()
         ]
-        for entry in reversed(list(getattr(node, 'output', []) or [])):
+        for entry in reversed(self._log_service.resolve_node_output_entries(node)):
             entry_tool_calls = [
                 str(item.get('id') or '').strip()
                 for item in list(getattr(entry, 'tool_calls', []) or [])

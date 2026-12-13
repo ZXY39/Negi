@@ -443,6 +443,11 @@ class NodeRecord(Model):
     input: str = ''
     input_ref: str = ''
     output: list[NodeOutputEntry] = Field(default_factory=list)
+    # 行内 `output` 只留尾部若干条；更早的条目折进 (task, node) 单例 artifact（kind
+    # `node_output_entries`）。ref 为空即旧行/短行，整份列表都在行内。旧条目的思考全文
+    # 跟着条目一起留在 artifact 里，读侧唯一入口是 `TaskLogService.resolve_node_output_entries`。
+    output_ref: str = ''
+    output_prefix_count: int = 0
     check_result: str = ''
     check_result_ref: str = ''
     final_output: str = ''

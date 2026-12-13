@@ -1,0 +1,171 @@
+"""`nodes.output` 前缀外置：行内只留尾部条目，旧条目折进 (task, node) 单例 artifact。
+
+契约：
+1) 追加只读写行内尾部；尾部超阈值时把旧条目折进前缀 artifact，行内留 `output_ref` 与
+   `output_prefix_count`。要全量条目的读点走 `resolve_node_output_entries`，逐条相等。
+2) 旧轮思考全文跟着条目一起留在 artifact 里（不删数据），`resolve_node_output_reasoning`
+   能把已折叠条目的思考取回来。
+3) 历史行与短行（ref 为空）按行内读，不引入第二次读盘；尾部扫不到时读点回落到解析口。
+4) 终态清理必须保留 `node_output_entries`：行内已不再存全量条目，删了就等于删掉历史轮。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from g3ku.content import ContentNavigationService
+from main.models import NodeRecord, TaskRecord, TokenUsageSummary
+from main.monitoring.file_store import TaskFileStore
+from main.monitoring.log_service import TaskLogService
+from main.service.runtime_service import MainRuntimeService
+from main.storage.artifact_store import TaskArtifactStore
+from main.storage.sqlite_store import SQLiteTaskStore
+
+TASK_ID = 'task:nodeoutput'
+NODE_ID = 'node:1'
+
+
+def _services(tmp_path: Path) -> tuple[SQLiteTaskStore, TaskLogService, TaskArtifactStore]:
+    store = SQLiteTaskStore(tmp_path / 'runtime.sqlite3')
+    store.upsert_task(TaskRecord(
+        task_id=TASK_ID, session_id='web:shared', title='demo', user_request='demo',
+        status='in_progress', root_node_id=NODE_ID, max_depth=1,
+        created_at='2026-10-02T10:00:00+08:00', updated_at='2026-10-02T10:00:00+08:00',
+        token_usage=TokenUsageSummary(tracked=True), metadata={},
+    ))
+    artifact_store = TaskArtifactStore(artifact_dir=tmp_path / 'artifacts', store=store)
+    content_store = ContentNavigationService(
+        workspace=tmp_path,
+        artifact_store=artifact_store,
+        artifact_lookup=artifact_store,
+    )
+    log_service = TaskLogService(
+        store=store,
+        file_store=TaskFileStore(tmp_path / 'files'),
+        registry=None,
+        event_history_enabled=False,
+        content_store=content_store,
+    )
+    log_service.create_node(TASK_ID, NodeRecord(
+        node_id=NODE_ID, task_id=TASK_ID, parent_node_id=None, root_node_id=NODE_ID,
+        depth=0, node_kind='execution', status='in_progress', goal='demo', prompt='demo',
+        input='', output=[], check_result='', final_output='', can_spawn_children=False,
+        created_at='2026-10-02T10:00:00+08:00', updated_at='2026-10-02T10:00:00+08:00',
+        token_usage=TokenUsageSummary(tracked=True),
+    ))
+    return store, log_service, artifact_store
+
+
+def _append(log_service: TaskLogService, index: int, *, content: str | None = None, reasoning: str | None = None) -> None:
+    log_service.append_node_output(
+        TASK_ID,
+        NODE_ID,
+        content=f'第{index}拍' if content is None else content,
+        tool_calls=[{'id': f'call:{index}', 'name': 'exec', 'arguments': {'command': f'echo {index}'}}],
+        reasoning_content=f'思考{index}' if reasoning is None else reasoning,
+    )
+
+
+class _Artifact:
+    def __init__(self, kind: str, title: str) -> None:
+        self.kind = kind
+        self.title = title
+
+
+def test_long_output_folds_the_prefix_and_resolves_entry_by_entry(tmp_path: Path) -> None:
+    store, log_service, artifact_store = _services(tmp_path)
+
+    for index in range(1, 142):
+        _append(log_service, index)
+
+    node = store.get_node(NODE_ID)
+    assert str(node.output_ref or '').strip(), '前缀应折进单例 artifact'
+    assert int(node.output_prefix_count or 0) > 0
+    assert len(list(node.output or [])) <= log_service._OUTPUT_TAIL_MAX_ENTRIES  # noqa: SLF001
+
+    entries = log_service.resolve_node_output_entries(node)
+    assert [int(entry.seq) for entry in entries] == list(range(1, 142))
+    assert [str(entry.content) for entry in entries] == [f'第{index}拍' for index in range(1, 142)]
+
+    prefixes = [record for record in artifact_store.list_artifacts(TASK_ID) if str(record.kind) == 'node_output_entries']
+    assert len(prefixes) == 1, '前缀必须单例，不按折叠次数堆积'
+
+
+def test_folded_entries_keep_their_reasoning_for_read_back(tmp_path: Path) -> None:
+    store, log_service, _artifacts = _services(tmp_path)
+
+    for index in range(1, 142):
+        _append(log_service, index)
+
+    node = store.get_node(NODE_ID)
+    folded_seq = 1
+    assert int(getattr(node.output[0], 'seq', 0)) > folded_seq, '最早的条目应已折进前缀'
+    assert log_service.resolve_node_output_reasoning(node, folded_seq) == '思考1'
+    assert log_service.resolve_node_output_reasoning(node, 141) == '思考141'
+    assert log_service.resolve_node_output_reasoning(node, 999) == ''
+
+
+def test_folded_entries_lose_inline_arguments_but_keep_headers(tmp_path: Path) -> None:
+    store, log_service, _artifacts = _services(tmp_path)
+
+    for index in range(1, 142):
+        _append(log_service, index)
+
+    entries = log_service.resolve_node_output_entries(store.get_node(NODE_ID))
+    assert entries[0].tool_calls[0].get('name') == 'exec'
+    assert 'arguments' not in entries[0].tool_calls[0], '折进前缀的旧条目只留抬头'
+    assert entries[-1].tool_calls[0].get('arguments'), '在飞这一拍的入参必须留在行内'
+
+
+def test_seq_stays_continuous_after_a_fold(tmp_path: Path) -> None:
+    store, log_service, _artifacts = _services(tmp_path)
+
+    for index in range(1, 142):
+        _append(log_service, index)
+    _append(log_service, 142)
+
+    entries = log_service.resolve_node_output_entries(store.get_node(NODE_ID))
+    assert [int(entry.seq) for entry in entries] == list(range(1, 143))
+
+
+def test_legacy_row_without_a_ref_reads_inline(tmp_path: Path) -> None:
+    """历史行（ref 为空、条目全在行内）原样读出——这是「不批量迁移」的前提。"""
+    store, log_service, _artifacts = _services(tmp_path)
+    for index in range(1, 4):
+        _append(log_service, index)
+
+    node = store.get_node(NODE_ID)
+    assert not str(node.output_ref or '').strip()
+    assert [str(entry.content) for entry in log_service.resolve_node_output_entries(node)] == ['第1拍', '第2拍', '第3拍']
+
+
+def test_tail_scan_falls_back_to_the_prefix(tmp_path: Path) -> None:
+    """尾部条目正文全空时，进展文案与 output 正文必须回落到前缀，不能读成空。"""
+    store, log_service, _artifacts = _services(tmp_path)
+    for index in range(1, 61):
+        _append(log_service, index, content=f'第{index}拍')
+    for index in range(61, 142):
+        _append(log_service, index, content='')
+
+    node = store.get_node(NODE_ID)
+    assert str(node.output_ref or '').strip()
+    assert all(not str(entry.content or '').strip() for entry in list(node.output or []))
+    assert log_service._node_latest_progress_text(node) == '第60拍'  # noqa: SLF001
+    assert log_service.node_output_text(node) == '第60拍'
+
+
+def test_projection_trace_still_sees_every_turn(tmp_path: Path) -> None:
+    store, log_service, _artifacts = _services(tmp_path)
+    for index in range(1, 142):
+        _append(log_service, index)
+
+    trace = log_service._projection_execution_trace(store.get_node(NODE_ID))  # noqa: SLF001
+    assert [int(turn.get('seq') or 0) for turn in list(trace.get('turns') or [])] == list(range(1, 142))
+
+
+def test_terminal_cleanup_keeps_node_output_entries_artifacts() -> None:
+    service = object.__new__(MainRuntimeService)
+    keep = MainRuntimeService._terminal_artifact_keep_policy
+
+    assert keep(service, None, _Artifact('node_output_entries', 'node-output-entries:node:1')) is True
+    assert keep(service, None, _Artifact('node_result_payload', 'payload')) is False

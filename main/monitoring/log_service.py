@@ -105,13 +105,13 @@ def _precise_now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec='microseconds')
 
 
-def _latest_progress_text(node: NodeRecord) -> str:
-    """节点树上那一行进展文案：最近一条非空 assistant 正文，final_output 兜底。"""
-    for entry in reversed(list(node.output or [])):
-        text = str(getattr(entry, 'content', '') or '').strip()
+def _latest_entry_text(entries: Any, field: str) -> str:
+    """从后往前找第一条该字段非空的条目（进展文案与 output 正文/ref 共用这趟扫描）。"""
+    for entry in reversed(list(entries or [])):
+        text = str(getattr(entry, field, '') or '').strip()
         if text:
             return text
-    return str(node.final_output or '').strip()
+    return ''
 
 
 # 运行时帧摘要的复用上限（按任务）。一个 180 帧任务的公开帧合计约 4.3 MB，
@@ -1289,7 +1289,13 @@ class TaskLogService:
     ) -> NodeRecord | None:
         with self._task_lock(task_id):
             current = self._store.get_node(node_id)
-            call_index = len(list(getattr(current, 'output', []) or [])) + 1 if current is not None else 1
+            call_index = (
+                int(getattr(current, 'output_prefix_count', 0) or 0)
+                + len(list(getattr(current, 'output', []) or []))
+                + 1
+                if current is not None
+                else 1
+            )
             changed_at = now_iso()
             tracked_usage = bool(getattr(getattr(current, 'token_usage', None), 'tracked', False))
             delta_usage = None
@@ -1399,7 +1405,7 @@ class TaskLogService:
                 output = [self._entry_without_arguments(entry) for entry in record.output]
                 output.append(
                     NodeOutputEntry(
-                        seq=len(output) + 1,
+                        seq=int(getattr(record, 'output_prefix_count', 0) or 0) + len(output) + 1,
                         content=text,
                         content_ref=ref,
                         tool_calls=list(tool_calls or []),
@@ -1529,6 +1535,8 @@ class TaskLogService:
                 self._touch_task_summary_locked(task=task, mark_unread=True, updated_at=changed_at)
             else:
                 self.refresh_task_view(task_id, mark_unread=True)
+            if updated is not None:
+                self._maybe_fold_node_output(task_id, node_id)
             return updated
 
     def record_distribution_model_call(
@@ -2965,12 +2973,6 @@ class TaskLogService:
             payload = str(prefix)
         return cls._short_hash(payload)
 
-    def _next_output_seq(self, node_id: str) -> int:
-        record = self._store.get_node(node_id)
-        if record is None:
-            return 1
-        return len(list(record.output or [])) + 1
-
     def register_node_pause(
         self,
         task_id: str,
@@ -3527,6 +3529,110 @@ class TaskLogService:
         if not ref:
             return text
         return self._resolve_content_ref(ref) or text
+
+    def _node_output_prefix_entries(self, node: NodeRecord) -> list[NodeOutputEntry]:
+        """折进单例 artifact 的那部分条目；`output_ref` 为空即旧行/短行，没有前缀。"""
+        ref = str(getattr(node, 'output_ref', '') or '').strip()
+        if not ref:
+            return []
+        text = self._resolve_content_ref(ref)
+        if not text:
+            logger.warning('node output prefix unreadable; history truncated to the inline tail: node={} ref={}', node.node_id, ref)
+            return []
+        try:
+            parsed = json.loads(text)
+        except Exception:
+            logger.warning('node output prefix unparsable; history truncated to the inline tail: node={} ref={}', node.node_id, ref)
+            return []
+        if not isinstance(parsed, list):
+            return []
+        prefix: list[NodeOutputEntry] = []
+        for item in parsed:
+            if not isinstance(item, dict):
+                continue
+            try:
+                prefix.append(NodeOutputEntry.model_validate(item))
+            except Exception:
+                continue
+        return prefix
+
+    def resolve_node_output_entries(self, node: NodeRecord) -> list[NodeOutputEntry]:
+        """节点 output 的全量条目：artifact 里的前缀 + 行内尾部，按序拼回。
+
+        `output_ref` 为空时行内就是全量（旧行与短行）。所有要全量条目的读点都必须走这里，
+        别直接读 `node.output`——行内只留尾部若干条。返回的是真 `NodeOutputEntry` 对象，
+        读点里的 `model_copy` 与切片靠这个。
+        """
+        return [*self._node_output_prefix_entries(node), *list(getattr(node, 'output', None) or [])]
+
+    def resolve_node_output_reasoning(self, node: NodeRecord, seq: int) -> str:
+        """某一轮思考全文的回读口（折过的条目在 artifact 里）。
+
+        本刀不接界面：留这个口是为了将来「参考当时的思考内容」的功能有数据可取。
+        """
+        wanted = int(seq or 0)
+        for entry in self.resolve_node_output_entries(node):
+            if int(getattr(entry, 'seq', 0) or 0) == wanted:
+                return str(getattr(entry, 'reasoning_content', '') or '')
+        return ''
+
+    _OUTPUT_TAIL_MAX_ENTRIES = 128
+    _OUTPUT_TAIL_MAX_CHARS = 512_000
+    _OUTPUT_TAIL_KEEP_ENTRIES = 32
+
+    def _maybe_fold_node_output(self, task_id: str, node_id: str) -> None:
+        """尾部超阈值时把旧条目折进前缀单例 artifact。
+
+        必须在 `update_node` 的 mutator 之外调用：mutator 跑在 store 写线程里，在里面
+        再进写路径（写 artifact）会自己等自己。写失败就保持全量行内，下一次追加再试。
+        """
+        store = self._content_store
+        if store is None:
+            return
+        node = self._store.get_node(node_id)
+        if node is None or str(node.task_id or '').strip() != str(task_id or '').strip():
+            return
+        tail = list(getattr(node, 'output', None) or [])
+        if len(tail) <= self._OUTPUT_TAIL_MAX_ENTRIES:
+            if sum(len(str(getattr(entry, 'content', '') or '')) for entry in tail) <= self._OUTPUT_TAIL_MAX_CHARS:
+                return
+        keep = min(len(tail), self._OUTPUT_TAIL_KEEP_ENTRIES)
+        folded = [self._entry_without_arguments(entry) for entry in tail[: len(tail) - keep]]
+        if not folded:
+            return
+        prefix = [*self._node_output_prefix_entries(node), *folded]
+        try:
+            envelope = store.maybe_externalize_text(
+                [entry.model_dump(mode='json') for entry in prefix],
+                runtime={'task_id': task_id, 'node_id': node_id},
+                display_name=f'node-output-entries:{node_id}',
+                source_kind='node_output_entries',
+                mime_type='application/json',
+                force=True,
+            )
+        except Exception:
+            logger.warning('node output prefix externalization failed; keeping entries inline: task={} node={}', task_id, node_id, exc_info=True)
+            return
+        ref = str(getattr(envelope, 'ref', '') or '').strip() if envelope is not None else ''
+        if not ref:
+            return
+        snapshot_seqs = [int(getattr(entry, 'seq', 0) or 0) for entry in tail]
+        folded_count = len(folded)
+
+        def _apply(record: NodeRecord) -> NodeRecord:
+            current_seqs = [int(getattr(entry, 'seq', 0) or 0) for entry in list(record.output or [])]
+            if current_seqs != snapshot_seqs:
+                # 行在折叠途中被改过：这份前缀就不是"全量"了，保持行内全量等下一次追加再折。
+                return record
+            return record.model_copy(
+                update={
+                    'output': list(record.output or [])[len(record.output or []) - keep:],
+                    'output_ref': ref,
+                    'output_prefix_count': int(getattr(record, 'output_prefix_count', 0) or 0) + folded_count,
+                }
+            )
+
+        self._store.update_node(node_id, _apply)
 
     def capture_retry_resume_snapshot(self, task_id: str, node_id: str, *, failure_reason: str = '') -> dict[str, Any] | None:
         with self._task_lock(task_id):
@@ -4211,7 +4317,7 @@ class TaskLogService:
                 # 树上那一行进展文案的家也在投影：明细行不再内联整份轨迹摘要之后，
                 # 树文本按节点取进展只剩这一条字符串可读（实盘整任务投影 1.26 MB / 8.3 ms，
                 # 对比整任务明细 71.0 MB / 447–725 ms）。
-                'latest_progress_text': _latest_progress_text(node),
+                'latest_progress_text': self._node_latest_progress_text(node),
             },
         )
 
@@ -4263,8 +4369,8 @@ class TaskLogService:
             updated_at=str(node.updated_at or ''),
             # 不抄 node.input/input_ref：正文的家在 nodes 行，读侧由
             # query_service 直接取 runtime_node.input。抄一份等于把最大字段存两遍。
-            output_text=self._node_output_text(node),
-            output_ref=self._node_output_ref(node),
+            output_text=self.node_output_text(node),
+            output_ref=self.node_output_ref(node),
             check_result=str(node.check_result or ''),
             check_result_ref=str(node.check_result_ref or ''),
             final_output=str(node.final_output or ''),
@@ -4305,7 +4411,12 @@ class TaskLogService:
         frame = self.read_runtime_frame_payload(node.task_id, node.node_id)
         live_tool_calls = [dict(item) for item in list((frame or {}).get('tool_calls') or []) if isinstance(item, dict)]
         tool_results = list(self._store.list_task_node_tool_results(node.task_id, node.node_id) or [])
-        return build_execution_trace(node, tool_results=tool_results, live_tool_calls=live_tool_calls)
+        # 行内只留尾部条目：轨迹要全量轮次，走解析口把前缀拼回来再构造。
+        return build_execution_trace(
+            node.model_copy(update={'output': self.resolve_node_output_entries(node)}),
+            tool_results=tool_results,
+            live_tool_calls=live_tool_calls,
+        )
 
     _TRACE_WRAPPING_HELPERS = frozenset({
         '_externalize_execution_trace',
@@ -5359,30 +5470,35 @@ class TaskLogService:
             ),
         )
 
-    @staticmethod
-    def _node_output_text(node: NodeRecord) -> str:
+    def _node_latest_progress_text(self, node: NodeRecord) -> str:
+        """节点树上那一行进展文案：最近一条非空 assistant 正文，final_output 兜底。
+
+        行内只留尾部条目，尾部扫不到才回落解析口——这一行每拍都要算，不能每次都读 artifact。
+        """
+        text = _latest_entry_text(getattr(node, 'output', None), 'content')
+        if not text and str(getattr(node, 'output_ref', '') or '').strip():
+            text = _latest_entry_text(self.resolve_node_output_entries(node), 'content')
+        return text or str(node.final_output or '').strip()
+
+    def node_output_text(self, node: NodeRecord) -> str:
         final_output = str(node.final_output or '').strip()
         if final_output:
             return final_output
-        for entry in reversed(list(node.output or [])):
-            content = str(entry.content or '').strip()
-            if content:
-                return content
-        failure_reason = str(node.failure_reason or '').strip()
-        if failure_reason:
-            return failure_reason
-        return ''
+        text = _latest_entry_text(getattr(node, 'output', None), 'content')
+        if not text and str(getattr(node, 'output_ref', '') or '').strip():
+            text = _latest_entry_text(self.resolve_node_output_entries(node), 'content')
+        if text:
+            return text
+        return str(node.failure_reason or '').strip()
 
-    @staticmethod
-    def _node_output_ref(node: NodeRecord) -> str:
+    def node_output_ref(self, node: NodeRecord) -> str:
         final_ref = str(getattr(node, 'final_output_ref', '') or '').strip()
         if final_ref:
             return final_ref
-        for entry in reversed(list(node.output or [])):
-            content_ref = str(getattr(entry, 'content_ref', '') or '').strip()
-            if content_ref:
-                return content_ref
-        return ''
+        ref = _latest_entry_text(getattr(node, 'output', None), 'content_ref')
+        if not ref and str(getattr(node, 'output_ref', '') or '').strip():
+            ref = _latest_entry_text(self.resolve_node_output_entries(node), 'content_ref')
+        return ref
 
     def _brief_text(
         self,
