@@ -1101,6 +1101,7 @@ class _MemoryToolSession:
             or dict(payload.get("note_upserts") or {})
             or dict(payload.get("note_edits") or {})
             or list(payload.get("note_section_updates") or [])
+            or list(payload.get("note_deletes") or [])
         )
 
     def batch_needs_confirm(self) -> bool:
@@ -1118,6 +1119,7 @@ class _MemoryToolSession:
             or dict(payload.get("note_upserts") or {})
             or dict(payload.get("note_edits") or {})
             or list(payload.get("note_section_updates") or [])
+            or list(payload.get("note_deletes") or [])
             or list(self.similar_add_hits or [])
         )
 
@@ -1153,6 +1155,7 @@ class _MemoryToolSession:
         note_upserts: dict[str, str] | None = None,
         note_edits: dict[str, list[dict[str, str]]] | None = None,
         note_section_updates: list[dict[str, Any]] | None = None,
+        note_deletes: list[str] | None = None,
         inspired_lines: list[int] | None = None,
         category_deletes: list[str] | None = None,
         noop_reason: str | None = None,
@@ -1168,6 +1171,7 @@ class _MemoryToolSession:
         normalized_note_section_updates: list[dict[str, Any]] = []
         normalized_inspired_lines: list[int] = []
         normalized_category_deletes: list[str] = []
+        normalized_note_deletes: list[str] = []
         budget_rows: list[dict[str, Any]] = []
         budget_warnings: list[str] = []
         shape_warnings: list[str] = []
@@ -1586,6 +1590,48 @@ class _MemoryToolSession:
                 if token not in normalized_category_deletes:
                     normalized_category_deletes.append(token)
 
+        raw_note_deletes = list(note_deletes or [])
+        if note_deletes is not None and not isinstance(note_deletes, list):
+            errors["note_deletes"] = "note_deletes must be a list"
+        elif raw_note_deletes and self.owned_note_refs_fn is None:
+            errors["note_deletes"] = "note_deletes needs the ownership lookup this session does not have"
+        elif raw_note_deletes:
+            owned_refs = self.owned_note_refs_fn()
+            claimed_refs = {
+                str(item.get("note_ref") or "").strip()
+                for item in [*normalized_adds, *normalized_rewrites]
+                if str(item.get("note_ref") or "").strip()
+            } | set(normalized_note_upserts) | set(normalized_note_edits)
+            category_names = (
+                {path.stem for path in self.index_dir.glob("*.md")} if self.index_dir is not None else set()
+            )
+            for index, item in enumerate(raw_note_deletes):
+                ref = str(item or "").strip()
+                if not ref:
+                    errors[f"note_deletes[{index}]"] = "note ref must not be empty"
+                    continue
+                if ref == PERSONA_NOTE_REF:
+                    errors[f"note_deletes[{index}]"] = "the persona note cannot be deleted"
+                    continue
+                if ref in category_names:
+                    errors[f"note_deletes[{index}]"] = "category notes are not deleted through this lane"
+                    continue
+                if not (self.notes_dir / note_file_name(ref)).exists():
+                    errors[f"note_deletes[{index}]"] = f"note {ref} does not exist in memory/notes/"
+                    continue
+                if ref in owned_refs:
+                    errors[f"note_deletes[{index}]"] = (
+                        f"note {ref} still has rows pointing at it; delete or repoint those rows first"
+                    )
+                    continue
+                if ref in claimed_refs:
+                    errors[f"note_deletes[{index}]"] = f"note {ref} is claimed by this same batch"
+                    continue
+                if ref in normalized_note_deletes:
+                    errors[f"note_deletes[{index}]"] = "duplicate note ref"
+                    continue
+                normalized_note_deletes.append(ref)
+
         has_mutation = bool(
             normalized_adds
             or normalized_rewrites
@@ -1594,6 +1640,7 @@ class _MemoryToolSession:
             or normalized_note_upserts
             or normalized_note_edits
             or normalized_note_section_updates
+            or normalized_note_deletes
         )
         similar_hits: list[str] = []
         for index, item in enumerate(normalized_adds):
@@ -1605,7 +1652,7 @@ class _MemoryToolSession:
                 "确认是新事实再 memory_apply_confirm：" + "；".join(similar_hits)
             )
         if normalized_noop_reason and has_mutation:
-            errors["noop_reason"] = "noop_reason may not be combined with add, rewrite, delete, category delete, note change, or note section update"
+            errors["noop_reason"] = "noop_reason may not be combined with add, rewrite, delete, category delete, note change, note section update, or note delete"
         if normalized_already_satisfied and (has_mutation or normalized_noop_reason):
             errors["already_satisfied"] = (
                 "already_satisfied may not be combined with add, rewrite, delete, category delete, note change, or noop_reason"
@@ -1641,6 +1688,7 @@ class _MemoryToolSession:
             "note_upserts": normalized_note_upserts,
             "note_edits": normalized_note_edits,
             "note_section_updates": normalized_note_section_updates,
+            "note_deletes": normalized_note_deletes,
             "inspired_lines": normalized_inspired_lines,
             "category_deletes": normalized_category_deletes,
             "noop_reason": normalized_noop_reason,
@@ -2340,6 +2388,9 @@ class _MemoryValidatedWrite:
     # Note files this batch deleted because the store stopped owning them, each with
     # the reason the ownership went away.
     reaped_notes: list[dict[str, Any]] = field(default_factory=list)
+    # Orphan notes the model asked to clean up: no row points at them, so nothing in the
+    # block can reach them. Deleted after the store mutation lands.
+    note_deletes: list[str] = field(default_factory=list)
     # Note files ownership no longer claims but the sweep deliberately kept on disk
     # (`ref_dropped` / `unreferenced`): readable by name, claimable by a later batch,
     # and invisible in the block until a row's `note_ref` points at them.
@@ -6940,6 +6991,21 @@ class MemoryManager:
                 str(ref or "").strip() for ref in list(validated.note_refs_written or [])
             } - {""}
 
+            # Orphan notes the model asked to clean up. This runs after the store mutation
+            # so a rolled-back batch never leaves a deleted file behind.
+            for ref in list(validated.note_deletes or []):
+                path = self.notes_dir / note_file_name(ref)
+                try:
+                    path.unlink()
+                except OSError:
+                    continue
+                self._memory_repo.delete_note_meta(ref, "ordinary")
+                self._memory_repo.delete_note_sections(f"ordinary:{ref}")
+                validated.reaped_notes.append({"note_ref": ref, "reason": "model_note_cleanup"})
+                self._note_feedback_lines.append(
+                    f"- note {ref} 已按本批要求清理：没有任何行指向它，文件随之退场"
+                )
+
             def _record_orphan_fate(records: list[dict[str, str]]) -> None:
                 for record in records:
                     ref = str(record.get("note_ref") or "").strip()
@@ -9516,6 +9582,7 @@ class MemoryManager:
             note_upserts: dict[str, str] | None = None,
             note_edits: dict[str, list[dict[str, str]]] | None = None,
             note_section_updates: list[dict[str, Any]] | None = None,
+            note_deletes: list[str] | None = None,
             inspired_lines: list[int] | None = None,
             category_deletes: list[str] | None = None,
             noop_reason: str | None = None,
@@ -9574,6 +9641,7 @@ class MemoryManager:
                 note_upserts=note_upserts,
                 note_edits=note_edits,
                 note_section_updates=note_section_updates,
+                note_deletes=note_deletes,
                 inspired_lines=inspired_lines,
                 category_deletes=category_deletes,
                 noop_reason=noop_reason,
@@ -9993,6 +10061,7 @@ class MemoryManager:
             "rewrites": rewrites,
             "note_edits": note_edits,
             "note_section_updates": note_section_updates,
+            "note_deletes": ["<没有任何行指向的孤儿 note ref>"] if kind == "note_cleanup" else [],
             "category_deletes": sorted(note_refs & category_names) if kind == "category_cleanup" else [],
         }
 
@@ -10050,6 +10119,8 @@ class MemoryManager:
             "仍有有效内容就删掉 deletes 里同行那条、只留 rewrites 那条（只删被取代的那一句，其余照抄）。\n"
             "判某条 delete 与替代行不同 scope 时把它的 scope_match 填 false：运行时只丢掉这一条 delete，"
             "同组其它变更照常落地。\n"
+            "`note_deletes` 只能填没有任何行指向的孤儿 note（紧凑索引里 owner_count=0）："
+            "仍有行指向、人设 note、分类 note 或本批已认领的 note 都会被打回。\n"
             "需要 note 正文或 section 明细时调 memory_read_notes；行号以当前行卡为准。\n"
             "用一次 memory_apply_batch 提交本 group 的变更，读预览确认行号、删除对象与 note 变化后，"
             "调用一次 memory_apply_confirm。\n"
@@ -10690,6 +10761,7 @@ class MemoryManager:
             for ref, ops in dict(payload.get("note_edits") or {}).items()
         }
         raw_note_section_updates = list(payload.get("note_section_updates") or [])
+        note_deletes = [str(ref or "").strip() for ref in list(payload.get("note_deletes") or []) if str(ref or "").strip()]
         apply_group_scope = session.batch_op == "dream" and session.dream_phase == "apply"
 
         def _ensure_group_memory(memory_id: str, field: str) -> None:
@@ -10709,6 +10781,8 @@ class MemoryManager:
                 if not isinstance(item, dict):
                     raise _MemoryAgentValidationError(f"note_section_updates[{index}] must be an object")
                 _ensure_group_note(str(item.get("ref") or "").strip(), f"note_section_updates[{index}]")
+            for index, ref in enumerate(note_deletes):
+                _ensure_group_note(ref, f"note_deletes[{index}]")
         raw_inspired_lines = payload.get("inspired_lines")
         if raw_inspired_lines is None:
             inspired_lines: list[object] = []
@@ -11114,6 +11188,7 @@ class MemoryManager:
             note_upserts=normalized_note_upserts,
             note_edits=dict(note_edits),
             note_section_updates=note_section_updates,
+            note_deletes=note_deletes,
             inspired_memory_ids=list(inspired_memory_ids),
             purged_categories=purged_categories,
             write_mode=self._validated_write_mode(

@@ -486,3 +486,102 @@ def test_an_unrelated_add_still_lands_without_confirm(tmp_path: Path) -> None:
         assert session.batch_needs_confirm() is False
     finally:
         manager.close()
+
+
+def _session_with_ownership(manager):
+    mod = _module()
+    return mod._MemoryToolSession(
+        snapshot_text=manager.snapshot_text(),
+        notes_dir=manager.notes_dir,
+        index_dir=manager.index_dir,
+        batch_op="write",
+        owned_note_refs_fn=lambda: set(manager._memory_repo.owned_note_refs()),
+    )
+
+
+def test_orphan_note_delete_lands_and_reaps_the_file(tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    try:
+        _add(manager, body="有归属的正文", minimal="有->归属")
+        _paint(manager)
+        orphan = manager.notes_dir / "note_orphan.md"
+        orphan.write_text("# 孤儿\n正文\n", encoding="utf-8")
+        session = _session_with_ownership(manager)
+        tools = _tools(manager, session)
+
+        staged = tools["memory_apply_batch"].invoke({"note_deletes": ["note_orphan"]})
+        assert staged["ok"] is True, staged
+        assert session.batch_needs_confirm() is True
+        assert tools["memory_apply_confirm"].invoke({})["status"] == "batch_confirmed"
+
+        validated = manager._validate_candidate_state(
+            batch=_batch(manager),
+            before_text=manager.snapshot_text(),
+            session=session,
+        )
+        assert validated.note_deletes == ["note_orphan"]
+        manager._commit_validated_write(validated)
+        assert not orphan.exists()
+    finally:
+        manager.close()
+
+
+def test_note_delete_refuses_a_note_that_still_has_owners(tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    try:
+        manager._memory_repo.create_memory(
+            memory_body="拥有 note 的正文",
+            minimal_memory="拥有->note",
+            source="self",
+            from_user=False,
+            note_ref="note_owned",
+            now_iso="2026-04-25T00:00:00+08:00",
+        )
+        _paint(manager)
+        (manager.notes_dir / "note_owned.md").write_text("# 有主\n正文\n", encoding="utf-8")
+        mod = _module()
+        session = mod._MemoryToolSession(
+            snapshot_text=manager.snapshot_text(),
+            notes_dir=manager.notes_dir,
+            index_dir=manager.index_dir,
+            batch_op="write",
+            owned_note_refs_fn=lambda: set(manager._memory_repo.owned_note_refs()),
+        )
+
+        staged = session.apply_batch(note_deletes=["note_owned"])
+        assert staged.get("ok") is False, staged
+        assert "still has rows pointing at it" in str(staged.get("errors", {}).get("note_deletes[0]", ""))
+        assert (manager.notes_dir / "note_owned.md").exists()
+    finally:
+        manager.close()
+
+
+def test_note_delete_needs_the_ownership_lookup(tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    try:
+        _add(manager, body="一条正文", minimal="一->条")
+        _paint(manager)
+        (manager.notes_dir / "note_orphan.md").write_text("# 孤儿\n正文\n", encoding="utf-8")
+        session = _session(manager)
+
+        staged = session.apply_batch(note_deletes=["note_orphan"])
+        assert staged.get("ok") is False, staged
+        assert "ownership lookup" in str(staged.get("errors", {}).get("note_deletes", ""))
+        assert (manager.notes_dir / "note_orphan.md").exists()
+    finally:
+        manager.close()
+
+
+def test_note_delete_refuses_the_persona_note(tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    try:
+        _add(manager, body="一条正文", minimal="一->条")
+        _paint(manager)
+        (manager.notes_dir / "note_persona.md").write_text("人设\n", encoding="utf-8")
+        session = _session_with_ownership(manager)
+
+        staged = session.apply_batch(note_deletes=["note_persona"])
+        assert staged.get("ok") is False, staged
+        assert "persona note cannot be deleted" in str(staged.get("errors", {}).get("note_deletes[0]", ""))
+    finally:
+        manager.close()

@@ -93,12 +93,15 @@
   - `superseded` 必须给 `scope_key`、`superseded_by` 与 `evidence`，替代段必须存在于本批提交后的 note 正文
   - `superseded` 确认后自动删除旧段；需要改替代段正文时再用 `note_edits`；`unknown` 表示证据不足，保留原文
   - 语义 scope 与是否构成取代由你判断，机器只核结构
+- `note_deletes?: string[]`
+  - 只能填**没有任何行指向**的孤儿 note（`memory_note_index` 里 `owner_count=0`）：仍有行指向、人设 note、分类 note、或本批已用 `note_ref` 认领的 note 一律打回
+  - 文件在库变更落定后删除，台账记 `note_reaped{reason: model_note_cleanup}`
 - `inspired_lines?: number[]`
   - 列出当前正文中，对本批判断有实质帮助的行号
   - 可选；被列出的记忆会延后压缩清理。只列你真正用过的
 - `noop_reason?: string`
   - 零变更专用：本轮既不新增、也不改写、删除、归并任何记忆时才用
-  - 只能单独使用，不能与 `adds`、`rewrites`、`deletes`、`category_deletes`、`note_upserts`、`note_edits`、`note_section_updates` 混用；混合场景（忽略本批候选、同时又要改写或删除某条旧记忆）只交变更字段
+  - 只能单独使用，不能与 `adds`、`rewrites`、`deletes`、`category_deletes`、`note_upserts`、`note_edits`、`note_section_updates`、`note_deletes` 混用；混合场景（忽略本批候选、同时又要改写或删除某条旧记忆）只交变更字段
   - 适用于候选与已有记忆语义相同、旧记忆已足够好、或候选经审查应被忽略的情况
   - 仅 write 批次可用；delete 批次提交它会被打回
 - `already_satisfied?: string`
