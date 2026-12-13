@@ -1396,11 +1396,6 @@ class TaskLogService:
                 or ''
             ).strip()
 
-            span_seed = 0
-            if current is not None and self._MAX_OBSERVED_SPAN_KEY not in dict(current.metadata or {}):
-                # 存量节点第一次写：把台账里的历史最大值取回来当基线，只慢这一次。
-                span_seed = int(self._store.max_observed_request_span_tokens(task_id, node_id) or 0)
-
             def _mutate(record: NodeRecord) -> NodeRecord:
                 # 行内最多留「最新一拍」的入参：这一拍的投影行要等工具执行回来才写
                 # （record_tool_result_batch），界面要在飞回合显示入参；下一拍追加时旧条目
@@ -1449,10 +1444,12 @@ class TaskLogService:
                 span = self._observed_request_span_tokens(observed_input_truth, delta_usage)
                 if span is not None:
                     metadata = dict(update.get('metadata') or record.metadata or {})
-                    recorded = metadata.get(self._MAX_OBSERVED_SPAN_KEY)
-                    baseline = int(recorded) if recorded is not None else int(span_seed or 0)
-                    metadata[self._MAX_OBSERVED_SPAN_KEY] = max(baseline, span)
-                    update['metadata'] = metadata
+                    # 只在已有这一格时并最大值：存量节点的基线由读侧播种，写侧不替它扫台账。
+                    if self._MAX_OBSERVED_SPAN_KEY in metadata:
+                        metadata[self._MAX_OBSERVED_SPAN_KEY] = max(
+                            int(metadata.get(self._MAX_OBSERVED_SPAN_KEY) or 0), span
+                        )
+                        update['metadata'] = metadata
                 if delta_usage is not None and bool(getattr(record.token_usage, 'tracked', False)):
                     update['token_usage'] = merge_token_usage_records([record.token_usage, delta_usage], tracked=True)
                     update['token_usage_by_model'] = merge_token_usage_by_model(
@@ -1615,9 +1612,6 @@ class TaskLogService:
                 usage_attempts=usage_attempts,
             )
 
-            span_seed = 0
-            if self._MAX_OBSERVED_SPAN_KEY not in dict(current.metadata or {}):
-                span_seed = int(self._store.max_observed_request_span_tokens(task_id, node_id) or 0)
             span = self._observed_request_span_tokens(observed_input_truth, delta_usage)
 
             def _mutate(record: NodeRecord) -> NodeRecord:
@@ -1629,11 +1623,11 @@ class TaskLogService:
                     ),
                     'updated_at': changed_at,
                 }
-                if span is not None:
+                if span is not None and self._MAX_OBSERVED_SPAN_KEY in dict(record.metadata or {}):
                     metadata = dict(record.metadata or {})
-                    recorded = metadata.get(self._MAX_OBSERVED_SPAN_KEY)
-                    baseline = int(recorded) if recorded is not None else int(span_seed or 0)
-                    metadata[self._MAX_OBSERVED_SPAN_KEY] = max(baseline, span)
+                    metadata[self._MAX_OBSERVED_SPAN_KEY] = max(
+                        int(metadata.get(self._MAX_OBSERVED_SPAN_KEY) or 0), span
+                    )
                     update['metadata'] = metadata
                 return record.model_copy(update=update)
 
@@ -3113,8 +3107,9 @@ class TaskLogService:
         """窗口观测下界：provider 超窗不报错，只能从台账的实测和里取这个数。
 
         写侧每落一条模型调用就把这一跳的实测和并进节点 metadata 的最大值里，读侧因此不必
-        再对该节点的 `task_model_calls` 行做 JSON 全扫（实盘单次 13.7 s）。存量节点没有这一
-        格时回落到那条 SQL 并把结果回写一次，之后走快路。
+        再对该节点的 `task_model_calls` 行做 JSON 全扫（实盘单次 13.7 s）。没有这一格的节点
+        （存量行，或还没被读过的行）由**读侧**播种一次：回落那条 SQL 并把结果回写，之后读写
+        都走快路——写侧不替它扫台账，那会把全扫搬进每一条追加里。
         """
         node = self._store.get_node(node_id)
         if node is not None:
@@ -3125,7 +3120,7 @@ class TaskLogService:
                 except (TypeError, ValueError):
                     pass
         value = int(self._store.max_observed_request_span_tokens(task_id, node_id) or 0)
-        if node is not None and value > 0:
+        if node is not None:
             key = self._MAX_OBSERVED_SPAN_KEY
             self._store.update_node(
                 node_id,

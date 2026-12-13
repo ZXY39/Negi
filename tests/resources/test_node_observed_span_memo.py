@@ -3,8 +3,8 @@
 契约：
 1) 每落一条模型调用，就把这一跳的「有效输入 + 输出」实测和并进节点 metadata 的最大值里；
    读侧因此不必再对该节点的 `task_model_calls` 行做 JSON 全扫（实盘单次 13.7 s）。
-2) 存量节点没有这一格时，读侧回落到那条 SQL 并把结果回写一次；写侧第一次写同样取回历史
-   最大值当基线——低估会让压缩规划按更小的窗口划容量，那不是省时是改行为。
+2) 没有这一格的节点由**读侧**播种一次（回落那条 SQL 并把结果回写），之后读写都走快路；
+   写侧不替它扫台账——那会把全扫搬进每一条追加里。
 3) 缺 `effective_input_tokens` 或缺输出用量的一跳不计入（与台账 SQL 的 NULL 语义一致）。
 """
 
@@ -76,17 +76,20 @@ def _append(log_service: TaskLogService, attempt: SimpleNamespace | None) -> Non
     )
 
 
-def test_write_side_keeps_the_running_max_and_reads_skip_the_scan(tmp_path: Path) -> None:
+def test_read_seeds_once_then_writes_keep_the_running_max(tmp_path: Path) -> None:
     store, log_service = _services(tmp_path)
+    calls = {'count': 0}
+
+    def _counting(task_id, node_id):
+        calls['count'] += 1
+        return 0
+
+    store.max_observed_request_span_tokens = _counting  # type: ignore[method-assign]
+
+    assert log_service.max_observed_request_span_tokens(TASK_ID, NODE_ID) == 0
+    assert calls['count'] == 1
 
     _append(log_service, _attempt(input_tokens=1000, output_tokens=200))
-    expected_first = log_service.max_observed_request_span_tokens(TASK_ID, NODE_ID)
-    assert expected_first == 1200
-
-    def _forbidden(*args, **kwargs):  # noqa: ANN002, ANN003
-        raise AssertionError('读侧不该再打台账全扫')
-
-    store.max_observed_request_span_tokens = _forbidden  # type: ignore[method-assign]
     assert log_service.max_observed_request_span_tokens(TASK_ID, NODE_ID) == 1200
 
     _append(log_service, _attempt(input_tokens=5000, output_tokens=800))
@@ -94,28 +97,23 @@ def test_write_side_keeps_the_running_max_and_reads_skip_the_scan(tmp_path: Path
 
     _append(log_service, _attempt(input_tokens=100, output_tokens=10))
     assert log_service.max_observed_request_span_tokens(TASK_ID, NODE_ID) == 5800, '更小的一跳不得把最大值拉低'
+    assert calls['count'] == 1, '播种之后读侧不该再扫台账'
 
 
-def test_a_hop_without_observed_input_does_not_count(tmp_path: Path) -> None:
+def test_write_never_scans_the_ledger_for_an_unseeded_node(tmp_path: Path) -> None:
     store, log_service = _services(tmp_path)
 
-    _append(log_service, None)
+    def _forbidden(*args, **kwargs):  # noqa: ANN002, ANN003
+        raise AssertionError('写侧不该替未播种的节点扫台账')
 
-    assert KEY not in dict(store.get_node(NODE_ID).metadata or {})
-    assert log_service.max_observed_request_span_tokens(TASK_ID, NODE_ID) == 0
-
-
-def test_legacy_node_seeds_from_the_ledger_once(tmp_path: Path) -> None:
-    """存量节点没有这一格：第一次写要把台账里的历史最大值取回来当基线。"""
-    store, log_service = _services(tmp_path)
-    store.max_observed_request_span_tokens = lambda task_id, node_id: 900_000  # type: ignore[method-assign]
+    store.max_observed_request_span_tokens = _forbidden  # type: ignore[method-assign]
 
     _append(log_service, _attempt(input_tokens=1000, output_tokens=200))
 
-    assert log_service.max_observed_request_span_tokens(TASK_ID, NODE_ID) == 900_000
+    assert KEY not in dict(store.get_node(NODE_ID).metadata or {})
 
 
-def test_read_seeds_a_legacy_node_without_any_write(tmp_path: Path) -> None:
+def test_read_seeds_a_legacy_node_from_the_ledger(tmp_path: Path) -> None:
     store, log_service = _services(tmp_path)
     calls = {'count': 0}
 
@@ -129,3 +127,15 @@ def test_read_seeds_a_legacy_node_without_any_write(tmp_path: Path) -> None:
     assert log_service.max_observed_request_span_tokens(TASK_ID, NODE_ID) == 700_000
     assert calls['count'] == 1, '第一次读回写之后不该再扫台账'
     assert int(dict(store.get_node(NODE_ID).metadata or {}).get(KEY) or 0) == 700_000
+
+    _append(log_service, _attempt(input_tokens=1000, output_tokens=200))
+    assert log_service.max_observed_request_span_tokens(TASK_ID, NODE_ID) == 700_000
+
+
+def test_a_hop_without_observed_input_does_not_count(tmp_path: Path) -> None:
+    store, log_service = _services(tmp_path)
+    log_service.max_observed_request_span_tokens(TASK_ID, NODE_ID)
+
+    _append(log_service, None)
+
+    assert log_service.max_observed_request_span_tokens(TASK_ID, NODE_ID) == 0
