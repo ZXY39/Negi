@@ -68,8 +68,10 @@ from main.runtime.acceptance_handshake import (
     normalize_acceptance_handshake,
 )
 from main.runtime.append_notice_context import (
+    APPEND_NOTICE_CONTEXT_KEY,
     PENDING_APPEND_NOTICE_RECORDS_KEY,
     is_system_relay_notice,
+    normalize_append_notice_context,
     normalize_pending_append_notice_records,
 )
 from main.runtime.chat_backend import build_actual_request_diagnostics
@@ -3232,6 +3234,56 @@ class TaskLogService:
                     self._publish_task_node_patch_locked(task=task, node=updated)
             return updated
 
+    def read_node_notice_context(self, node_id: str) -> dict[str, Any]:
+        """节点通知台账（`notice_records` 全量存档 + 压缩代持段）。
+
+        台账的家是 `node_notice_ledgers` 侧表，不在节点行里：实盘一个在跑任务的根节点
+        行内这份台账 2.81 MB（1902 条），每次读/写该节点都要连它一起解析与序列化。
+        侧表没有行时回落节点行（存量行还没迁走，下一次台账写入时顺手迁）。
+        """
+        normalized_node_id = str(node_id or '').strip()
+        if not normalized_node_id:
+            return normalize_append_notice_context(None)
+        reader = getattr(self._store, 'get_node_notice_ledger', None)
+        if callable(reader):
+            payload = reader(normalized_node_id)
+            if payload is not None:
+                return normalize_append_notice_context(payload)
+        node = self._store.get_node(normalized_node_id)
+        metadata = dict(getattr(node, 'metadata', None) or {}) if node is not None else {}
+        return normalize_append_notice_context(metadata.get(APPEND_NOTICE_CONTEXT_KEY))
+
+    def update_node_notice_context(self, node_id: str, context_mutator: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
+        """改写节点通知台账：只写侧表，不动节点行，也就不触发读模型同步。
+
+        台账不进任何读模型（树快照与详情只读 pending 计数），所以这条道不必像
+        `update_node_metadata` 那样把整行重写并同步投影。
+        """
+        normalized_node_id = str(node_id or '').strip()
+        current = self.read_node_notice_context(normalized_node_id)
+        updated = context_mutator(current)
+        if not isinstance(updated, dict):
+            raise TypeError('node notice context mutator must return a dict')
+        normalized = normalize_append_notice_context(updated)
+        writer = getattr(self._store, 'upsert_node_notice_ledger', None)
+        if callable(writer):
+            writer(normalized_node_id, normalized, now_iso())
+        self._drop_inline_notice_ledger(normalized_node_id)
+        return normalized
+
+    def _drop_inline_notice_ledger(self, node_id: str) -> None:
+        """存量行迁走：节点行里那份台账删掉（不动 `updated_at`，不制造投影陈旧）。"""
+        node = self._store.get_node(node_id)
+        if node is None or APPEND_NOTICE_CONTEXT_KEY not in dict(node.metadata or {}):
+            return
+
+        def _mutate(record: NodeRecord) -> NodeRecord:
+            metadata = dict(record.metadata or {})
+            metadata.pop(APPEND_NOTICE_CONTEXT_KEY, None)
+            return record.model_copy(update={'metadata': metadata})
+
+        self._store.update_node(node_id, _mutate)
+
     def invalidate_acceptance_node(self, task_id: str, node_id: str, *, epoch_id: str, reason: str) -> NodeRecord | None:
         with self._task_lock(task_id):
             task = self._store.get_task(task_id)
@@ -3590,31 +3642,57 @@ class TaskLogService:
             return text
         return self._resolve_content_ref(ref) or text
 
-    def _node_output_prefix_entries(self, node: NodeRecord) -> list[NodeOutputEntry]:
-        """折进单例 artifact 的那部分条目；`output_ref` 为空即旧行/短行，没有前缀。"""
+    def _read_output_prefix_text(self, ref: str) -> tuple[str, str]:
+        """前缀正文与失败原因；读不出来必须让调用方看得见，不能悄悄当成空。"""
+        store = self._content_store
+        resolver = getattr(store, '_resolve', None) if store is not None else None
+        if not callable(resolver):
+            return '', 'content store unavailable'
+        try:
+            text, _handle = resolver(ref=ref, path=None)
+        except Exception as exc:
+            return '', f'{type(exc).__name__}: {exc}'
+        return str(text or ''), ''
+
+    def _node_output_prefix_entries(self, node: NodeRecord) -> tuple[list[NodeOutputEntry], bool]:
+        """折进单例 artifact 的那部分条目，以及它是否完整可读。
+
+        `output_ref` 为空即旧行/短行，没有前缀。ref 在场却读不出来、解析不了、有条目
+        建不出模型、或计数声称折过却没有 ref，都算不可读：调用方必须区别对待——把它
+        当成"没有前缀"会把已折走的历史整段丢掉（2026-12-13 实盘一个节点因此丢了
+        11,898 条已折叠条目）。
+        """
         ref = str(getattr(node, 'output_ref', '') or '').strip()
         if not ref:
-            return []
-        text = self._resolve_content_ref(ref)
+            return [], int(getattr(node, 'output_prefix_count', 0) or 0) <= 0
+        text, error = self._read_output_prefix_text(ref)
         if not text:
-            logger.warning('node output prefix unreadable; history truncated to the inline tail: node={} ref={}', node.node_id, ref)
-            return []
+            logger.warning(
+                'node output prefix unreadable; history truncated to the inline tail: node={} ref={} error={}',
+                node.node_id, ref, error or 'empty content',
+            )
+            return [], False
         try:
             parsed = json.loads(text)
-        except Exception:
-            logger.warning('node output prefix unparsable; history truncated to the inline tail: node={} ref={}', node.node_id, ref)
-            return []
+        except Exception as exc:
+            logger.warning(
+                'node output prefix unparsable; history truncated to the inline tail: node={} ref={} error={}',
+                node.node_id, ref, f'{type(exc).__name__}: {exc}',
+            )
+            return [], False
         if not isinstance(parsed, list):
-            return []
+            return [], False
         prefix: list[NodeOutputEntry] = []
+        dropped = 0
         for item in parsed:
             if not isinstance(item, dict):
+                dropped += 1
                 continue
             try:
                 prefix.append(NodeOutputEntry.model_validate(item))
             except Exception:
-                continue
-        return prefix
+                dropped += 1
+        return prefix, dropped == 0
 
     def resolve_node_output_entries(self, node: NodeRecord) -> list[NodeOutputEntry]:
         """节点 output 的全量条目：artifact 里的前缀 + 行内尾部，按序拼回。
@@ -3623,7 +3701,8 @@ class TaskLogService:
         别直接读 `node.output`——行内只留尾部若干条。返回的是真 `NodeOutputEntry` 对象，
         读点里的 `model_copy` 与切片靠这个。
         """
-        return [*self._node_output_prefix_entries(node), *list(getattr(node, 'output', None) or [])]
+        prefix, _readable = self._node_output_prefix_entries(node)
+        return [*prefix, *list(getattr(node, 'output', None) or [])]
 
     def resolve_node_output_reasoning(self, node: NodeRecord, seq: int) -> str:
         """某一轮思考全文的回读口（折过的条目在 artifact 里）。
@@ -3660,7 +3739,16 @@ class TaskLogService:
         folded = [self._entry_without_arguments(entry) for entry in tail[: len(tail) - keep]]
         if not folded:
             return
-        prefix = [*self._node_output_prefix_entries(node), *folded]
+        existing_prefix, readable = self._node_output_prefix_entries(node)
+        if not readable:
+            # 前缀在场却读不出来：这一拍不折。把它当成"没有前缀"会把已折走的历史
+            # 整段丢掉，代价是行内继续变胖——下一次追加再试。
+            logger.warning(
+                'node output fold skipped; prefix unreadable, keeping entries inline: task={} node={}',
+                task_id, node_id,
+            )
+            return
+        prefix = [*existing_prefix, *folded]
         try:
             envelope = store.maybe_externalize_text(
                 [entry.model_dump(mode='json') for entry in prefix],
@@ -4312,11 +4400,11 @@ class TaskLogService:
     def _task_projection_node_children_fingerprint(self, node: NodeRecord) -> str:
         # 轮次投影已停写：指纹只由直接子节点集合构成（顺序按 sort_key 稳定），
         # 用来判定树缓存是否需要刷新。`rounds` 恒为空，保留键只为兼容旧读端。
-        direct_children = list(self._store.list_children(node.node_id) or [])
+        # 只问 id：整行读回再解析在多子节点父节点上是读模型同步里最贵的一段。
         direct_child_ids = [
-            str(child.node_id or '').strip()
-            for child in direct_children
-            if str(child.node_id or '').strip()
+            child_id
+            for child_id in self._store.list_child_ids(node.node_id)
+            if child_id
         ]
         payload = {
             'default_round_id': '',

@@ -46,10 +46,8 @@ from main.runtime.acceptance_handshake import (
     normalize_acceptance_handshake,
 )
 from main.runtime.append_notice_context import (
-    APPEND_NOTICE_CONTEXT_KEY,
     PENDING_APPEND_NOTICE_RECORDS_KEY,
     is_system_relay_notice,
-    normalize_append_notice_context,
     normalize_pending_append_notice_records,
 )
 from main.runtime.execution_trace_compaction import build_execution_trace_summary
@@ -394,7 +392,7 @@ class TaskQueryService:
         session_id: str = '',
     ) -> list[dict[str, Any]]:
         metadata = dict(runtime_node.metadata or {}) if runtime_node is not None and isinstance(runtime_node.metadata, dict) else {}
-        append_notice_context = normalize_append_notice_context(metadata.get(APPEND_NOTICE_CONTEXT_KEY))
+        append_notice_context = self._log_service.read_node_notice_context(node_id)
         pending_root_records = normalize_pending_append_notice_records(metadata.get(PENDING_APPEND_NOTICE_RECORDS_KEY))
         # 消息三态数据源：delivered=待处理；consumed 且 merged_at 为空=已消费
         # （控制/决策回合处理过、内容尚未并入）；consumed 且已 merged 的行也

@@ -7433,7 +7433,7 @@ class ReActToolLoop:
         node = getter(str(node_id or '').strip())
         if node is None or not isinstance(getattr(node, 'metadata', None), dict):
             return []
-        records = select_uncovered_append_notices(node.metadata.get(APPEND_NOTICE_CONTEXT_KEY))
+        records = select_uncovered_append_notices(self._node_append_notice_context(node_id=node_id))
         if str(getattr(node, 'node_kind', '') or '').strip() == 'acceptance':
             verdict = str(getattr(node, 'check_result', '') or '').strip()
             if verdict:
@@ -7545,6 +7545,9 @@ class ReActToolLoop:
         return rows
 
     def _node_append_notice_context(self, *, node_id: str) -> dict[str, Any]:
+        reader = getattr(self._log_service, 'read_node_notice_context', None)
+        if callable(reader):
+            return reader(str(node_id or '').strip())
         store = getattr(self._log_service, '_store', None)
         getter = getattr(store, 'get_node', None) if store is not None else None
         if not callable(getter):
@@ -7572,21 +7575,19 @@ class ReActToolLoop:
         node_id: str,
         live_notice_ids: set[str],
     ) -> dict[str, int]:
-        updater = getattr(self._log_service, 'update_node_metadata', None)
+        updater = getattr(self._log_service, 'update_node_notice_context', None)
         if not callable(updater):
             return {}
         result: dict[str, int] = {}
 
-        def _mutate(metadata: dict[str, Any]) -> dict[str, Any]:
-            context = normalize_append_notice_context(metadata.get(APPEND_NOTICE_CONTEXT_KEY))
+        def _mutate(context: dict[str, Any]) -> dict[str, Any]:
             pruned = prune_append_notice_context_segments(
                 context,
                 live_notice_ids=live_notice_ids,
             )
-            metadata[APPEND_NOTICE_CONTEXT_KEY] = pruned
             result['segments_before'] = len(list(context.get('compression_segments') or []))
             result['segments_after'] = len(list(pruned.get('compression_segments') or []))
-            return metadata
+            return pruned
 
         updater(str(node_id or '').strip(), _mutate)
         return result
@@ -7608,22 +7609,21 @@ class ReActToolLoop:
         probe.update(self._node_notice_context_stats(node_id=node_id))
         if int(probe.get('miss_count') or 0) <= 0:
             return probe
-        updater = getattr(self._log_service, 'update_node_metadata', None)
+        updater = getattr(self._log_service, 'update_node_notice_context', None)
         if not callable(updater):
             return probe
         normalized_stage_id = str(compression_stage_id or '').strip()
         if not normalized_stage_id:
             return probe
 
-        def _mutate(metadata: dict[str, Any]) -> dict[str, Any]:
-            metadata[APPEND_NOTICE_CONTEXT_KEY] = roll_append_notice_context_for_compression_stage(
-                metadata.get(APPEND_NOTICE_CONTEXT_KEY),
+        updater(
+            str(node_id or '').strip(),
+            lambda context: roll_append_notice_context_for_compression_stage(
+                context,
                 compression_stage_id=normalized_stage_id,
                 created_at=now_iso(),
-            )
-            return metadata
-
-        updater(str(node_id or '').strip(), _mutate)
+            ),
+        )
         probe['rolled_stage_id'] = normalized_stage_id
         return probe
 
@@ -11175,7 +11175,7 @@ class ReActToolLoop:
         if node is None or not isinstance(getattr(node, 'metadata', None), dict):
             return []
         candidates = build_append_notice_tail_messages(
-            node.metadata.get(APPEND_NOTICE_CONTEXT_KEY),
+            self._node_append_notice_context(node_id=str(runtime_context.get('node_id') or '').strip()),
             visible_user_messages=list(visible_user_messages or []),
         )
         kept, dropped = dedupe_append_notice_tail_messages(candidates, existing_messages)

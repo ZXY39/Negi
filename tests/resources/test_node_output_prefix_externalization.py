@@ -169,3 +169,58 @@ def test_terminal_cleanup_keeps_node_output_entries_artifacts() -> None:
 
     assert keep(service, None, _Artifact('node_output_entries', 'node-output-entries:node:1')) is True
     assert keep(service, None, _Artifact('node_result_payload', 'payload')) is False
+
+
+def test_fold_keeps_history_when_the_prefix_cannot_be_read(tmp_path: Path) -> None:
+    """前缀 ref 在场却读不出来时，这一拍不折——重写会把已折走的历史整段丢掉。"""
+    store, log_service, _artifacts = _services(tmp_path)
+    for index in range(1, 142):
+        _append(log_service, index)
+
+    node = store.get_node(NODE_ID)
+    ref_before = str(node.output_ref or '').strip()
+    count_before = int(node.output_prefix_count or 0)
+    assert ref_before and count_before
+
+    content_store = log_service._content_store  # noqa: SLF001
+    original_resolve = content_store._resolve
+
+    def _broken_resolve(*, ref=None, path=None, **kwargs):
+        if str(ref or '') == ref_before:
+            raise FileNotFoundError('prefix artifact gone')
+        return original_resolve(ref=ref, path=path, **kwargs)
+
+    content_store._resolve = _broken_resolve
+    try:
+        for index in range(142, 300):
+            _append(log_service, index)
+    finally:
+        content_store._resolve = original_resolve
+
+    node = store.get_node(NODE_ID)
+    assert str(node.output_ref or '').strip() == ref_before, '前缀读不出来时不得重写'
+    assert int(node.output_prefix_count or 0) == count_before
+    assert len(list(node.output or [])) > log_service._OUTPUT_TAIL_KEEP_ENTRIES  # noqa: SLF001
+
+    # 恢复可读后再折：全量条目一条不少。
+    for index in range(300, 340):
+        _append(log_service, index)
+    entries = log_service.resolve_node_output_entries(store.get_node(NODE_ID))
+    assert [int(entry.seq) for entry in entries] == list(range(1, 340))
+
+
+def test_fold_refuses_when_the_count_claims_folded_entries_but_no_ref(tmp_path: Path) -> None:
+    """计数声称折过却没有 ref：已折走的那段无处可读，同样不得开折。"""
+    store, log_service, _artifacts = _services(tmp_path)
+    for index in range(1, 101):
+        _append(log_service, index)
+    assert not str(store.get_node(NODE_ID).output_ref or '').strip()
+
+    store.update_node(NODE_ID, lambda record: record.model_copy(update={'output_prefix_count': 5000}))
+    for index in range(101, 260):
+        _append(log_service, index)
+
+    node = store.get_node(NODE_ID)
+    assert not str(node.output_ref or '').strip()
+    assert int(node.output_prefix_count or 0) == 5000
+    assert len(list(node.output or [])) == 259
