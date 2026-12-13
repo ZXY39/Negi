@@ -81,6 +81,7 @@ from main.runtime.node_message_kind import NON_MESSAGE_KINDS
 from main.runtime.node_message_text import (
     notification_is_acceptance_handoff,
     notification_is_acceptance_verdict,
+    notification_is_wait_graph_notice,
     notification_mirrored_from,
 )
 from main.runtime.send_token_preflight import (
@@ -5536,6 +5537,9 @@ class TaskLogService:
                 continue
             # 打回裁决（acceptance_verdict）改由「验收结果」区陈列，消息列表与角标同口径不算。
             if notification_is_acceptance_verdict(item):
+                continue
+            # 等待图兜底通知只解释"为什么被叫醒"，节点详情不列行，角标同口径不算。
+            if notification_is_wait_graph_notice(item):
                 continue
             if str(getattr(item, 'kind', '') or '').strip() in NON_MESSAGE_KINDS:
                 continue

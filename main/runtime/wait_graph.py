@@ -161,6 +161,7 @@ def find_all_parked_waits(
     wakeable_node_ids: Iterable[str] = (),
     busy_node_ids: Iterable[str] = (),
     tool_live_node_ids: Iterable[str] = (),
+    armed_wake_node_ids: Iterable[str] = (),
 ) -> list[str] | None:
     """Return the ids to force-wake when a task has no reachable waker.
 
@@ -188,11 +189,19 @@ def find_all_parked_waits(
     list and gets force-woken, which is the whole point of preferring a
     falsifiable declaration over ``frontdoor``.
 
+    ``armed_wake_node_ids`` are nodes that already own a scheduled wake outside
+    the mailbox — an armed ``schedule_wake`` timer or an enabled node-targeted
+    event subscription. Those rows are themselves the proof that a waker exists
+    (a one-shot row is deleted once it fires, a recurring row is dropped when it
+    cannot re-arm), so such a node is not "nobody will wake them". The exemption
+    is per node: a sibling parked with no waker at all still gets force-woken.
+
     Returns the explicitly parked ids ordered shallowest-first, or ``None``.
     """
     wakeable = {str(item or '').strip() for item in list(wakeable_node_ids or ())}
     busy = {str(item or '').strip() for item in list(busy_node_ids or ())}
     tool_live = {str(item or '').strip() for item in list(tool_live_node_ids or ())}
+    armed_wake = {str(item or '').strip() for item in list(armed_wake_node_ids or ())}
     explicit: list[WaitNode] = []
     external = False
     for node in list(nodes or []):
@@ -205,6 +214,9 @@ def find_all_parked_waits(
             return None
         if node.phase == 'waiting_explicit':
             if node.node_id in wakeable:
+                continue
+            if node.node_id in armed_wake:
+                # 自设闹钟或外部事件订阅在臂：唤醒源在场，不点火。
                 continue
             if node.wait_tool and node.node_id in tool_live:
                 # 声明的后台工作还在跑：唤醒源是它自己的终态投递，不是死锁。

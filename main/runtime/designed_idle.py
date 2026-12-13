@@ -1,10 +1,10 @@
 """设计内待命：所有非终态执行节点都停在带外部唤醒源的停靠相位。
 
 判据与等待图同源：有人声明了 `frontdoor`（`node_wait_external`）才是合法的无限
-等待；只等任务内节点的停靠仍按失速处理，否则会掩盖真死锁。在臂的周期闹钟
-（`kind='recurring'` 的 timer 行）同样算外部唤醒源——时钟本就是合法唤醒源，每日档
-节点常态停靠 24h，不算它会每 10 分钟档误报失速。读法走 `frame_mode='stall'` 的列
-（`node_phases`），不搬帧正文。
+等待；只等任务内节点的停靠仍按失速处理，否则会掩盖真死锁。在臂的闹钟与已启用的
+节点事件订阅同样算外部唤醒源（见 `node_ids_with_armed_wakes`）——时钟与外部事件
+本就是合法唤醒源，每日档节点常态停靠 24h，不算它会每 10 分钟档误报失速。读法走
+`frame_mode='stall'` 的列（`node_phases`），不搬帧正文。
 """
 
 from __future__ import annotations
@@ -48,6 +48,44 @@ def _load_idle_nodes(store: Any, task_id: str) -> list[Any]:
     return list(store.list_nodes(task_id) or [])
 
 
+def node_ids_with_armed_wakes(store: Any, task_id: str) -> set[str]:
+    """本任务里「有在臂唤醒源」的节点：自设闹钟与指向本任务节点的已启用事件订阅。
+
+    两张表都是「行在＝唤醒在臂」：一次性闹钟投递成功即删行，周期闹钟算不出下一跳
+    即删行（`MainRuntimeService.sweep_due_node_wakes`），所以不需要另设有效性判据；
+    订阅由 `enabled` 把关，被摘掉的不派发。任一路读失败按「这一路没有」处理——
+    读不到的不许冒充唤醒源。
+    """
+    normalized_task = str(task_id or '').strip()
+    armed: set[str] = set()
+    list_timers = getattr(store, 'list_task_node_timers', None)
+    if callable(list_timers):
+        try:
+            for timer in list_timers(normalized_task) or []:
+                node_id = str(getattr(timer, 'node_id', '') or '').strip()
+                if node_id:
+                    armed.add(node_id)
+        except Exception:
+            armed = set()
+    list_subscriptions = getattr(store, 'list_event_subscriptions', None)
+    if callable(list_subscriptions):
+        try:
+            subscriptions = list(list_subscriptions() or [])
+        except Exception:
+            subscriptions = []
+        for item in subscriptions:
+            if not bool(item.get('enabled')):
+                continue
+            if str(item.get('target_kind') or '').strip().lower() != 'node':
+                continue
+            if str(item.get('task_id') or '').strip() != normalized_task:
+                continue
+            node_id = str(item.get('node_id') or '').strip()
+            if node_id:
+                armed.add(node_id)
+    return armed
+
+
 def task_is_designed_idle(
     *,
     store: Any,
@@ -67,15 +105,7 @@ def task_is_designed_idle(
         records = _load_idle_nodes(store, task_id)
     except Exception:
         return False
-    recurring_node_ids: set[str] = set()
-    list_timers = getattr(store, 'list_task_node_timers', None)
-    if callable(list_timers):
-        try:
-            for timer in list_timers(task_id) or []:
-                if str(getattr(timer, 'kind', '') or '').strip() == 'recurring':
-                    recurring_node_ids.add(str(getattr(timer, 'node_id', '') or '').strip())
-        except Exception:
-            recurring_node_ids = set()
+    armed_wake_node_ids = node_ids_with_armed_wakes(store, task_id)
     execution_count = 0
     external = False
     for node in records:
@@ -98,7 +128,7 @@ def task_is_designed_idle(
         if phase not in _PARKED_PHASES:
             return False
         metadata = dict(getattr(node, 'metadata', None) or {})
-        if bool(metadata.get(NODE_WAIT_EXTERNAL_KEY)) or node_id in recurring_node_ids:
+        if bool(metadata.get(NODE_WAIT_EXTERNAL_KEY)) or node_id in armed_wake_node_ids:
             external = True
         elif bool(metadata.get(NODE_WAIT_TOOL_KEY)) and node_has_live_background_work(
             store=store, task_id=task_id, node_id=node_id

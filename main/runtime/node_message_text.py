@@ -148,6 +148,16 @@ def notification_is_acceptance_verdict(record: Any) -> bool:
     return kind == KIND_ACCEPTANCE_VERDICT
 
 
+def notification_is_wait_graph_notice(record: Any) -> bool:
+    """等待图兜底通知标记：强制唤醒停靠节点时由运行时写入，模型无法声明。
+
+    这一行只服务被唤醒的那个节点（解释它为什么被叫醒），节点详情不列行、不计条数；
+    台账、模型上下文与唤醒语义照常保留，过滤只发生在展示读数上。
+    """
+    payload = record.get('payload') if isinstance(record, dict) else getattr(record, 'payload', None)
+    return bool(payload.get('wait_graph_notice')) if isinstance(payload, dict) else False
+
+
 def notification_expects_reply(record: Any) -> bool:
     """通知行是否带「要求回投」标记：只读 payload，正文一个字都不参与判定。"""
     payload = record.get('payload') if isinstance(record, dict) else getattr(record, 'payload', None)
@@ -332,6 +342,7 @@ __all__ = [
     'notification_reply_session_id',
     'notification_source_awaits_inspection',
     'notification_source_session_id',
+    'notification_is_wait_graph_notice',
     'parse_acceptance_handoff_body',
     'render_node_message_text',
     'strip_node_message_prefix',

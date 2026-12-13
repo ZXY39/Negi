@@ -59,6 +59,7 @@ from main.runtime.node_message_kind import (
 from main.runtime.node_message_text import (
     notification_is_acceptance_handoff,
     notification_is_acceptance_verdict,
+    notification_is_wait_graph_notice,
     notification_mirrored_from,
     parse_acceptance_handoff_body,
 )
@@ -283,6 +284,9 @@ class TaskQueryService:
             if notification_is_acceptance_verdict(item):
                 # 打回裁决改由「验收结果」区按裁决历史陈列，消息列表与角标都不再算它。
                 continue
+            if notification_is_wait_graph_notice(item):
+                # 等待图兜底通知只解释"为什么被叫醒"，节点详情不列行、不计角标。
+                continue
             if str(getattr(item, 'kind', '') or '').strip() in NON_MESSAGE_KINDS:
                 continue
             node_id = str(getattr(item, 'node_id', '') or '').strip()
@@ -406,7 +410,8 @@ class TaskQueryService:
         # 验收镜像行（`payload.mirrored_from`）是发给被验执行节点的原信在验收节点
         # 信箱里的副本；待验交付交接单（`payload.acceptance_handoff`）是执行节点
         # 提交结果的指针；打回裁决（`acceptance_verdict`）是验收节点投给被验节点的
-        # 裁定。三者都只服务验收流程：节点详情不列行、不计 `message_list_total`
+        # 裁定；等待图兜底通知（`payload.wait_graph_notice`）是被强制唤醒的节点读的
+        # 说明。四者都不进消息列表：节点详情不列行、不计 `message_list_total`
         # 与「加载更多」，树上两种未读角标也同口径不抬。台账行与模型上下文照常保留。
         # 打回裁决另由「验收结果」区按裁决历史陈列（见 `_node_acceptance_history`）。
         hidden_notification_ids = {
@@ -415,6 +420,7 @@ class TaskQueryService:
             if notification_mirrored_from(item)
             or notification_is_acceptance_handoff(item)
             or notification_is_acceptance_verdict(item)
+            or notification_is_wait_graph_notice(item)
         }
         node_titles = {
             str(item.node_id or '').strip(): str(item.title or item.node_id or '').strip()

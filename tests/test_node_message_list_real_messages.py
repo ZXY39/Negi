@@ -397,6 +397,57 @@ def test_acceptance_verdict_hidden_from_both_sides_and_badges(tmp_path):
     assert len(service.store.list_task_node_notifications(TASK, CHILD)) == 2
 
 
+def test_wait_graph_notice_hidden_from_the_node_detail_list(tmp_path):
+    """等待图兜底通知只解释"你为什么被叫醒"，节点详情不列行、不计条数、不抬角标。
+
+    台账行、模型上下文与唤醒语义照常保留：过滤只发生在展示读数上。
+    """
+    service = _service(tmp_path)
+    _seed(service)
+
+    receipt = asyncio.run(
+        service._notify_wait_cycle(
+            task_id=TASK,
+            node_id=CHILD,
+            reason='【运行时等待图检测】任务里所有执行节点都已停靠……已强制唤醒本节点。',
+        )
+    )
+    assert receipt['status'] == 'delivered'
+
+    # 普通前门来信照常列行计数（防过滤写宽）。
+    _notice(
+        service,
+        notification_id='notif:frontdoor',
+        kind=KIND_FRONTDOOR_NOTICE,
+        target_node_id=CHILD,
+        message='前门交代的话',
+        minute=2,
+    )
+
+    payload = service.query_service.get_node_messages(TASK, CHILD)
+    assert payload is not None
+    assert [entry['notification_id'] for entry in payload['message_list']] == ['notif:frontdoor']
+    assert payload['message_list_total'] == 1
+
+    inbox_page = service.query_service.get_node_message_page(TASK, CHILD, direction='inbox')
+    assert inbox_page is not None
+    assert [entry['notification_id'] for entry in inbox_page['entries']] == ['notif:frontdoor']
+    assert inbox_page['total'] == 1
+
+    assert service.query_service._delivered_notice_counts_by_node(TASK) == {CHILD: 1}
+    runtime_child = service.store.get_node(CHILD)
+    assert runtime_child is not None
+    assert service.log_service._node_pending_notice_badge_count(
+        task_id=TASK,
+        node=runtime_child,
+    ) == 1
+
+    # 台账一行不少：只过滤展示读数。
+    ledger = service.store.list_task_node_notifications(TASK, CHILD)
+    assert len(ledger) == 2
+    assert any(bool((item.payload or {}).get('wait_graph_notice')) for item in ledger)
+
+
 def test_acceptance_node_keeps_real_messages_and_plain_parent_notice(tmp_path):
     """过滤只针对镜像行与交接单：验收节点自己的真实来信与普通父通知照常列行计数。"""
     service = _service(tmp_path)

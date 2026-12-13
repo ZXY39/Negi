@@ -1,8 +1,10 @@
-"""Design-idle exemption counts an armed recurring timer as an external wake source.
+"""Design-idle exemption counts armed wakes as external wake sources.
 
 A daily recurring node parks for ~24h between fires; without this it would draw a
-stall notice every bucket. The unread gate stays: a wake that should have fired but
-left the node parked with injectable unread is still reported as suspected stall.
+stall notice every bucket. The same holds for a pending one-shot alarm and for an
+enabled node-targeted event subscription: both are wake sources the runtime can
+read off a row. The unread gate stays: a wake that should have fired but left the
+node parked with injectable unread is still reported as suspected stall.
 """
 
 from __future__ import annotations
@@ -17,10 +19,11 @@ NODE = 'node:root'
 
 
 class _FakeStore:
-    def __init__(self, nodes, timers=(), notifications=()):
+    def __init__(self, nodes, timers=(), notifications=(), subscriptions=()):
         self._nodes = list(nodes)
         self._timers = list(timers)
         self._notifications = list(notifications)
+        self._subscriptions = list(subscriptions)
 
     def list_nodes(self, task_id):
         return self._nodes
@@ -30,6 +33,9 @@ class _FakeStore:
 
     def list_task_node_notifications(self, task_id, node_id):
         return self._notifications
+
+    def list_event_subscriptions(self, **kwargs):
+        return self._subscriptions
 
 
 def _node(*, status='in_progress', paused=False, phase='waiting_explicit', metadata=None):
@@ -47,6 +53,10 @@ def _recurring():
     return SimpleNamespace(node_id=NODE, kind='recurring')
 
 
+def _subscription(*, enabled=True, target_kind='node', task_id=TASK, node_id=NODE):
+    return {'enabled': enabled, 'target_kind': target_kind, 'task_id': task_id, 'node_id': node_id}
+
+
 def _idle(store, phases):
     return task_is_designed_idle(
         store=store, log_service=None, task_id=TASK, runtime_state={'node_phases': phases},
@@ -59,9 +69,34 @@ def test_recurring_timer_counts_as_external_wake_source():
     assert _idle(store, phases) is True
 
 
-def test_once_timer_alone_is_not_an_external_source():
+def test_pending_once_timer_counts_as_external_wake_source():
+    # 一次性闹钟的行在＝唤醒在臂（投递成功即删行），与周期档同口径。
     node, phases = _node()
     store = _FakeStore([node], timers=[SimpleNamespace(node_id=NODE, kind='once')])
+    assert _idle(store, phases) is True
+
+
+def test_enabled_node_subscription_counts_as_external_wake_source():
+    node, phases = _node()
+    store = _FakeStore([node], subscriptions=[_subscription()])
+    assert _idle(store, phases) is True
+
+
+def test_disabled_subscription_is_not_a_wake_source():
+    node, phases = _node()
+    store = _FakeStore([node], subscriptions=[_subscription(enabled=False)])
+    assert _idle(store, phases) is False
+
+
+def test_subscription_for_another_task_or_session_is_not_a_wake_source():
+    node, phases = _node()
+    store = _FakeStore(
+        [node],
+        subscriptions=[
+            _subscription(task_id='task:other'),
+            _subscription(target_kind='session'),
+        ],
+    )
     assert _idle(store, phases) is False
 
 
@@ -118,6 +153,7 @@ def test_narrow_projection_verdicts_match_full_node_read():
     """窄读与整行读必须给出同一判据：待命判定换读口不改口径。"""
     scenarios = [
         (_node(), [_recurring()], True),
+        (_node(), [SimpleNamespace(node_id=NODE, kind='once')], True),
         (_node(phase='waiting_tool_results'), [_recurring()], False),
         (_node(paused=True), [_recurring()], False),
         (_node(status='success'), [_recurring()], False),

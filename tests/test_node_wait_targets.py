@@ -373,6 +373,22 @@ def test_a_node_still_running_tools_is_not_a_silent_park():
     assert find_all_parked_waits(nodes, busy_node_ids={'node:b'}) is None
 
 
+def test_an_armed_wake_is_not_a_deadlock():
+    # 自设闹钟或节点事件订阅在臂：唤醒源在场，等待图不该点火（实盘
+    # task:93f215c1db72 每日档根节点被提前 3～9.5 小时叫醒）。
+    a = _parked(_node('node:a', parent='root'))
+    nodes = build_wait_nodes(records=[a], frames=_frames('node:a'))
+    assert find_all_parked_waits(nodes, armed_wake_node_ids={'node:a'}) is None
+
+
+def test_an_armed_wake_only_exempts_its_own_node():
+    # 豁免按节点算：兄弟节点没有任何唤醒源，照旧是死锁候选。
+    a = _parked(_node('node:a', parent='root'))
+    b = _parked(_node('node:b', parent='root'))
+    nodes = build_wait_nodes(records=[a, b], frames=_frames('node:a', 'node:b'))
+    assert find_all_parked_waits(nodes, armed_wake_node_ids={'node:a'}) == ['node:b']
+
+
 # --- targeted wake ----------------------------------------------------------
 
 

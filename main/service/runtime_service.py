@@ -6723,6 +6723,7 @@ class MainRuntimeService:
         mirror_of: str = '',
         source_session_key: str = '',
         acceptance_handoff: bool = False,
+        wait_graph_notice: bool = False,
     ) -> dict[str, Any]:
         """一条定向投递：判定矩阵 → 机械推导 → 指纹去重 → 落箱 → 唤醒。
 
@@ -6738,6 +6739,8 @@ class MainRuntimeService:
         `acceptance_handoff` 同样只有运行时能传：执行节点提交待验交付时，交接单
         带这个标记落进验收节点信箱；节点详情的「发出」/「接收」两侧都不列行、
         不计条数，验收判定与模型上下文照常读取这一行。
+        `wait_graph_notice` 同档：等待图兜底强制唤醒时投给被唤醒节点的说明，节点详情
+        的通知列表同样不列行、不计条数，台账与模型上下文照常保留。
         `source_session_key` 同样只有运行时能传：它记下发信会话，渲染时给收件节点
         一个可回投的会话 id；镜像行不写回投键。
 
@@ -6939,6 +6942,7 @@ class MainRuntimeService:
                     **({'reply_via': 'chatbox'} if normalized_reply_via else {}),
                     **({'mirrored_from': normalized_mirror_of} if normalized_mirror_of else {}),
                     **({'acceptance_handoff': True} if acceptance_handoff else {}),
+                    **({'wait_graph_notice': True} if wait_graph_notice else {}),
                     **(
                         {'source_awaits_inspection': True}
                         if source_awaits_inspection
@@ -8335,12 +8339,17 @@ class MainRuntimeService:
         )
 
     async def _notify_wait_cycle(self, *, task_id: str, node_id: str, reason: str) -> dict[str, Any]:
-        """等待图环检测的系统通知：以 frontdoor 身份投递（必唤醒，可外部破环）。"""
+        """等待图环检测的系统通知：以 frontdoor 身份投递（必唤醒，可外部破环）。
+
+        打 `wait_graph_notice` 标记：这条只解释"你为什么被叫醒"，节点详情的通知列表
+        不列行、不计条数，台账与模型上下文照常保留。
+        """
         return await self.deliver_node_message(
             task_id=task_id,
             target_node_id=node_id,
             message=str(reason or '').strip(),
             origin='frontdoor',
+            wait_graph_notice=True,
         )
 
     async def _reconcile_wait_all_batches(self) -> None:

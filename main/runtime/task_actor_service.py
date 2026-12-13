@@ -5,6 +5,7 @@ import json
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 from loguru import logger
@@ -24,7 +25,7 @@ from main.runtime.acceptance_handshake import (
     ACCEPTANCE_STATE_WAITING_ACCEPTANCE,
     normalize_acceptance_handshake,
 )
-from main.runtime.designed_idle import node_has_live_background_work
+from main.runtime.designed_idle import node_has_live_background_work, node_ids_with_armed_wakes
 from main.runtime.node_mailbox import notification_is_held
 from main.runtime.node_message_kind import KIND_ACCEPTANCE_VERDICT
 from main.runtime.node_runner import (
@@ -33,7 +34,14 @@ from main.runtime.node_runner import (
     is_acceptance_pass_hold_result,
 )
 from main.runtime.node_wake import PARKED_PHASES
-from main.runtime.wait_graph import build_wait_nodes, find_all_parked_waits, find_wait_cycles
+from main.runtime.wait_graph import (
+    NODE_WAIT_EXTERNAL_KEY,
+    NODE_WAIT_TARGETS_KEY,
+    NODE_WAIT_TOOL_KEY,
+    build_wait_nodes,
+    find_all_parked_waits,
+    find_wait_cycles,
+)
 from main.types import KIND_ACCEPTANCE, KIND_EXECUTION
 
 
@@ -65,6 +73,11 @@ _ROOT_STRANDED_REVIVAL_ATTEMPTS = 2
 # 们跑完再判只会让根陪着等到最后一个兄弟收尾（实盘 task:93f215c1db72
 # node:3820faa6df41：13:44 工具中断，14:10 兄弟收尾才复活，26 分钟）。
 _STRANDED_ROOT_PROBE_INTERVAL_SECONDS = 30.0
+# 等待图强制唤醒的冷却（秒）：同一节点在同一段静默里只点一次火。节点被叫醒后看一圈
+# 无事可做又停靠回去，等待图下一拍看到的是同一个形态——没有记忆就会原地重烧一个模型
+# 回合（实盘 task:cbc676aa83bd 5 分钟 3 次、task:413c2421877d 17 分钟 4 次，全部被消费）。
+# 冷却只压"短时间重复点火"，不做全局关停：隔开这段时间后再次成死锁照旧点火。
+_WAIT_GRAPH_REFIRE_COOLDOWN_SECONDS = 600.0
 # 根回合在飞期间结算拍的兜底节拍（秒）：活动事件一置位立即开拍，超时只防
 # clear-then-wait 的竞态漏拍，不是轮询节奏。取值高于调度循环 0.5s 的稳态拍，
 # 保证结算拍比既有循环更轻。
@@ -773,6 +786,8 @@ class TaskActorService:
         self._release_sweeps: dict[str, asyncio.Task[None]] = {}
         # 悬空根探针的上次读数时刻（monotonic 秒）：兄弟节点还在跑时节流用。
         self._stranded_root_probe_at: dict[str, float] = {}
+        # 等待图上次强制唤醒的时刻（monotonic 秒，按 (task_id, node_id) 记）：冷却用。
+        self._wait_graph_fired_at: dict[tuple[str, str], float] = {}
         self._node_runner.nested_node_executor = self._execute_nested_node
         self._node_runner.cancel_node_subtree_executor = self._cancel_node_subtree
         self._node_runner.node_liveness_probe = self._node_is_being_driven
@@ -1723,28 +1738,16 @@ class TaskActorService:
         判据只读持久事实：节点行 + 帧相位 + 握手状态。停靠节点可被任意消息唤醒，
         不参与成环；终态节点会发出终局消息，也不参与。
 
-        全员停靠分支还要排掉两类"其实有人能推进"的形态：信箱里有可注入未读
+        全员停靠分支还要排掉三类"其实有人能推进"的形态：信箱里有可注入未读
         （派发路径会开回合）、帧里挂着在飞工具调用（它在做事，交给 stranded
-        重派与看门狗）。缺这两条会把正常排队读成死锁。
+        重派与看门狗）、以及自设闹钟或节点事件订阅在臂（唤醒源在场，见
+        `node_ids_with_armed_wakes`）。缺这几条会把正常排队读成死锁。
         """
         task = self._store.get_task(task_id)
         if task is None:
             return False
-        records = list(self._store.list_nodes(task_id) or [])
-        frames: dict[str, dict[str, Any]] = {}
-        for record in records:
-            node_id = str(getattr(record, 'node_id', '') or '').strip()
-            if not node_id:
-                continue
-            try:
-                payload_reader = getattr(self._log_service, 'read_runtime_frame_payload', None)
-                frame = payload_reader(task_id, node_id) if callable(payload_reader) else None
-                if frame is None:
-                    frame = self._log_service.read_runtime_frame(task_id, node_id)
-            except Exception:
-                frame = None
-            if isinstance(frame, dict):
-                frames[node_id] = dict(frame)
+        records = self._wait_graph_records(task_id)
+        frames = self._wait_graph_frames(task_id)
         wakeable_node_ids: list[str] = []
         busy_node_ids: list[str] = []
         for node_id, frame in frames.items():
@@ -1790,6 +1793,7 @@ class TaskActorService:
                 wakeable_node_ids=wakeable_node_ids,
                 busy_node_ids=busy_node_ids,
                 tool_live_node_ids=tool_live_node_ids,
+                armed_wake_node_ids=node_ids_with_armed_wakes(self._store, task_id),
             )
             if not all_parked:
                 return False
@@ -1817,6 +1821,78 @@ class TaskActorService:
             ) or broke
         return broke
 
+    def _wait_graph_records(self, task_id: str) -> list[Any]:
+        """等待图建模用的节点行：优先走窄读口，缺席或读失败时回落整行读。
+
+        整行读在实盘大任务上是秒级的（273 行 / 46.8 MB：取数 379 ms + 解析 575 ms），
+        而等待图只用到父子关系、深度、类型、状态、两个暂停位与四个停靠/握手键。
+        """
+        reader = getattr(self._store, 'list_node_reconcile_projections', None)
+        rows: list[dict[str, Any]] | None = None
+        if callable(reader):
+            try:
+                rows = list(reader(task_id) or [])
+            except Exception:
+                rows = None
+        if rows is None:
+            return list(self._store.list_nodes(task_id) or [])
+        records: list[Any] = []
+        for row in rows:
+            metadata: dict[str, Any] = {
+                NODE_WAIT_TARGETS_KEY: list(row.get('wait_targets') or []),
+                NODE_WAIT_EXTERNAL_KEY: bool(row.get('wait_external')),
+                NODE_WAIT_TOOL_KEY: bool(row.get('wait_tool')),
+            }
+            if row.get('accepted_node_id'):
+                metadata['accepted_node_id'] = row.get('accepted_node_id')
+            if row.get('acceptance_handshake'):
+                metadata[ACCEPTANCE_HANDSHAKE_KEY] = row.get('acceptance_handshake')
+            records.append(
+                SimpleNamespace(
+                    node_id=str(row.get('node_id') or '').strip(),
+                    parent_node_id=str(row.get('parent_node_id') or '').strip(),
+                    depth=int(row.get('depth') or 0),
+                    node_kind=str(row.get('node_kind') or '').strip(),
+                    status=str(row.get('status') or '').strip(),
+                    is_paused=bool(row.get('is_paused')),
+                    pause_requested=bool(row.get('pause_requested')),
+                    metadata=metadata,
+                )
+            )
+        return records
+
+    def _wait_graph_frames(self, task_id: str) -> dict[str, dict[str, Any]]:
+        """等待图用的帧：相位走列读（一次查询），只有停靠节点才读帧正文。
+
+        在飞工具判据要 `active_round_tool_call_ids` 与 `tool_calls`，判定档的列读不含
+        这两个字段，所以仍按节点读正文——但只读相位是 `waiting_explicit` 的那几个，
+        不再为整任务的每个节点各读一次帧。
+        """
+        frames: dict[str, dict[str, Any]] = {}
+        try:
+            state = self._log_service.read_runtime_state(task_id, frame_mode='stall') or {}
+        except Exception:
+            state = {}
+        for raw_node_id, raw_phase in dict(state.get('node_phases') or {}).items():
+            node_id = str(raw_node_id or '').strip()
+            if not node_id:
+                continue
+            frames[node_id] = {'phase': str(raw_phase or '').strip()}
+        for node_id, frame in frames.items():
+            if str(frame.get('phase') or '').strip() != 'waiting_explicit':
+                continue
+            try:
+                payload_reader = getattr(self._log_service, 'read_runtime_frame_payload', None)
+                payload = payload_reader(task_id, node_id) if callable(payload_reader) else None
+                if payload is None:
+                    payload = self._log_service.read_runtime_frame(task_id, node_id)
+            except Exception:
+                payload = None
+            if isinstance(payload, dict):
+                frame.update(payload)
+                frame['phase'] = str(payload.get('phase') or frame.get('phase') or '').strip()
+        return frames
+
     async def _force_wake_parked(
         self,
         *,
@@ -1827,7 +1903,8 @@ class TaskActorService:
     ) -> bool:
         """唤醒 `node_ids` 里最浅的那个停靠节点，并投一条说明原因的通知。
 
-        通知走 `create_task` 异步投递，调用方不能假设它已经落箱。
+        通知走 `create_task` 异步投递，调用方不能假设它已经落箱。同一节点在冷却窗口
+        内不重复点火：节点被叫醒后立刻又停靠回去，等待图看到的仍是同一个形态。
         """
         node_id = str((node_ids or [''])[0] or '').strip()
         if not node_id:
@@ -1840,10 +1917,25 @@ class TaskActorService:
             except Exception:
                 pass
             return False
+        cooldown_key = (str(task_id or '').strip(), node_id)
+        last_fired_at = self._wait_graph_fired_at.get(cooldown_key)
+        now = time.monotonic()
+        if last_fired_at is not None and (now - last_fired_at) < _WAIT_GRAPH_REFIRE_COOLDOWN_SECONDS:
+            try:
+                logger.info(
+                    'parked-wake skipped: cooldown task={} node={} since={:.1f}s',
+                    task_id,
+                    node_id,
+                    now - last_fired_at,
+                )
+            except Exception:
+                pass
+            return False
         try:
             await self.resume_node_entry(task_id, node_id)
         except Exception:
             logger.exception('parked-wake resume failed: task={} node={}', task_id, node_id)
+        self._wait_graph_fired_at[cooldown_key] = time.monotonic()
         notifier = self.wait_cycle_notifier
         if callable(notifier):
             try:
