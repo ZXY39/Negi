@@ -6,7 +6,7 @@
 
 一个装在自己电脑上的 Agent。你给它起名字、定脾气、配上自己的表情包，然后把它接进 QQ。它记得你说过的话，能在后台替你跑很长时间的活，被拉进群也不会把你的私事讲出去。
 
-[![Demo](assets/cover.png)](https://github.com/user-attachments/assets/a6959a29-cd5e-41ef-ab7b-f28656bdc55f)
+[![Demo](assets/cover.png)](https://github.com/user-attachments/assets/ce597404-da65-4ff2-8292-4ec2b9bfca3f)
 
 目录：[它能做什么](#它能做什么) · [安装](#安装) · [装完之后](#装完之后) · [群聊里的它](#群聊里的它) · [长任务](#长任务) · [你需要知道的事](#你需要知道的事) · [操作参考](#操作参考) · [深入阅读](#深入阅读)
 
