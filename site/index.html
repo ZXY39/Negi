@@ -32,7 +32,7 @@
       <a class="btn" href="#f1">先看九件事</a>
       <a class="btn" href="https://github.com/ZXY39/Negi">项目主页</a>
     </div>
-    <p class="hero-note">下面九件事，右边都是真实界面的截图；点图上的青色圆点，看这一块在做什么。数据是脱敏示例。</p>
+    <p class="hero-note">下面九件事，每一件下面都是真实界面本身：能点、能发消息、会自己动。数据是脱敏示例，回复按脚本走。</p>
   </section>
 
   <div class="wrap">
@@ -47,12 +47,18 @@
           <li>并发由机器负载实时决定，负载高就少开几个</li>
           <li>每一块都有状态：排队、进行中、等待、已完成、失败</li>
         </ul>
-        <p class="try">试试：点图上的圆点；再切到「节点树」，看它把一件事拆成了什么。</p>
       </div>
-      <div class="feat-demo"><div class="shot-demo" id="d1"></div></div>
+      <div class="demo" data-demo="tree">
+        <div class="demo-bar">
+          <span class="demo-title">任务 · 节点树</span>
+          <span class="demo-hint">点「重放一次」：它把一件事拆成三块并行做，节点逐个跑完</span>
+          <button class="btn-s" type="button" data-action="tree">重放一次</button>
+        </div>
+        <div class="demo-frame"><iframe title="任务节点树演示" data-src="app/org_graph.html?demo=tree"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
+      </div>
     </section>
 
-    <section class="feat alt" id="f2">
+    <section class="feat" id="f2">
       <div class="feat-copy">
         <span class="feat-num">02</span><span class="chip">自驱</span>
         <h3>到点自己醒来，按排期交付</h3>
@@ -62,9 +68,15 @@
           <li>醒来走的是同一条任务线，状态和节点都看得见</li>
           <li>做完会把结果发回来，不用你盯着</li>
         </ul>
-        <p class="try">试试：点「待命」「暂停」「最近」这几个圆点，看长期任务平时是什么状态。</p>
       </div>
-      <div class="feat-demo"><div class="shot-demo" id="d2"></div></div>
+      <div class="demo" data-demo="longterm">
+        <div class="demo-bar">
+          <span class="demo-title">任务 · 长期任务</span>
+          <span class="demo-hint">这条线平时待命，到点自己醒；这里每几秒醒一次给你看</span>
+          <button class="btn-s" type="button" data-action="wake">让它再醒一次</button>
+        </div>
+        <div class="demo-frame"><iframe title="长期任务演示" data-src="app/org_graph.html?demo=longterm"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
+      </div>
     </section>
 
     <section class="feat" id="f3">
@@ -77,12 +89,19 @@
           <li>会话之间可以互相叫醒，交接只传结论</li>
           <li>任务内部同理：父节点做一部分，子节点做一部分</li>
         </ul>
-        <p class="try">试试：点左边会话栏和消息上的圆点，看每个会话只做什么。</p>
       </div>
-      <div class="feat-demo"><div class="shot-demo" id="d3"></div></div>
+      <div class="demo" data-demo="ceo">
+        <div class="demo-bar">
+          <span class="demo-title">会话 · 三个会话分工</span>
+          <span class="demo-hint">在输入框里打字发送，或点右边按钮发一句示例；工具行会自己跑出来</span>
+          <button class="btn-s" type="button" data-action="send:把这三份资料整理成一版初稿">发一句示例</button>
+          <button class="btn-s" type="button" data-action="send:把这条写进规则：交付先给结论">写一条规则</button>
+        </div>
+        <div class="demo-frame"><iframe title="会话分工演示" data-src="app/org_graph.html?demo=ceo"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
+      </div>
     </section>
 
-    <section class="feat alt" id="f4">
+    <section class="feat" id="f4">
       <div class="feat-copy">
         <span class="feat-num">04</span><span class="chip">记忆</span>
         <h3>同一个记忆库，所有会话同步同一份</h3>
@@ -92,9 +111,14 @@
           <li>记忆按域分：全局一份，每个会话一份，互不串</li>
           <li>容量有梯子：满了就压缩归并，压缩时只搬不删</li>
         </ul>
-        <p class="try">试试：点「增加」「修改」和右边的圆点，看每条规则是怎么记账的。</p>
       </div>
-      <div class="feat-demo"><div class="shot-demo" id="d4"></div></div>
+      <div class="demo" data-demo="memory">
+        <div class="demo-bar">
+          <span class="demo-title">记忆 · 已处理的记忆</span>
+          <span class="demo-hint">点任意一行，看这批记忆改了什么</span>
+        </div>
+        <div class="demo-frame"><iframe title="记忆管理演示" data-src="app/org_graph.html?demo=memory"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
+      </div>
     </section>
 
     <section class="feat" id="f5">
@@ -107,12 +131,17 @@
           <li>订阅由它自己建，有新事件才醒，其余时间睡着</li>
           <li>醒了只处理这一条，处理完接着睡</li>
         </ul>
-        <p class="try">试试：点账号那一行的圆点，看这一路是接着、还是停用了。</p>
       </div>
-      <div class="feat-demo"><div class="shot-demo" id="d5"></div></div>
+      <div class="demo" data-demo="external">
+        <div class="demo-bar">
+          <span class="demo-title">外部接入 · 账号与订阅</span>
+          <span class="demo-hint">账号接上之后，有新事件才唤醒它；停用的账号不再唤醒</span>
+        </div>
+        <div class="demo-frame"><iframe title="外部接入演示" data-src="app/org_graph.html?demo=external"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
+      </div>
     </section>
 
-    <section class="feat alt" id="f6">
+    <section class="feat" id="f6">
       <div class="feat-copy">
         <span class="feat-num">06</span><span class="chip">成本</span>
         <h3>缓存命中直接显示</h3>
@@ -122,9 +151,15 @@
           <li>命中率不是估算值，界面上直接显示</li>
           <li>省下多少你可以自己核对</li>
         </ul>
-        <p class="try">试试：点任务卡上的「输入」「缓存」两个圆点。</p>
       </div>
-      <div class="feat-demo"><div class="shot-demo" id="d6"></div></div>
+      <div class="demo" data-demo="hall">
+        <div class="demo-bar">
+          <span class="demo-title">任务大厅 · 输入输出缓存</span>
+          <span class="demo-hint">运行中的任务，卡上的 token 数字会自己涨</span>
+          <button class="btn-s" type="button" data-action="tokens">让 token 再涨一会</button>
+        </div>
+        <div class="demo-frame"><iframe title="任务大厅演示" data-src="app/org_graph.html?demo=hall"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
+      </div>
     </section>
 
     <section class="feat" id="f7">
@@ -137,12 +172,17 @@
           <li>表情包按分类放，每个分类只写「什么时候用」</li>
           <li>挑图按那句话匹配，不是按文件名</li>
         </ul>
-        <p class="try">试试：点「描述」那一行的圆点，看它靠什么挑图。</p>
       </div>
-      <div class="feat-demo"><div class="shot-demo" id="d7"></div></div>
+      <div class="demo" data-demo="stickers">
+        <div class="demo-bar">
+          <span class="demo-title">表情包 · 分类与描述</span>
+          <span class="demo-hint">每个分类只写一句「什么时候用」，它就照这句话挑图</span>
+        </div>
+        <div class="demo-frame"><iframe title="表情包管理演示" data-src="app/org_graph.html?demo=stickers"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
+      </div>
     </section>
 
-    <section class="feat alt" id="f8">
+    <section class="feat" id="f8">
       <div class="feat-copy">
         <span class="feat-num">08</span><span class="chip">语音</span>
         <h3>不用打字，直接发语音</h3>
@@ -152,9 +192,15 @@
           <li>转写模型装在你自己的机器上，音频不出本机</li>
           <li>转写出来的文字直接进会话，和打字一样</li>
         </ul>
-        <p class="try">试试：点输入框下面那个麦克风圆点。</p>
       </div>
-      <div class="feat-demo"><div class="shot-demo" id="d8"></div></div>
+      <div class="demo" data-demo="voice">
+        <div class="demo-bar">
+          <span class="demo-title">会话 · 输入框与麦克风</span>
+          <span class="demo-hint">演示不录音，麦克风已停用：点右边按钮发一句示例，看它和打字一样进会话</span>
+          <button class="btn-s" type="button" data-action="send:把这三份资料整理成一版初稿">发一句示例</button>
+        </div>
+        <div class="demo-frame"><iframe title="语音输入演示" data-src="app/org_graph.html?demo=ceo"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
+      </div>
     </section>
 
     <section class="feat" id="f9">
@@ -167,9 +213,14 @@
           <li>受限档能写的只有它自己的会话目录，别处一律拒绝</li>
           <li>名单和档位随时可改，改完立即生效</li>
         </ul>
-        <p class="try">试试：点「受限」「全权限」两个圆点，看两档各自能做什么。</p>
       </div>
-      <div class="feat-demo"><div class="shot-demo" id="d9"></div></div>
+      <div class="demo" data-demo="sandbox">
+        <div class="demo-bar">
+          <span class="demo-title">沙箱 · 会话档位</span>
+          <span class="demo-hint">切换会话，看受限档和全权限各自能做什么</span>
+        </div>
+        <div class="demo-frame"><iframe title="沙箱档位演示" data-src="app/org_graph.html?demo=sandbox"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
+      </div>
     </section>
 
   </div>
@@ -213,7 +264,7 @@
 <footer>
   <div class="wrap">
     <span>Negi · 开源 · <a href="https://github.com/ZXY39/Negi">github.com/ZXY39/Negi</a></span>
-    <span>截图取自真实界面，数据为脱敏示例。</span>
+    <span>演示用的是项目自己的前端，数据为脱敏示例，回复按脚本走。</span>
   </div>
 </footer>
 

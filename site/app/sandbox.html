@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>沙箱环境 · Negi</title>
+  <link rel="icon" href="favicon.ico" />
+  <script src="mock/fixtures.js"></script>
+  <script src="mock/demo-data.js"></script>
+  <script src="mock/mock.js"></script>
+  <script>
+    // 主题跟随外壳（同源 iframe 读父页的 data-theme）；独立打开时退回系统偏好。
+    (function () {
+      var theme = null;
+      try {
+        if (window.parent && window.parent !== window) {
+          theme = window.parent.document.documentElement.getAttribute('data-theme');
+        }
+      } catch (error) {
+        theme = null;
+      }
+      if (theme !== 'light' && theme !== 'dark') {
+        theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+      document.documentElement.setAttribute('data-theme', theme);
+    })();
+  </script>
+  <link rel="stylesheet" href="vendor/fonts/google-fonts.css" />
+  <link rel="stylesheet" href="sandbox.css" />
+</head>
+<body>
+  <header class="page-header">
+    <div class="page-heading">
+      <h1>沙箱环境</h1>
+      <p class="page-subtitle">运行时探测、会话档位与沙箱文件。</p>
+    </div>
+    <div class="page-actions">
+      <span id="status-badge" class="status-pill" data-state="loading">检测中…</span>
+      <button id="install-cta" class="toolbar-btn primary" type="button" hidden>一键安装</button>
+    </div>
+  </header>
+
+  <main class="page-body">
+    <div class="page-grid">
+      <div class="page-column page-column-main">
+        <section class="panel" id="session-card">
+          <div class="panel-head">
+            <div class="panel-heading">
+              <h2>会话档位</h2>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div class="field">
+              <span class="field-label">会话</span>
+              <div class="select" id="session-select">
+                <button id="session-select-trigger" class="select-trigger" type="button"
+                  aria-haspopup="listbox" aria-expanded="false">
+                  <span id="session-select-label" class="select-label">加载中…</span>
+                  <svg class="select-chevron" viewBox="0 0 20 20" aria-hidden="true">
+                    <path d="M5 7.5 10 12.5 15 7.5" fill="none" stroke="currentColor" stroke-width="1.6"
+                      stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </button>
+                <div id="session-select-menu" class="select-menu" role="listbox" aria-label="会话" hidden></div>
+              </div>
+            </div>
+            <div class="field" id="manual-session-field" hidden>
+              <label class="field-label" for="manual-session">会话 ID（列表不可用时手动输入）</label>
+              <div class="inline">
+                <input id="manual-session" type="text" placeholder="web:ceo-… 或 ext:…" />
+                <button id="manual-session-btn" class="toolbar-btn" type="button">查看</button>
+              </div>
+            </div>
+            <div id="session-panel" class="session-panel" hidden>
+              <div class="session-meta">
+                <span id="session-trust" class="status-pill" data-state="neutral">—</span>
+                <span id="session-tier" class="status-pill" data-state="neutral">—</span>
+                <button id="sandbox-jail-btn" class="toolbar-btn small" type="button" hidden>切换沙箱</button>
+              </div>
+              <div class="mode-switch" id="mode-switch"></div>
+              <details class="advanced" id="roots-field" hidden>
+                <summary>额外可写目录（可选）</summary>
+                <div class="advanced-body">
+                  <p class="hint">每行一个绝对路径，仅 owner 会话；交付物常落在桌面或输出目录时用。</p>
+                  <textarea id="roots-input" rows="3" placeholder="C:\Users\me\Desktop&#10;/home/me/output"></textarea>
+                </div>
+              </details>
+              <div class="panel-actions">
+                <button id="save-mode-btn" class="toolbar-btn primary" type="button" hidden>保存</button>
+                <span id="save-result" class="save-result"></span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel" id="files-card" hidden>
+          <div class="panel-head">
+            <div class="panel-heading">
+              <h2>沙箱文件</h2>
+              <p id="files-hint">会话卷里的文件；导入只进 inbox，模型写出的文件在 outbox。</p>
+            </div>
+          </div>
+          <div class="panel-body" id="files-body">
+            <div class="segmented" id="area-tabs" role="tablist" aria-label="文件区域">
+              <button class="tab" type="button" role="tab" data-area="workspace">workspace</button>
+              <button class="tab" type="button" role="tab" data-area="inbox">inbox</button>
+              <button class="tab" type="button" role="tab" data-area="outbox">outbox</button>
+            </div>
+            <div class="panel-actions">
+              <label class="toolbar-btn file-input">
+                导入到 inbox
+                <input id="upload-input" type="file" hidden />
+              </label>
+              <button id="files-refresh-btn" class="toolbar-btn" type="button">刷新列表</button>
+              <button id="reset-volume-btn" class="toolbar-btn danger" type="button">重置会话卷</button>
+            </div>
+            <ul id="file-list" class="file-list"></ul>
+            <p class="hint" id="files-empty" hidden>这个区还没有文件。</p>
+          </div>
+          <div class="panel-body" id="files-unjailed" hidden>
+            <p class="hint" id="files-unjailed-hint"></p>
+            <div class="panel-actions">
+              <button id="copy-workspace-btn" class="toolbar-btn" type="button">复制目录路径</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="page-column page-column-side">
+        <details class="panel collapsible" id="runtime-card" open>
+          <summary class="panel-head">
+            <div class="panel-heading">
+              <h2>运行时</h2>
+            </div>
+            <span class="panel-chevron" aria-hidden="true">
+              <svg viewBox="0 0 20 20">
+                <path d="M5 7.5 10 12.5 15 7.5" fill="none" stroke="currentColor" stroke-width="1.6"
+                  stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </span>
+          </summary>
+          <div class="panel-body">
+            <dl class="kv">
+              <dt>安装态</dt><dd id="install-state">—</dd>
+              <dt>后端</dt><dd id="backend">—</dd>
+              <dt>说明</dt><dd id="reason">—</dd>
+            </dl>
+            <div class="dimensions" id="dimensions"></div>
+            <div class="panel-actions">
+              <button id="uninstall-btn" class="toolbar-btn danger" type="button" hidden>卸载沙箱</button>
+            </div>
+            <p class="hint" id="runtime-hint"></p>
+          </div>
+        </details>
+
+        <section class="panel" id="progress-card" hidden>
+          <div class="panel-head">
+            <div class="panel-heading">
+              <h2>安装进度</h2>
+              <p>后台执行；关掉页面不会中断安装。</p>
+            </div>
+          </div>
+          <div class="panel-body">
+            <ol id="progress-steps" class="steps"></ol>
+            <pre id="progress-output" class="output" hidden></pre>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <div id="mode-confirm-backdrop" class="modal-backdrop" hidden>
+    <section class="modal" role="dialog" aria-modal="true" aria-labelledby="mode-confirm-title">
+      <div class="modal-head">
+        <h2 id="mode-confirm-title">切换沙箱模式？</h2>
+      </div>
+      <div class="modal-body">
+        <ul id="mode-confirm-impact" class="impact-list"></ul>
+        <label class="field" for="mode-confirm-password">
+          <span class="field-label">项目解锁口令</span>
+          <input id="mode-confirm-password" type="password" autocomplete="current-password"
+            placeholder="仅本次切换使用" />
+        </label>
+        <p class="modal-error" id="mode-confirm-error" hidden></p>
+      </div>
+      <div class="modal-actions">
+        <button id="mode-confirm-cancel" class="toolbar-btn" type="button">取消</button>
+        <button id="mode-confirm-accept" class="toolbar-btn primary" type="button">确认切换</button>
+      </div>
+    </section>
+  </div>
+
+  <div id="plan-backdrop" class="modal-backdrop" hidden>
+    <section class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="plan-title">
+      <div class="modal-head">
+        <h2 id="plan-title">安装内容</h2>
+      </div>
+      <div class="modal-body">
+        <p class="hint" id="plan-intro">安装前请确认下面的步骤与提权要求。任何一步失败都会中止，不会留下半装状态以外的改动。</p>
+        <ol id="plan-steps" class="steps"></ol>
+        <ul id="plan-notes" class="notes"></ul>
+        <label class="check" id="confirm-row">
+          <input id="confirm-check" class="ui-checkbox-input" type="checkbox" />
+          <span class="ui-checkbox-box" aria-hidden="true"></span>
+          <span>我确认在上面这台机器上执行这些步骤</span>
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button id="plan-refresh-btn" class="toolbar-btn" type="button" hidden>重新检测</button>
+        <button id="cancel-plan-btn" class="toolbar-btn" type="button">关闭</button>
+        <button id="confirm-install-btn" class="toolbar-btn primary" type="button" disabled>确认安装</button>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="sandbox.js"></script>
+</body>
+</html>

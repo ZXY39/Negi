@@ -1,0 +1,2121 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Negi</title>
+    <link rel="icon" href="favicon.ico">
+    <link rel="stylesheet" href="vendor/fonts/google-fonts.css">
+    <link rel="stylesheet" href="org_graph.css">
+    <link rel="stylesheet" href="models/content-policy.css">
+    <script src="mock/fixtures.js"></script>
+    <script src="mock/demo-data.js"></script>
+    <script src="mock/mock.js"></script>
+</head>
+
+<body>
+    <div id="boot-shell" class="boot-shell">
+        <div class="boot-card">
+            <div class="boot-copy">
+                <h1 id="boot-title">项目解锁</h1>
+                <p id="boot-subtitle" class="subtitle">输入口令后才能进入项目主界面与启动后台能力。</p>
+            </div>
+            <div id="boot-banner" class="boot-banner" hidden></div>
+            <div id="boot-legacy-panel" class="boot-legacy-panel" hidden>
+                <h2>检测到旧版秘密数据</h2>
+                <p class="subtitle">启用新口令体系后，系统会先导出旧秘密并做本地备份，随后清空活动秘密来源。你需要在进入项目后手动重新录入秘密值。</p>
+                <label class="confirm-checkbox-row" for="boot-legacy-confirm">
+                    <input id="boot-legacy-confirm" class="ui-checkbox-input" type="checkbox">
+                    <span class="ui-checkbox-box" aria-hidden="true"></span>
+                    <span>我理解旧秘密不会自动迁移，并允许导出与重置活动秘密来源</span>
+                </label>
+                <pre id="boot-legacy-preview" class="boot-preview"></pre>
+            </div>
+            <form id="boot-setup-form" class="boot-form" hidden>
+                <label class="resource-field">
+                    <span class="resource-field-label">设置口令</span>
+                    <input id="boot-setup-password" class="resource-search" type="password" autocomplete="new-password">
+                </label>
+                <label class="resource-field">
+                    <span class="resource-field-label">确认口令</span>
+                    <input id="boot-setup-password-confirm" class="resource-search" type="password"
+                        autocomplete="new-password">
+                </label>
+                <div class="resource-field">
+                    <label class="resource-field-label" for="boot-setup-data-dir">项目数据地址设置</label>
+                    <div class="boot-dir-row">
+                        <input id="boot-setup-data-dir" class="resource-search boot-dir-input" type="text"
+                            spellcheck="false" autocomplete="off">
+                        <button id="boot-setup-data-dir-pick" class="boot-dir-pick" type="button" hidden
+                            aria-label="选择数据目录" title="选择数据目录">
+                            <i data-lucide="folder" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                </div>
+                <button id="boot-setup-submit" class="btn-primary" type="submit">初始化并进入项目</button>
+            </form>
+            <form id="boot-unlock-form" class="boot-form" hidden>
+                <label class="resource-field">
+                    <span class="resource-field-label">请输入密码</span>
+                    <input id="boot-unlock-password" class="resource-search" type="password"
+                        autocomplete="current-password">
+                </label>
+                <label class="ui-checkbox-row" for="boot-remember-unlock">
+                    <input id="boot-remember-unlock" class="ui-checkbox-input" type="checkbox">
+                    <span class="ui-checkbox-box" aria-hidden="true"></span>
+                    <span>记住密码自动解锁</span>
+                </label>
+                <button id="boot-unlock-submit" class="btn-primary" type="submit">解锁项目</button>
+            </form>
+        </div>
+    </div>
+    <div id="app-layout" class="app-layout boot-hidden">
+        <nav class="sidebar">
+            <div class="brand">
+                <img class="brand-icon" src="favicon.ico" alt="Negi">
+                <span class="brand-text">Negi</span>
+            </div>
+
+            <button class="nav-item active" data-view="ceo" type="button">
+                <i data-lucide="message-square"></i>
+                <span>会话</span>
+            </button>
+            <button class="nav-item" data-view="tasks" type="button">
+                <i data-lucide="briefcase"></i>
+                <span>任务</span>
+            </button>
+            <button class="nav-item" data-view="skills" type="button">
+                <i data-lucide="sparkles"></i>
+                <span>Skill</span>
+            </button>
+            <button class="nav-item" data-view="tools" type="button">
+                <i data-lucide="wrench"></i>
+                <span>Tool</span>
+            </button>
+            <button class="nav-item" data-view="stickers" type="button">
+                <i data-lucide="sticker"></i>
+                <span>表情包</span>
+            </button>
+            <button class="nav-item" data-view="memory" type="button">
+                <i data-lucide="brain"></i>
+                <span>记忆</span>
+            </button>
+            <button class="nav-item" data-view="models" type="button">
+                <i data-lucide="cpu"></i>
+                <span>模型</span>
+            </button>
+            <button class="nav-item" data-view="external" type="button">
+                <i data-lucide="plug"></i>
+                <span>外部</span>
+            </button>
+            <button class="nav-item" data-view="sandbox" type="button">
+                <i data-lucide="shield"></i>
+                <span>沙箱</span>
+            </button>
+            <button class="nav-item" data-view="audit" type="button">
+                <i data-lucide="scroll-text"></i>
+                <span>日志</span>
+                <span id="audit-nav-badge" class="nav-badge" hidden>0</span>
+            </button>
+
+            <div class="sidebar-spacer"></div>
+
+            <div class="sidebar-footer">
+                <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="切换主题">
+                    <i data-lucide="sun" class="light-icon"></i>
+                    <i data-lucide="moon" class="dark-icon" style="display: none;"></i>
+                </button>
+                <button class="toolbar-btn" id="project-settings-btn" type="button" aria-label="设置"
+                    title="设置" aria-haspopup="dialog" aria-expanded="false">
+                    <i data-lucide="settings" aria-hidden="true"></i>
+                    <span class="settings-label">设置</span>
+                    <span id="update-nav-dot" class="update-dot" title="有新版本" hidden></span>
+                    <span id="persona-nav-dot" class="update-dot" title="人设未设置" hidden></span>
+                </button>
+            </div>
+        </nav>
+
+        <main class="main-content">
+            <section id="view-ceo" class="view-section active">
+                <div id="ceo-shell" class="ceo-shell">
+                    <aside id="ceo-session-panel" class="ceo-session-panel" aria-label="会话列表">
+                        <div id="ceo-session-pin-zone" class="ceo-session-pin-zone" role="presentation" hidden>
+                            <i data-lucide="pin" aria-hidden="true"></i>
+                            <span>拖动到此处置顶</span>
+                        </div>
+                        <div class="ceo-session-panel-header">
+                            <div class="ceo-session-panel-controls">
+                                <button id="ceo-session-panel-toggle" class="icon-btn ceo-session-panel-toggle"
+                                    type="button" aria-expanded="false" aria-label="展开会话列表">
+                                    <i data-lucide="chevrons-right"></i>
+                                </button>
+                                <button id="ceo-new-session-btn" class="toolbar-btn ceo-new-session-btn" type="button"
+                                    aria-label="新建会话">
+                                    <i data-lucide="plus"></i>
+                                </button>
+                            </div>
+                            <div class="ceo-session-toolbar-row">
+                                <div id="ceo-session-tabs" class="ceo-session-tabs" role="tablist" aria-label="会话视图">
+                                    <button id="ceo-session-tab-local" class="ceo-session-tab" type="button"
+                                        aria-pressed="true">本地</button>
+                                    <button id="ceo-session-tab-channel" class="ceo-session-tab" type="button"
+                                        aria-pressed="false">渠道</button>
+                                </div>
+                                <button id="ceo-session-bulk-toggle" class="toolbar-btn ghost ceo-session-bulk-toggle"
+                                    type="button" aria-pressed="false" hidden>多选</button>
+                            </div>
+                        </div>
+                        <div id="ceo-session-bulk-actions" class="ceo-session-bulk-actions" role="group"
+                            aria-label="会话批量操作" hidden>
+                            <button id="ceo-session-bulk-select-all" class="toolbar-btn ghost" type="button">全选</button>
+                            <button id="ceo-session-bulk-delete" class="toolbar-btn danger" type="button">删除</button>
+                        </div>
+                        <div id="ceo-session-current" class="ceo-session-current" aria-live="polite" hidden></div>
+                        <div id="ceo-session-list" class="ceo-session-list" role="list"></div>
+                    </aside>
+
+                    <div class="chat-wrapper">
+                        <div id="ceo-bg-jobs" class="ceo-bg-jobs" hidden>
+                            <button id="ceo-bg-jobs-toggle" class="ceo-bg-jobs-toggle" type="button"
+                                aria-expanded="false" aria-controls="ceo-bg-jobs-popover">
+                                <span id="ceo-bg-jobs-count" class="ceo-bg-jobs-count">0</span>个工具正在后台运行
+                            </button>
+                            <div id="ceo-bg-jobs-popover" class="ceo-bg-jobs-popover" role="dialog"
+                                aria-label="后台工具" hidden>
+                                <div id="ceo-bg-jobs-list" class="ceo-bg-jobs-list" role="list"></div>
+                            </div>
+                        </div>
+                        <div class="chat-feed" id="ceo-chat-feed">
+                            <div class="message system">
+                                <div class="msg-content">欢迎使用 Negi。这里会展示 Leader 回合中的工具调用过程与最终回复。</div>
+                            </div>
+                        </div>
+                        <div id="ceo-session-link-drop" class="ceo-session-link-drop" aria-hidden="true" hidden>
+                            <span class="ceo-session-link-drop-card">
+                                <i data-lucide="link-2" aria-hidden="true"></i>
+                                <span>拖动到此关联两个会话</span>
+                            </span>
+                        </div>
+
+                        <div class="chat-input-area">
+                            <div id="ceo-model-retry-float" class="ceo-retry-float" hidden>
+                                <button id="ceo-model-retry-pill" class="ceo-retry-pill" type="button"
+                                    aria-live="polite" aria-expanded="false"
+                                    aria-controls="ceo-model-retry-popover" title="点击查看重试详情">
+                                    <span class="ceo-retry-pill-dot" aria-hidden="true"></span>
+                                    <span class="ceo-retry-pill-label">请求自动重试中</span>
+                                </button>
+                                <div id="ceo-model-retry-popover" class="ceo-retry-popover" role="dialog"
+                                    aria-label="自动重试详情" hidden>
+                                    <div id="ceo-model-retry-popover-meta" class="ceo-retry-popover-meta"></div>
+                                    <div id="ceo-model-retry-popover-detail" class="ceo-retry-popover-detail"></div>
+                                </div>
+                            </div>
+                            <button id="ceo-scroll-to-latest-btn" class="ceo-scroll-to-latest-btn" type="button"
+                                hidden aria-label="滑动到最新输出" title="滑动到最新输出">
+                                <i data-lucide="chevrons-down"></i>
+                            </button>
+                            <div id="ceo-approval-viewport" class="ceo-approval-viewport" aria-live="polite"
+                                aria-atomic="true" hidden></div>
+                            <div id="ceo-context-load-notice" class="ceo-context-load-notice" role="status"
+                                aria-live="polite" aria-hidden="true" hidden></div>
+                            <div id="qq-group-history-strip" class="qq-group-history-strip" hidden>
+                                <span id="qq-group-history-usage" class="qq-group-history-usage"></span>
+                                <button id="qq-group-history-clear" class="qq-group-history-clear" type="button">清除历史文件</button>
+                            </div>
+                            <div class="ceo-composer">
+                                <div id="ceo-upload-list" class="ceo-upload-list" hidden aria-live="polite"></div>
+                                <div id="ceo-follow-up-queue" class="ceo-follow-up-queue" hidden aria-live="polite">
+                                </div>
+                                <div id="ceo-edit-resend-banner" class="ceo-edit-resend-banner" hidden aria-live="polite">
+                                </div>
+                                <div id="ceo-voice-options" class="ceo-voice-options" hidden>
+                                    <label class="ceo-voice-option">
+                                        <input id="ceo-voice-autosend" class="ui-checkbox-input" type="checkbox" checked>
+                                        <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                        <span>识别后自动发送</span>
+                                    </label>
+                                </div>
+                                <div class="ceo-input-row">
+                                    <div id="ceo-input-resize-handle" class="ceo-input-resize-handle" aria-hidden="true"></div>
+                                    <input id="ceo-file-input" type="file" multiple hidden>
+                                    <div class="ceo-input-leading-group">
+                                        <button id="ceo-context-usage-brain" class="ceo-context-usage-brain" type="button"
+                                            aria-haspopup="dialog" aria-expanded="false"
+                                            aria-controls="ceo-model-mode-panel" aria-label="等待 Leader 上下文预估">
+                                            <span id="ceo-context-usage-brain-ring"
+                                                class="ceo-context-usage-brain-ring" aria-hidden="true">
+                                                <svg xmlns="http://www.w3.org/2000/svg">
+                                                    <rect x="0" y="0" width="100%" height="100%" pathLength="100" />
+                                                </svg>
+                                            </span>
+                                            <span class="ceo-context-usage-brain-iconbox" aria-hidden="true">
+                                                <span id="ceo-context-usage-brain-base"
+                                                    class="ceo-context-usage-brain-layer ceo-context-usage-brain-base">
+                                                    <i data-lucide="brain"></i>
+                                                </span>
+                                                <span id="ceo-context-usage-brain-fill"
+                                                    class="ceo-context-usage-brain-layer ceo-context-usage-brain-fill">
+                                                    <span class="ceo-context-usage-brain-fill-inner"></span>
+                                                </span>
+                                            </span>
+                                            <span id="ceo-context-usage-brain-hint"
+                                                class="ceo-context-usage-brain-hint">长按压缩上下文</span>
+                                        </button>
+                                        <button id="ceo-attach-btn" class="ceo-attach-btn" type="button"
+                                            aria-label="上传附件">
+                                            <i data-lucide="paperclip"></i>
+                                        </button>
+                                        <button id="ceo-voice-btn" class="ceo-voice-btn" type="button"
+                                            aria-label="语音输入" aria-pressed="false">
+                                            <i data-lucide="mic"></i>
+                                        </button>
+                                        <button id="ceo-risk-btn" class="ceo-risk-btn" type="button"
+                                            aria-haspopup="dialog" aria-expanded="false"
+                                            aria-controls="ceo-risk-panel" aria-label="中高风险工具审批">
+                                            <i data-lucide="shield-alert"></i>
+                                        </button>
+                                        <button id="ceo-session-link-btn" class="ceo-session-link-btn" type="button"
+                                            aria-haspopup="dialog" aria-expanded="false"
+                                            aria-controls="ceo-session-linked-backdrop" aria-label="已关联会话"
+                                            title="已关联会话" hidden>
+                                            <i data-lucide="link-2"></i>
+                                            <span id="ceo-session-link-btn-count" class="ceo-session-link-btn-count"
+                                                aria-hidden="true" hidden></span>
+                                        </button>
+                                        <div id="ceo-model-mode-panel" class="ceo-model-mode-panel" role="dialog"
+                                            aria-label="模型与上下文" hidden>
+                                            <div class="ceo-model-mode-usage" aria-hidden="true">
+                                                <span id="ceo-model-mode-usage-fill"
+                                                    class="ceo-model-mode-usage-fill"></span>
+                                            </div>
+                                            <div class="ceo-model-mode-meter-row">
+                                                <div id="ceo-model-mode-usage-text" class="ceo-model-mode-usage-text"
+                                                    hidden></div>
+                                                <span id="ceo-model-mode-badge"
+                                                    class="ceo-model-mode-badge">模型链</span>
+                                            </div>
+                                            <div class="ceo-model-mode-options" role="radiogroup" aria-label="模型模式">
+                                                <button id="ceo-model-mode-chain" class="ceo-model-mode-option"
+                                                    type="button" role="radio" aria-checked="true">模型链</button>
+                                                <button id="ceo-model-mode-pinned" class="ceo-model-mode-option"
+                                                    type="button" role="radio" aria-checked="false">指定模型</button>
+                                            </div>
+                                            <div id="ceo-model-chain-pane" class="ceo-model-chain-pane" hidden>
+                                                <p id="ceo-model-chain-hint" class="ceo-model-chain-hint"
+                                                    hidden>拖动调整优先级；保存后只作用于本会话。</p>
+                                                <div id="ceo-model-chain-confirm" class="ceo-model-chain-confirm"
+                                                    role="status" hidden>
+                                                    <span id="ceo-model-chain-confirm-text"
+                                                        class="ceo-model-chain-confirm-text"></span>
+                                                    <span class="ceo-model-chain-confirm-actions">
+                                                        <button id="ceo-model-chain-confirm-accept"
+                                                            class="ceo-model-confirm-btn accept" type="button"
+                                                            aria-label="确认切换到模型链">
+                                                            <i data-lucide="check"></i>
+                                                        </button>
+                                                        <button id="ceo-model-chain-confirm-cancel"
+                                                            class="ceo-model-confirm-btn cancel" type="button"
+                                                            aria-label="取消切换">
+                                                            <i data-lucide="x"></i>
+                                                        </button>
+                                                    </span>
+                                                </div>
+                                                <div id="ceo-model-chain-list" class="ceo-model-chain-list" role="list"
+                                                    aria-label="CEO 模型链"></div>
+                                                <p id="ceo-model-chain-empty" class="ceo-model-chain-empty" hidden>
+                                                    模型链为空，保存后本会话跟随全局模型链。</p>
+                                                <div id="ceo-model-chain-actions" class="ceo-model-chain-actions">
+                                                    <button id="ceo-model-chain-edit" class="ceo-model-chain-edit"
+                                                        type="button">编辑</button>
+                                                    <button id="ceo-model-chain-reset" class="ceo-model-chain-reset"
+                                                        type="button" hidden>同步全局模型链</button>
+                                                    <button id="ceo-model-chain-add" class="ceo-model-chain-add"
+                                                        type="button" hidden>加入模型</button>
+                                                    <button id="ceo-model-chain-apply" class="ceo-model-chain-apply"
+                                                        type="button" hidden>保存</button>
+                                                </div>
+                                            </div>
+                                            <div id="ceo-model-picker" class="ceo-model-picker" hidden>
+                                                <label class="ceo-model-picker-search">
+                                                    <i data-lucide="search" aria-hidden="true"></i>
+                                                    <input id="ceo-model-picker-search"
+                                                        class="ceo-model-picker-search-input" type="search"
+                                                        placeholder="搜索模型配置" aria-label="搜索模型配置"
+                                                        autocomplete="off">
+                                                </label>
+                                                <div id="ceo-model-picker-list" class="ceo-model-picker-list"
+                                                    role="listbox" aria-label="模型配置列表"></div>
+                                                <div id="ceo-model-picker-empty" class="ceo-model-picker-empty"
+                                                    hidden>没有匹配的模型配置</div>
+                                            </div>
+                                            <div id="ceo-model-mode-note" class="ceo-model-mode-note" role="status"
+                                                hidden></div>
+                                        </div>
+                                        <div id="ceo-risk-panel" class="ceo-risk-panel" role="dialog"
+                                            aria-label="中高风险工具审批" hidden>
+                                            <div class="ceo-risk-sandbox-row">
+                                                <button id="ceo-risk-sandbox-btn" class="ceo-risk-entry ceo-risk-entry-toggle ceo-risk-entry-sandbox"
+                                                    type="button" aria-pressed="false">
+                                                    <span class="ceo-risk-entry-text">
+                                                        <span id="ceo-risk-sandbox-title" class="ceo-risk-entry-title">全权限模式</span>
+                                                    </span>
+                                                    <span class="ceo-risk-switch" aria-hidden="true">
+                                                        <span class="ceo-risk-switch-thumb"></span>
+                                                    </span>
+                                                </button>
+                                            </div>
+                                            <button id="ceo-risk-sandbox-jail-btn" class="ceo-risk-entry ceo-risk-entry-toggle"
+                                                type="button" aria-pressed="false" aria-label="沙箱模式" hidden>
+                                                <span class="ceo-risk-entry-text">
+                                                    <span id="ceo-risk-sandbox-jail-title" class="ceo-risk-entry-title">沙箱模式</span>
+                                                    <span id="ceo-risk-sandbox-jail-hint" class="ceo-risk-entry-hint"
+                                                        hidden></span>
+                                                </span>
+                                                <span class="ceo-risk-switch" aria-hidden="true">
+                                                    <span class="ceo-risk-switch-thumb"></span>
+                                                </span>
+                                            </button>
+                                            <button id="ceo-risk-tools-btn" class="ceo-risk-entry" type="button" hidden>
+                                                <span class="ceo-risk-entry-title">允许使用的工具列表</span>
+                                                <span id="ceo-risk-tools-hint" class="ceo-risk-entry-hint"></span>
+                                            </button>
+                                            <button id="ceo-risk-approval-btn"
+                                                class="ceo-risk-entry ceo-risk-entry-toggle" type="button"
+                                                aria-pressed="false" aria-label="中高风险工具审批">
+                                                <span class="ceo-risk-entry-text">
+                                                    <span id="ceo-risk-approval-title"
+                                                        class="ceo-risk-entry-title">中高风险工具审批</span>
+                                                </span>
+                                                <span class="ceo-risk-switch" aria-hidden="true">
+                                                    <span class="ceo-risk-switch-thumb"></span>
+                                                </span>
+                                            </button>
+                                            <button id="ceo-risk-exec-settings-btn" class="ceo-risk-entry" type="button">
+                                                <span class="ceo-risk-entry-title">命令行风险拦截设置</span>
+                                                <span class="ceo-risk-entry-hint">exec 执行模式与命令白名单</span>
+                                            </button>
+                                            <div id="ceo-risk-mode-draft"
+                                                class="resource-draft-hint ceo-risk-mode-draft" hidden>
+                                                <span id="ceo-risk-mode-draft-text">有未保存的修改，请点击「保存」。</span>
+                                                <button id="ceo-risk-mode-save-btn" class="ceo-risk-mode-save-btn"
+                                                    type="button">保存</button>
+                                            </div>
+                                            <button id="ceo-risk-whitelist-btn" class="ceo-risk-entry" type="button"
+                                                hidden>
+                                                <span class="ceo-risk-entry-title">白名单</span>
+                                                <span id="ceo-risk-whitelist-hint" class="ceo-risk-entry-hint"></span>
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <textarea id="ceo-input" rows="1"
+                                        placeholder="输入你的任务，可保留换行；也可以上传图片或文件作为补充"></textarea>
+                                    <div class="ceo-send-cluster">
+                                        <span id="ceo-model-live-badge" class="ceo-model-live-badge" hidden></span>
+                                        <button id="ceo-interject-btn" class="ceo-interject-btn" type="button"
+                                            aria-label="插话" title="插话：当前这轮跑完手上的工具就收尾，这条接着发" hidden>
+                                            <i data-lucide="zap"></i> 插话
+                                        </button>
+                                        <button id="ceo-send-btn" class="btn-primary" type="button" aria-label="发送消息">
+                                            <i data-lucide="send"></i> 发送
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <section id="view-tasks-list" class="view-section" style="display: none;">
+                <header class="content-header task-list-header">
+                    <div class="task-header-main">
+                        <h1>任务大厅</h1>
+                    </div>
+                    <div class="task-header-actions">
+                        <div id="task-performance-bar" class="task-performance-bar" aria-live="polite"></div>
+                        <button id="task-multi-toggle" class="toolbar-btn" type="button"
+                            aria-pressed="false">多选</button>
+                        <div id="task-selection-bar" class="task-selection-bar" hidden>
+                            <span id="task-selection-count" class="task-selection-count" aria-live="polite"></span>
+                            <div id="task-filter-wrap" class="toolbar-dropdown">
+                                <button id="task-filter-menu-trigger" class="toolbar-btn ghost" type="button"
+                                    aria-haspopup="menu" aria-expanded="false">按状态选</button>
+                                <div id="task-filter-menu" class="toolbar-menu" role="menu" hidden>
+                                    <button class="toolbar-menu-item" type="button" role="menuitem"
+                                        data-select-bucket="all">全部任务</button>
+                                    <button class="toolbar-menu-item" type="button" role="menuitem"
+                                        data-select-bucket="paused">已暂停</button>
+                                    <button class="toolbar-menu-item" type="button" role="menuitem"
+                                        data-select-bucket="completed">完成</button>
+                                    <button class="toolbar-menu-item" type="button" role="menuitem"
+                                        data-select-bucket="unread">未读</button>
+                                    <button class="toolbar-menu-item" type="button" role="menuitem"
+                                        data-select-bucket="failed">失败</button>
+                                    <button class="toolbar-menu-item" type="button" role="menuitem"
+                                        data-select-bucket="unpassed">未通过</button>
+                                    <button class="toolbar-menu-item" type="button" role="menuitem"
+                                        data-select-bucket="running">进行中</button>
+                                    <button class="toolbar-menu-item" type="button" role="menuitem"
+                                        data-select-bucket="standby">待命</button>
+                                </div>
+                            </div>
+                            <button class="toolbar-btn ghost" type="button" data-batch-action="pause">暂停</button>
+                            <button class="toolbar-btn ghost" type="button" data-batch-action="resume">开始</button>
+                            <button class="toolbar-btn ghost" type="button" data-batch-action="clear_temp">清除临时文件</button>
+                            <button class="toolbar-btn ghost danger" type="button" data-batch-action="delete">删除</button>
+                            <button id="task-clear-selection" class="toolbar-btn ghost" type="button">取消选择</button>
+                        </div>
+                        <div class="task-toolbar-preferences">
+                            <div class="task-session-scope" role="group" aria-label="任务范围">
+                                <button id="task-session-current-btn" class="task-session-scope-btn" type="button"
+                                    aria-pressed="false">当前会话</button>
+                                <button id="task-session-all-btn" class="task-session-scope-btn" type="button"
+                                    aria-pressed="true">全部</button>
+                            </div>
+                            <div class="task-depth-setting">
+                                <label class="task-depth-setting-main" for="task-depth-select">
+                                    <span class="task-depth-label">全局任务树深度</span>
+                                    <select id="task-depth-select" class="task-depth-select resource-select"
+                                        aria-label="全局任务树深度"></select>
+                                </label>
+                            </div>
+                            <div class="task-search-setting">
+                                <input id="task-search-input" class="resource-search" type="search"
+                                    placeholder="搜索 Task ID / 初始提示词" aria-label="搜索任务"
+                                    autocomplete="off" spellcheck="false">
+                            </div>
+                            <span id="task-depth-hint" class="task-depth-hint" hidden></span>
+                        </div>
+                    </div>
+                </header>
+
+                <div class="resource-layout full-list-layout task-list-layout">
+                    <section class="resource-list-panel task-list-panel full-width-panel">
+                        <div class="project-list-container">
+                            <div id="task-card-grid" class="project-card-grid">
+                                <div class="empty-state" style="grid-column: 1/-1;">暂无任务，先在 Leader 会话中创建一个异步任务。</div>
+                            </div>
+                        </div>
+                        <div class="resource-pagination task-pagination" aria-label="Tasks pagination">
+                            <div class="resource-pagination-group">
+                                <span class="resource-pagination-label">每页</span>
+                                <select id="task-page-size" class="resource-select"
+                                    data-resource-select-label="Task 每页数量">
+                                    <option value="20">20 条</option>
+                                    <option value="50">50 条</option>
+                                    <option value="100">100 条</option>
+                                </select>
+                            </div>
+                            <div class="task-sort-setting">
+                                <label class="task-depth-setting-main" for="task-sort-select">
+                                    <span class="task-depth-label">任务排序</span>
+                                    <select id="task-sort-select" class="task-depth-select resource-select"
+                                        aria-label="任务排序">
+                                        <option value="time" selected>按时间</option>
+                                        <option value="size">按大小</option>
+                                    </select>
+                                </label>
+                            </div>
+                            <div id="task-page-info" class="resource-page-indicator" aria-live="polite">共 0 项</div>
+                            <div class="resource-pagination-actions">
+                                <button id="task-page-prev" class="toolbar-btn ghost" type="button">上一页</button>
+                                <button id="task-page-next" class="toolbar-btn ghost" type="button">下一页</button>
+                            </div>
+                        </div>
+                    </section>
+                </div>
+            </section>
+
+            <section id="view-skills" class="view-section" style="display: none;">
+                <header class="content-header resource-header compact-resource-header">
+                    <div class="resource-header-title">
+                        <h1>Skill 管理</h1>
+                    </div>
+                    <div class="resource-header-actions compact-resource-header-actions">
+                        <button id="skill-refresh-btn" class="toolbar-btn ghost" type="button">刷新</button>
+                        <select id="skill-risk-filter" class="resource-select" aria-label="风险筛选">
+                            <option value="all">风险</option>
+                            <option value="low">低风险</option>
+                            <option value="medium">中风险</option>
+                            <option value="high">高风险</option>
+                        </select>
+                        <select id="skill-status-filter" class="resource-select" aria-label="状态筛选">
+                            <option value="all">状态</option>
+                            <option value="enabled">已启用</option>
+                            <option value="disabled">已禁用</option>
+                            <option value="unavailable">不可用</option>
+                        </select>
+                        <input id="skill-search-input" class="resource-search resource-header-search" type="search"
+                            placeholder="搜索 Skill 名称、ID 或路径">
+                    </div>
+                </header>
+
+                <div class="resource-layout full-list-layout">
+                    <aside class="resource-list-panel skill-list-panel full-width-panel">
+                        <div id="skill-list" class="resource-list"></div>
+                        <div class="resource-pagination" aria-label="Skills pagination">
+                            <div class="resource-pagination-group">
+                                <span class="resource-pagination-label">每页</span>
+                                <select id="skill-page-size" class="resource-select"
+                                    data-resource-select-label="Skill 每页数量">
+                                    <option value="20">20 条</option>
+                                    <option value="50">50 条</option>
+                                    <option value="100">100 条</option>
+                                </select>
+                            </div>
+                            <div id="skill-page-info" class="resource-page-indicator" aria-live="polite">共 0 项</div>
+                            <div class="resource-pagination-actions">
+                                <button id="skill-page-prev" class="toolbar-btn ghost" type="button">上一页</button>
+                                <button id="skill-page-next" class="toolbar-btn ghost" type="button">下一页</button>
+                            </div>
+                        </div>
+                    </aside>
+
+                    <div id="skill-detail-backdrop" class="detail-backdrop" aria-hidden="true"></div>
+                    <section class="resource-detail-panel skill-detail-panel detail-drawer" role="dialog"
+                        aria-modal="true" aria-hidden="true" aria-labelledby="skill-detail-title" tabindex="-1">
+                        <div id="skill-detail-empty" class="empty-state resource-empty">请选择一个 Skill 查看或编辑详情。</div>
+                        <div id="skill-detail-content" class="resource-detail-shell"></div>
+                    </section>
+                </div>
+            </section>
+
+            <section id="view-tools" class="view-section" style="display: none;">
+                <header class="content-header resource-header compact-resource-header">
+                    <div class="resource-header-title">
+                        <h1>Tool 管理</h1>
+                    </div>
+                    <div class="resource-header-actions compact-resource-header-actions">
+                        <button id="tool-refresh-btn" class="toolbar-btn ghost" type="button">刷新</button>
+                        <select id="tool-risk-filter" class="resource-select" aria-label="风险筛选">
+                            <option value="all">风险</option>
+                            <option value="low">低风险</option>
+                            <option value="medium">中风险</option>
+                            <option value="high">高风险</option>
+                        </select>
+                        <select id="tool-status-filter" class="resource-select" aria-label="状态筛选">
+                            <option value="all">状态</option>
+                            <option value="enabled">已启用</option>
+                            <option value="disabled">已禁用</option>
+                            <option value="unavailable">不可用</option>
+                        </select>
+                        <input id="tool-search-input" class="resource-search resource-header-search" type="search"
+                            placeholder="搜索 Tool 名称、ID 或路径">
+                    </div>
+                </header>
+
+                <div class="resource-layout full-list-layout">
+                    <aside class="resource-list-panel tool-list-panel full-width-panel">
+                        <div id="tool-list" class="resource-list"></div>
+                        <div class="resource-pagination" aria-label="Tools pagination">
+                            <div class="resource-pagination-group">
+                                <span class="resource-pagination-label">每页</span>
+                                <select id="tool-page-size" class="resource-select"
+                                    data-resource-select-label="Tool 每页数量">
+                                    <option value="20">20 条</option>
+                                    <option value="50">50 条</option>
+                                    <option value="100">100 条</option>
+                                </select>
+                            </div>
+                            <div id="tool-page-info" class="resource-page-indicator" aria-live="polite">共 0 项</div>
+                            <div class="resource-pagination-actions">
+                                <button id="tool-page-prev" class="toolbar-btn ghost" type="button">上一页</button>
+                                <button id="tool-page-next" class="toolbar-btn ghost" type="button">下一页</button>
+                            </div>
+                        </div>
+                    </aside>
+
+                    <div id="tool-detail-backdrop" class="detail-backdrop" aria-hidden="true"></div>
+                    <section class="resource-detail-panel tool-detail-panel detail-drawer" role="dialog"
+                        aria-modal="true" aria-hidden="true" aria-labelledby="tool-detail-title" tabindex="-1">
+                        <div id="tool-detail-empty" class="empty-state resource-empty">请选择一个 Tool 查看或编辑权限配置。</div>
+                        <div id="tool-detail-content" class="resource-detail-shell"></div>
+                    </section>
+                </div>
+            </section>
+
+            <section id="view-stickers" class="view-section" style="display: none;">
+                <header class="content-header resource-header compact-resource-header">
+                    <div class="resource-header-title">
+                        <h1>表情包管理</h1>
+                    </div>
+                    <div class="resource-header-actions compact-resource-header-actions">
+                        <button id="sticker-refresh-btn" class="toolbar-btn ghost" type="button">刷新</button>
+                        <input id="sticker-search-input" class="resource-search resource-header-search" type="search"
+                            placeholder="搜索包、主题或分类">
+                        <span id="sticker-busy-label" class="sticker-busy-label" aria-live="polite" hidden></span>
+                    </div>
+                </header>
+
+                <p id="sticker-injected-banner" class="sticker-injected-banner" role="status" hidden>
+                    当前注入表情包有点多，需要适当停用
+                </p>
+
+                <div class="resource-layout sticker-layout">
+                    <aside class="resource-list-panel sticker-pack-panel">
+                        <div id="sticker-pack-list" class="sticker-pack-list"></div>
+                        <div class="sticker-settings">
+                            <label class="sticker-settings-row">
+                                <span>每轮最多</span>
+                                <select id="sticker-max-per-reply" class="resource-select" aria-label="每轮最多发送几张"
+                                    data-resource-select-portal="true" data-resource-select-placement="top">
+                                    <option value="0">不发</option>
+                                    <option value="1">1 张</option>
+                                    <option value="2">2 张</option>
+                                    <option value="3">3 张</option>
+                                    <option value="4">4 张</option>
+                                </select>
+                            </label>
+                            <button id="sticker-create-pack-btn" class="toolbar-btn ghost small" type="button">创建新包</button>
+                        </div>
+                        <div class="resource-pagination">
+                            <div id="sticker-pack-info" class="resource-page-indicator" aria-live="polite">共 0 个包</div>
+                        </div>
+                    </aside>
+
+                    <section class="resource-detail-panel">
+                        <div id="sticker-detail" class="sticker-detail"></div>
+                    </section>
+                </div>
+                <input id="sticker-upload-input" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
+            </section>
+
+            <section id="view-memory" class="view-section" style="display: none;">
+                <header class="content-header resource-header compact-resource-header">
+                    <div class="resource-header-title">
+                        <h1>记忆管理</h1>
+                        <p class="subtitle">查看未出队记忆队列与已成功处理批次；队列卡片可取消未处理请求，失败记忆区提供受门控的重试 / 放弃操作。</p>
+                    </div>
+                    <div class="resource-header-actions compact-resource-header-actions">
+                        <button id="memory-local-sync-btn" class="toolbar-btn ghost" type="button" aria-haspopup="dialog">外部渠道记忆隔离设置</button>
+                        <button id="memory-view-current-btn" class="toolbar-btn ghost" type="button">查看记忆</button>
+                        <button id="memory-refresh-btn" class="toolbar-btn ghost" type="button">刷新</button>
+                    </div>
+                </header>
+
+                <div class="memory-layout">
+                    <div id="memory-admin-actions" hidden aria-hidden="true"></div>
+                    <div class="memory-column-stack">
+                        <section class="resource-detail-panel memory-column">
+                            <div class="panel-header">
+                                <div>
+                                    <h3>未出队的记忆队列</h3>
+                                    <p class="subtitle">按真实队列顺序展示。</p>
+                                </div>
+                            </div>
+                            <div id="memory-queue-list" class="memory-list"></div>
+                            <div class="memory-footer">
+                                <div id="memory-queue-info" class="resource-page-indicator" aria-live="polite">共 0 项</div>
+                                <button id="memory-queue-more-btn" class="toolbar-btn ghost" type="button">加载更多</button>
+                            </div>
+                        </section>
+
+                        <section id="memory-failed-panel" class="resource-detail-panel memory-column memory-failed-panel" hidden>
+                            <div class="panel-header">
+                                <div>
+                                    <h3>失败记忆</h3>
+                                    <p class="subtitle">处理失败的记忆列表如下，等待手动入队或下一次自动入队</p>
+                                </div>
+                            </div>
+                            <div id="memory-failed-list" class="memory-list memory-failed-list"></div>
+                            <div class="memory-footer">
+                                <div id="memory-failed-info" class="resource-page-indicator" aria-live="polite">共 0 项</div>
+                                <button id="memory-failed-more-btn" class="toolbar-btn ghost" type="button">加载更多</button>
+                            </div>
+                        </section>
+                    </div>
+
+                    <section class="resource-detail-panel memory-column">
+                        <div class="panel-header">
+                            <div>
+                                <h3>已处理的记忆</h3>
+                                <p class="subtitle">仅显示成功处理批次。</p>
+                            </div>
+                        </div>
+                        <div id="memory-processed-list" class="memory-list"></div>
+                        <div class="memory-footer">
+                            <div id="memory-processed-info" class="resource-page-indicator" aria-live="polite">共 0 项
+                            </div>
+                            <button id="memory-processed-more-btn" class="toolbar-btn ghost" type="button">加载更多</button>
+                        </div>
+                    </section>
+                </div>
+                <div id="memory-domain-picker-backdrop" class="confirm-backdrop" hidden aria-hidden="true">
+                    <section id="memory-domain-picker-dialog" class="confirm-dialog memory-local-sync-dialog"
+                        role="dialog" aria-modal="true" aria-labelledby="memory-domain-picker-title" tabindex="-1">
+                        <div class="confirm-header">
+                            <div>
+                                <h2 id="memory-domain-picker-title">选择会话或任务</h2>
+                                <p class="subtitle">私有记忆按会话与任务各自独立；选择后「查看记忆」「已归并记忆」「整理记忆」都作用在这个域上。</p>
+                            </div>
+                            <button id="memory-domain-picker-close-btn" class="icon-btn dialog-close-btn" type="button"
+                                aria-label="关闭选择会话或任务">
+                                <i data-lucide="x" aria-hidden="true"></i>
+                            </button>
+                        </div>
+                        <div id="memory-domain-picker-body" class="project-settings-body memory-local-sync-body"></div>
+                    </section>
+                </div>
+                <div id="memory-local-sync-backdrop" class="confirm-backdrop" hidden aria-hidden="true">
+                    <section id="memory-local-sync-dialog" class="confirm-dialog memory-local-sync-dialog"
+                        role="dialog" aria-modal="true" aria-labelledby="memory-local-sync-title" tabindex="-1">
+                        <div class="confirm-header">
+                            <div>
+                                <h2 id="memory-local-sync-title">外部渠道记忆隔离设置</h2>
+                                <p class="subtitle">控制哪些外部会话被隔离、不能读取本地长期记忆与本地 notes；写入归属不会改变。</p>
+                            </div>
+                            <button id="memory-local-sync-close-btn" class="icon-btn dialog-close-btn" type="button"
+                                aria-label="关闭外部渠道记忆隔离设置">
+                                <i data-lucide="x" aria-hidden="true"></i>
+                            </button>
+                        </div>
+                        <div id="memory-local-sync-body" class="project-settings-body memory-local-sync-body"></div>
+                        <div class="confirm-actions">
+                            <button id="memory-local-sync-cancel-btn" class="toolbar-btn ghost" type="button">取消</button>
+                            <button id="memory-local-sync-save-btn" class="toolbar-btn success" type="button" disabled>保存</button>
+                        </div>
+                    </section>
+                </div>
+            </section>
+
+            <section id="view-models" class="view-section" style="display: none;">
+                <header class="content-header resource-header model-page-header model-actions-only-header">
+                    <div class="resource-header-title">
+                        <h1>模型配置</h1>
+                        <p class="subtitle">给每个 Agent 排模型链；模型库与负载均衡组在下方统一管理。</p>
+                    </div>
+                    <div class="resource-header-actions model-page-actions">
+                        <button id="llm-config-create-btn" class="toolbar-btn ghost" type="button">添加配置</button>
+                        <button id="content-policy-btn" class="toolbar-btn ghost" type="button">安全审查词替换</button>
+                        <button id="model-iterations-toggle-btn" class="toolbar-btn ghost" type="button" hidden aria-haspopup="dialog">全局最大轮数</button>
+                        <button id="model-roles-save-btn" class="toolbar-btn success" type="button" hidden>保存</button>
+                        <button id="model-roles-cancel-btn" class="toolbar-btn ghost" type="button" hidden>取消修改</button>
+                    </div>
+                    <div id="model-role-limits-bar" class="model-role-limits-bar" hidden></div>
+                </header>
+                <p id="sidebar-model-hint" class="ceo-model-panel-hint" hidden aria-live="polite">正在加载模型配置...</p>
+
+                <div class="llm-page-layout">
+                    <aside class="resource-detail-panel llm-groups-panel" aria-label="负载均衡组">
+                        <div class="panel-header model-shared-header">
+                            <div>
+                                <h3>负载均衡组</h3>
+                                <p class="subtitle">勾选模型组成一组，拖入右侧角色链。</p>
+                            </div>
+                            <div class="model-shared-actions">
+                                <button id="model-group-create-btn" class="toolbar-btn ghost small" type="button">新建组</button>
+                            </div>
+                        </div>
+                        <div id="model-group-list" class="model-group-list"></div>
+                    </aside>
+
+                    <section class="resource-detail-panel llm-bindings-panel">
+                        <div class="panel-header model-shared-header">
+                            <div>
+                                <h3>模型列表</h3>
+                                <p class="subtitle">点击模型查看对应 JSON 配置，或新建一个模型。</p>
+                            </div>
+                            <div class="model-shared-actions">
+                                <input id="model-search-input" class="resource-search" type="search"
+                                    placeholder="搜索模型ID / Provider / 模型" aria-label="搜索模型" title="搜索模型ID / Provider / 模型">
+                            </div>
+                        </div>
+                        <div id="llm-bindings-list" class="model-shared-list" data-model-available-list="bindings">
+                        </div>
+                    </section>
+
+                    <aside class="llm-routes-panel" aria-label="模型角色链">
+                        <div id="model-role-editors" class="model-routing-grid"></div>
+                    </aside>
+                </div>
+
+                <div id="llm-editor-backdrop" class="detail-backdrop" aria-hidden="true"></div>
+                <section class="resource-detail-panel llm-editor-panel detail-drawer" role="dialog" aria-modal="true"
+                    aria-hidden="true" aria-label="模型配置编辑器" tabindex="-1">
+                    <div id="llm-editor-shell" class="resource-detail-shell"></div>
+                </section>
+
+                <div id="model-group-backdrop" class="confirm-backdrop" hidden>
+                    <section id="model-group-dialog" class="confirm-dialog model-group-dialog" role="dialog"
+                        aria-modal="true" aria-labelledby="model-group-title" tabindex="-1">
+                        <div class="confirm-header">
+                            <h2 id="model-group-title">负载均衡组</h2>
+                            <button id="model-group-close-btn" class="icon-btn dialog-close-btn" type="button"
+                                aria-label="关闭负载均衡组配置">
+                                <i data-lucide="x" aria-hidden="true"></i>
+                            </button>
+                        </div>
+                        <div id="model-group-dialog-body" class="project-settings-body"></div>
+                        <div class="confirm-actions">
+                            <button id="model-group-cancel-btn" class="toolbar-btn ghost" type="button">取消</button>
+                            <button id="model-group-confirm-btn" class="toolbar-btn success" type="button">确定</button>
+                        </div>
+                    </section>
+                </div>
+
+                <div id="model-iterations-backdrop" class="confirm-backdrop" hidden>
+                    <section id="model-iterations-dialog" class="confirm-dialog model-iterations-dialog" role="dialog"
+                        aria-modal="true" aria-labelledby="model-iterations-title" tabindex="-1">
+                        <div class="confirm-header">
+                            <h2 id="model-iterations-title">全局最大轮数</h2>
+                            <button id="model-iterations-close-btn" class="icon-btn dialog-close-btn" type="button"
+                                aria-label="关闭全局最大轮数">
+                                <i data-lucide="x" aria-hidden="true"></i>
+                            </button>
+                        </div>
+                        <div id="model-iterations-dialog-body" class="project-settings-body"></div>
+                        <div class="confirm-actions">
+                            <button id="model-iterations-cancel-btn" class="toolbar-btn ghost" type="button">取消</button>
+                            <button id="model-iterations-confirm-btn" class="toolbar-btn success" type="button">保存</button>
+                        </div>
+                    </section>
+                </div>
+
+                <div id="content-policy-backdrop" class="confirm-backdrop" hidden>
+                    <section id="content-policy-dialog" class="confirm-dialog content-policy-dialog" role="dialog"
+                        aria-modal="true" aria-labelledby="content-policy-title" tabindex="-1">
+                        <div class="confirm-header">
+                            <h2 id="content-policy-title">安全审查词替换</h2>
+                            <button id="content-policy-close-btn" class="icon-btn dialog-close-btn" type="button"
+                                aria-label="关闭安全审查词替换">
+                                <i data-lucide="x" aria-hidden="true"></i>
+                            </button>
+                        </div>
+                        <div class="content-policy-body">
+                            <label class="content-policy-switch">
+                                <input id="content-policy-enabled" class="ui-checkbox-input" type="checkbox">
+                                <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                <span>启用安全审查词替换</span>
+                            </label>
+                            <p class="content-policy-hint">
+                                开启后，发给模型的工具结果与用户消息里命中的词会被替换成占位符；历史内容只替换不提示，当前这一跳的工具结果会附一条提示，用户消息被替换时由本轮的运行通知说明那不是用户原话。
+                            </p>
+                            <label class="resource-field" for="content-policy-words">
+                                <span class="resource-field-label">词表（一行一个词）</span>
+                                <textarea id="content-policy-words" class="content-policy-words" rows="10"
+                                    spellcheck="false" placeholder="每行一个屏蔽词"></textarea>
+                            </label>
+                            <p id="content-policy-count" class="content-policy-count" aria-live="polite">0 个词</p>
+                            <p id="content-policy-warning" class="content-policy-warning" role="alert" hidden></p>
+                            <div class="content-policy-actions-row">
+                                <button id="content-policy-import-btn" class="toolbar-btn ghost" type="button">导入 .txt</button>
+                                <input id="content-policy-import-input" type="file" accept=".txt,text/plain" hidden>
+                                <button id="content-policy-export-btn" class="toolbar-btn ghost" type="button">导出</button>
+                                <button id="content-policy-clear-btn" class="toolbar-btn ghost" type="button">清空</button>
+                            </div>
+                            <p class="content-policy-source">
+                                项目不内置词表：请自行从
+                                <a href="https://github.com/konsheng/Sensitive-lexicon" target="_blank" rel="noreferrer">konsheng/Sensitive-lexicon</a>
+                                下载 .txt 后导入（一行一个词）。
+                            </p>
+                        </div>
+                        <div class="confirm-actions">
+                            <button id="content-policy-cancel-btn" class="toolbar-btn ghost" type="button">取消</button>
+                            <button id="content-policy-save-btn" class="toolbar-btn success" type="button">保存</button>
+                        </div>
+                    </section>
+                </div>
+            </section>
+            <section id="view-external" class="view-section" style="display: none;">
+                <header class="content-header resource-header compact-resource-header">
+                    <div class="resource-header-title">
+                        <h1>外部接入</h1>
+                        <p class="subtitle">External Agent API、官方 QQ 机器人与桥接 token 的开关与签发。</p>
+                    </div>
+                    <div class="resource-header-actions compact-resource-header-actions">
+                        <button id="external-api-enabled-toggle" class="external-api-state-btn" type="button"
+                            aria-pressed="false" aria-label="启用 External Agent API">
+                            <span id="external-api-enabled-label" class="external-api-state-label">已禁用</span>
+                            <span class="external-api-state-dot" aria-hidden="true"></span>
+                        </button>
+                    </div>
+                </header>
+                <div class="external-api-shell">
+                    <section class="resource-detail-panel qq-bot-panel">
+                        <div class="panel-header">
+                            <div>
+                                <h3>官方 QQ 机器人</h3>
+                                <p class="subtitle external-panel-subtitle">填 AppID + AppSecret（QQ 开放平台）即连；主动提醒受官方消息配额限制。群聊需开启『机器人主动在群聊内发言』，否则摘要只能读不能回。</p>
+                            </div>
+                            <div class="panel-header-actions">
+                                <button id="qq-group-settings-btn" class="toolbar-btn ghost small" type="button">群聊设置</button>
+                                <button id="qq-bot-enabled-toggle" class="tool-governance-switch" type="button"
+                                    aria-pressed="false" aria-label="启用官方 QQ 机器人">
+                                    <span class="tool-governance-switch-track" aria-hidden="true"><span class="tool-governance-switch-thumb"></span></span>
+                                    <span id="qq-bot-enabled-label" class="tool-governance-switch-label">已停用</span>
+                                </button>
+                            </div>
+                        </div>
+                        <form id="qq-bot-settings-form" class="external-token-form" novalidate>
+                            <div id="qq-bot-accounts" class="qq-bot-account-list"></div>
+                            <div class="external-token-form-actions">
+                                <span id="qq-bot-status-text" class="qq-bot-status"></span>
+                                <button id="qq-bot-qr-register-btn" class="toolbar-btn ghost small" type="button">QQ扫码注册</button>
+                                <a class="toolbar-btn ghost small" href="https://q.qq.com/qqbot/openclaw/login.html"
+                                    target="_blank" rel="noreferrer noopener">进入账号</a>
+                                <button id="qq-bot-account-add-btn" class="toolbar-btn ghost small" type="button">添加账号</button>
+                                <button id="qq-bot-save-btn" class="toolbar-btn success small" type="submit">保存并连接</button>
+                            </div>
+                        </form>
+                    </section>
+                    <section class="resource-detail-panel external-tokens-panel">
+                        <div class="panel-header">
+                            <div>
+                                <h3>桥接 token</h3>
+                                <p class="subtitle external-panel-subtitle">为每个外部桥接应用签发独立 token，请求以 Authorization: Bearer 携带。</p>
+                            </div>
+                            <div class="panel-header-actions">
+                                <button id="external-token-create-btn" class="toolbar-btn success small" type="button"
+                                    aria-expanded="false">签发桥接 token</button>
+                            </div>
+                        </div>
+                        <form id="external-token-form" class="external-token-form" hidden novalidate>
+                            <div class="llm-form-grid">
+                                <label class="resource-field">
+                                    <span class="resource-field-label">桥接标识（bridge_id）*</span>
+                                    <input id="external-token-bridge-input" class="resource-search" type="text"
+                                        placeholder="如 napcat-home（小写字母 / 数字 / - / _）" autocomplete="off"
+                                        spellcheck="false" pattern="[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?"
+                                        title="只能用小写字母、数字、- 和 _，且首尾必须是字母或数字">
+                                </label>
+                                <label class="resource-field">
+                                    <span class="resource-field-label">备注名（可选）</span>
+                                    <input id="external-token-label-input" class="resource-search" type="text"
+                                        placeholder="如：家里 NapCat 桥">
+                                </label>
+                                <label class="resource-field">
+                                    <span class="resource-field-label">自定义 token（可选）</span>
+                                    <input id="external-token-custom-input" class="resource-search" type="text"
+                                        placeholder="留空则自动生成；与已有 token 重复将被拒绝" autocomplete="off"
+                                        spellcheck="false">
+                                </label>
+                            </div>
+                            <div class="external-token-form-actions">
+                                <button id="external-token-form-cancel" class="toolbar-btn ghost small" type="button">取消</button>
+                                <button id="external-token-form-submit" class="toolbar-btn success small" type="submit">签发</button>
+                            </div>
+                        </form>
+                        <div id="external-token-once" class="external-token-once" hidden>
+                            <div class="external-token-once-head">
+                                <h3>token 已生成——仅显示这一次</h3>
+                                <button id="external-token-once-close" class="toolbar-btn ghost small" type="button">关闭</button>
+                            </div>
+                            <p>请将 <code id="external-token-once-id"></code> 的 token 交给对应桥接应用（Authorization: Bearer）。关闭后页面只显示掩码。</p>
+                            <div class="external-token-once-row">
+                                <input id="external-token-once-text" class="resource-search external-token-once-text"
+                                    type="text" readonly>
+                                <button id="external-token-once-copy" class="toolbar-btn ghost small" type="button">复制</button>
+                            </div>
+                        </div>
+                        <div id="external-token-list" class="external-token-list"></div>
+                    </section>
+                </div>
+            </section>
+            <section id="view-audit" class="view-section" style="display: none;">
+                <header class="content-header resource-header compact-resource-header">
+                    <div class="resource-header-title">
+                        <h1>日志审计</h1>
+                        <p class="subtitle">原始事件日志；记忆问题在此只读，重试/放弃仍在记忆管理操作。</p>
+                    </div>
+                    <div class="resource-header-actions compact-resource-header-actions">
+                        <button id="audit-refresh-btn" class="toolbar-btn ghost" type="button">刷新</button>
+                    </div>
+                </header>
+                <section class="resource-detail-panel audit-feed-panel">
+                    <div id="audit-event-list" class="audit-event-list"></div>
+                    <div class="memory-footer">
+                        <div id="audit-event-info" class="resource-page-indicator" aria-live="polite">第 1/1 页 · 共 0 条</div>
+                        <div class="resource-pagination-actions">
+                            <button id="audit-page-prev" class="toolbar-btn ghost" type="button" disabled>上一页</button>
+                            <button id="audit-page-next" class="toolbar-btn ghost" type="button" disabled>下一页</button>
+                        </div>
+                    </div>
+                </section>
+            </section>
+            <section id="view-sandbox" class="view-section" style="display: none; padding: 0;">
+                <iframe id="sandbox-frame" title="沙箱环境" src="about:blank"
+                    style="display: block; flex: 1 1 auto; width: 100%; height: 100%; min-height: 0; border: 0; background: transparent;"></iframe>
+            </section>
+
+            <section id="view-task-details" class="view-section" style="display: none;">
+                <header class="content-header project-header task-detail-header">
+                    <button class="icon-btn back-btn task-detail-back-btn" id="back-to-tasks" type="button"
+                        title="返回任务大厅">
+                        <i data-lucide="arrow-left"></i>
+                    </button>
+                    <span class="status-badge task-detail-pill task-detail-status" id="td-status-pill"
+                        data-status="unknown">
+                        <span id="td-status" class="task-detail-pill-value">UNKNOWN</span>
+                    </span>
+                    <details id="td-prompt-disclosure" class="task-detail-pill task-prompt-disclosure">
+                        <summary class="task-prompt-summary" aria-label="展开或折叠任务初始提示词">
+                            <span class="task-detail-pill-label">初始提示词</span>
+                            <span id="td-prompt-text" class="task-prompt-text">正在加载...</span>
+                            <svg class="task-prompt-chevron" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M2 4.5L6 8.5L10 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                        </summary>
+                    </details>
+                    <button id="task-model-config-btn" class="task-detail-pill task-model-config-btn" type="button"
+                        title="模型配置：跟随全局模型链" aria-haspopup="dialog">
+                        <i data-lucide="sliders-horizontal"></i>
+                        <span class="task-detail-pill-label task-model-config-label">模型配置</span>
+                        <span class="task-model-config-dot" aria-hidden="true"></span>
+                    </button>
+                    <div class="task-detail-pill task-detail-stat" aria-live="polite">
+                        <i data-lucide="play-circle"></i>
+                        <span class="task-detail-pill-label">活跃节点</span>
+                        <span id="td-active-count" class="task-detail-pill-value">0</span>
+                    </div>
+                    <div class="header-actions">
+                        <div id="task-processes" class="task-processes" hidden>
+                            <button id="task-processes-btn" class="task-detail-pill task-processes-btn" type="button"
+                                title="查看后台进程" aria-expanded="false" aria-controls="task-processes-popover" hidden>
+                                <i data-lucide="terminal"></i>
+                                <span id="task-processes-count" class="task-processes-count">0</span>
+                                <span class="task-detail-pill-label">个后台进程</span>
+                            </button>
+                            <div id="task-processes-popover" class="task-processes-popover" role="dialog"
+                                aria-label="后台进程" hidden>
+                                <div class="task-processes-head">后台进程</div>
+                                <div id="task-processes-list" class="task-processes-list" role="list"></div>
+                            </div>
+                        </div>
+                        <button id="task-error-log-btn" class="task-detail-pill task-detail-error-log-btn" type="button" title="查看错误日志">
+                            <i data-lucide="triangle-alert"></i>
+                            <span>错误日志</span>
+                        </button>
+                    </div>
+                </header>
+
+                <div class="project-dashboard">
+                    <div class="org-tree-panel panel">
+                        <div class="task-tree-search" id="task-tree-search" role="search" aria-label="任务树节点搜索">
+                            <div class="task-tree-search-box">
+                                <i data-lucide="search" class="task-tree-search-icon" aria-hidden="true"></i>
+                                <input id="task-tree-search-input" class="task-tree-search-input" type="search"
+                                    placeholder="搜索节点 ID 或关键词" autocomplete="off" spellcheck="false"
+                                    aria-label="搜索任务树节点" aria-controls="task-tree-search-results">
+                            </div>
+                            <div id="task-tree-search-results" class="task-tree-search-results" role="listbox"
+                                aria-label="节点搜索结果" hidden></div>
+                        </div>
+                        <div class="task-tree-floating-tools" id="task-tree-floating-tools" aria-live="polite">
+                            <button id="task-tree-reset-rounds-btn"
+                                class="toolbar-btn ghost small task-tree-floating-reset" type="button" hidden
+                                disabled>回到最新树</button>
+                        </div>
+                        <div class="tree-container" id="org-tree-container">
+                            <div class="empty-state">正在加载任务树...</div>
+                        </div>
+                    </div>
+
+                    <div id="task-error-log-backdrop" class="detail-backdrop" aria-hidden="true"></div>
+                    <div id="task-error-log-drawer" class="feed-panel panel detail-drawer task-error-log-drawer" role="dialog"
+                        aria-modal="true" aria-labelledby="task-error-log-title" tabindex="-1">
+                        <div class="panel-header">
+                            <div>
+                                <h2 id="task-error-log-title">任务错误日志</h2>
+                                <div id="task-error-log-summary" class="subtitle">记录任务运行中的节点错误</div>
+                            </div>
+                            <button id="task-error-log-close" class="toolbar-btn ghost" type="button">关闭</button>
+                        </div>
+                        <div id="task-error-log-content" class="task-error-log-content">
+                            <div class="empty-state">暂无错误日志</div>
+                        </div>
+                    </div>
+
+                    <div id="task-model-config-backdrop" class="detail-backdrop" aria-hidden="true"></div>
+                    <div id="task-model-config-drawer" class="feed-panel panel detail-drawer task-model-config-drawer" role="dialog"
+                        aria-modal="true" aria-labelledby="task-model-config-title" tabindex="-1">
+                        <div class="panel-header">
+                            <div>
+                                <h2 id="task-model-config-title">模型配置</h2>
+                                <div class="subtitle">仅作用于本任务 · 默认跟随全局 · 组定义在模型页维护</div>
+                            </div>
+                            <button id="task-model-config-close" class="toolbar-btn ghost" type="button" data-modal-close>关闭</button>
+                        </div>
+                        <div id="task-model-config-body" class="task-model-config-body">
+                            <div class="empty-state">正在加载模型配置...</div>
+                        </div>
+                        <div class="task-model-config-footer">
+                            <span id="task-model-config-status" class="task-model-config-status" aria-live="polite"></span>
+                            <button id="task-model-config-save" class="toolbar-btn" type="button" disabled>保存</button>
+                        </div>
+                    </div>
+
+                    <div id="task-detail-backdrop" class="detail-backdrop" aria-hidden="true"></div>
+                    <div id="task-detail-drawer" class="feed-panel panel detail-drawer task-detail-drawer" role="dialog"
+                        aria-modal="true" aria-labelledby="feed-target-name" tabindex="-1">
+                        <div class="panel-header">
+                            <h2 id="feed-target-name">当前节点</h2>
+                            <div class="panel-header-actions">
+                                <span class="status-badge" id="ad-status">STATUS</span>
+                                <button class="toolbar-btn ghost small" id="close-agent-btn" type="button"
+                                    data-modal-close>关闭</button>
+                            </div>
+                        </div>
+
+                        <div id="agent-detail-view" class="agent-detail-view" style="display: none;">
+                            <div class="agent-detail-section">
+                                <div class="agent-detail-section-title-row">
+                                    <h4><i data-lucide="arrow-down-to-line"></i> 输入</h4>
+                                    <div id="task-node-model-retry-float" class="task-node-model-retry-float" hidden>
+                                        <button id="task-node-model-retry-pill" class="ceo-retry-pill task-node-model-retry-pill"
+                                            type="button" aria-expanded="false"
+                                            aria-controls="task-node-model-retry-popover" title="点击查看重试详情">
+                                            <span class="ceo-retry-pill-dot" aria-hidden="true"></span>
+                                            <span class="ceo-retry-pill-label">自动重试中</span>
+                                        </button>
+                                        <div id="task-node-model-retry-popover" class="ceo-retry-popover task-node-model-retry-popover"
+                                            role="dialog" aria-label="自动重试详情" hidden>
+                                            <div id="task-node-model-retry-popover-meta" class="ceo-retry-popover-meta"></div>
+                                            <div id="task-node-model-retry-popover-detail" class="ceo-retry-popover-detail"></div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div id="ad-initial-prompt" class="task-initial-prompt"></div>
+                                <details id="task-flow-box" class="task-flow-box">
+                                    <summary class="task-flow-header">
+                                        <span id="ad-token-summary" class="task-flow-usage"></span>
+                                    </summary>
+                                    <div class="task-trace-host" id="ad-input">-</div>
+                                </details>
+                            </div>
+
+                            <div class="agent-detail-section">
+                                <div class="agent-detail-section-header">
+                                    <h4><i data-lucide="inbox"></i> 消息列表</h4>
+                                    <div id="ad-message-tabs" class="ad-message-tabs" role="tablist" aria-label="消息方向">
+                                        <button type="button" class="ad-message-tab is-active" role="tab"
+                                            data-message-tab="inbox" aria-selected="true">接收</button>
+                                        <button type="button" class="ad-message-tab" role="tab"
+                                            data-message-tab="outbox" aria-selected="false">发出</button>
+                                    </div>
+                                    <div class="ad-notice-composer" id="ad-notice-composer">
+                                        <input id="ad-notice-input" type="text" maxlength="4000"
+                                            placeholder="向该节点发送消息…" aria-label="向该节点发送消息" />
+                                        <button id="ad-notice-send" class="toolbar-btn ghost small" type="button">发送</button>
+                                    </div>
+                                </div>
+                                <div class="code-block" id="ad-messages">-</div>
+                            </div>
+
+                            <div class="agent-detail-section">
+                                <h4><i data-lucide="git-branch"></i> 派生记录</h4>
+                                <div class="code-block" id="ad-spawn-reviews">-</div>
+                            </div>
+
+                            <div class="agent-detail-section">
+                                <h4><i data-lucide="arrow-up-from-line"></i> 提交输出</h4>
+                                <div class="task-trace-host" id="ad-output">-</div>
+                            </div>
+
+                            <div class="agent-detail-section">
+                                <h4><i data-lucide="shield-check"></i> 验收</h4>
+                                <div class="task-trace-host" id="ad-check">-</div>
+                            </div>
+
+                            <div class="agent-detail-section">
+                                <div class="agent-detail-section-header">
+                                    <h4><i data-lucide="alert-triangle"></i> 历史错误记录</h4>
+                                    <button id="ad-error-history-refresh" class="toolbar-btn ghost small" type="button">刷新</button>
+                                </div>
+                                <div id="ad-error-history" class="node-error-history">
+                                    <div class="empty-state">暂无历史错误</div>
+                                </div>
+                            </div>
+
+                            <div class="agent-detail-section">
+                                <h4><i data-lucide="activity"></i> 日志</h4>
+                                <div id="ad-logs"
+                                    style="max-height: 250px; overflow-y: auto; background: var(--bg-app); border-radius: var(--radius-md); padding: var(--space-2); display: flex; flex-direction: column; gap: var(--space-2);">
+                                    <div class="empty-state" style="padding: 10px;">暂无日志</div>
+                                </div>
+                            </div>
+
+                            <div class="agent-detail-section">
+                                <div class="agent-detail-section-header">
+                                    <h4><i data-lucide="package"></i> 工件</h4>
+                                </div>
+                                <div id="artifact-list" class="artifact-list">
+                                    <div class="empty-state" style="padding: 10px;">暂无工件</div>
+                                </div>
+                                <details id="node-context-disclosure" class="artifact-context-disclosure">
+                                    <summary>完整上下文</summary>
+                                    <div class="code-block" id="artifact-content">展开后查看节点完整上下文。</div>
+                                </details>
+                            </div>
+                        </div>
+
+                        <div id="task-node-empty" class="empty-state" style="padding: 16px;">选择任务树中的节点后，这里会显示详情、日志和工件
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <div id="app-toast-viewport" class="app-toast-viewport" aria-live="polite" aria-atomic="true">
+                <div id="task-load-notice" class="task-load-notice" role="status" hidden>
+                    <span id="task-load-notice-text" class="task-load-notice-text"></span>
+                </div>
+                <div id="app-toast" class="app-toast" hidden>
+                    <div class="app-toast-main">
+                        <button id="app-toast-action" class="app-toast-action" type="button" aria-label="跳转" title="跳转" hidden>
+                            <i data-lucide="arrow-right"></i>
+                        </button>
+                        <span id="app-toast-icon" class="app-toast-icon" hidden aria-hidden="true"></span>
+                        <div class="app-toast-copy">
+                            <div id="app-toast-title" class="app-toast-title">提示</div>
+                            <div id="app-toast-text" class="app-toast-text">等待操作</div>
+                        </div>
+                        <button id="app-toast-cancel" class="app-toast-cancel" type="button" hidden>取消</button>
+                        <button id="app-toast-close" class="icon-btn app-toast-close" type="button" aria-label="关闭提示">
+                            <i data-lucide="x"></i>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <div id="ceo-approval-args-backdrop" class="detail-backdrop" aria-hidden="true"></div>
+            <section id="ceo-approval-args-drawer" class="panel detail-drawer ceo-approval-args-drawer" role="dialog"
+                aria-modal="true" aria-hidden="true" aria-labelledby="ceo-approval-args-title" tabindex="-1">
+                <div class="detail-modal-header">
+                    <div class="detail-modal-title">
+                        <h2 id="ceo-approval-args-title">工具入参</h2>
+                        <p id="ceo-approval-args-subtitle" class="subtitle">完整参数仅供审批查看，不会在这里修改。</p>
+                    </div>
+                    <div class="detail-modal-actions">
+                        <button id="ceo-approval-args-close" type="button" class="toolbar-btn ghost"
+                            data-modal-close>关闭</button>
+                    </div>
+                </div>
+                <div class="detail-modal-body">
+                    <pre id="ceo-approval-args-body" class="ceo-approval-args-body"></pre>
+                </div>
+            </section>
+
+            <div id="rename-session-backdrop" class="confirm-backdrop" hidden>
+                <div class="confirm-dialog">
+                    <div class="confirm-header">
+                        <h2>重命名会话</h2>
+                    </div>
+                    <div style="padding: 16px;">
+                        <input type="text" id="rename-session-input" class="resource-search"
+                            style="width: 100%; box-sizing: border-box;" placeholder="输入新的会话名称">
+                    </div>
+                    <div class="confirm-actions">
+                        <button id="rename-session-cancel" class="toolbar-btn ghost" type="button">取消</button>
+                        <button id="rename-session-accept" class="toolbar-btn success" type="button">确定</button>
+                    </div>
+                </div>
+            </div>
+
+            <div id="confirm-backdrop" class="confirm-backdrop" hidden>
+                <div id="confirm-dialog" class="confirm-dialog" role="dialog" aria-modal="true"
+                    aria-labelledby="confirm-title" aria-describedby="confirm-text">
+                    <div class="confirm-header">
+                        <h2 id="confirm-title">请确认</h2>
+                    </div>
+                    <p id="confirm-text" class="confirm-text">确认后继续执行当前操作。</p>
+                    <label id="confirm-input-row" class="confirm-input-row" for="confirm-input" hidden>
+                        <span id="confirm-input-label">当前项目解锁口令</span>
+                        <input id="confirm-input" class="resource-search" type="password"
+                            autocomplete="new-password" placeholder="导入后继续用它解锁">
+                    </label>
+                    <p id="confirm-error" class="confirm-error" hidden></p>
+                    <div id="confirm-options" class="confirm-options" hidden>
+                        <label class="confirm-checkbox-row" for="confirm-checkbox">
+                            <input id="confirm-checkbox" class="ui-checkbox-input" type="checkbox">
+                            <span class="ui-checkbox-box" aria-hidden="true"></span>
+                            <span id="confirm-checkbox-label">同时删除此对话创建的所有任务记录</span>
+                        </label>
+                        <p id="confirm-checkbox-hint" class="confirm-checkbox-hint"></p>
+                        <pre id="confirm-checkbox-details" class="confirm-checkbox-details" hidden></pre>
+                    </div>
+                    <div class="confirm-actions">
+                        <button id="confirm-cancel" class="toolbar-btn ghost" type="button">取消</button>
+                        <button id="confirm-accept" class="toolbar-btn danger" type="button">确认</button>
+                    </div>
+                </div>
+            </div>
+
+            <div id="qq-group-settings-backdrop" class="confirm-backdrop" hidden>
+                <section id="qq-group-settings-dialog" class="confirm-dialog qq-group-settings-dialog" role="dialog"
+                    aria-modal="true" aria-labelledby="qq-group-settings-title">
+                    <header class="confirm-header">
+                        <h2 id="qq-group-settings-title">群聊设置</h2>
+                    </header>
+                    <div class="qq-group-settings-rows">
+                        <label class="qq-group-settings-row" for="qq-group-scan-min">
+                            <span class="qq-group-settings-label">查看群全局消息随机时间间隔</span>
+                            <span class="qq-group-settings-control">
+                                <input id="qq-group-scan-min" class="resource-search qq-group-number" type="number"
+                                    min="0" max="1440" step="1" inputmode="numeric" autocomplete="off">
+                                <span class="qq-group-settings-sep">–</span>
+                                <input id="qq-group-scan-max" class="resource-search qq-group-number" type="number"
+                                    min="0" max="1440" step="1" inputmode="numeric" autocomplete="off">
+                                <span class="qq-group-settings-unit">分钟</span>
+                            </span>
+                        </label>
+                        <label class="qq-group-settings-row is-single" for="qq-group-history-days">
+                            <span class="qq-group-settings-label" title="未被心跳读取的群历史（含媒体）保留天数">群文件保留日期</span>
+                            <span class="qq-group-settings-control">
+                                <input id="qq-group-history-days" class="resource-search qq-group-number" type="number"
+                                    min="1" max="365" step="1" inputmode="numeric" autocomplete="off"
+                                    title="未被心跳读取的群历史（含媒体）保留天数">
+                                <span class="qq-group-settings-unit">天</span>
+                            </span>
+                        </label>
+                        <label class="qq-group-settings-row is-single" for="qq-group-consumed-days">
+                            <span class="qq-group-settings-label" title="被心跳读取后保留天数">已读群消息保留日期</span>
+                            <span class="qq-group-settings-control">
+                                <input id="qq-group-consumed-days" class="resource-search qq-group-number" type="number"
+                                    min="1" max="365" step="1" inputmode="numeric" autocomplete="off"
+                                    title="被心跳读取后保留天数">
+                                <span class="qq-group-settings-unit">天</span>
+                            </span>
+                        </label>
+                        <label class="qq-group-settings-row is-single" for="qq-group-history-max">
+                            <span class="qq-group-settings-label">单群文件最大上限</span>
+                            <span class="qq-group-settings-control">
+                                <input id="qq-group-history-max" class="resource-search qq-group-number" type="number"
+                                    min="0.1" max="50" step="0.1" inputmode="decimal" autocomplete="off">
+                                <span class="qq-group-settings-unit">GB</span>
+                            </span>
+                        </label>
+                    </div>
+                    <div class="confirm-actions">
+                        <button id="qq-group-settings-cancel" class="toolbar-btn ghost" type="button">取消</button>
+                        <button id="qq-group-settings-save" class="toolbar-btn success qq-group-settings-save"
+                            type="button" aria-disabled="true">保存</button>
+                    </div>
+                </section>
+            </div>
+            <div id="qq-master-bind-backdrop" class="confirm-backdrop" hidden>
+                <section id="qq-master-bind-dialog" class="confirm-dialog qq-master-bind-dialog" role="dialog"
+                    aria-modal="true" aria-labelledby="qq-master-bind-title">
+                    <div class="confirm-header">
+                        <h2 id="qq-master-bind-title">注册 Master</h2>
+                    </div>
+                    <p class="confirm-text qq-master-bind-hint">用你的 QQ 私聊把这串字符发给机器人，5 分钟内有效。只接受私聊，群里发送会作废。</p>
+                    <div class="qq-master-bind-code-row">
+                        <code id="qq-master-bind-code" class="qq-master-bind-code"></code>
+                        <button id="qq-master-bind-copy" class="toolbar-btn ghost small" type="button">复制</button>
+                    </div>
+                    <p id="qq-master-bind-status" class="qq-master-bind-status" aria-live="polite">
+                        <span id="qq-master-bind-status-text">等待识别中…</span>
+                        <span id="qq-master-bind-countdown" class="qq-master-bind-countdown"></span>
+                    </p>
+                    <div class="confirm-actions">
+                        <button id="qq-master-bind-close" class="toolbar-btn ghost" type="button">关闭</button>
+                    </div>
+                </section>
+            </div>
+            <div id="qq-qr-bind-backdrop" class="confirm-backdrop" hidden>
+                <section id="qq-qr-bind-dialog" class="confirm-dialog qq-qr-bind-dialog" role="dialog"
+                    aria-modal="true" aria-labelledby="qq-qr-bind-title">
+                    <div class="confirm-header">
+                        <h2 id="qq-qr-bind-title">QQ 扫码注册</h2>
+                    </div>
+                    <p class="confirm-text qq-master-bind-hint">用手机 QQ 扫下方二维码，按提示选择要绑定的机器人。凭据自动入库并连接，扫码人同时注册为该号 Master；已有 Master 的号不换人。</p>
+                    <div class="qq-master-bind-code-row qq-qr-bind-code-row">
+                        <img id="qq-qr-bind-image" class="qq-qr-bind-image" alt="QQ 扫码注册二维码" hidden>
+                        <span id="qq-qr-bind-image-placeholder" class="resource-empty qq-qr-bind-image-placeholder">二维码生成中…</span>
+                    </div>
+                    <p id="qq-qr-bind-status" class="qq-master-bind-status" aria-live="polite">
+                        <span id="qq-qr-bind-status-text">等待扫码…</span>
+                        <span id="qq-qr-bind-countdown" class="qq-master-bind-countdown"></span>
+                    </p>
+                    <div class="confirm-actions">
+                        <a id="qq-qr-bind-open-link" class="toolbar-btn ghost small" href="#" target="_blank"
+                            rel="noreferrer noopener" hidden>浏览器打开</a>
+                        <button id="qq-qr-bind-retry" class="toolbar-btn ghost small" type="button" hidden>重试</button>
+                        <button id="qq-qr-bind-close" class="toolbar-btn ghost" type="button">关闭</button>
+                    </div>
+                </section>
+            </div>
+
+            <div id="project-settings-backdrop" class="confirm-backdrop" hidden>
+                <div class="project-settings-shell">
+                    <!-- Star 引导住在设置弹窗之上而不是正文里：正文是控件，这一条是请求。判据在 org_graph_app.js 的 renderStarGuide。 -->
+                    <div id="star-guide-banner" class="star-guide-banner" role="note" hidden>
+                        <i data-lucide="star" class="star-guide-icon" aria-hidden="true"></i>
+                        <a class="star-guide-text" href="https://github.com/ZXY39/Negi" target="_blank"
+                            rel="noreferrer noopener">如果好用的话，GitHub 点点 Star 让项目更加进化！</a>
+                        <button id="star-guide-dismiss-btn" class="icon-btn star-guide-dismiss" type="button"
+                            aria-label="关闭提示">
+                            <i data-lucide="x" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                    <section id="project-settings-dialog" class="confirm-dialog project-settings-dialog" role="dialog"
+                        aria-modal="true" aria-labelledby="project-settings-title" tabindex="-1">
+                        <div class="confirm-header">
+                            <h2 id="project-settings-title">设置</h2>
+                            <div class="project-settings-meta">
+                                <a class="project-settings-meta-link" href="https://github.com/ZXY39/Negi"
+                                    target="_blank" rel="noreferrer noopener">https://github.com/ZXY39/Negi</a>
+                                <span class="project-settings-meta-group">
+                                    <span>交流QQ群：示例群号</span>
+                                    <button id="project-settings-qq-qr-btn" class="project-settings-qr-btn" type="button"
+                                        aria-label="查看交流QQ群二维码" aria-haspopup="dialog" aria-expanded="false"
+                                        aria-controls="project-settings-qq-qr-popover">
+                                        <i data-lucide="qr-code" aria-hidden="true"></i>
+                                    </button>
+                                </span>
+                                <!-- 群二维码图片放在 g3ku/web/frontend/assets/qq-group-qrcode.png；文件缺席时显示占位。 -->
+                                <div id="project-settings-qq-qr-popover" class="project-settings-qr-popover"
+                                    role="dialog" aria-label="交流QQ群二维码" hidden>
+                                    <img id="project-settings-qq-qr-image" class="project-settings-qr-image"
+                                        src="assets/qq-group-qrcode.png" alt="交流群二维码" width="196"
+                                        height="196" loading="lazy" decoding="async" hidden>
+                                    <div id="project-settings-qq-qr-placeholder" class="project-settings-qr-placeholder"
+                                        hidden>
+                                        <i data-lucide="qr-code" aria-hidden="true"></i>
+                                        <span>群二维码待上传</span>
+                                    </div>
+                                </div>
+                            </div>
+                            <button id="project-settings-close-btn" class="icon-btn dialog-close-btn" type="button"
+                                aria-label="关闭设置">
+                                <i data-lucide="x" aria-hidden="true"></i>
+                            </button>
+                        </div>
+                        <div class="project-settings-body">
+                            <div class="project-settings-actions">
+                                <button id="project-settings-open-password-btn" class="toolbar-btn ghost"
+                                    type="button">修改密码</button>
+                                <button id="project-settings-open-bundle-btn" class="toolbar-btn ghost"
+                                    type="button">配置</button>
+                                <button id="project-settings-open-persona-btn" class="toolbar-btn ghost"
+                                    type="button">人设
+                                    <span id="persona-button-dot" class="update-dot" title="人设未设置" hidden></span>
+                                </button>
+                            </div>
+                            <div class="project-settings-actions">
+                                <label class="project-settings-scale-row" for="project-settings-zoom">
+                                    <span class="project-settings-scale-range-shell" id="project-settings-zoom-shell">
+                                        <input id="project-settings-zoom" class="project-settings-scale-range"
+                                            type="range" min="0" max="100" step="0.1" value="50" aria-label="缩放">
+                                        <span class="project-settings-scale-knob" aria-hidden="true">缩放</span>
+                                    </span>
+                                    <span class="project-settings-scale-value-shell">
+                                        <input id="project-settings-zoom-value"
+                                            class="project-settings-scale-value spinless-number-input" type="number"
+                                            min="50" max="250" step="1" aria-label="缩放百分比">
+                                        <span class="project-settings-scale-value-unit" aria-hidden="true">%</span>
+                                    </span>
+                                </label>
+                            </div>
+                            <div class="project-settings-actions">
+                                <label class="project-settings-scale-row" for="project-settings-reading-scale">
+                                    <span class="project-settings-scale-range-shell"
+                                        id="project-settings-reading-scale-shell">
+                                        <input id="project-settings-reading-scale" class="project-settings-scale-range"
+                                            type="range" min="0" max="100" step="0.1" value="50" aria-label="字号">
+                                        <span class="project-settings-scale-knob" aria-hidden="true">字号</span>
+                                    </span>
+                                    <span class="project-settings-scale-value-shell">
+                                        <input id="project-settings-reading-scale-value"
+                                            class="project-settings-scale-value spinless-number-input" type="number"
+                                            min="1" step="1" aria-label="字号百分比">
+                                        <span class="project-settings-scale-value-unit" aria-hidden="true">%</span>
+                                    </span>
+                                </label>
+                            </div>
+                            <!-- 数据目录：显示当前数据根，可更改指向（重启生效）与在本机文件管理器里打开。 -->
+                            <div class="project-settings-actions project-settings-data-root-row">
+                                <div class="project-settings-data-root">
+                                    <span class="project-settings-data-root-label">数据目录</span>
+                                    <span id="project-settings-data-root-path" class="project-settings-data-root-path"></span>
+                                    <span id="project-settings-data-root-source" class="project-settings-data-root-source"></span>
+                                </div>
+                                <button id="project-settings-data-root-change-btn" class="toolbar-btn ghost"
+                                    type="button">更改</button>
+                                <button id="project-settings-data-root-open-btn" class="toolbar-btn ghost"
+                                    type="button">打开文件夹</button>
+                            </div>
+                            <!-- 这次更新没能保住的本地改动：只报数量，动作就是那颗键；文件清单收进
+                                 按钮的 title，面板上不铺原始路径。 -->
+                            <div id="update-conflict-block" class="update-conflict-block" hidden>
+                                <div class="update-conflict-head">
+                                    <span id="update-conflict-headline" class="update-conflict-headline"></span>
+                                    <button id="update-conflict-negi-btn" class="toolbar-btn ghost" type="button">交给 Negi 解决</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="confirm-actions project-settings-footer">
+                            <div class="project-settings-footer-left">
+                                <button id="project-settings-check-update-btn" class="toolbar-btn ghost" type="button">
+                                    <span id="project-settings-check-update-label">检查更新</span>
+                                    <span id="project-settings-check-dot" class="update-dot" title="有新版本" hidden></span>
+                                </button>
+                                <span id="project-settings-version" class="project-settings-version"></span>
+                            </div>
+                            <label id="project-settings-autostart-row" class="ui-checkbox-row" for="project-settings-autostart">
+                                <input id="project-settings-autostart" class="ui-checkbox-input" type="checkbox">
+                                <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                <span>开机自启</span>
+                            </label>
+                            <button id="project-settings-lock-btn" class="toolbar-btn ghost" type="button">锁定</button>
+                            <button id="project-settings-exit-btn" class="toolbar-btn danger" type="button">退出</button>
+                        </div>
+                    </section>
+                </div>
+            </div>
+
+            <!-- 「查看新版本」打开的发布说明：正文按纯文本画，长度由这个框自己滚动，
+                 底部两颗按钮是这一步唯一的动作入口（更新会暂停在跑的会话与任务），
+                 旁边那枚「手动安装」是退路——它自己升不动时（actionable=false）是唯一走得通的道。 -->
+            <div id="update-release-backdrop" class="confirm-backdrop" hidden>
+                <section id="update-release-dialog" class="confirm-dialog update-release-dialog" role="dialog"
+                    aria-modal="true" aria-labelledby="update-release-title" tabindex="-1">
+                    <div class="confirm-header">
+                        <h2 id="update-release-title">新版本</h2>
+                    </div>
+                    <div id="update-release-notes" class="update-release-notes" aria-live="polite"></div>
+                    <p id="update-release-hint" class="update-release-hint">更新会先暂停正在进行的对话与任务，完成后服务自动重启。</p>
+                    <div class="confirm-actions">
+                        <button id="update-release-cancel-btn" class="toolbar-btn ghost" type="button">取消</button>
+                        <button id="update-release-apply-btn" class="toolbar-btn danger" type="button">更新并重启</button>
+                        <a id="update-release-manual-link" class="update-release-manual" href="#" target="_blank"
+                            rel="noreferrer noopener" title="打开这一版的 GitHub 发布页，自己下载资产安装" hidden>手动安装</a>
+                    </div>
+                </section>
+            </div>
+
+            <div id="persona-onboarding-backdrop" class="confirm-backdrop" hidden>
+                <section id="persona-onboarding-dialog" class="confirm-dialog persona-onboarding-dialog"
+                    role="dialog" aria-modal="true" aria-labelledby="persona-onboarding-title" tabindex="-1">
+                    <div class="confirm-header">
+                        <h2 id="persona-onboarding-title">人设设置</h2>
+                    </div>
+                    <div class="persona-onboarding-body">
+                        <div class="persona-onboarding-upload">
+                            <input id="persona-onboarding-photo-input" type="file"
+                                accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" multiple hidden>
+                            <button id="persona-onboarding-photo-pick" class="toolbar-btn ghost" type="button">选择照片</button>
+                            <span id="persona-onboarding-photo-status" class="persona-onboarding-status"></span>
+                        </div>
+                        <div id="persona-onboarding-photo-grid" class="persona-photo-grid"></div>
+                        <label class="persona-onboarding-field" for="persona-onboarding-description">
+                            <span>我是谁</span>
+                            <textarea id="persona-onboarding-description" maxlength="39000" rows="6"
+                                placeholder="名字、身份、说话方式、称呼习惯……"></textarea>
+                        </label>
+                        <p id="persona-onboarding-error" class="persona-onboarding-error" role="alert" hidden></p>
+                    </div>
+                    <div class="confirm-actions">
+                        <button id="persona-onboarding-skip-btn" class="toolbar-btn ghost" type="button">跳过</button>
+                        <button id="persona-onboarding-next-btn" class="toolbar-btn success" type="button">下一步</button>
+                    </div>
+                </section>
+            </div>
+
+            <div id="persona-dialog-backdrop" class="confirm-backdrop" hidden>
+                <section id="persona-dialog" class="confirm-dialog project-settings-dialog persona-dialog"
+                    role="dialog" aria-modal="true" aria-labelledby="persona-dialog-title" tabindex="-1">
+                    <div class="confirm-header">
+                        <h2 id="persona-dialog-title">人设</h2>
+                        <button id="persona-dialog-close-btn" class="icon-btn dialog-close-btn" type="button"
+                            aria-label="关闭人设">
+                            <i data-lucide="x" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                    <div class="persona-dialog-body">
+                        <section class="persona-dialog-section">
+                            <div class="persona-dialog-section-head">
+                                <h3>我是谁</h3>
+                                <button id="persona-dialog-description-edit" class="icon-btn" type="button"
+                                    title="编辑人设描述" aria-label="编辑人设描述">
+                                    <i data-lucide="pencil" aria-hidden="true"></i>
+                                </button>
+                            </div>
+                            <pre id="persona-dialog-description" class="persona-dialog-description"></pre>
+                            <button id="persona-dialog-description-empty" class="persona-dialog-description-empty"
+                                type="button" hidden>点击输入人设描述</button>
+                            <textarea id="persona-dialog-description-input" class="persona-dialog-description-input"
+                                maxlength="39000" rows="6" placeholder="名字、身份、说话方式、称呼习惯……" hidden></textarea>
+                            <div id="persona-dialog-description-actions" class="persona-dialog-description-actions" hidden>
+                                <button id="persona-dialog-description-save" class="toolbar-btn success"
+                                    type="button">保存</button>
+                                <button id="persona-dialog-description-cancel" class="toolbar-btn ghost"
+                                    type="button">取消</button>
+                            </div>
+                        </section>
+                        <section class="persona-dialog-section">
+                            <div class="persona-dialog-section-head">
+                                <h3>照片</h3>
+                                <button id="persona-dialog-photo-pick" class="toolbar-btn ghost small" type="button">上传照片</button>
+                            </div>
+                            <input id="persona-dialog-photo-input" type="file"
+                                accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" multiple hidden>
+                            <p id="persona-dialog-photo-status" class="persona-onboarding-status" hidden></p>
+                            <div id="persona-dialog-photo-grid" class="persona-photo-grid"></div>
+                        </section>
+                    </div>
+                    <div class="confirm-actions">
+                        <button id="persona-dialog-close" class="toolbar-btn ghost" type="button">关闭</button>
+                    </div>
+                </section>
+            </div>
+
+            <div id="password-change-backdrop" class="confirm-backdrop" hidden>
+                <section id="password-change-dialog" class="confirm-dialog project-settings-dialog" role="dialog"
+                    aria-modal="true" aria-labelledby="password-change-title" tabindex="-1">
+                    <div class="confirm-header">
+                        <h2 id="password-change-title">修改密码</h2>
+                        <button id="password-change-close-btn" class="icon-btn dialog-close-btn" type="button"
+                            aria-label="关闭修改密码">
+                            <i data-lucide="x" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                    <div class="project-settings-body">
+                        <label class="resource-field">
+                            <span class="resource-field-label">当前密码</span>
+                            <input id="project-settings-current-password" class="resource-search" type="password"
+                                autocomplete="current-password">
+                        </label>
+                        <label class="resource-field">
+                            <span class="resource-field-label">新密码</span>
+                            <input id="project-settings-new-password" class="resource-search" type="password"
+                                autocomplete="new-password">
+                        </label>
+                        <label class="resource-field">
+                            <span class="resource-field-label">确认新密码</span>
+                            <input id="project-settings-new-password-confirm" class="resource-search" type="password"
+                                autocomplete="new-password">
+                        </label>
+                    </div>
+                    <div class="confirm-actions">
+                        <button id="project-settings-change-password-btn" class="toolbar-btn success" type="button">确认修改</button>
+                    </div>
+                </section>
+            </div>
+
+            <div id="config-bundle-backdrop" class="confirm-backdrop" hidden>
+                <section id="config-bundle-dialog" class="confirm-dialog project-settings-dialog" role="dialog"
+                    aria-modal="true" aria-labelledby="config-bundle-title" tabindex="-1">
+                    <div class="confirm-header config-bundle-header">
+                        <button id="config-bundle-back-btn" class="icon-btn config-bundle-back-btn" type="button"
+                            aria-label="返回配置" hidden>
+                            <i data-lucide="arrow-left" aria-hidden="true"></i>
+                        </button>
+                        <h2 id="config-bundle-title">配置</h2>
+                        <button id="config-bundle-close-btn" class="icon-btn dialog-close-btn" type="button"
+                            aria-label="关闭配置">
+                            <i data-lucide="x" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                    <div class="project-settings-body">
+                        <div id="config-bundle-menu" class="config-bundle-menu">
+                            <button id="config-bundle-menu-import-btn" class="toolbar-btn ghost"
+                                type="button">导入配置</button>
+                            <button id="config-bundle-menu-export-btn" class="toolbar-btn success"
+                                type="button">导出配置</button>
+                        </div>
+                        <div id="config-bundle-export-panel" class="config-bundle-panel" hidden>
+                            <div class="resource-field">
+                                <span class="resource-field-label">导出范围</span>
+                                <div class="config-bundle-scope-row">
+                                    <label class="ui-checkbox-row" for="config-bundle-export-config">
+                                        <input id="config-bundle-export-config" class="ui-checkbox-input" type="checkbox"
+                                            checked>
+                                        <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                        <span>配置</span>
+                                    </label>
+                                    <label class="ui-checkbox-row" for="config-bundle-export-memory">
+                                        <input id="config-bundle-export-memory" class="ui-checkbox-input" type="checkbox">
+                                        <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                        <span>记忆</span>
+                                    </label>
+                                    <label class="ui-checkbox-row" for="config-bundle-export-persona">
+                                        <input id="config-bundle-export-persona" class="ui-checkbox-input" type="checkbox">
+                                        <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                        <span>人设</span>
+                                    </label>
+                                    <label class="ui-checkbox-row" for="config-bundle-export-stickers">
+                                        <input id="config-bundle-export-stickers" class="ui-checkbox-input" type="checkbox">
+                                        <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                        <span>表情包</span>
+                                    </label>
+                                    <label class="ui-checkbox-row" for="config-bundle-export-resources">
+                                        <input id="config-bundle-export-resources" class="ui-checkbox-input" type="checkbox">
+                                        <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                        <span>技能与工具</span>
+                                        <span id="config-bundle-export-resources-count" class="config-bundle-scope-count"></span>
+                                    </label>
+                                    <label class="ui-checkbox-row" for="config-bundle-export-output">
+                                        <input id="config-bundle-export-output" class="ui-checkbox-input" type="checkbox">
+                                        <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                        <span>产出</span>
+                                    </label>
+                                </div>
+                            </div>
+                            <label id="config-bundle-export-password-field" class="resource-field" hidden>
+                                <span class="resource-field-label">导出口令</span>
+                                <input id="config-bundle-export-password" class="resource-search" type="password"
+                                    autocomplete="new-password">
+                            </label>
+                            <label id="config-bundle-export-confirm-field" class="resource-field" hidden>
+                                <span class="resource-field-label">确认导出口令</span>
+                                <input id="config-bundle-export-confirm" class="resource-search" type="password"
+                                    autocomplete="new-password">
+                            </label>
+                            <p class="confirm-text">配置＝项目配置、模型与 provider 凭据、密钥覆盖层、工具与技能开关、治理审批；记忆＝长期记忆库、笔记正文与常驻镜像；人设＝人设描述与人设图；表情包＝表情包资源与注册表；技能与工具＝勾选的技能/工具目录（含内置）；产出＝数据目录下 output 文件夹整棵。都不含任务、会话与日志。口令是包的唯一防线，拿到文件即可离线反复试。</p>
+                            <div class="config-bundle-footer">
+                                <label class="ui-checkbox-row" for="config-bundle-use-project-password">
+                                    <input id="config-bundle-use-project-password" class="ui-checkbox-input" type="checkbox"
+                                        checked>
+                                    <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                    <span>使用项目解锁密码</span>
+                                </label>
+                                <button id="config-bundle-export-btn" class="toolbar-btn success" type="button">导出配置</button>
+                            </div>
+                        </div>
+                        <div id="config-bundle-import-panel" class="config-bundle-panel" hidden>
+                            <div class="resource-field">
+                                <span class="resource-field-label">配置包文件</span>
+                                <input id="config-bundle-import-file" class="resource-search" type="file"
+                                    accept=".g3kucb" hidden>
+                                <button id="config-bundle-import-pick-btn" class="toolbar-btn ghost" type="button"
+                                    aria-controls="config-bundle-import-file">选择配置包</button>
+                                <p id="config-bundle-import-name" class="config-bundle-file-name">未选择文件</p>
+                            </div>
+                            <div id="config-bundle-import-rest" class="config-bundle-import-rest" hidden>
+                                <div class="resource-field">
+                                    <span class="resource-field-label">导入范围</span>
+                                    <div class="config-bundle-scope-row">
+                                        <label class="ui-checkbox-row" for="config-bundle-import-config">
+                                            <input id="config-bundle-import-config" class="ui-checkbox-input" type="checkbox"
+                                                checked>
+                                            <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                            <span>配置</span>
+                                        </label>
+                                        <label class="ui-checkbox-row" for="config-bundle-import-memory">
+                                            <input id="config-bundle-import-memory" class="ui-checkbox-input" type="checkbox">
+                                            <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                            <span>记忆</span>
+                                        </label>
+                                        <label class="ui-checkbox-row" for="config-bundle-import-persona">
+                                            <input id="config-bundle-import-persona" class="ui-checkbox-input" type="checkbox">
+                                            <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                            <span>人设</span>
+                                        </label>
+                                        <label class="ui-checkbox-row" for="config-bundle-import-stickers">
+                                            <input id="config-bundle-import-stickers" class="ui-checkbox-input" type="checkbox">
+                                            <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                            <span>表情包</span>
+                                        </label>
+                                        <label class="ui-checkbox-row" for="config-bundle-import-resources">
+                                            <input id="config-bundle-import-resources" class="ui-checkbox-input" type="checkbox">
+                                            <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                            <span>技能与工具</span>
+                                        </label>
+                                        <label class="ui-checkbox-row" for="config-bundle-import-output">
+                                            <input id="config-bundle-import-output" class="ui-checkbox-input" type="checkbox">
+                                            <span class="ui-checkbox-box" aria-hidden="true"></span>
+                                            <span>产出</span>
+                                        </label>
+                                    </div>
+                                </div>
+                                <label class="resource-field">
+                                    <span class="resource-field-label">包口令</span>
+                                    <input id="config-bundle-import-password" class="resource-search" type="password"
+                                        autocomplete="off">
+                                </label>
+                                <p class="confirm-text">导入按勾选范围整体替换，不做合并：勾配置会换掉配置与密钥覆盖层，勾记忆会换掉这台机器整库记忆与笔记，勾人设会换掉这台机器的人设描述与 my_image 照片，勾表情包会换掉这台机器整棵表情包目录，勾技能与工具会逐个替换包里带来的技能/工具目录，勾产出会换掉整个 output 文件夹。设备已有解锁口令时导入后仍用它解锁。导入完成后项目会自动重启。</p>
+                                <div class="config-bundle-footer config-bundle-footer-end">
+                                    <button id="config-bundle-import-btn" class="toolbar-btn danger" type="button">导入配置</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+            </div>
+
+            <!-- 导出勾选「技能与工具」时弹出的选择窗口：清单与技能/工具页同源（含内置），
+                 一键全选/反选作用于两组全部条目；取消会回退勾选。 -->
+            <div id="bundle-resource-picker-backdrop" class="confirm-backdrop" hidden>
+                <section id="bundle-resource-picker-dialog" class="confirm-dialog project-settings-dialog bundle-resource-picker-dialog"
+                    role="dialog" aria-modal="true" aria-labelledby="bundle-resource-picker-title" tabindex="-1">
+                    <div class="confirm-header">
+                        <h2 id="bundle-resource-picker-title">选择技能与工具</h2>
+                        <button id="bundle-resource-picker-close-btn" class="icon-btn dialog-close-btn" type="button"
+                            aria-label="关闭选择">
+                            <i data-lucide="x" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                    <div class="bundle-resource-picker-body">
+                        <div class="bundle-resource-picker-toolbar">
+                            <span id="bundle-resource-picker-count" class="bundle-resource-picker-count" aria-live="polite"></span>
+                            <button id="bundle-resource-picker-all-btn" class="toolbar-btn ghost" type="button">全选</button>
+                            <button id="bundle-resource-picker-invert-btn" class="toolbar-btn ghost" type="button">反选</button>
+                        </div>
+                        <p id="bundle-resource-picker-status" class="bundle-resource-picker-status" hidden></p>
+                        <div class="bundle-resource-picker-group">
+                            <span class="bundle-resource-picker-group-title">技能</span>
+                            <div id="bundle-resource-picker-skills" class="bundle-resource-picker-list"></div>
+                        </div>
+                        <div class="bundle-resource-picker-group">
+                            <span class="bundle-resource-picker-group-title">工具</span>
+                            <div id="bundle-resource-picker-tools" class="bundle-resource-picker-list"></div>
+                        </div>
+                    </div>
+                    <div class="confirm-actions">
+                        <button id="bundle-resource-picker-cancel-btn" class="toolbar-btn ghost" type="button">取消</button>
+                        <button id="bundle-resource-picker-confirm-btn" class="toolbar-btn success" type="button">确定</button>
+                    </div>
+                </section>
+            </div>
+
+            <!-- 导入预览：包口令解开之后先把包里的内容摆出来，技能/工具可逐项勾选，
+                 点「继续导入」才进入项目口令确认与真正落盘。 -->
+            <div id="bundle-import-preview-backdrop" class="confirm-backdrop" hidden>
+                <section id="bundle-import-preview-dialog" class="confirm-dialog project-settings-dialog bundle-resource-picker-dialog"
+                    role="dialog" aria-modal="true" aria-labelledby="bundle-import-preview-title" tabindex="-1">
+                    <div class="confirm-header">
+                        <h2 id="bundle-import-preview-title">选择导入内容</h2>
+                        <button id="bundle-import-preview-close-btn" class="icon-btn dialog-close-btn" type="button"
+                            aria-label="关闭预览">
+                            <i data-lucide="x" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                    <div class="bundle-resource-picker-body">
+                        <p id="bundle-import-preview-summary" class="bundle-resource-picker-status"></p>
+                        <div id="bundle-import-preview-resources" class="bundle-resource-picker-body" hidden>
+                            <div class="bundle-resource-picker-toolbar">
+                                <span id="bundle-import-preview-count" class="bundle-resource-picker-count" aria-live="polite"></span>
+                                <button id="bundle-import-preview-all-btn" class="toolbar-btn ghost" type="button">全选</button>
+                                <button id="bundle-import-preview-invert-btn" class="toolbar-btn ghost" type="button">反选</button>
+                            </div>
+                            <div class="bundle-resource-picker-group">
+                                <span class="bundle-resource-picker-group-title">技能</span>
+                                <div id="bundle-import-preview-skills" class="bundle-resource-picker-list"></div>
+                            </div>
+                            <div class="bundle-resource-picker-group">
+                                <span class="bundle-resource-picker-group-title">工具</span>
+                                <div id="bundle-import-preview-tools" class="bundle-resource-picker-list"></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="confirm-actions">
+                        <button id="bundle-import-preview-cancel-btn" class="toolbar-btn ghost" type="button">取消</button>
+                        <button id="bundle-import-preview-continue-btn" class="toolbar-btn success" type="button">继续导入</button>
+                    </div>
+                </section>
+            </div>
+
+            <div id="ceo-risk-whitelist-backdrop" class="confirm-backdrop" hidden>
+                <section id="ceo-risk-whitelist-dialog" class="confirm-dialog ceo-risk-whitelist-dialog" role="dialog"
+                    aria-modal="true" aria-labelledby="ceo-risk-whitelist-dialog-title" tabindex="-1">
+                    <div class="confirm-header">
+                        <h2 id="ceo-risk-whitelist-dialog-title">免审工具白名单</h2>
+                    </div>
+                    <p class="ceo-risk-whitelist-hint">勾选的 Tool 在条件放行下直接执行，未勾选的需要人工审批。</p>
+                    <div id="ceo-risk-whitelist-list" class="ceo-risk-whitelist-list" aria-live="polite"></div>
+                    <div class="confirm-actions">
+                        <button id="ceo-risk-whitelist-save-btn" class="toolbar-btn success" type="button">保存</button>
+                        <button id="ceo-risk-whitelist-close-btn" class="toolbar-btn ghost" type="button"
+                            data-modal-close>关闭</button>
+                    </div>
+                </section>
+            </div>
+
+            <div id="ceo-session-linked-backdrop" class="confirm-backdrop" hidden>
+                <section id="ceo-session-linked-dialog" class="confirm-dialog ceo-session-linked-dialog" role="dialog"
+                    aria-modal="true" aria-labelledby="ceo-session-linked-title" tabindex="-1">
+                    <div class="confirm-header">
+                        <h2 id="ceo-session-linked-title">已关联的会话</h2>
+                    </div>
+                    <p class="ceo-risk-whitelist-hint">这些会话与当前会话可以互相发消息（模型面用短标识寻址）。取消勾选后保存即解除关联；关联变化只随下一轮通知，不唤醒会话。</p>
+                    <div id="ceo-session-linked-list" class="ceo-session-linked-list" aria-live="polite"></div>
+                    <p id="ceo-session-linked-error" class="ceo-risk-whitelist-hint" hidden></p>
+                    <div class="confirm-actions ceo-session-linked-actions">
+                        <button id="ceo-session-linked-manage-btn" class="toolbar-btn ghost" type="button">关联其他会话</button>
+                        <span class="ceo-session-linked-actions-spacer" aria-hidden="true"></span>
+                        <button id="ceo-session-linked-save-btn" class="toolbar-btn success" type="button">保存</button>
+                        <button id="ceo-session-linked-close-btn" class="toolbar-btn ghost" type="button"
+                            data-modal-close>关闭</button>
+                    </div>
+                </section>
+            </div>
+
+            <div id="ceo-session-link-backdrop" class="confirm-backdrop" hidden>
+                <section id="ceo-session-link-dialog" class="confirm-dialog ceo-risk-whitelist-dialog" role="dialog"
+                    aria-modal="true" aria-labelledby="ceo-session-link-dialog-title" tabindex="-1">
+                    <div class="confirm-header">
+                        <h2 id="ceo-session-link-dialog-title">关联其他会话</h2>
+                    </div>
+                    <p class="ceo-risk-whitelist-hint">保存后双方会话可互发消息（模型面用短标识寻址）；向一个会话 id 发消息也会自动建立关联。关联变化只随下一轮通知，不唤醒会话。</p>
+                    <div class="ceo-session-link-toolbar">
+                        <div id="ceo-session-link-tabs" class="ceo-session-link-tabs" role="tablist" aria-label="会话类型">
+                            <button type="button" class="ceo-session-link-tab" data-link-tab="local" aria-pressed="true">本地</button>
+                            <button type="button" class="ceo-session-link-tab" data-link-tab="channel" aria-pressed="false">渠道</button>
+                        </div>
+                        <div id="ceo-session-link-sort" class="ceo-session-link-sort" role="group" aria-label="排序方式">
+                            <button type="button" class="ceo-session-link-sort-btn" data-link-sort="active" aria-pressed="true">最新活跃</button>
+                            <button type="button" class="ceo-session-link-sort-btn" data-link-sort="created" aria-pressed="false">创建时间</button>
+                        </div>
+                    </div>
+                    <div id="ceo-session-link-list" class="ceo-risk-whitelist-list" aria-live="polite"></div>
+                    <p id="ceo-session-link-error" class="ceo-risk-whitelist-hint" hidden></p>
+                    <div class="confirm-actions">
+                        <button id="ceo-session-link-save-btn" class="toolbar-btn success" type="button">保存</button>
+                        <button id="ceo-session-link-close-btn" class="toolbar-btn ghost" type="button"
+                            data-modal-close>关闭</button>
+                    </div>
+                </section>
+            </div>
+
+            <div id="ceo-risk-tools-backdrop" class="confirm-backdrop" hidden>
+                <section id="ceo-risk-tools-dialog" class="confirm-dialog ceo-risk-whitelist-dialog" role="dialog"
+                    aria-modal="true" aria-labelledby="ceo-risk-tools-dialog-title" tabindex="-1">
+                    <div class="confirm-header">
+                        <h2 id="ceo-risk-tools-dialog-title">允许使用的工具列表</h2>
+                    </div>
+                    <p class="ceo-risk-whitelist-hint">仅对当前会话的受限模式生效。运行时基础项始终可用；保存需要项目解锁口令。</p>
+                    <div id="ceo-risk-tools-list" class="ceo-risk-whitelist-list" aria-live="polite"></div>
+                    <label class="resource-field">
+                        <span class="resource-field-label">项目解锁口令</span>
+                        <input id="ceo-risk-tools-password" class="resource-search" type="password"
+                            autocomplete="current-password" placeholder="保存时校验">
+                    </label>
+                    <div class="confirm-actions">
+                        <button id="ceo-risk-tools-reset-btn" class="toolbar-btn ghost" type="button">恢复默认</button>
+                        <button id="ceo-risk-tools-save-btn" class="toolbar-btn success" type="button">保存</button>
+                        <button id="ceo-risk-tools-close-btn" class="toolbar-btn ghost" type="button"
+                            data-modal-close>关闭</button>
+                    </div>
+                </section>
+            </div>
+
+            <div id="exec-whitelist-backdrop" class="confirm-backdrop" hidden>
+                <section id="exec-whitelist-dialog" class="confirm-dialog exec-whitelist-dialog" role="dialog"
+                    aria-modal="true" aria-labelledby="exec-whitelist-dialog-title" tabindex="-1">
+                    <div class="confirm-header">
+                        <h2 id="exec-whitelist-dialog-title">exec 命令白名单与审批</h2>
+                    </div>
+                    <div class="exec-whitelist-dialog-body">
+                        <section class="exec-whitelist-section">
+                            <div class="exec-whitelist-section-head">
+                                <h3>待审批</h3>
+                                <button id="exec-approval-refresh-btn" class="toolbar-btn ghost small" type="button">刷新</button>
+                            </div>
+                            <div id="exec-approval-list" class="exec-whitelist-list" aria-live="polite"></div>
+                        </section>
+                        <section class="exec-whitelist-section">
+                            <div class="exec-whitelist-section-head">
+                                <h3>白名单</h3>
+                                <span class="exec-whitelist-hint">匹配成功且无需审批的 exec 命令模式</span>
+                            </div>
+                            <div id="exec-whitelist-list" class="exec-whitelist-list" aria-live="polite"></div>
+                            <form id="exec-whitelist-add-form" class="exec-whitelist-add-form" novalidate>
+                                <label class="resource-field">
+                                    <span class="resource-field-label">命令模式</span>
+                                    <input id="exec-whitelist-pattern-input" class="resource-search" type="text"
+                                        placeholder="如 git status 或 git pull *" autocomplete="off">
+                                </label>
+                                <label class="resource-field">
+                                    <span class="resource-field-label">适用范围</span>
+                                    <select id="exec-whitelist-scope-input" class="resource-select">
+                                        <option value="all">全部角色</option>
+                                        <option value="ceo">仅CEO会话</option>
+                                        <option value="tasks">仅任务节点</option>
+                                    </select>
+                                </label>
+                                <label class="resource-field">
+                                    <span class="resource-field-label">原因</span>
+                                    <input id="exec-whitelist-reason-input" class="resource-search" type="text"
+                                        placeholder="说明加入白名单的原因" autocomplete="off">
+                                </label>
+                                <button type="submit" class="toolbar-btn success">添加</button>
+                            </form>
+                        </section>
+                        <section class="exec-whitelist-section">
+                            <div class="exec-whitelist-section-head">
+                                <h3>审批等待设置</h3>
+                                <span class="exec-whitelist-hint">超过等待时间后审批请求自动失效，取值范围 5-3600，自动钳制</span>
+                            </div>
+                            <form id="exec-approval-wait-form" class="exec-whitelist-add-form exec-approval-wait-form" novalidate>
+                                <label class="resource-field">
+                                    <span class="resource-field-label">审批等待秒数</span>
+                                    <input id="exec-approval-wait-input" class="resource-search" type="number"
+                                        min="5" max="3600" step="1" inputmode="numeric" value="120">
+                                </label>
+                                <button type="submit" class="toolbar-btn success">保存</button>
+                            </form>
+                        </section>
+                    </div>
+                    <div class="confirm-actions">
+                        <button id="exec-whitelist-close-btn" class="toolbar-btn ghost" type="button"
+                            data-modal-close>关闭</button>
+                    </div>
+                </section>
+            </div>
+        </main>
+    </div>
+
+    <script src="client_api/core.js"></script>
+    <script src="client_api/bootstrap.js"></script>
+    <script src="client_api/ceo.js"></script>
+    <script src="client_api/tasks.js"></script>
+    <script src="client_api/models.js"></script>
+    <script src="client_api/memory.js"></script>
+    <script src="client_api/persona.js"></script>
+    <script src="client_api/audit.js"></script>
+    <script src="client_api/resources.js"></script>
+    <script src="client_api/external.js"></script>
+    <script src="client_api/stickers.js"></script>
+    <script src="api_client.js"></script>
+    <script src="org_graph_bootstrap.js"></script>
+    <script src="tasks/tree-store.js"></script>
+    <script src="tasks/tree-view.js"></script>
+    <script src="tasks/node-detail-store.js"></script>
+    <script src="tasks/node-detail.js"></script>
+    <script src="org_graph_task_view.js"></script>
+    <script src="tasks/task-processes.js"></script>
+    <script src="ui/toast.js"></script>
+    <script src="ui/confirm.js"></script>
+    <script src="ui/drawer.js"></script>
+    <script src="ui/media-viewer.js"></script>
+    <script src="ceo/model-panel.js"></script>
+    <script src="ceo/composer.js"></script>
+    <script src="ceo/compression.js"></script>
+    <script src="ceo/feed-model.js"></script>
+    <script src="ceo/feed-view.js"></script>
+    <script src="ceo/tool-rail-view.js"></script>
+    <script src="ceo/sessions-panel.js"></script>
+    <script src="ceo/session-store.js"></script>
+    <script src="ceo/background-jobs.js"></script>
+    <script src="ceo/update-conflicts.js"></script>
+    <script src="ceo/ws-router.js"></script>
+    <script src="memory/store.js"></script>
+    <script src="memory/actions.js"></script>
+    <script src="memory/view.js"></script>
+    <script src="models/role-store.js"></script>
+    <script src="models/role-view.js"></script>
+    <script src="models/actions.js"></script>
+    <script src="resources/store.js"></script>
+    <script src="stickers/store.js"></script>
+    <script src="org_graph_app.js"></script>
+    <script src="tasks/hall-store.js"></script>
+    <script src="tasks/hall-view.js"></script>
+    <script src="tasks/ws-router.js"></script>
+    <script src="tasks/model-config-panel.js"></script>
+    <script src="org_graph_tasks.js"></script>
+    <script src="org_graph_resources.js"></script>
+    <script src="org_graph_stickers.js"></script>
+    <script src="org_graph_ceo_governance.js"></script>
+    <script src="org_graph_llm.js"></script>
+    <script src="models/content-policy.js"></script>
+    <script src="org_graph_external.js"></script>
+    <script src="org_graph_onboarding.js"></script>
+    <script src="vendor/lucide.min.js"></script>
+    <script>
+        if (window.lucide && typeof window.lucide.createIcons === "function") {
+            window.lucide.createIcons();
+        }
+    </script>
+</body>
+
+</html>
