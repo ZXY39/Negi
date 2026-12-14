@@ -5107,6 +5107,20 @@ textarea {
     padding: 0 48px 0 0;
 }
 
+/* note 正文渲染成 Markdown 后不再走 .task-trace-code：封顶、内滚与右侧复制按钮的
+   让位要在这条容器上重给一遍，否则长 note 会把面板撑开、文字钻到按钮下面。 */
+.task-trace-note-body .task-trace-note-markdown {
+    max-height: calc(260px * var(--reading-font-scale));
+    overflow: auto;
+    padding: 0 48px 0 0;
+    font-size: calc(0.85rem * var(--reading-font-scale));
+    background: transparent;
+}
+
+.task-trace-note-body .task-trace-note-markdown.markdown-content {
+    gap: 8px;
+}
+
 /* 复制按钮只有图标本身：不套圆、不加底色，悬停只换颜色。
    右侧让开滚动条（12px）与间隙，按钮不能压在滚动条或滚动箭头上。 */
 .task-trace-note-item .task-trace-note-copy {
@@ -11468,7 +11482,8 @@ textarea {
     color: var(--text-primary);
     font-size: calc(0.92rem * var(--reading-font-scale));
     line-height: 1.6;
-    white-space: pre-wrap;
+    /* 正文按 Markdown 渲染：块之间由排版自己隔开，不再按 pre 保留模板里的换行。 */
+    white-space: normal;
     overflow-wrap: break-word;
 }
 

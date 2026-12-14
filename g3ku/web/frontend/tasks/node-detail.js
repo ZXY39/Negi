@@ -457,6 +457,13 @@ function renderNoteReadList(entries) {
         const noteRef = String(entry.ref || "").trim();
         const refAttr = noteRef ? ` data-note-ref="${esc(noteRef)}"` : "";
         const titleAttr = entry.title ? ` data-note-title="${esc(entry.title)}"` : "";
+        const bodyText = String(entry.body || "");
+        // note 正文本身就是 Markdown：面板内按 Markdown 排版，复制仍拿原文
+        // （渲染丢掉的 `##`、`**` 不能在复制时一起丢）。读取失败的行不是正文，
+        // 原样印出错误信息即可，别把 `**Error**` 渲染成一段排版。
+        const bodyHtml = entry.failed || !bodyText.trim() || typeof renderMarkdown !== "function"
+            ? `<div class="code-block task-trace-code" data-empty-text="暂无内容">${esc(bodyText)}</div>`
+            : `<div class="task-trace-note-markdown markdown-content" data-copy-text="${esc(bodyText)}" data-empty-text="暂无内容">${renderMarkdown(bodyText)}</div>`;
         return `
         <div class="task-trace-field task-trace-note-item${entry.failed ? " is-error" : ""}">
             <details class="task-trace-note-details"${refAttr}>
@@ -465,7 +472,7 @@ function renderNoteReadList(entries) {
                 </summary>
                 <div class="task-trace-note-body">
                     ${entry.failed ? "" : '<button type="button" class="task-trace-copy task-trace-note-copy" aria-label="复制 note 内容" title="复制 note 内容"><i data-lucide="copy"></i></button>'}
-                    <div class="code-block task-trace-code" data-empty-text="暂无内容">${esc(entry.body)}</div>
+                    ${bodyHtml}
                 </div>
             </details>
         </div>
@@ -2516,6 +2523,10 @@ function flashTraceCopyButton(button, succeeded = true) {
 
 async function resolveTraceFieldCopyText(code) {
     if (!(code instanceof HTMLElement)) return "";
+    // note 正文在面板里按 Markdown 渲染过：复制要的是原文（含 `##`、`**`），
+    // 渲染后的可见文字只作兜底。
+    const explicit = String(code.dataset?.copyText || "");
+    if (explicit) return explicit;
     // 入参：显示面按一屏封顶过，DOM 里那句已经不是全量，复制一律按 call_id
     // 回取账本原文（同一份缓存，不再打网络）；取不到才退回屏幕上的文本。
     const lookupId = String(code.dataset.argumentsLookup || "").trim();
@@ -2541,7 +2552,9 @@ async function resolveTraceFieldCopyText(code) {
 
 async function copyTraceFieldValue(button, label) {
     const field = button instanceof HTMLElement ? button.closest(".task-trace-field") : null;
-    const code = field instanceof HTMLElement ? field.querySelector(".task-trace-code") : null;
+    const code = field instanceof HTMLElement
+        ? (field.querySelector(".task-trace-code") || field.querySelector(".task-trace-note-markdown"))
+        : null;
     const fieldLabel = String(label || "").trim() || "内容";
     const emptyText = String(code?.dataset?.emptyText || "").trim();
     let text = String(await resolveTraceFieldCopyText(code) || "").trim();

@@ -272,7 +272,8 @@ test("a note read expands into a note-name plus first-line list", () => {
     const summary = single.match(/<summary class="task-trace-note-summary">([\s\S]*?)<\/summary>/)?.[1] || "";
     assert.doesNotMatch(summary, /task-trace-copy/);
     assert.match(single, /<div class="task-trace-note-body">\s*<button type="button" class="task-trace-copy task-trace-note-copy"/);
-    assert.match(single, /<\/summary>\s*<div class="task-trace-note-body">[\s\S]*task-trace-code[^>]*># 骑行\/蹬踏 SVG 动画/);
+    // 正文按 Markdown 渲染：容器换成 note-markdown，原文留在 data-copy-text 供复制。
+    assert.match(single, /<\/summary>\s*<div class="task-trace-note-body">[\s\S]*task-trace-note-markdown[^>]*data-copy-text="# 骑行\/蹬踏 SVG 动画/);
 
     const batch = renderExecutionRoundToolPanel({ round_id: "r2" }, {
         tool_call_id: "call-notes",

@@ -398,6 +398,62 @@ function renderMemoryTextWithNoteTokens(text) {
     return html;
 }
 
+// note 正文是 Markdown：只读预览按 Markdown 排版，正文里的 note 句柄仍画成可点 chip。
+// 句柄先换成占位符、渲染完再回填：渲染器会转义文本，直接拿 HTML 去正则替换会误伤
+// 标签与属性。代码区（围栏块 / 行内代码）里的句柄只是示例文字，原样保留。
+const MEMORY_NOTE_PLACEHOLDER_RE = /\uE000h(\d+)\uE000/g;
+
+function memoryNoteMarkdownWithHandles(value) {
+    const source = String(value || "");
+    const tokens = [];
+    let prepared = "";
+    let index = 0;
+    while (index < source.length) {
+        if (source.startsWith("```", index)) {
+            const fenceEnd = source.indexOf("```", index + 3);
+            const stop = fenceEnd === -1 ? source.length : fenceEnd + 3;
+            prepared += source.slice(index, stop);
+            index = stop;
+            continue;
+        }
+        if (source[index] === "`") {
+            const lineEnd = source.indexOf("\n", index);
+            const codeEnd = source.indexOf("`", index + 1);
+            if (codeEnd !== -1 && (lineEnd === -1 || codeEnd < lineEnd)) {
+                prepared += source.slice(index, codeEnd + 1);
+                index = codeEnd + 1;
+                continue;
+            }
+        }
+        NOTE_TOKEN_RE.lastIndex = index;
+        const match = NOTE_TOKEN_RE.exec(source);
+        if (match && match.index === index) {
+            const raw = String(match[0] || "");
+            const token = String(match[1] || match[2] || match[3] || "").trim();
+            tokens.push(token ? renderMemoryNoteHandleChip(token, raw) : esc(raw));
+            prepared += `\uE000h${tokens.length - 1}\uE000`;
+            index += raw.length;
+            continue;
+        }
+        NOTE_TOKEN_RE.lastIndex = 0;
+        prepared += source[index];
+        index += 1;
+    }
+    NOTE_TOKEN_RE.lastIndex = 0;
+    return { prepared, tokens };
+}
+
+function renderMemoryNoteBodyHtml(text) {
+    const value = String(text || "");
+    if (!value.trim()) return esc("当前 note 没有正文。");
+    if (typeof renderMarkdown !== "function") return renderMemoryTextWithNoteTokens(value);
+    const { prepared, tokens } = memoryNoteMarkdownWithHandles(value);
+    return renderMarkdown(prepared).replace(
+        MEMORY_NOTE_PLACEHOLDER_RE,
+        (_match, index) => tokens[Number(index)] || "",
+    );
+}
+
 function renderMemoryNoteRefList(noteRefs) {
     const items = [...new Set((Array.isArray(noteRefs) ? noteRefs : [])
         .map((item) => String(item || "").trim())
@@ -776,7 +832,8 @@ function ensureMemoryNotePreviewUi() {
             <div class="memory-note-preview-shell">
                 <div id="memory-note-preview-status" class="memory-note-preview-status"></div>
                 <div id="memory-note-index-list" class="memory-note-index-list" hidden></div>
-                <pre id="memory-note-preview-body" class="memory-note-preview-body"></pre>
+            <!-- note 正文按 Markdown 渲染：容器用 div，pre 会把排版元素间的空白原样留出来。 -->
+            <div id="memory-note-preview-body" class="memory-note-preview-body markdown-content"></div>
                 <textarea id="memory-note-edit-body" class="memory-note-edit-body" rows="12" hidden aria-label="note 正文编辑"></textarea>
             </div>
         </div>
@@ -893,13 +950,10 @@ function renderMemoryNotePreview() {
         U.memoryNoteBody.hidden = isIndex || editMode;
         if (!isIndex && !editMode) {
             const bodyText = String(preview.body || "");
+            // 只读预览按 Markdown 排版；编辑态仍用 textarea 原文，两者互不影响。
             setInnerHtmlPreservingScroll(
                 U.memoryNoteBody,
-                preview.busy
-                    ? ""
-                    : (bodyText.trim()
-                        ? renderMemoryTextWithNoteTokens(bodyText)
-                        : esc("当前 note 没有正文。")),
+                preview.busy ? "" : renderMemoryNoteBodyHtml(bodyText),
             );
         }
     }

@@ -283,8 +283,8 @@ def test_consolidation_note_browser_wires_the_read_only_lane() -> None:
     # 轮询/重绘必须保住滚动位置（变更内容滚动条被重置是回归 bug）
     assert "setInnerHtmlPreservingScroll(U.memoryNoteIndexList, renderMemoryNoteIndexListHtml(preview));" in app_js
     assert "setInnerHtmlPreservingScroll(" in app_js
-    # 正文里的下一级：句柄形状与旧标记都渲染成可点令牌，其余文本一律转义
-    assert "renderMemoryTextWithNoteTokens(bodyText)" in app_js
+    # 正文里的下一级：句柄形状与旧标记都渲染成可点令牌，其余文本按 Markdown 排版
+    assert "renderMemoryNoteBodyHtml(bodyText)" in app_js
     # 浏览层整条只读：分类 note 没有管理面写路径，编辑开关留着就是点了必失败的假门
     assert 'const readOnly = { editable: false, origin: "index" };' in app_js
 
