@@ -22,8 +22,10 @@ class MemoryNoteTool(Tool):
     @property
     def description(self) -> str:
         return (
-            "Load notes by handle (not the label). Use ref for one or refs for many; "
-            "batch returns {notes, errors}. Read before you state a rule; a row is not an answer."
+            "Load notes by handle (not the label): the token after `note:` in a memory row, "
+            "or a real note name without `.md`. Use ref for one or refs for many; batch "
+            "returns {notes, errors}. Never invent a handle. Read before you state a rule; "
+            "a row is not an answer."
         )
 
     @property
