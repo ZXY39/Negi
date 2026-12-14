@@ -27,10 +27,10 @@
     <p class="lead">Negi 是一个常驻 Agent 运行时：会话能互相叫醒，任务能暂停恢复，记忆会自己整理，有事件才唤醒，模型挂了自己换。</p>
     <div class="cta">
       <a class="btn btn-primary" href="#install">一条命令安装</a>
-      <a class="btn" href="#f1">先看八件事</a>
+      <a class="btn" href="#f1">先看七件事</a>
       <a class="btn" href="https://github.com/ZXY39/Negi">项目主页</a>
     </div>
-    <p class="hero-note">下面八件事，每一件下面都是真实界面本身：滚到哪一块，它就自己演一遍；演示条上的按钮是「再播放一次」。数据是手写的演示数据，回复按脚本走。</p>
+    <p class="hero-note">下面七件事，每一件下面都是真实界面本身：滚到哪一块，它就自己演一遍；演示条上的按钮是「再播放一次」。数据是手写的演示数据，回复按脚本走。</p>
   </section>
 
   <div class="wrap">
@@ -86,14 +86,14 @@
         <p>一个会话只做决策，另一个只写稿，再一个只做评审；会话之间可以互相叫醒，交接只传结论。</p>
         <ul class="points">
           <li>每个会话只管一件事，上下文不被别的活儿冲掉</li>
-          <li>别的会话发来的消息直接进这条会话，来源写得明明白白</li>
-          <li>没有需要你决定的事，它就不说话：折叠成一行，点开看理由</li>
+          <li>消息交给哪个会话，那边就亮起未读角标，点进去才看</li>
+          <li>没被点开前不打扰当前会话，你回来再处理</li>
         </ul>
       </div>
       <div class="demo" data-demo="ceo">
         <div class="demo-bar">
-          <span class="demo-title">会话 · 三个会话协作</span>
-          <span class="demo-hint">它会自己切三个会话演一遍：决策会话派活 → 写稿会话写稿 → 评审会话通过 → 回到决策会话静默一次；静默那行点开看理由</span>
+          <span class="demo-title">会话 · 协作与未读</span>
+          <span class="demo-hint">在决策会话里发一条：写稿会话和评审会话会亮起未读角标，点进去就能看到那边收到的消息</span>
           <button class="btn-s" type="button" data-action="collab">再播一次</button>
           <button class="btn-s ghost" type="button" data-zoom>放大</button>
         </div>
@@ -182,28 +182,7 @@
 
     <section class="feat" id="f7">
       <div class="feat-copy">
-        <span class="feat-num">07</span><span class="chip">像人</span>
-        <h3>名字、脾气、表情包</h3>
-        <p>它可以有名字，有脾气，也可以和你发表情包。每个分类写一句「什么时候用」，它就照这句话挑图。</p>
-        <ul class="points">
-          <li>名字和脾气写一次，之后每个会话都是同一个它</li>
-          <li>表情包按分类放，每个分类只写「什么时候用」</li>
-          <li>挑图按那句话匹配，不是按文件名</li>
-        </ul>
-      </div>
-      <div class="demo" data-demo="stickers">
-        <div class="demo-bar">
-          <span class="demo-title">表情包 · 分类与描述</span>
-          <span class="demo-hint">它会自己点开第一个包：每个分类只写一句「什么时候用」，它就照这句话挑图</span>
-          <button class="btn-s ghost" type="button" data-zoom>放大</button>
-        </div>
-        <div class="demo-frame" style="--zoom:1.35;--origin:62% 30%"><iframe title="表情包管理演示" data-src="app/org_graph.html?demo=stickers"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
-      </div>
-    </section>
-
-    <section class="feat" id="f8">
-      <div class="feat-copy">
-        <span class="feat-num">08</span><span class="chip">守得住</span>
+        <span class="feat-num">07</span><span class="chip">守得住</span>
         <h3>默认受限档，越界的调用会被拒绝</h3>
         <p>陌生人和群成员默认进受限档：能写的只有它自己的会话目录，记忆各用各的。越界的工具调用直接被拒，理由写回会话里。</p>
         <ul class="points">

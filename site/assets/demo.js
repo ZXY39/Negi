@@ -11,8 +11,7 @@
     f3: [['collab', 0]],
     f5: [['drop', 0]],
     f6: [['degrade', 0]],
-    f7: [['stickers', 0]],
-    f8: [['attack', 0]],
+    f7: [['attack', 0]],
   };
 
   function load(frame) {

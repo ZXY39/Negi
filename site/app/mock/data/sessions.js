@@ -17,8 +17,6 @@
         messages: [
           { role: 'user', sender_label: '你', content: '这三份资料今晚要出一版初稿，结论先行。' },
           { role: 'assistant', content: '收到。口径我定三条：结论先行、三段式、引用标来源。\n\n写稿交给写稿会话，评审交给评审会话，我这边只定方向和口径。' },
-          { role: 'user', sender_label: '写稿会话', content: '初稿写完了，1,800 字，已放进会话目录。' },
-          { role: 'assistant', content: '收到，我让评审会话核一遍口径和引用。' },
         ],
       },
       {
@@ -83,57 +81,32 @@
           text: '这一轮没有需要你决定的事：评审会话已通过初稿，按口径交付即可，所以我没有回复你。',
         },
       },
-      /* 第三块：会话之间分工协作，自动切会话演一遍 */
-      collab: [
-        {
+      /* 第三块：在一个会话里发送，其他会话亮未读角标；点进去能看到那边收到的消息 */
+      collab: {
+        decide: {
           session: 'web:demo-decide',
-          kind: 'turn',
-          injected: true,
           sender: '你',
           source: 'user',
           wait: 5200,
           plan: {
-            text: '把这三份资料整理成一版初稿，写好交给评审',
+            text: '把这三份资料整理成一版初稿，写好交给评审核一遍',
             tools: [{ name: 'send_message', args: '交给 写稿会话', out: '已交给写稿会话：写初稿', seconds: 1.0 }],
-            reply: '收到，已交给写稿会话；它写完会自己交给评审会话。',
+            reply: '收到，已交给写稿会话；它写完会交给评审会话核对口径和引用。',
           },
         },
-        { session: 'web:demo-write', switch: true },
-        {
-          session: 'web:demo-write',
-          kind: 'turn',
-          injected: true,
-          sender: '决策会话',
-          source: 'session',
-          wait: 5600,
-          plan: {
-            text: '按口径写初稿：结论先行、三段式、引用标来源',
-            tools: [{ name: 'write_file', args: '写入 初稿.md', out: '初稿 1,800 字，已放进会话目录', seconds: 1.0 }],
+        notify: [
+          {
+            session: 'web:demo-write',
+            inbox: '收到来自决策会话的消息：按口径写初稿：结论先行、三段式、引用标来源',
             reply: '初稿写完，已交给评审会话核对口径和引用。',
           },
-        },
-        { session: 'web:demo-review', switch: true },
-        {
-          session: 'web:demo-review',
-          kind: 'turn',
-          injected: true,
-          sender: '写稿会话',
-          source: 'session',
-          wait: 5200,
-          plan: {
-            text: '核一下初稿：口径有没有照着走、引用能不能对上原文',
-            tools: [{ name: 'read_file', args: '读取 初稿.md', out: '口径和引用都对得上', seconds: 0.9 }],
+          {
+            session: 'web:demo-review',
+            inbox: '收到来自写稿会话的消息：核一下初稿：口径有没有照着走、引用能不能对上原文',
             reply: '通过：口径和格式都对，引用能对上原文，已回给决策会话。',
           },
-        },
-        { session: 'web:demo-decide', switch: true },
-        {
-          session: 'web:demo-decide',
-          kind: 'silent',
-          wait: 0,
-          plan: { text: '这一轮没有需要你决定的事：写稿会话交了初稿，评审会话已通过，按口径交付即可，所以我没有回复你。' },
-        },
-      ],
+        ],
+      },
       /* 第五块：文件夹多了个文件 → 会话被唤醒 */
       event: {
         sender_label: '文件夹事件',
