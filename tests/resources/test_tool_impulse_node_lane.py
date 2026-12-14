@@ -309,8 +309,10 @@ def test_breaker_predicate_excludes_impulse_applicable_names(tmp_path: Path) -> 
     # 对 `submit_message_distribution` / `submit_notice_inspection_decision` 失明。
     for control_name in ("submit_message_distribution", "submit_notice_inspection_decision", "silent"):
         assert loop._impulse_contract_applicable(tool_name=control_name, runtime_context=_context()) is False
-    # 前门的常驻内置在节点道是带 toolskill 的资源工具，必须仍能被冲动投递救回来。
-    assert loop._impulse_contract_applicable(tool_name="memory_note", runtime_context=_context()) is True
+    # 节点常驻内置永不冲动：`memory_note` / `memory_update` 已在 `NODE_FIXED_BUILTIN`，
+    # 判据视图为空也不拦它们，直接走执行路径。
+    assert loop._impulse_contract_applicable(tool_name="memory_note", runtime_context=_context()) is False
+    assert loop._impulse_contract_applicable(tool_name="memory_update", runtime_context=_context()) is False
     # 判据视图缺失（旁路调用）时不走冲动路径，也不该被熔断豁免误伤。
     context = _context()
     context.pop("tool_contract_presence")

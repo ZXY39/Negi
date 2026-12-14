@@ -196,15 +196,23 @@ def test_every_loop_injected_control_tool_is_exempt() -> None:
 
 
 def test_node_lane_exemption_does_not_reuse_the_ceo_names() -> None:
-    """前门的常驻内置在节点道是带 toolskill 的资源工具，不能跟着一起豁免。
+    """前门名单不能整份并进节点道：只有显式加入 NODE_FIXED_BUILTIN 的名字才豁免。
 
-    `memory_note` / `task_summary` 这类名字若在节点道被当成"永不带契约"，冲动路径就不会
-    给它们送契约；Stage 5 的在场闸门一上，这批工具会在节点上成批失能（D13）。
+    `task_summary` / `task_progress` / `create_async_task` 若只因为在前门常驻就被当成
+    节点道的“永不带契约”，冲动路径不送契约、callable 又拿不到名字，会在节点上成批
+    失能（D13）。`memory_note` / `memory_update` 已显式加入节点固定名单，走另一条断言。
     """
-    for name in ("memory_note", "task_summary", "task_progress", "create_async_task"):
+    for name in ("task_summary", "task_progress", "create_async_task"):
         assert name in CEO_FIXED_BUILTIN_TOOL_NAMES, name
         assert name not in NODE_NEVER_CONTRACT_TOOL_NAMES, name
         assert name in CEO_NEVER_CONTRACT_TOOL_NAMES, name
+
+
+def test_memory_note_and_update_are_explicit_node_residents() -> None:
+    for name in ("memory_note", "memory_update"):
+        assert name in CEO_FIXED_BUILTIN_TOOL_NAMES, name
+        assert name in NODE_FIXED_BUILTIN_TOOL_NAMES, name
+        assert name in NODE_NEVER_CONTRACT_TOOL_NAMES, name
 
 
 def test_universal_timeout_surface_is_untouched() -> None:

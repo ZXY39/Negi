@@ -11100,9 +11100,28 @@ class MainRuntimeService:
             or ('inspection' if normalized_node_kind == 'acceptance' else 'execution')
         ).strip() or ('inspection' if normalized_node_kind == 'acceptance' else 'execution')
         ordered_visible_tool_names = self._normalized_tool_name_list(list(dict(visible_tools or {}).keys()))
-        visible_rbac_tool_names = self._normalized_tool_name_list(list(self.list_effective_tool_names(actor_role=actor_role, session_id=session_id) or []))
+        # 常驻判定与候选派生的上界必须是节点可见集，不是纯 RBAC：`memory_update` 是权限派生
+        # 工具，`list_effective_tool_names` 不带节点位置门；若这里直接用 RBAC，子节点会在
+        # `pinned_provider_tool_names` 里拿到它，固定内置化后更会经 `always_callable` 变成可调用。
+        visible_membership_tool_names = (
+            self._node_visible_tool_names(
+                node=node, actor_role=actor_role, session_key=session_id
+            )
+            if node is not None
+            else list(
+                self.list_effective_tool_names(actor_role=actor_role, session_id=session_id)
+                or []
+            )
+        )
+        visible_rbac_tool_names = self._normalized_tool_name_list(
+            list(visible_membership_tool_names or [])
+        )
         if not visible_rbac_tool_names:
             visible_rbac_tool_names = list(ordered_visible_tool_names)
+        if not (node is not None and self._node_memory_sync_allowed(node)):
+            visible_rbac_tool_names = [
+                name for name in visible_rbac_tool_names if name != 'memory_update'
+            ]
         # 常驻判定与候选派生的上界是治理可见集，不是本轮已构建的对象字典。对象字典按
         # 候选回读 frame 构建（_tool_provider -> _restore_node_context_selection_entry），
         # 拿它当上界会让一次塌缩自我放大成"能 load 不能 promote、也调不动"的死区。

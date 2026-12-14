@@ -222,16 +222,18 @@ async def test_resolver_accepts_visible_tools_in_declaration_order(tmp_path: Pat
 
 
 @pytest.mark.asyncio
-async def test_resolver_accepts_memory_tools_for_the_node_lane(tmp_path: Path) -> None:
-    """记忆工具只看 RBAC：节点道种子名单不再被种类门静默扣成 `dropped`。"""
+async def test_resolver_skips_memory_tools_as_already_always_callable(tmp_path: Path) -> None:
+    """记忆工具在节点道是固定内置：种子契约车道不给它们预置契约，回执写明原因。"""
     service, manager = _build_service(tmp_path)
     try:
         resolved = service.resolve_node_seed_contracts(
             task=_task_stub(), node_kind='execution', declared=['memory_note']
         )
-        assert resolved['seed_tools'] == ['memory_note']
-        assert [item['tool'] for item in resolved['accepted']] == ['memory_note']
-        assert resolved['dropped'] == []
+        assert resolved['seed_tools'] == []
+        assert resolved['accepted'] == []
+        assert resolved['dropped'] == [
+            {'tool': 'memory_note', 'reason': 'already_always_callable'}
+        ]
     finally:
         await _shutdown(service, manager)
 

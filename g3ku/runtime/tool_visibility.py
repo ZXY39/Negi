@@ -53,6 +53,11 @@ NODE_FIXED_BUILTIN_TOOL_NAMES: tuple[str, ...] = (
     "filesystem_delete",
     "filesystem_propose_patch",
     "filesystem_stat",
+    # 记忆工具在节点道也常驻：节点第一次读 note / 写记忆不需要先 load_tool_context。
+    # `memory_update` 的位置权限仍由 `_node_visible_tool_names` 收口（只有同步记忆的根节点可见）；
+    # `memory_note` 仍按 RBAC。两者常驻不等于扩权。
+    "memory_note",
+    "memory_update",
     "load_skill_context",
     "load_tool_context",
 )
@@ -89,9 +94,10 @@ _NO_CONTRACT_SIGNAL_TOOL_NAMES: frozenset[str] = frozenset(
     }
 )
 
-# 按车道的答案：节点道**不能**用前门那份名单去豁免。`task_summary` / `memory_note` /
-# `exec` 这些在前门是常驻内置，在节点道是带 toolskill 的资源工具；把它们当"永不带契约"
-# 就等于让它们在冲动路径上永远拿不到契约，Stage 5 的在场闸门一上就成批失能（D13）。
+# 按车道的答案：节点道**不能**整份复用前门名单。`task_summary` 这类在前门是常驻内置、
+# 在节点道仍是带 toolskill 的资源工具；只把它塞进 NEVER_CONTRACT、又不加入
+# NODE_FIXED_BUILTIN，冲动路径不送契约、callable 也拿不到名字，Stage 5 的在场闸门一上
+# 就成批失能（D13）。要节点常驻的工具必须逐个加入 NODE_FIXED_BUILTIN。
 CEO_NEVER_CONTRACT_TOOL_NAMES: frozenset[str] = (
     frozenset(CEO_FIXED_BUILTIN_TOOL_NAMES) | _NO_CONTRACT_SIGNAL_TOOL_NAMES
 )
