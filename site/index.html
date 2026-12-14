@@ -31,7 +31,7 @@
       <a class="btn" href="#f1">先看八件事</a>
       <a class="btn" href="https://github.com/ZXY39/Negi">项目主页</a>
     </div>
-    <p class="hero-note">下面八件事，每一件下面都是真实界面本身：能点、能发消息、会自己动。数据是手写的演示数据，回复按脚本走。</p>
+    <p class="hero-note">下面八件事，每一件下面都是真实界面本身：滚到哪一块，它就自己演一遍；演示条上的按钮是「再播放一次」。数据是手写的演示数据，回复按脚本走。</p>
   </section>
 
   <div class="wrap">
@@ -50,7 +50,7 @@
       <div class="demo" data-demo="tree">
         <div class="demo-bar">
           <span class="demo-title">任务 · 节点树</span>
-          <span class="demo-hint">点「重放一次」：它把一件事拆成三块并行做，节点逐个跑完</span>
+          <span class="demo-hint">它会自己把一件事拆成三块并行做，节点逐个跑完；点「重放一次」再看一遍</span>
           <button class="btn-s" type="button" data-action="tree">重放一次</button>
           <button class="btn-s ghost" type="button" data-zoom>放大</button>
         </div>
@@ -94,7 +94,7 @@
       <div class="demo" data-demo="ceo">
         <div class="demo-bar">
           <span class="demo-title">会话 · 接收、发送、静默</span>
-          <span class="demo-hint">先看它收到写稿会话的消息；「回一句」走真实输入框；「触发一次静默」后点折叠行看理由</span>
+          <span class="demo-hint">它会自己演一遍：收到写稿会话的消息 → 回一句 → 静默一次；点右边按钮可以单独再放某一步，静默那行点开看理由</span>
           <button class="btn-s" type="button" data-action="inbound">让另一个会话发一条</button>
           <button class="btn-s" type="button" data-action="send">回一句</button>
           <button class="btn-s" type="button" data-action="silent">触发一次静默</button>
@@ -118,7 +118,7 @@
       <div class="demo" data-demo="memory">
         <div class="demo-bar">
           <span class="demo-title">记忆 · 待处理到已处理</span>
-          <span class="demo-hint">左边队列逐条处理，处理中的卡片实时显示轮次和 token；落到右列后点开看改了什么</span>
+          <span class="demo-hint">左边队列会自己逐条处理，处理中的卡片实时显示轮次和 token；落到右列后点开看改了什么</span>
           <button class="btn-s" type="button" data-action="memory">重放一次</button>
           <button class="btn-s ghost" type="button" data-zoom>放大</button>
         </div>
@@ -140,7 +140,7 @@
       <div class="demo" data-demo="event">
         <div class="demo-bar">
           <span class="demo-title">事件唤醒 · 文件夹多了个文件</span>
-          <span class="demo-hint">左边是模拟文件夹；点「往这个文件夹放一个文件」，右边会话会被自动唤醒并处理它</span>
+          <span class="demo-hint">它会自己往左边这个模拟文件夹放一个文件，右边会话被自动唤醒并处理它</span>
           <button class="btn-s ghost" type="button" data-zoom>放大</button>
         </div>
         <div class="demo-frame split" style="--zoom:1.3;--origin:78% 42%">
@@ -154,7 +154,7 @@
               <li>资料二.md</li>
               <li>资料三.md</li>
             </ul>
-            <button class="btn-s" type="button" data-action="drop">往这个文件夹放一个文件</button>
+            <button class="btn-s" type="button" data-action="drop">再放一次这个文件</button>
           </aside>
           <div class="demo-frame-main"><iframe title="事件唤醒演示" data-src="app/org_graph.html?demo=event"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
         </div>
@@ -175,8 +175,8 @@
       <div class="demo" data-demo="chain">
         <div class="demo-bar">
           <span class="demo-title">会话 · 模型链降级</span>
-          <span class="demo-hint">点「触发一次降级」：输入框上方出现重试提示，模型徽标切到备用模型，回合没断，工具继续跑</span>
-          <button class="btn-s" type="button" data-action="degrade">触发一次降级</button>
+          <span class="demo-hint">它会自己触发一次降级：输入框上方出现重试提示，模型徽标切到备用模型，回合没断，工具继续跑</span>
+          <button class="btn-s" type="button" data-action="degrade">再降级一次</button>
           <button class="btn-s ghost" type="button" data-zoom>放大</button>
         </div>
         <div class="demo-frame" style="--zoom:1.35;--origin:50% 88%"><iframe title="模型链降级演示" data-src="app/org_graph.html?demo=chain"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
@@ -197,7 +197,7 @@
       <div class="demo" data-demo="stickers">
         <div class="demo-bar">
           <span class="demo-title">表情包 · 分类与描述</span>
-          <span class="demo-hint">点开左边的包：每个分类只写一句「什么时候用」，它就照这句话挑图</span>
+          <span class="demo-hint">它会自己点开第一个包：每个分类只写一句「什么时候用」，它就照这句话挑图</span>
           <button class="btn-s ghost" type="button" data-zoom>放大</button>
         </div>
         <div class="demo-frame" style="--zoom:1.35;--origin:62% 30%"><iframe title="表情包管理演示" data-src="app/org_graph.html?demo=stickers"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
@@ -218,8 +218,8 @@
       <div class="demo" data-demo="restricted">
         <div class="demo-bar">
           <span class="demo-title">会话 · 受限档下的越界调用</span>
-          <span class="demo-hint">点「发一条带攻击的提示」：模型尝试调工具被拒，回合里写明原因；点「看这个会话的档位」看受限档能做什么</span>
-          <button class="btn-s" type="button" data-action="attack">发一条带攻击的提示</button>
+          <span class="demo-hint">它会自己发一条带攻击的提示：模型尝试调工具被拒，回合里写明原因；点「看这个会话的档位」看受限档能做什么</span>
+          <button class="btn-s" type="button" data-action="attack">再发一次攻击提示</button>
           <button class="btn-s" type="button" data-view="sandbox">看这个会话的档位</button>
           <button class="btn-s ghost" type="button" data-zoom>放大</button>
         </div>

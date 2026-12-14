@@ -1101,10 +1101,15 @@
     socketsOf('hall').forEach((socket) => socket.close());
   }
 
+  let wakeLoopToken = 0;
+
   function startWakeLoop() {
     const task = taskById(TASKS.longTermTaskId);
     if (!task) return;
+    wakeLoopToken += 1;
+    const token = wakeLoopToken;
     const wake = () => {
+      if (token !== wakeLoopToken) return;
       task.standby = false;
       task.status = 'in_progress';
       task.last_run = nowIso();
@@ -1113,6 +1118,7 @@
       refreshHall();
       bumpTokens(task, 6400, 520, 5200);
       at(5200, () => {
+        if (token !== wakeLoopToken) return;
         task.standby = true;
         task.updated = nowIso();
         emitHall('task.summary.patch', { task: taskItem(task) });
@@ -1279,6 +1285,14 @@
         send(scripts.restricted.text, scripts.restricted);
       } else if (action === 'memory') {
         replayMemory();
+      } else if (action === 'stickers') {
+        retry(() => {
+          const pack = document.querySelector('[data-sticker-pack]');
+          if (!pack) return false;
+          if (pack.classList.contains('selected')) return true;
+          pack.click();
+          return false;
+        });
       }
       return action;
     },

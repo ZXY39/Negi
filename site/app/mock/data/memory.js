@@ -156,25 +156,6 @@
         chars_after: 45_600,
       }),
     ],
-    failed: [
-      {
-        failed_id: 'failed_demo_01',
-        category: 'capacity',
-        op: 'write',
-        parked_at: '2026-12-14T11:15:00+08:00',
-        first_parked_at: '2026-12-14T11:15:00+08:00',
-        park_count: 1,
-        auto_requeue_count: 0,
-        manual_retry_count: 0,
-        request_ids: ['write_demo_0009'],
-        last_error_text: '记忆库已到容量上限，这次写入没有落盘；这批原文完整保留在这里。',
-        error_history: [
-          { at: '2026-12-14T11:15:00+08:00', event: 'failed', trigger: 'exception', error: '记忆库已到容量上限，这次写入没有落盘；这批原文完整保留在这里。' },
-        ],
-        usage_total: { input_tokens: 22_400, output_tokens: 1_120, cache_read_tokens: 15_800 },
-        items: [{ request_id: 'write_demo_0009', payload_text: '选题库：本周候选 12 条，按热度排序。', payload_char_count: 21 }],
-        domain: 'global',
-      },
-    ],
+    failed: [],
   };
 })();
