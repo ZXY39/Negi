@@ -980,6 +980,56 @@
     pushSessions(session);
   }
 
+  /* 会话协作导演：按步骤切会话、推回合帧，演完一遍自动回到决策会话静默。 */
+  let collabToken = 0;
+
+  function switchTo(sessionId, done) {
+    const isActive = () => {
+      const card = document.querySelector('.ceo-session-card.is-active');
+      return !!card && card.dataset.ceoSessionCard === sessionId;
+    };
+    let tries = 40;
+    const attempt = () => {
+      if (isActive()) { at(900, done); return; }
+      const btn = document.querySelector(`[data-session-activate="${CSS.escape(sessionId)}"]`);
+      if (btn) btn.click();
+      tries -= 1;
+      if (tries > 0) at(600, attempt);
+    };
+    attempt();
+  }
+
+  function runCollab() {
+    const steps = (SESSIONS.scripts && SESSIONS.scripts.collab) || [];
+    if (!steps.length) return;
+    collabToken += 1;
+    const token = collabToken;
+    let index = 0;
+    const next = () => {
+      if (token !== collabToken || index >= steps.length) return;
+      const step = steps[index];
+      index += 1;
+      if (step.switch) {
+        switchTo(step.session, () => { if (token === collabToken) at(400, next); });
+        return;
+      }
+      const session = sessionById(step.session);
+      if (!session) { next(); return; }
+      if (step.kind === 'silent') {
+        runSilent(session, step.plan);
+        at(step.wait || 800, next);
+        return;
+      }
+      runTurn(session, step.plan, {
+        source: step.source || 'session',
+        senderLabel: step.sender || '你',
+        injected: !!step.injected,
+      });
+      at(step.wait || 5000, next);
+    };
+    next();
+  }
+
   function expandToolRow() {
     // 收尾后执行流程框默认折叠：先展开这一轮的流程框，再点开最后一颗工具芯片，失败原因才看得见。
     const flows = [...document.querySelectorAll('details.interaction-flow')];
@@ -1269,6 +1319,8 @@
         startWakeLoop();
       } else if (action === 'tokens') {
         state.tasks.forEach((task) => { if (task.status === 'in_progress') bumpTokens(task); });
+      } else if (action === 'collab') {
+        runCollab();
       } else if (action === 'inbound' && scripts.exchange) {
         runTurn(session, scripts.exchange.inbound, { source: 'session', senderLabel: scripts.exchange.inbound.sender_label, injected: true });
       } else if (action === 'send' && scripts.exchange) {

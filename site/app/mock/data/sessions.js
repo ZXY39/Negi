@@ -83,6 +83,57 @@
           text: '这一轮没有需要你决定的事：评审会话已通过初稿，按口径交付即可，所以我没有回复你。',
         },
       },
+      /* 第三块：会话之间分工协作，自动切会话演一遍 */
+      collab: [
+        {
+          session: 'web:demo-decide',
+          kind: 'turn',
+          injected: true,
+          sender: '你',
+          source: 'user',
+          wait: 5200,
+          plan: {
+            text: '把这三份资料整理成一版初稿，写好交给评审',
+            tools: [{ name: 'send_message', args: '交给 写稿会话', out: '已交给写稿会话：写初稿', seconds: 1.0 }],
+            reply: '收到，已交给写稿会话；它写完会自己交给评审会话。',
+          },
+        },
+        { session: 'web:demo-write', switch: true },
+        {
+          session: 'web:demo-write',
+          kind: 'turn',
+          injected: true,
+          sender: '决策会话',
+          source: 'session',
+          wait: 5600,
+          plan: {
+            text: '按口径写初稿：结论先行、三段式、引用标来源',
+            tools: [{ name: 'write_file', args: '写入 初稿.md', out: '初稿 1,800 字，已放进会话目录', seconds: 1.0 }],
+            reply: '初稿写完，已交给评审会话核对口径和引用。',
+          },
+        },
+        { session: 'web:demo-review', switch: true },
+        {
+          session: 'web:demo-review',
+          kind: 'turn',
+          injected: true,
+          sender: '写稿会话',
+          source: 'session',
+          wait: 5200,
+          plan: {
+            text: '核一下初稿：口径有没有照着走、引用能不能对上原文',
+            tools: [{ name: 'read_file', args: '读取 初稿.md', out: '口径和引用都对得上', seconds: 0.9 }],
+            reply: '通过：口径和格式都对，引用能对上原文，已回给决策会话。',
+          },
+        },
+        { session: 'web:demo-decide', switch: true },
+        {
+          session: 'web:demo-decide',
+          kind: 'silent',
+          wait: 0,
+          plan: { text: '这一轮没有需要你决定的事：写稿会话交了初稿，评审会话已通过，按口径交付即可，所以我没有回复你。' },
+        },
+      ],
       /* 第五块：文件夹多了个文件 → 会话被唤醒 */
       event: {
         sender_label: '文件夹事件',
