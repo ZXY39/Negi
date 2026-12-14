@@ -3512,7 +3512,10 @@ function ceoMarkdownFileSuffix(name) {
 // 行内代码与 markdown 链接在这之前已经 token 化，走到这里只剩纯文本。
 function autolinkMarkdownText(text, tokens) {
     let output = String(text || "");
-    output = output.replace(/https?:\/\/[^\s<>"'`）】》]+/g, (match) => {
+    // 句子边界字符集：全角标点本身就是中文句子的分隔符，半角 , ; 也按边界处理。
+    // 半角 . : ! ? 不列进来：域名点、端口与查询串都靠它们，只能按「尾部标点」剥离。
+    const stopChars = "\\s<>\"'`|）】》，。；：！？、…～「」『』【】（）《》〈〉“”‘’,;";
+    output = output.replace(new RegExp(`https?://[^${stopChars}]+`, "g"), (match) => {
         const trailingMatch = match.match(/[.,;:!?]+$/);
         const trailing = trailingMatch ? trailingMatch[0] : "";
         const url = trailing ? match.slice(0, -trailing.length) : match;
@@ -3531,7 +3534,7 @@ function autolinkMarkdownText(text, tokens) {
             `<a class="msg-path-link" href="${href}" data-path-copy="${esc(match)}" data-path-open="1" data-media-open="auto" data-media-name="${esc(name)}" data-media-title="${esc(match)}" target="_blank" rel="noreferrer noopener" title="点击查看；打不开时复制路径">${esc(match)}</a>`,
         );
     };
-    output = output.replace(/(?:[A-Za-z]:[\\/](?:[^\s<>"'`|*?]+[\\/])*[^\s<>"'`|*?]+|\\\\[^\s<>"'`|*?]+)/g, pathToken);
+    output = output.replace(new RegExp(`(?:[A-Za-z]:[\\\\/](?:[^${stopChars}*?]+[\\\\/])*[^${stopChars}*?]+|\\\\\\\\[^${stopChars}*?]+)`, "g"), pathToken);
     output = output.replace(/(?<![\w/.\-])((?:[\w.\-]+\/)+[\w.\-]+\.[A-Za-z0-9]{1,8})(?![\w/.\-])/g, pathToken);
     return output;
 }

@@ -141,3 +141,45 @@ test("openCeoPathLink: 文件可达时弹窗查看，不可达时回退复制", 
     assert.equal(opened.length, 1);
     assert.equal(toasts.length, 1);
 });
+
+// 标点就是句子边界，不分全角半角：链接只包到标点前，标点与后面的正文留在外面。
+// 全角标点不在 URL 的合法字符集里，模型写「见 https://x/a，然后…」时过去会把
+// 逗号和整段中文一起吞进 href，点开跳到一条不存在的地址。
+test("renderInlineMarkdown: 裸网址遇全角标点就地收尾", () => {
+    const { renderInlineMarkdown } = loadApp();
+    const cases = [
+        ["详见 https://example.com/a，然后继续写点别的", "，然后继续写点别的"],
+        ["见 https://example.com/a。下一句", "。下一句"],
+        ["顿号 https://example.com/a、后面", "、后面"],
+        ["分号 https://example.com/a；后面", "；后面"],
+        ["问句 https://example.com/a？后面", "？后面"],
+    ];
+    for (const [source, tail] of cases) {
+        const html = renderInlineMarkdown(source);
+        assert.ok(html.includes('href="https://example.com/a"'), html);
+        assert.ok(html.includes(tail), html);
+        assert.equal(html.includes("https://example.com/a，"), false, html);
+        assert.equal(html.includes("https://example.com/a。"), false, html);
+        assert.equal(html.includes("https://example.com/a、"), false, html);
+        assert.equal(html.includes("https://example.com/a；"), false, html);
+        assert.equal(html.includes("https://example.com/a？"), false, html);
+    }
+});
+
+test("renderInlineMarkdown: 半角标点紧跟中文时也切开", () => {
+    const { renderInlineMarkdown } = loadApp();
+    const html = renderInlineMarkdown("英文逗号 https://example.com/a,然后中文");
+    assert.ok(html.includes('href="https://example.com/a"'), html);
+    assert.ok(html.includes(",然后中文"), html);
+    // 句末半角点仍按旧规则收尾，不吞进 href。
+    const dotted = renderInlineMarkdown("句末 https://example.com/a.");
+    assert.ok(dotted.includes('href="https://example.com/a"'), dotted);
+});
+
+test("renderInlineMarkdown: 本地路径遇全角标点就地收尾", () => {
+    const { renderInlineMarkdown } = loadApp();
+    const html = renderInlineMarkdown("路径 C:\\work\\a.txt，后面的话");
+    assert.ok(html.includes('data-path-copy="C:\\work\\a.txt"'), html);
+    assert.equal(html.includes("a.txt，"), false, html);
+    assert.ok(html.includes("，后面的话"), html);
+});
