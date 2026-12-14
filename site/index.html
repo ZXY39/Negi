@@ -32,7 +32,7 @@
       <a class="btn" href="#f1">先看九件事</a>
       <a class="btn" href="https://github.com/ZXY39/Negi">项目主页</a>
     </div>
-    <p class="hero-note">下面九件事，每一件右边都有一块能点的演示；演示按脚本回应，数据是脱敏示例。</p>
+    <p class="hero-note">下面九件事，右边都是真实界面的截图；点图上的青色圆点，看这一块在做什么。数据是脱敏示例。</p>
   </section>
 
   <div class="wrap">
@@ -47,22 +47,9 @@
           <li>并发由机器负载实时决定，负载高就少开几个</li>
           <li>每一块都有状态：排队、进行中、等待、已完成、失败</li>
         </ul>
-        <p class="try">试试：换一个需求点「派出」，再点任意节点看它这一轮在做什么。</p>
+        <p class="try">试试：点图上的圆点；再切到「节点树」，看它把一件事拆成了什么。</p>
       </div>
-      <div class="feat-demo">
-        <div class="win">
-          <div class="win-head"><i></i><i></i><i></i><span>任务 · 派活</span></div>
-          <div class="win-body">
-            <div class="row">
-              <input class="input" id="d1-req" value="把这三份资料整理成一版初稿" aria-label="要交办的事">
-              <button class="btn-s btn-p" id="d1-send" type="button">派出</button>
-            </div>
-            <div class="presets" id="d1-presets"></div>
-            <div class="tree" id="d1-tree"></div>
-            <div class="detail" id="d1-detail"></div>
-          </div>
-        </div>
-      </div>
+      <div class="feat-demo"><div class="shot-demo" id="d1"></div></div>
     </section>
 
     <section class="feat alt" id="f2">
@@ -75,23 +62,9 @@
           <li>醒来走的是同一条任务线，状态和节点都看得见</li>
           <li>做完会把结果发回来，不用你盯着</li>
         </ul>
-        <p class="try">试试：关掉一行排期，再点「立即唤醒一次」。</p>
+        <p class="try">试试：点「待命」「暂停」「最近」这几个圆点，看长期任务平时是什么状态。</p>
       </div>
-      <div class="feat-demo">
-        <div class="win">
-          <div class="win-head"><i></i><i></i><i></i><span>排期 · 自驱</span></div>
-          <div class="win-body">
-            <div class="sched" id="d2-sched"></div>
-            <div class="detail" id="d2-what"></div>
-            <div class="row between" style="margin-top:12px">
-              <button class="btn-s btn-p" id="d2-fire" type="button">立即唤醒一次</button>
-              <span class="small dim" id="d2-next"></span>
-            </div>
-            <ol class="flow" id="d2-flow"></ol>
-            <div class="result" id="d2-result"></div>
-          </div>
-        </div>
-      </div>
+      <div class="feat-demo"><div class="shot-demo" id="d2"></div></div>
     </section>
 
     <section class="feat" id="f3">
@@ -104,27 +77,9 @@
           <li>会话之间可以互相叫醒，交接只传结论</li>
           <li>任务内部同理：父节点做一部分，子节点做一部分</li>
         </ul>
-        <p class="try">试试：点「发一句需求」看三个会话怎么接力，再点任意会话看它只做什么。</p>
+        <p class="try">试试：点左边会话栏和消息上的圆点，看每个会话只做什么。</p>
       </div>
-      <div class="feat-demo">
-        <div class="win">
-          <div class="win-head"><i></i><i></i><i></i><span>会话 · 分工</span></div>
-          <div class="win-body">
-            <div class="row between">
-              <button class="btn-s btn-p" id="d3-send" type="button">发一句需求</button>
-              <span class="small dim" id="d3-said">三个会话各管一段，接力完成</span>
-            </div>
-            <div class="lanes" id="d3-lanes"></div>
-            <div class="detail" id="d3-detail"></div>
-            <div class="inner-split">
-              <span class="small dim">任务内部同理</span>
-              <span class="tag">父节点：写提纲</span>
-              <span class="tag">子节点 A：写正文</span>
-              <span class="tag">子节点 B：配图</span>
-            </div>
-          </div>
-        </div>
-      </div>
+      <div class="feat-demo"><div class="shot-demo" id="d3"></div></div>
     </section>
 
     <section class="feat alt" id="f4">
@@ -137,38 +92,9 @@
           <li>记忆按域分：全局一份，每个会话一份，互不串</li>
           <li>容量有梯子：满了就压缩归并，压缩时只搬不删</li>
         </ul>
-        <p class="try">试试：在会话 A 里写一条规则，看会话 B 是不是马上也有；也可以删掉一条。</p>
+        <p class="try">试试：点「增加」「修改」和右边的圆点，看每条规则是怎么记账的。</p>
       </div>
-      <div class="feat-demo">
-        <div class="win">
-          <div class="win-head"><i></i><i></i><i></i><span>记忆 · 同步</span></div>
-          <div class="win-body">
-            <div class="mem">
-              <div class="mem-col">
-                <div class="mem-head">会话 A <span class="tag ok" id="d4-flashA"></span></div>
-                <div class="mem-list" id="d4-listA"></div>
-              </div>
-              <div class="mem-col lib">
-                <div class="mem-head">记忆库</div>
-                <div class="mem-list" id="d4-lib"></div>
-              </div>
-              <div class="mem-col">
-                <div class="mem-head">会话 B <span class="tag ok" id="d4-flashB"></span></div>
-                <div class="mem-list" id="d4-listB"></div>
-              </div>
-            </div>
-            <div class="detail" id="d4-detail"></div>
-            <div class="row" style="margin-top:12px">
-              <input class="input" id="d4-text" value="交付口径：先给结论再给依据" aria-label="要写进记忆的规则">
-              <div class="seg" id="d4-scope">
-                <button type="button" data-v="global" class="on">全局</button>
-                <button type="button" data-v="local">只给会话 A</button>
-              </div>
-              <button class="btn-s btn-p" id="d4-add" type="button">写一条</button>
-            </div>
-          </div>
-        </div>
-      </div>
+      <div class="feat-demo"><div class="shot-demo" id="d4"></div></div>
     </section>
 
     <section class="feat" id="f5">
@@ -181,37 +107,9 @@
           <li>订阅由它自己建，有新事件才醒，其余时间睡着</li>
           <li>醒了只处理这一条，处理完接着睡</li>
         </ul>
-        <p class="try">试试：切到「轮询」看它空转，再点「来一条新评论」。</p>
+        <p class="try">试试：点账号那一行的圆点，看这一路是接着、还是停用了。</p>
       </div>
-      <div class="feat-demo">
-        <div class="win">
-          <div class="win-head"><i></i><i></i><i></i><span>事件订阅 · 唤醒</span></div>
-          <div class="win-body">
-            <div class="row between">
-              <div class="seg" id="d5-mode">
-                <button type="button" data-v="sub" class="on">订阅</button>
-                <button type="button" data-v="poll">轮询</button>
-              </div>
-              <button class="btn-s" id="d5-event" type="button">来一条新评论</button>
-            </div>
-            <div class="ev">
-              <div class="ev-col">
-                <div class="mem-head">事件流</div>
-                <div class="ev-list" id="d5-events"></div>
-              </div>
-              <div class="ev-col">
-                <div class="mem-head">agent 状态</div>
-                <div class="agent-state" id="d5-state">睡着</div>
-                <div class="meters">
-                  <div><span class="small dim">唤醒次数</span><b id="d5-wakes">0</b></div>
-                  <div><span class="small dim">演示消耗</span><b id="d5-tokens">0</b></div>
-                </div>
-                <div class="ev-log" id="d5-log"></div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
+      <div class="feat-demo"><div class="shot-demo" id="d5"></div></div>
     </section>
 
     <section class="feat alt" id="f6">
@@ -224,29 +122,9 @@
           <li>命中率不是估算值，界面上直接显示</li>
           <li>省下多少你可以自己核对</li>
         </ul>
-        <p class="try">试试：切到「来回重排」看命中率怎么掉，再点「再来一轮」。</p>
+        <p class="try">试试：点任务卡上的「输入」「缓存」两个圆点。</p>
       </div>
-      <div class="feat-demo">
-        <div class="win">
-          <div class="win-head"><i></i><i></i><i></i><span>成本 · 缓存命中</span></div>
-          <div class="win-body">
-            <div class="row between">
-              <div class="seg" id="d6-mode">
-                <button type="button" data-v="append" class="on">只追加</button>
-                <button type="button" data-v="shuffle">来回重排</button>
-              </div>
-              <button class="btn-s" id="d6-turn" type="button">再来一轮</button>
-            </div>
-            <div class="hit">
-              <div class="hit-num"><b id="d6-rate">0%</b><span class="small dim">本轮命中率</span></div>
-              <div class="hit-bar"><i id="d6-hitbar" style="width:0%"></i><u id="d6-restbar" style="width:100%"></u></div>
-              <div class="hit-meta" id="d6-meta"></div>
-            </div>
-            <div class="turns" id="d6-turns"></div>
-            <p class="small dim" style="margin:12px 0 0">演示数据：每轮输入按 12,000 tokens 算，命中部分不计费。</p>
-          </div>
-        </div>
-      </div>
+      <div class="feat-demo"><div class="shot-demo" id="d6"></div></div>
     </section>
 
     <section class="feat" id="f7">
@@ -259,34 +137,9 @@
           <li>表情包按分类放，每个分类只写「什么时候用」</li>
           <li>挑图按那句话匹配，不是按文件名</li>
         </ul>
-        <p class="try">试试：改个名字、换个脾气，再发一句「辛苦了」或「好了没」。</p>
+        <p class="try">试试：点「描述」那一行的圆点，看它靠什么挑图。</p>
       </div>
-      <div class="feat-demo">
-        <div class="win">
-          <div class="win-head"><i></i><i></i><i></i><span>人设 · 表情包</span></div>
-          <div class="win-body">
-            <div class="persona">
-              <div class="avatar" id="d7-avatar">N</div>
-              <div class="persona-form">
-                <span class="small dim">名字</span>
-                <input class="input" id="d7-name" value="Negi" maxlength="12" aria-label="它的名字">
-                <span class="small dim">脾气</span>
-                <div class="seg" id="d7-mood">
-                  <button type="button" data-v="warm" class="on">温和</button>
-                  <button type="button" data-v="snark">嘴硬</button>
-                  <button type="button" data-v="dry">干脆</button>
-                </div>
-              </div>
-            </div>
-            <div class="chat" id="d7-chat"></div>
-            <div class="shelf" id="d7-shelf"></div>
-            <div class="row" style="margin-top:12px">
-              <input class="input" id="d7-say" value="辛苦了" aria-label="说一句话">
-              <button class="btn-s btn-p" id="d7-send" type="button">发送</button>
-            </div>
-          </div>
-        </div>
-      </div>
+      <div class="feat-demo"><div class="shot-demo" id="d7"></div></div>
     </section>
 
     <section class="feat alt" id="f8">
@@ -299,26 +152,9 @@
           <li>转写模型装在你自己的机器上，音频不出本机</li>
           <li>转写出来的文字直接进会话，和打字一样</li>
         </ul>
-        <p class="try">试试：点一下「按住说话」，看转写怎么进会话（演示不录音）。</p>
+        <p class="try">试试：点输入框下面那个麦克风圆点。</p>
       </div>
-      <div class="feat-demo">
-        <div class="win">
-          <div class="win-head"><i></i><i></i><i></i><span>语音 · 本机转写</span></div>
-          <div class="win-body">
-            <div class="chat" id="d8-chat"></div>
-            <div class="pipe">
-              <span class="tag">麦克风</span><span class="arrow">→</span>
-              <span class="tag run">本机转写</span><span class="arrow">→</span>
-              <span class="tag">会话文本</span>
-              <span class="tag no">不上传云端</span>
-            </div>
-            <div class="row between" style="margin-top:12px">
-              <button class="btn-s btn-p" id="d8-mic" type="button">按住说话</button>
-              <span class="small dim">演示不录音，按一下或按住两秒都行</span>
-            </div>
-          </div>
-        </div>
-      </div>
+      <div class="feat-demo"><div class="shot-demo" id="d8"></div></div>
     </section>
 
     <section class="feat" id="f9">
@@ -331,26 +167,9 @@
           <li>受限档能写的只有它自己的会话目录，别处一律拒绝</li>
           <li>名单和档位随时可改，改完立即生效</li>
         </ul>
-        <p class="try">试试：把「群成员」调成完全信任，再点「试着写文件」。</p>
+        <p class="try">试试：点「受限」「全权限」两个圆点，看两档各自能做什么。</p>
       </div>
-      <div class="feat-demo">
-        <div class="win">
-          <div class="win-head"><i></i><i></i><i></i><span>权限 · 档位</span></div>
-          <div class="win-body">
-            <div class="who" id="d9-who"></div>
-            <div class="matrix" id="d9-matrix"></div>
-            <div class="row between" style="margin-top:12px">
-              <div class="seg" id="d9-target">
-                <button type="button" data-v="session">会话目录</button>
-                <button type="button" data-v="work" class="on">工作目录</button>
-                <button type="button" data-v="system">系统目录</button>
-              </div>
-              <button class="btn-s btn-p" id="d9-try" type="button">试着写文件</button>
-            </div>
-            <div class="result" id="d9-result"></div>
-          </div>
-        </div>
-      </div>
+      <div class="feat-demo"><div class="shot-demo" id="d9"></div></div>
     </section>
 
   </div>
@@ -394,7 +213,7 @@
 <footer>
   <div class="wrap">
     <span>Negi · 开源 · <a href="https://github.com/ZXY39/Negi">github.com/ZXY39/Negi</a></span>
-    <span>演示按脚本回应，数据为脱敏示例。</span>
+    <span>截图取自真实界面，数据为脱敏示例。</span>
   </div>
 </footer>
 
