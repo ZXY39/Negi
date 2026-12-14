@@ -401,7 +401,9 @@ function renderMemoryTextWithNoteTokens(text) {
 // note 正文是 Markdown：只读预览按 Markdown 排版，正文里的 note 句柄仍画成可点 chip。
 // 句柄先换成占位符、渲染完再回填：渲染器会转义文本，直接拿 HTML 去正则替换会误伤
 // 标签与属性。代码区（围栏块 / 行内代码）里的句柄只是示例文字，原样保留。
-const MEMORY_NOTE_PLACEHOLDER_RE = /\uE000h(\d+)\uE000/g;
+// 句柄占位符用 U+E001，与行内 Markdown 的 token 标记（U+E000）分开：后者会在
+// renderInlineMarkdown 结算时被清掉，共用会把 chip 一起清没。
+const MEMORY_NOTE_PLACEHOLDER_RE = /\uE001h(\d+)\uE001/g;
 
 function memoryNoteMarkdownWithHandles(value) {
     const source = String(value || "");
@@ -431,7 +433,7 @@ function memoryNoteMarkdownWithHandles(value) {
             const raw = String(match[0] || "");
             const token = String(match[1] || match[2] || match[3] || "").trim();
             tokens.push(token ? renderMemoryNoteHandleChip(token, raw) : esc(raw));
-            prepared += `\uE000h${tokens.length - 1}\uE000`;
+            prepared += `\uE001h${tokens.length - 1}\uE001`;
             index += raw.length;
             continue;
         }

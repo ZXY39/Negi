@@ -183,3 +183,19 @@ test("renderInlineMarkdown: 本地路径遇全角标点就地收尾", () => {
     assert.equal(html.includes("a.txt，"), false, html);
     assert.ok(html.includes("，后面的话"), html);
 });
+
+// 渲染占位符（私有区 U+E000）绝不能进链接：模型用 `\`` 嵌套反引号时 inline code 会被
+// 切错，切错后的 `e:` + `\` + 占位符会被本地路径正则当成盘符路径吞进链接文本，页面上
+// 显示成方块、复制路径也拿到假路径（会话 web:ceo-81a4fd000735 实案）。
+test("renderInlineMarkdown: 渲染占位符不进入链接文本", () => {
+    const { renderInlineMarkdown } = loadApp();
+    const html = renderInlineMarkdown("前缀 `x \\`note:\\` y` 结尾");
+    assert.equal(html.includes("\uE000"), false, html);
+    assert.equal(html.includes("msg-path-link"), false, html);
+});
+
+test("renderInlineMarkdown: 裸网址不吞渲染占位符", () => {
+    const { renderInlineMarkdown } = loadApp();
+    const html = renderInlineMarkdown("见 https://example.com/\uE000 这里");
+    assert.equal(html.includes("\uE000"), false, html);
+});

@@ -3514,7 +3514,9 @@ function autolinkMarkdownText(text, tokens) {
     let output = String(text || "");
     // 句子边界字符集：全角标点本身就是中文句子的分隔符，半角 , ; 也按边界处理。
     // 半角 . : ! ? 不列进来：域名点、端口与查询串都靠它们，只能按「尾部标点」剥离。
-    const stopChars = "\\s<>\"'`|）】》，。；：！？、…～「」『』【】（）《》〈〉“”‘’,;";
+    // 渲染占位符（私有区 U+E000 / 记忆页句柄占位 U+E001）也是边界：它们只该活在本次
+    // 解析里，被路径/网址正则吞进链接就会出现无字形的方块字符（会话 web:ceo-81a4fd000735 的乱码实案）。
+    const stopChars = "\\s<>\"'`|）】》，。；：！？、…～「」『』【】（）《》〈〉“”‘’,;" + MD_TOKEN_MARKER + "\uE001";
     output = output.replace(new RegExp(`https?://[^${stopChars}]+`, "g"), (match) => {
         const trailingMatch = match.match(/[.,;:!?]+$/);
         const trailing = trailingMatch ? trailingMatch[0] : "";
@@ -3605,7 +3607,11 @@ function renderInlineMarkdown(value, { allowLinks = true } = {}) {    let text =
     text = text.replace(/(^|[\s(])\*([^*\n][^*\n]*?)\*(?=($|[\s).,!?:;]))/g, "$1<em>$2</em>");
     text = text.replace(/(^|[\s(])_([^_\n][^_\n]*?)_(?=($|[\s).,!?:;]))/g, "$1<em>$2</em>");
 
-    return text.replace(new RegExp(`${MD_TOKEN_MARKER}(\\d+)${MD_TOKEN_MARKER}`, "g"), (_match, index) => tokens[Number(index)] || "");
+    return text
+        .replace(new RegExp(`${MD_TOKEN_MARKER}(\\d+)${MD_TOKEN_MARKER}`, "g"), (_match, index) => tokens[Number(index)] || "")
+        // 结算后仍残留的占位符（切错的文本里落单的标记）不能交给浏览器：私有区没有
+        // 字形，只会显示成方块。正文本来就不该出现这个字符，清掉不会伤到正常文本。
+        .split(MD_TOKEN_MARKER).join("");
 }
 
 function isMarkdownTableSeparator(line) {
