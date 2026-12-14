@@ -19,11 +19,15 @@
     if (frame.dataset.loaded) return;
     const iframe = frame.querySelector('iframe');
     frame.dataset.loaded = '1';
-    iframe.addEventListener('load', () => {
-      if (iframe.getAttribute('src') === 'about:blank') return;
-      frame.classList.add('ready');
-      autoplay(frame);
-    });
+    // 监听器只绑一次：卸载再加载时重复绑定会让一次加载触发多次自动播放。
+    if (!iframe.dataset.bound) {
+      iframe.dataset.bound = '1';
+      iframe.addEventListener('load', () => {
+        if (iframe.getAttribute('src') === 'about:blank') return;
+        frame.classList.add('ready');
+        autoplay(frame);
+      });
+    }
     iframe.src = iframe.dataset.src;
   }
 
