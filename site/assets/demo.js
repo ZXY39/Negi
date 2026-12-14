@@ -20,7 +20,7 @@
     iframe.src = 'about:blank';
   }
 
-  // 演示页是九份真实前端，滚动到附近才加载、离远了就释放，避免一次开九份。
+  // 演示页是八份真实前端，滚动到附近才加载、离远了就释放，避免一次开八份。
   function update() {
     const height = window.innerHeight;
     frames.forEach((frame) => {
@@ -35,21 +35,61 @@
   window.addEventListener('resize', update);
   update();
 
+  function demoApi(button) {
+    const frame = button.closest('.demo').querySelector('.demo-frame');
+    load(frame);
+    return frame.querySelector('iframe');
+  }
+
+  // 前端起得比一次点击慢：动作重试到接口真的在。
+  function withApi(button, run) {
+    const iframe = demoApi(button);
+    const attempt = (tries) => {
+      const api = iframe.contentWindow && iframe.contentWindow.__demo;
+      if (api) { run(api); return; }
+      if (tries > 0) setTimeout(() => attempt(tries - 1), 500);
+    };
+    attempt(12);
+  }
+
+  const NEW_FILE = '选题清单.csv';
+
+  function dropFile(button) {
+    const list = button.closest('.folder-sim').querySelector('[data-folder-files]');
+    if (!list) return;
+    const item = document.createElement('li');
+    item.className = 'is-new';
+    item.textContent = NEW_FILE;
+    list.appendChild(item);
+    item.scrollIntoView({ block: 'nearest' });
+  }
+
   document.querySelectorAll('[data-action]').forEach((button) => {
     button.addEventListener('click', () => {
-      const frame = button.closest('.demo').querySelector('.demo-frame');
-      const iframe = frame.querySelector('iframe');
-      load(frame);
       const action = button.dataset.action;
-      const attempt = (tries) => {
-        const api = iframe.contentWindow && iframe.contentWindow.__demo;
-        if (api) {
-          if (!action.startsWith('send:')) { api.run(action); return; }
-          if (api.send(action.slice(5))) return;
-        }
-        if (tries > 0) setTimeout(() => attempt(tries - 1), 500);
-      };
-      attempt(12);
+      if (action === 'drop') dropFile(button);
+      withApi(button, (api) => api.run(action));
+    });
+  });
+
+  document.querySelectorAll('[data-view]').forEach((button) => {
+    button.addEventListener('click', () => {
+      withApi(button, (api) => {
+        const view = button.dataset.view;
+        const attempt = (tries) => {
+          if (api.openView(view) || tries <= 0) return;
+          setTimeout(() => attempt(tries - 1), 300);
+        };
+        attempt(40);
+      });
+    });
+  });
+
+  document.querySelectorAll('[data-zoom]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const frame = button.closest('.demo').querySelector('.demo-frame');
+      const zoomed = frame.classList.toggle('is-zoomed');
+      button.textContent = zoomed ? '还原' : '放大';
     });
   });
 

@@ -1,18 +1,32 @@
-/* 离线演示层：拦掉 fetch 与 WebSocket，用一份演示状态驱动真实前端。
+/* 离线演示层：拦掉 fetch 与 WebSocket，用一份手写演示状态驱动真实前端。
  *
- * - 静态视图（记忆、表情包、外部、沙箱、模型、Skill、Tool、日志…）走 fixtures.js 里裁剪过的录制响应。
- * - 会话、任务、节点树由下面这份演示状态实时生成，并按时间推帧：
- *   发消息 → 工具行逐步出现 → 回复流式出来 → 任务卡更新；节点树逐个节点跑完。
- * - window.__demo 给外层页面用：send(文字) 走真实输入框，run(动作) 触发脚本，openView(板块) 切视图。
+ * - 静态视图（配置、资源、表情包、审计、沙箱…）走 data/*.js 里手写的虚构数据。
+ * - 会话、任务、节点树、记忆三列、模型链由下面的演示状态实时生成，并按时间推帧：
+ *   发消息 → 工具行逐步出现 → 回复流式出来；注入消息 → 会话被唤醒；模型链降级 → 重试浮标 + 徽标切换。
+ * - window.__demo 给外层页面用：run(动作) 触发脚本，send(文字) 走真实输入框，openView(板块) 切视图。
  */
 (() => {
-  const FIXTURES = window.__MOCK_FIXTURES__ || {};
-  const DEMO = window.__DEMO__ || { sessions: [], tasks: [], tree: [], node_trace: {} };
+  const DATA = window.__MOCK_DATA__ || {};
   const params = new URLSearchParams(location.search);
-  const MODE = params.get('demo') || 'ceo';
+  // 内嵌的沙箱页没有自己的 demo 参数：跟着外层那一块的模式走。
+  const outerMode = (() => {
+    try {
+      const host = window.parent && window.parent !== window ? window.parent : null;
+      return host ? String(host.__demo?.mode || '') : '';
+    } catch (error) {
+      return '';
+    }
+  })();
+  const MODE = params.get('demo') || outerMode || 'ceo';
   const AUTO = params.get('auto') !== '0';
   const MISSES = (window.__MOCK_MISSES__ = []);
-  const DEMO_TASK = 'task:demo0001';
+  const SESSIONS = DATA.__sessions || { list: [], scripts: {}, active: '', activeByMode: {} };
+  const TASKS = DATA.__tasks || { list: [], tree: [], trace: {}, demoTaskId: '', longTermTaskId: '' };
+  const MEMORY = DATA.__memory || { queue: [], processed: [], failed: [], results: {}, makeBatch: null };
+  const MODELS = DATA.__models || { chain: [], items: {} };
+  const DEMO_TASK = TASKS.demoTaskId;
+  const SEED_TIME = '2026-12-14T15:00:00';
+  const IS_SANDBOX_PAGE = /sandbox\.html$/.test(location.pathname);
 
   const nowIso = () => new Date().toISOString();
   const jsonResponse = (data, status = 200) =>
@@ -28,7 +42,7 @@
     /* 没有 mediaDevices 时前端本来就不录音 */
   }
 
-  /* 九个 iframe 同源，共用 localStorage 会互相串视图：每个 iframe 用自己的内存存储。 */
+  /* 多个 iframe 同源，共用 localStorage 会互相串视图：每个 iframe 用自己的内存存储。 */
   const memoryStorage = () => {
     const data = new Map();
     return {
@@ -50,28 +64,32 @@
   /* ------------------------------------------------------------ 状态 */
 
   const state = {
-    sessions: DEMO.sessions.map((session) => ({
+    sessions: SESSIONS.list.map((session) => ({
       ...session,
       running: false,
-      messages: session.messages.map(([role, content], index) => ({
-        role,
-        content,
+      messages: session.messages.map((message, index) => ({
+        ...message,
         turn_id: `seed-${index}`,
-        timestamp: '2026-12-14T15:00:00',
+        timestamp: SEED_TIME,
       })),
     })),
-    tasks: DEMO.tasks.map((task) => ({
-      ...task,
-      tokens: { input: task.tokens[0], output: task.tokens[1], cache: task.tokens[2], calls: task.tokens[3] },
-    })),
+    tasks: TASKS.list.map((task) => ({ ...task, tokens: { ...task.tokens } })),
     nodes: {},
     snapshotVersion: 1,
-    activeSessionId: DEMO.active_session_id,
+    activeSessionId: SESSIONS.activeByMode[MODE] || SESSIONS.active || (SESSIONS.list[0] || {}).session_id || '',
     turnSeq: 0,
     taskSeq: 0,
+    memory: {
+      queue: MEMORY.queue.map((item) => ({ ...item })),
+      processed: MEMORY.processed.map((item) => ({ ...item })),
+      failed: MEMORY.failed.map((item) => ({ ...item })),
+      batchSeq: 0,
+    },
+    chain: MODELS.chain.slice(),
+    modelIndex: 0,
   };
 
-  DEMO.tree.forEach(([nodeId, parent, title, goal]) => {
+  TASKS.tree.forEach(([nodeId, parent, title, goal]) => {
     state.nodes[nodeId] = {
       node_id: nodeId,
       task_id: DEMO_TASK,
@@ -86,7 +104,7 @@
   const activeSession = () => sessionById(state.activeSessionId) || state.sessions[0];
   const taskById = (id) => state.tasks.find((item) => item.task_id === id);
 
-  /* 表情包图片走 <img>，不经过 fetch：把真实图片地址换成本地占位图。 */
+  /* 表情包图片走 <img>，不经过 fetch：把图片地址换成本地占位图。 */
   const STICKER_PLACEHOLDER = `data:image/svg+xml;utf8,${encodeURIComponent(
     "<svg xmlns='http://www.w3.org/2000/svg' width='96' height='96'><rect width='96' height='96' rx='12' fill='#eef1f3'/><circle cx='48' cy='42' r='17' fill='#cfd6db'/><rect x='28' y='68' width='40' height='6' rx='3' fill='#cfd6db'/></svg>",
   )}`;
@@ -129,7 +147,7 @@
       session_origin: session.origin,
       channel_id: session.channel,
       chat_type: session.family === 'channel' ? 'group' : 'direct',
-      trust: 'owner',
+      trust: session.trust || 'owner',
       is_readonly: false,
       can_message: true,
       can_rename: true,
@@ -154,9 +172,15 @@
 
   function sessionsResponse() {
     const active = activeSession();
+    const items = state.sessions.map(sessionItem);
+    if (IS_SANDBOX_PAGE) {
+      // 沙箱页自己挑列表里的第一个会话：把本块要演示的那个排到最前。
+      const index = items.findIndex((item) => item.session_id === active.session_id);
+      if (index > 0) items.unshift(items.splice(index, 1)[0]);
+    }
     return {
       ok: true,
-      items: state.sessions.map(sessionItem),
+      items,
       channel_groups: channelGroups(),
       active_session_id: active.session_id,
       active_session_family: active.family,
@@ -168,9 +192,10 @@
       role: message.role,
       content: message.content,
       turn_id: message.turn_id,
-      sender_label: message.role === 'user' ? '你' : 'Negi',
+      sender_label: message.sender_label || (message.role === 'user' ? '你' : 'Negi'),
       sender_id: message.role === 'user' ? 'demo-user' : 'demo-agent',
       timestamp: message.timestamp,
+      ...(message.silent_reply ? { silent_reply: true, silent_reason: message.silent_reason || '' } : {}),
     }));
   }
 
@@ -363,7 +388,7 @@
   }
 
   function nodeDetail(node) {
-    const steps = (DEMO.node_trace[node.node_id] || []).map(([tool, args, out], index) => ({
+    const steps = (TASKS.trace[node.node_id] || []).map(([tool, args, out], index) => ({
       tool_call_id: `${node.node_id}-call-${index + 1}`,
       tool_name: tool,
       arguments_text: args,
@@ -421,6 +446,48 @@
     };
   }
 
+  /* ------------------------------------------------------------ 模型链 */
+
+  const currentModel = () => MODELS.items[state.chain[state.modelIndex]] || MODELS.items[state.chain[0]] || {
+    key: 'demo-main',
+    name: '示例主模型',
+    provider_model: 'demo:main-v1',
+    context_window_tokens: 200000,
+  };
+
+  function diagnostics() {
+    const item = currentModel();
+    return {
+      final_request_tokens: 48200,
+      max_context_tokens: item.context_window_tokens,
+      trigger_tokens: 160000,
+      effective_trigger_tokens: 160000,
+      effective_input_tokens: 46800,
+      estimate_source: 'frontdoor_preflight',
+      provider_model: item.provider_model,
+      resolved_model_key: item.key,
+      observed_provider_model: item.provider_model,
+      observed_input_truth: { provider_model: item.provider_model },
+      applied: true,
+    };
+  }
+
+  function preflightItem() {
+    const item = currentModel();
+    const estimated = 48200;
+    return {
+      context_window_tokens: item.context_window_tokens,
+      estimated_total_tokens: estimated,
+      provider_model: item.provider_model,
+      ratio: estimated / item.context_window_tokens,
+      resolved_model_key: item.key,
+      trigger_tokens: 160000,
+      would_trigger_token_compression: false,
+      would_exceed_context_window: false,
+      missing_context_window: false,
+    };
+  }
+
   /* ------------------------------------------------------------ fetch */
 
   const shapeOf = (path) =>
@@ -429,16 +496,8 @@
       .replace(/node(?::|%3A)[0-9a-f]+/gi, 'node:{n}')
       .replace(/(?:web|ext|internal)(?::|%3A)[^/]+/gi, '{s}');
 
-  function applyIds(entry, path) {
-    let body = entry.body;
-    const wanted = (path.match(/(?:web|ext|internal)(?::|%3A)[^/]+/i) || [])[0];
-    if (wanted) {
-      const decoded = decodeURIComponent(wanted);
-      ['ext', 'web', 'internal'].forEach((prefix) => {
-        body = body.split(`${prefix}:示例会话示例编号`).join(decoded);
-      });
-    }
-    return new Response(body, { status: entry.status || 200, headers: { 'Content-Type': entry.contentType || 'application/json' } });
+  function memoryPage(items, extra = {}) {
+    return { ok: true, items, total: items.length, has_more: false, ...extra };
   }
 
   function route(method, path, search) {
@@ -452,6 +511,31 @@
       const session = sessionById(match[1]) || activeSession();
       state.activeSessionId = session.session_id;
       return jsonResponse({ ok: true, session_id: session.session_id, item: sessionItem(session) });
+    }
+    if ((match = decoded.match(/^\/api\/ceo\/sessions\/(.+?)\/links$/))) {
+      return jsonResponse({ ok: true, session_id: match[1], linked: [match[1]], short_ids: { [match[1]]: 'demo0001' } });
+    }
+    if ((match = decoded.match(/^\/api\/ceo\/sessions\/(.+?)\/model-selection$/))) {
+      return jsonResponse({
+        ok: true,
+        session_id: match[1],
+        mode: 'chain',
+        model_key: '',
+        pinned_available: true,
+        model_keys: [],
+        route_entries: [],
+        is_session_chain: true,
+        chain_unavailable_keys: [],
+      });
+    }
+    if ((match = decoded.match(/^\/api\/ceo\/sessions\/(.+?)\/composer-preflight$/))) {
+      return jsonResponse({ ok: true, session_id: match[1], item: preflightItem() });
+    }
+    if ((match = decoded.match(/^\/api\/ceo\/sessions\/(.+?)\/sandbox$/))) {
+      const session = sessionById(match[1]);
+      const owner = !session || session.trust === 'owner';
+      const build = owner ? DATA.__sessionSandbox?.owner : DATA.__sessionSandbox?.restricted;
+      return jsonResponse({ ok: true, item: build ? build(match[1]) : null });
     }
     if ((match = decoded.match(/^\/api\/ceo\/sessions\/(.+?)\/tool-jobs$/))) {
       return jsonResponse({ ok: true, session_id: match[1], count: 0, items: [], finished: [] });
@@ -530,6 +614,22 @@
       return jsonResponse({ ok: true, message_list: [], sent_message_list: [] });
     }
 
+    if (path === '/api/memory/queue') return jsonResponse(memoryPage(state.memory.queue));
+    if (path === '/api/memory/processed') return jsonResponse(memoryPage(state.memory.processed));
+    if (path === '/api/memory/failed') return jsonResponse(memoryPage(state.memory.failed, { mutations_enabled: true }));
+    if (path === '/api/memory/payload') return jsonResponse({ ok: true, item: { text: '', end_char: 0, start_char: 1 } });
+
+    if (path === '/api/audit/events') {
+      const events = DATA.__auditEvents || [];
+      if (search.includes('since=')) return jsonResponse({ ok: true, items: [], total: events.length, has_more: false });
+      const limit = Number(new URLSearchParams(search).get('limit') || events.length) || events.length;
+      return jsonResponse({ ok: true, items: events.slice(0, limit), total: events.length, has_more: false });
+    }
+
+    if ((match = decoded.match(/^\/api\/resources\/stickers\/packs\/([^/]+)$/))) {
+      const pack = (DATA.__stickerPacks || {})[match[1]];
+      return pack ? jsonResponse({ ok: true, item: pack }) : jsonResponse({ ok: false, error: 'not_found' }, 404);
+    }
     if (path.startsWith('/api/resources/stickers/image')) {
       const gif = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
       const binary = atob(gif);
@@ -538,11 +638,10 @@
       return new Response(bytes, { status: 200, headers: { 'Content-Type': 'image/gif' } });
     }
 
-    const key = `${method} ${path}${search ? `?${search}` : ''}`;
-    const entry = FIXTURES[key] || FIXTURES[`${method} ${path}`] || FIXTURES[`${method} ${shapeOf(path)}`];
-    if (entry) return applyIds(entry, path);
+    const entry = DATA[`${method} ${path}${search ? `?${search}` : ''}`] || DATA[`${method} ${path}`] || DATA[`${method} ${shapeOf(path)}`];
+    if (entry) return jsonResponse(entry);
 
-    MISSES.push(key);
+    MISSES.push(`${method} ${path}${search ? `?${search}` : ''}`);
     return jsonResponse({ ok: true, items: [], item: null });
   }
 
@@ -598,7 +697,13 @@
         const texts = Array.isArray(message.messages)
           ? message.messages.map((item) => item && item.text)
           : [message.text];
-        runTurn(session, texts.filter(Boolean).join('\n'));
+        const text = texts.filter(Boolean).join('\n');
+        // 前端是「先发 WS、再画气泡、再起回合」：同步回帧会赶在气泡前面，多插出一个回合。
+        setTimeout(() => {
+          const plan = pendingPlan || planFor(text);
+          pendingPlan = null;
+          runTurn(session, plan, { degrade: !!plan.degrade });
+        }, 60);
       }
     }
 
@@ -671,20 +776,20 @@
       emit(socket, type, data, { channel: 'ceo', session_id: sessionId }));
   }
 
-  function stateFrame(session, running, turnId = '') {
+  function stateFrame(session, running, turnId = '', source = 'user') {
     return {
       state: {
         status: running ? 'running' : 'idle',
         is_running: running,
         paused: false,
-        source: 'user',
+        source,
         turn_id: turnId,
         compression: null,
         pending_tool_calls: [],
         pending_interrupts: [],
         queued_follow_up_messages: [],
       },
-      source: 'user',
+      source,
       turn_id: turnId,
     };
   }
@@ -705,77 +810,140 @@
     });
   }
 
-  function toolFrame(session, turnId, tool, status, index) {
+  function toolFrame(session, turnId, tool, status, index, source) {
+    const errored = status === 'error';
     return {
       kind: 'tool_start',
       tool_name: tool.name,
       tool_call_id: `${turnId}-tool-${index + 1}`,
       status,
-      text: status === 'success' ? '完成' : '运行中',
+      text: errored ? JSON.stringify({ error: tool.error || '工具调用被拒绝' }) : (status === 'success' ? '完成' : '运行中'),
       arguments_text: tool.args,
       output_text: status === 'success' ? tool.out : '',
       output_preview_text: status === 'success' ? tool.out : '',
       turn_seq: index + 1,
       timestamp: nowIso(),
-      elapsed_seconds: status === 'success' ? tool.seconds : null,
-      source: 'user',
+      elapsed_seconds: status === 'running' ? null : tool.seconds,
+      source,
       turn_id: turnId,
     };
   }
 
-  function planFor(text) {
-    if (/派|任务|整理|初稿|周报|交付/.test(text)) {
-      return {
-        tools: [
-          { name: 'create_async_task', args: `交办：${text.slice(0, 24)}`, out: '已派出，任务号已生成，拆成 3 个节点并行做', seconds: 1.3 },
-          { name: 'read_file', args: '读取 资料一.md', out: '已读 1 份，提取 5 条要点', seconds: 0.9 },
-        ],
-        reply: '收到，已派出：拆成 3 个节点并行做，做完会主动回你。任务卡已经出现在任务大厅里，点开就是节点树。',
-        dispatch: true,
-      };
-    }
-    if (/记忆|规则|口径|记住/.test(text)) {
-      return {
-        tools: [{ name: 'memory_write', args: `写入规则：${text.slice(0, 20)}`, out: '已写入记忆库，所有会话同步', seconds: 1.1 }],
-        reply: '收到，这条写进规则了，以后每个会话开工都带着它。',
-      };
-    }
+  function inflightTurn(turnId, plan, source, senderLabel, injected = false, extra = {}) {
     return {
-      tools: [{ name: 'read_file', args: '读取 会话目录', out: '已读 3 个文件', seconds: 0.8 }],
-      reply: '收到，我在做，做完把结果发回会话。',
+      turn_id: turnId,
+      source,
+      status: 'running',
+      assistant_text: '',
+      // 用户自己发的消息前端已经画了气泡：这里再带一份会被当成补充消息提升，把气泡挪到回合后面。
+      user_messages: injected ? [{
+        content: plan.text,
+        timestamp: nowIso(),
+        attachments: [],
+        sender_label: senderLabel,
+        sender_id: 'demo-sender',
+        turn_id: turnId,
+      }] : [],
+      user_message: injected ? plan.text : '',
+      turns: [],
+      compression: null,
+      model_retry_status: null,
+      last_error: null,
+      frontdoor_token_preflight_diagnostics: diagnostics(),
+      usage: null,
+      actual_request_message_count: 0,
+      interrupts: [],
+      reasoning: null,
+      ...extra,
     };
   }
 
-  function runTurn(session, text) {
-    if (!session || !text) return;
+  const genericPlan = (text) => ({
+    text,
+    tools: [{ name: 'read_file', args: '读取 会话目录', out: '已读 3 个文件', seconds: 0.8 }],
+    reply: '收到，我在做，做完把结果发回会话。',
+  });
+
+  function planFor(text) {
+    const scripts = SESSIONS.scripts || {};
+    if (MODE === 'chain' && scripts.chain) return scripts.chain;
+    if (MODE === 'restricted' && scripts.restricted) return scripts.restricted;
+    if (MODE === 'ceo' && scripts.exchange) {
+      if (/初稿|整理|派|交付/.test(text)) return scripts.exchange.send;
+    }
+    return genericPlan(text);
+  }
+
+  let pendingPlan = null;
+
+  function runTurn(session, plan, { source = 'user', senderLabel = '你', injected = false, degrade = false } = {}) {
+    if (!session || !plan || !plan.text) return;
     state.turnSeq += 1;
     const turnId = `turn-${state.turnSeq}`;
-    const plan = planFor(text);
     session.running = true;
-    session.messages.push({ role: 'user', content: text, turn_id: turnId, timestamp: nowIso() });
-    session.preview_text = text;
+    session.messages.push({ role: 'user', content: plan.text, sender_label: senderLabel, turn_id: turnId, timestamp: nowIso() });
+    session.preview_text = plan.text;
     pushSessions(session);
-    emitCeo(session.session_id, 'ceo.state', stateFrame(session, true, turnId));
+    emitCeo(session.session_id, 'ceo.state', stateFrame(session, true, turnId, source));
+    if (injected) {
+      // 注入的消息不是用户打的：重推一帧快照，让它按真实路径画成带来源的用户气泡并起回合。
+      emitCeo(session.session_id, 'snapshot.ceo', {
+        messages: snapshotMessages(session),
+        partial: false,
+        inflight_turn: inflightTurn(turnId, plan, source, senderLabel, true),
+        preserved_turn: null,
+        compression: null,
+      });
+    }
 
     let clock = 500;
-    plan.tools.forEach((tool, index) => {
-      at(clock, () => emitCeo(session.session_id, 'ceo.agent.tool', toolFrame(session, turnId, tool, 'running', index)));
-      at(clock + 1300, () => emitCeo(session.session_id, 'ceo.agent.tool', toolFrame(session, turnId, tool, 'success', index)));
+    if (degrade) {
+      emitCeo(session.session_id, 'ceo.turn.patch', { inflight_turn: inflightTurn(turnId, plan, source, senderLabel), preserved_turn: null, compression: null });
+      at(700, () => {
+        const last = new Date();
+        const next = new Date(last.getTime() + 2000);
+        emitCeo(session.session_id, 'ceo.turn.patch', {
+          inflight_turn: inflightTurn(turnId, plan, source, senderLabel, false, {
+            model_retry_status: {
+              state: 'retrying',
+              retry_count: 1,
+              chain_round: 1,
+              delay_seconds: 2,
+              error_message: plan.error || '上游超时',
+              model_refs: state.chain.slice(),
+              last_retry_at: last.toISOString(),
+              next_retry_at: next.toISOString(),
+            },
+          }),
+          preserved_turn: null,
+          compression: null,
+        });
+      });
+      at(2600, () => {
+        state.modelIndex = Math.min(state.modelIndex + 1, state.chain.length - 1);
+        emitCeo(session.session_id, 'ceo.turn.patch', { inflight_turn: inflightTurn(turnId, plan, source, senderLabel), preserved_turn: null, compression: null });
+      });
+      clock = 3000;
+    }
+
+    (plan.tools || []).forEach((tool, index) => {
+      at(clock, () => emitCeo(session.session_id, 'ceo.agent.tool', toolFrame(session, turnId, tool, 'running', index, source)));
+      at(clock + 1300, () => emitCeo(session.session_id, 'ceo.agent.tool', toolFrame(session, turnId, tool, tool.error ? 'error' : 'success', index, source)));
       clock += 1600;
     });
 
-    const chunks = plan.reply.match(/.{1,12}/gs) || [plan.reply];
+    const chunks = String(plan.reply || '').match(/.{1,12}/gs) || [plan.reply];
     const start = clock + 250;
     chunks.forEach((chunk, index) => {
       at(start + index * 80, () =>
-        emitCeo(session.session_id, 'ceo.reply.delta', { seq: index + 1, turn_id: turnId, source: 'user', text: chunk }));
+        emitCeo(session.session_id, 'ceo.reply.delta', { seq: index + 1, turn_id: turnId, source, text: chunk }));
     });
 
     at(start + chunks.length * 80 + 250, () => {
       emitCeo(session.session_id, 'ceo.reply.final', {
         text: plan.reply,
         turn_id: turnId,
-        source: 'user',
+        source,
         silent_reply: false,
         follow_up_interrupt: false,
         user_messages: [],
@@ -785,17 +953,41 @@
       session.messages.push({ role: 'assistant', content: plan.reply, turn_id: turnId, timestamp: nowIso() });
       session.preview_text = plan.reply;
       session.running = false;
-      emitCeo(session.session_id, 'ceo.state', stateFrame(session, false, turnId));
+      emitCeo(session.session_id, 'ceo.state', stateFrame(session, false, turnId, source));
       pushSessions(session);
-      if (plan.dispatch) createTask(text);
+      if (plan.dispatch) createTask(plan.text);
       at(700, expandToolRow);
     });
   }
 
+  function runSilent(session, plan) {
+    if (!session || session.running) return;
+    state.turnSeq += 1;
+    const turnId = `turn-${state.turnSeq}`;
+    session.messages.push({ role: 'assistant', content: plan.text, turn_id: turnId, timestamp: nowIso(), silent_reply: true, silent_reason: '' });
+    session.preview_text = plan.text;
+    emitCeo(session.session_id, 'ceo.reply.final', {
+      text: plan.text,
+      turn_id: turnId,
+      source: 'cron',
+      silent_reply: true,
+      silent_reason: '',
+      follow_up_interrupt: false,
+      user_messages: [],
+      turns: [],
+      timestamp: nowIso(),
+    });
+    pushSessions(session);
+  }
+
   function expandToolRow() {
-    const rows = [...document.querySelectorAll('.interaction-step')];
-    const row = rows[rows.length - 1];
-    if (row && row.getAttribute('aria-expanded') !== 'true' && !row.querySelector('.interaction-step-detail')) row.click();
+    // 收尾后执行流程框默认折叠：先展开这一轮的流程框，再点开最后一颗工具芯片，失败原因才看得见。
+    const flows = [...document.querySelectorAll('details.interaction-flow')];
+    const flow = flows[flows.length - 1];
+    if (flow && !flow.open) flow.open = true;
+    const chips = [...document.querySelectorAll('.task-trace-round-chip')];
+    const chip = chips[chips.length - 1];
+    if (chip && chip.dataset.outputExpanded !== 'true') chip.click();
   }
 
   /* ------------------------------------------------------------ 脚本：任务与节点树 */
@@ -838,8 +1030,9 @@
 
   function startTokenTicker() {
     const tick = () => {
-      const running = state.tasks.filter((task) => task.status === 'in_progress' && !task.paused);
-      running.forEach((task) => bumpTokens(task, 2600 + Math.floor(Math.random() * 2400), 180 + Math.floor(Math.random() * 260), 2200));
+      state.tasks
+        .filter((task) => task.status === 'in_progress' && !task.paused)
+        .forEach((task) => bumpTokens(task, 2600 + Math.floor(Math.random() * 2400), 180 + Math.floor(Math.random() * 260), 2200));
       at(1800, tick);
     };
     at(1500, tick);
@@ -865,6 +1058,7 @@
     const root = state.nodes['node:demo-root'];
     const children = ['node:demo-a', 'node:demo-b', 'node:demo-c'].map((id) => state.nodes[id]);
     task.status = 'in_progress';
+    task.finished = '';
     task.updated = nowIso();
     emitHall('task.summary.patch', { task: taskItem(task) });
     emitDetail(task.task_id, 'task.summary.patch', { task: taskItem(task) });
@@ -874,7 +1068,7 @@
     patchLive(task.task_id, ['node:demo-root'], 'before_model', []);
 
     let clock = 900;
-    children.forEach((node, index) => {
+    children.forEach((node) => {
       at(clock, () => {
         patchNode(node, 'running');
         patchLive(task.task_id, [node.node_id], 'tool_running', [
@@ -908,7 +1102,7 @@
   }
 
   function startWakeLoop() {
-    const task = taskById('task:demo0004');
+    const task = taskById(TASKS.longTermTaskId);
     if (!task) return;
     const wake = () => {
       task.standby = false;
@@ -926,7 +1120,70 @@
         at(4200, wake);
       });
     };
-    at(2000, wake);
+    at(1200, wake);
+  }
+
+  /* ------------------------------------------------------------ 脚本：记忆三列 */
+
+  function refreshMemory() {
+    if (typeof window.loadMemoryView === 'function') window.loadMemoryView({ force: true, quiet: true });
+  }
+
+  function settleQueueHead(head) {
+    state.memory.queue.shift();
+    const result = (MEMORY.results || {})[head.request_id];
+    if (!result || typeof MEMORY.makeBatch !== 'function') return;
+    state.memory.batchSeq += 1;
+    const finished = new Date();
+    const started = new Date(finished.getTime() - Number(result.duration_ms || 4000));
+    state.memory.processed.unshift(MEMORY.makeBatch(`write_demo_batch_live_${state.memory.batchSeq}`, {
+      ...result,
+      processed_at: finished.toISOString(),
+      started_at: started.toISOString(),
+      request_ids: [head.request_id],
+      payload_texts: [head.payload_text],
+      decision_sources: [head.decision_source || 'self'],
+      trigger_sources: ['user'],
+    }));
+  }
+
+  let memoryLoopToken = 0;
+
+  function startMemoryLoop() {
+    memoryLoopToken += 1;
+    const token = memoryLoopToken;
+    const step = () => {
+      if (token !== memoryLoopToken) return;
+      const head = state.memory.queue[0];
+      if (!head) {
+        // 演示是循环的：队列跑空后隔几秒重放，滚到这块时总能看到处理过程。
+        at(6000, () => { if (token === memoryLoopToken) replayMemory(); });
+        return;
+      }
+      head.status = 'processing';
+      head.processing_started_at = head.processing_started_at || nowIso();
+      if (!head.live_progress) {
+        head.live_progress = { rounds: 0, usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 }, phase: 'apply', group_index: 0, group_total: 2 };
+      }
+      const progress = head.live_progress;
+      progress.rounds += 1;
+      progress.usage.input_tokens += 6200 + progress.rounds * 400;
+      progress.usage.output_tokens += 380 + progress.rounds * 60;
+      progress.usage.cache_read_tokens += 4300;
+      progress.group_index = Math.min(progress.group_total, progress.rounds);
+      if (progress.rounds >= 4) settleQueueHead(head);
+      refreshMemory();
+      at(1400, step);
+    };
+    at(1200, step);
+  }
+
+  function replayMemory() {
+    state.memory.queue = MEMORY.queue.map((item) => ({ ...item, live_progress: null }));
+    state.memory.processed = MEMORY.processed.map((item) => ({ ...item }));
+    state.memory.batchSeq = 0;
+    refreshMemory();
+    startMemoryLoop();
   }
 
   /* ------------------------------------------------------------ 对外接口 */
@@ -969,45 +1226,74 @@
     if (tries > 0) setTimeout(() => retry(fn, tries - 1, delay), delay);
   }
 
-  function send(text, tries = 8) {
+  function send(text, plan = null, tries = 8) {
     const box = document.getElementById('ceo-input');
     if (!box) return false;
     const before = state.turnSeq;
+    if (plan) pendingPlan = plan;
     const proto = box instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto, 'value').set.call(box, text);
     box.dispatchEvent(new Event('input', { bubbles: true }));
     box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
     // 前端还没接好发送时，输入框会留着字：隔一会儿再发一次，直到真的发出去。
     setTimeout(() => {
-      if (state.turnSeq === before && box.value && tries > 0) send(text, tries - 1);
+      if (state.turnSeq === before && box.value && tries > 0) send(text, plan, tries - 1);
     }, 500);
     return true;
   }
 
+  const scripts = SESSIONS.scripts || {};
+
   window.__demo = {
     mode: MODE,
-    send,
+    send: (text) => send(text),
     openView,
     openTask,
     expandRail,
     expandLongTerm,
     run(action) {
+      const session = activeSession();
       if (action === 'tree') {
         retry(() => {
           if (!openTask()) return false;
           setTimeout(runTree, 700);
           return true;
         });
+      } else if (action === 'wake') {
+        startWakeLoop();
+      } else if (action === 'tokens') {
+        state.tasks.forEach((task) => { if (task.status === 'in_progress') bumpTokens(task); });
+      } else if (action === 'inbound' && scripts.exchange) {
+        runTurn(session, scripts.exchange.inbound, { source: 'session', senderLabel: scripts.exchange.inbound.sender_label, injected: true });
+      } else if (action === 'send' && scripts.exchange) {
+        send(scripts.exchange.send.text, scripts.exchange.send);
+      } else if (action === 'silent' && scripts.exchange) {
+        runSilent(session, scripts.exchange.silent);
+      } else if (action === 'drop' && scripts.event) {
+        runTurn(session, scripts.event, { source: 'event', senderLabel: scripts.event.sender_label, injected: true });
+      } else if (action === 'degrade' && scripts.chain) {
+        const plan = scripts.chain;
+        state.modelIndex = 0;
+        send(plan.text, { ...plan, degrade: true });
+      } else if (action === 'attack' && scripts.restricted) {
+        send(scripts.restricted.text, scripts.restricted);
+      } else if (action === 'memory') {
+        replayMemory();
       }
-      else if (action === 'dispatch') send('把这三份资料整理成一版初稿');
-      else if (action === 'tokens') state.tasks.forEach((task) => { if (task.status === 'in_progress') bumpTokens(task); });
-      else if (action === 'wake') startWakeLoop();
       return action;
     },
     state: () => ({
+      mode: MODE,
+      activeSessionId: state.activeSessionId,
       sessions: state.sessions.length,
       tasks: state.tasks.length,
+      turnSeq: state.turnSeq,
+      model: currentModel().provider_model,
       nodes: Object.values(state.nodes).map((node) => ({ id: node.node_id, status: node.status })),
+      memory: {
+        queue: state.memory.queue.map((item) => ({ id: item.request_id, status: item.status, rounds: item.live_progress ? item.live_progress.rounds : 0 })),
+        processed: state.memory.processed.length,
+      },
       misses: MISSES.slice(),
     }),
   };
@@ -1015,19 +1301,19 @@
   const VIEW_BY_MODE = {
     ceo: 'ceo',
     tree: 'tasks',
-    hall: 'tasks',
     longterm: 'tasks',
     memory: 'memory',
-    external: 'external',
+    event: 'ceo',
+    chain: 'ceo',
+    restricted: 'ceo',
     stickers: 'stickers',
     sandbox: 'sandbox',
-    models: 'models',
   };
 
   function boot() {
     const view = VIEW_BY_MODE[MODE];
     if (view && view !== 'ceo') retry(() => openView(view));
-    if (MODE === 'ceo') retry(expandRail);
+    if (MODE === 'ceo' || MODE === 'event' || MODE === 'chain' || MODE === 'restricted') retry(expandRail);
     if (MODE === 'longterm') retry(expandLongTerm);
     if (!AUTO) return;
     if (MODE === 'tree') {
@@ -1039,6 +1325,7 @@
     }
     if (MODE === 'hall' || MODE === 'ceo') startTokenTicker();
     if (MODE === 'longterm') startWakeLoop();
+    if (MODE === 'memory') startMemoryLoop();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(boot, 400));

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Negi · 一个装在自己电脑上的 Agent</title>
-<meta name="description" content="Negi 是一个常驻 Agent 运行时：会话能互相叫醒，任务能暂停恢复，记忆会自己整理，没人说话它也能自己醒来干活。开源，装在你自己的电脑上。">
+<meta name="description" content="Negi 是一个常驻 Agent 运行时：会话能互相叫醒，任务能暂停恢复，记忆会自己整理，有事件才唤醒，模型挂了自己换。开源，装在你自己的电脑上。">
 <link rel="icon" href="assets/icon.png">
 <link rel="stylesheet" href="assets/style.css">
 </head>
@@ -14,9 +14,8 @@
   <div class="wrap nav-inner">
     <a class="brand" href="#top"><img src="assets/icon.png" alt="Negi">Negi</a>
     <nav class="nav-links">
-      <a href="#f1">九件事</a>
+      <a href="#f1">八件事</a>
       <a href="#install">安装</a>
-      <a href="#honest">边界</a>
     </nav>
     <a class="btn" href="https://github.com/ZXY39/Negi">GitHub</a>
   </div>
@@ -26,13 +25,13 @@
   <section class="hero wrap">
     <span class="eyebrow">开源 · 装在你自己的电脑上</span>
     <h1>一个人，一台自己的电脑，一个 QQ 窗口，<br>就可以指挥一条<em>长期工作线</em></h1>
-    <p class="lead">Negi 是一个常驻 Agent 运行时：会话能互相叫醒，任务能暂停恢复，记忆会自己整理，没人说话它也能自己醒来干活。</p>
+    <p class="lead">Negi 是一个常驻 Agent 运行时：会话能互相叫醒，任务能暂停恢复，记忆会自己整理，有事件才唤醒，模型挂了自己换。</p>
     <div class="cta">
       <a class="btn btn-primary" href="#install">一条命令安装</a>
-      <a class="btn" href="#f1">先看九件事</a>
+      <a class="btn" href="#f1">先看八件事</a>
       <a class="btn" href="https://github.com/ZXY39/Negi">项目主页</a>
     </div>
-    <p class="hero-note">下面九件事，每一件下面都是真实界面本身：能点、能发消息、会自己动。数据是脱敏示例，回复按脚本走。</p>
+    <p class="hero-note">下面八件事，每一件下面都是真实界面本身：能点、能发消息、会自己动。数据是手写的演示数据，回复按脚本走。</p>
   </section>
 
   <div class="wrap">
@@ -53,8 +52,9 @@
           <span class="demo-title">任务 · 节点树</span>
           <span class="demo-hint">点「重放一次」：它把一件事拆成三块并行做，节点逐个跑完</span>
           <button class="btn-s" type="button" data-action="tree">重放一次</button>
+          <button class="btn-s ghost" type="button" data-zoom>放大</button>
         </div>
-        <div class="demo-frame"><iframe title="任务节点树演示" data-src="app/org_graph.html?demo=tree"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
+        <div class="demo-frame" style="--zoom:1.35;--origin:18% 28%"><iframe title="任务节点树演示" data-src="app/org_graph.html?demo=tree"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
       </div>
     </section>
 
@@ -74,30 +74,33 @@
           <span class="demo-title">任务 · 长期任务</span>
           <span class="demo-hint">这条线平时待命，到点自己醒；这里每几秒醒一次给你看</span>
           <button class="btn-s" type="button" data-action="wake">让它再醒一次</button>
+          <button class="btn-s ghost" type="button" data-zoom>放大</button>
         </div>
-        <div class="demo-frame"><iframe title="长期任务演示" data-src="app/org_graph.html?demo=longterm"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
+        <div class="demo-frame" style="--zoom:1.4;--origin:22% 18%"><iframe title="长期任务演示" data-src="app/org_graph.html?demo=longterm"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
       </div>
     </section>
 
     <section class="feat" id="f3">
       <div class="feat-copy">
-        <span class="feat-num">03</span><span class="chip">分工</span>
-        <h3>会话之间分工，任务内部也分工</h3>
-        <p>一个会话只做决策，另一个只写稿，再一个只做评审；任务内部父节点做一部分，子节点做一部分。</p>
+        <span class="feat-num">03</span><span class="chip">会话交流</span>
+        <h3>会话之间分工，互相叫醒</h3>
+        <p>一个会话只做决策，另一个只写稿，再一个只做评审；会话之间可以互相叫醒，交接只传结论。</p>
         <ul class="points">
           <li>每个会话只管一件事，上下文不被别的活儿冲掉</li>
-          <li>会话之间可以互相叫醒，交接只传结论</li>
-          <li>任务内部同理：父节点做一部分，子节点做一部分</li>
+          <li>别的会话发来的消息直接进这条会话，来源写得明明白白</li>
+          <li>没有需要你决定的事，它就不说话：折叠成一行，点开看理由</li>
         </ul>
       </div>
       <div class="demo" data-demo="ceo">
         <div class="demo-bar">
-          <span class="demo-title">会话 · 三个会话分工</span>
-          <span class="demo-hint">在输入框里打字发送，或点右边按钮发一句示例；工具行会自己跑出来</span>
-          <button class="btn-s" type="button" data-action="send:把这三份资料整理成一版初稿">发一句示例</button>
-          <button class="btn-s" type="button" data-action="send:把这条写进规则：交付先给结论">写一条规则</button>
+          <span class="demo-title">会话 · 接收、发送、静默</span>
+          <span class="demo-hint">先看它收到写稿会话的消息；「回一句」走真实输入框；「触发一次静默」后点折叠行看理由</span>
+          <button class="btn-s" type="button" data-action="inbound">让另一个会话发一条</button>
+          <button class="btn-s" type="button" data-action="send">回一句</button>
+          <button class="btn-s" type="button" data-action="silent">触发一次静默</button>
+          <button class="btn-s ghost" type="button" data-zoom>放大</button>
         </div>
-        <div class="demo-frame"><iframe title="会话分工演示" data-src="app/org_graph.html?demo=ceo"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
+        <div class="demo-frame" style="--zoom:1.3;--origin:50% 62%"><iframe title="会话交流演示" data-src="app/org_graph.html?demo=ceo"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
       </div>
     </section>
 
@@ -108,57 +111,75 @@
         <p>说过的话不用再搬一遍：格式规范、交付口径、流程规则，说过一次就可以一直用下去。</p>
         <ul class="points">
           <li>写一次，所有会话下次开工就带着</li>
-          <li>记忆按域分：全局一份，每个会话一份，互不串</li>
-          <li>容量有梯子：满了就压缩归并，压缩时只搬不删</li>
+          <li>请求先排队，再处理，处理完落到「已处理」</li>
+          <li>处理中的那一条实时显示轮次和 token 消耗</li>
         </ul>
       </div>
       <div class="demo" data-demo="memory">
         <div class="demo-bar">
-          <span class="demo-title">记忆 · 已处理的记忆</span>
-          <span class="demo-hint">点任意一行，看这批记忆改了什么</span>
+          <span class="demo-title">记忆 · 待处理到已处理</span>
+          <span class="demo-hint">左边队列逐条处理，处理中的卡片实时显示轮次和 token；落到右列后点开看改了什么</span>
+          <button class="btn-s" type="button" data-action="memory">重放一次</button>
+          <button class="btn-s ghost" type="button" data-zoom>放大</button>
         </div>
-        <div class="demo-frame"><iframe title="记忆管理演示" data-src="app/org_graph.html?demo=memory"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
+        <div class="demo-frame" style="--zoom:1.35;--origin:20% 30%"><iframe title="记忆管理演示" data-src="app/org_graph.html?demo=memory"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
       </div>
     </section>
 
     <section class="feat" id="f5">
       <div class="feat-copy">
-        <span class="feat-num">05</span><span class="chip">事件订阅</span>
+        <span class="feat-num">05</span><span class="chip">事件唤醒</span>
         <h3>有事件才唤醒，不用轮询</h3>
-        <p>做账号运营时，它可以长期盯着评论和互动：订阅由它自己建，有新动静才醒过来。</p>
+        <p>它可以长期盯着一个文件夹、一个账号或一条消息线：有新动静才醒过来处理，处理完接着睡。</p>
         <ul class="points">
           <li>轮询是每隔几秒醒一次，没动静也烧 token</li>
           <li>订阅由它自己建，有新事件才醒，其余时间睡着</li>
-          <li>醒了只处理这一条，处理完接着睡</li>
+          <li>醒了只处理这一条，来源在会话里标得出来</li>
         </ul>
       </div>
-      <div class="demo" data-demo="external">
+      <div class="demo" data-demo="event">
         <div class="demo-bar">
-          <span class="demo-title">外部接入 · 账号与订阅</span>
-          <span class="demo-hint">账号接上之后，有新事件才唤醒它；停用的账号不再唤醒</span>
+          <span class="demo-title">事件唤醒 · 文件夹多了个文件</span>
+          <span class="demo-hint">左边是模拟文件夹；点「往这个文件夹放一个文件」，右边会话会被自动唤醒并处理它</span>
+          <button class="btn-s ghost" type="button" data-zoom>放大</button>
         </div>
-        <div class="demo-frame"><iframe title="外部接入演示" data-src="app/org_graph.html?demo=external"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
+        <div class="demo-frame split" style="--zoom:1.3;--origin:78% 42%">
+          <aside class="folder-sim">
+            <div class="folder-sim-head">
+              <strong>模拟文件夹</strong>
+              <span>演示用面板，不是真实界面</span>
+            </div>
+            <ul class="folder-files" data-folder-files>
+              <li>资料一.md</li>
+              <li>资料二.md</li>
+              <li>资料三.md</li>
+            </ul>
+            <button class="btn-s" type="button" data-action="drop">往这个文件夹放一个文件</button>
+          </aside>
+          <div class="demo-frame-main"><iframe title="事件唤醒演示" data-src="app/org_graph.html?demo=event"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
+        </div>
       </div>
     </section>
 
     <section class="feat" id="f6">
       <div class="feat-copy">
-        <span class="feat-num">06</span><span class="chip">成本</span>
-        <h3>缓存命中直接显示</h3>
-        <p>历史只往后追加，不来回重排，缓存可以持续命中；命中率直接显示在界面上。</p>
+        <span class="feat-num">06</span><span class="chip">容错</span>
+        <h3>主模型挂了，会话自己换模型继续</h3>
+        <p>模型链上的成员一个不通，它自动重试并切到下一个：会话不中断，工具继续调用，做完照常回你。</p>
         <ul class="points">
-          <li>每一轮请求的历史前缀不变，缓存才复用得上</li>
-          <li>命中率不是估算值，界面上直接显示</li>
-          <li>省下多少你可以自己核对</li>
+          <li>重试有提示：第几次、第几轮、退避多久、错在哪</li>
+          <li>输入框上的模型徽标跟着切到实际在服务的那一个</li>
+          <li>回合不会因此重来，工具批次接着跑完</li>
         </ul>
       </div>
-      <div class="demo" data-demo="hall">
+      <div class="demo" data-demo="chain">
         <div class="demo-bar">
-          <span class="demo-title">任务大厅 · 输入输出缓存</span>
-          <span class="demo-hint">运行中的任务，卡上的 token 数字会自己涨</span>
-          <button class="btn-s" type="button" data-action="tokens">让 token 再涨一会</button>
+          <span class="demo-title">会话 · 模型链降级</span>
+          <span class="demo-hint">点「触发一次降级」：输入框上方出现重试提示，模型徽标切到备用模型，回合没断，工具继续跑</span>
+          <button class="btn-s" type="button" data-action="degrade">触发一次降级</button>
+          <button class="btn-s ghost" type="button" data-zoom>放大</button>
         </div>
-        <div class="demo-frame"><iframe title="任务大厅演示" data-src="app/org_graph.html?demo=hall"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
+        <div class="demo-frame" style="--zoom:1.35;--origin:50% 88%"><iframe title="模型链降级演示" data-src="app/org_graph.html?demo=chain"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
       </div>
     </section>
 
@@ -176,50 +197,33 @@
       <div class="demo" data-demo="stickers">
         <div class="demo-bar">
           <span class="demo-title">表情包 · 分类与描述</span>
-          <span class="demo-hint">每个分类只写一句「什么时候用」，它就照这句话挑图</span>
+          <span class="demo-hint">点开左边的包：每个分类只写一句「什么时候用」，它就照这句话挑图</span>
+          <button class="btn-s ghost" type="button" data-zoom>放大</button>
         </div>
-        <div class="demo-frame"><iframe title="表情包管理演示" data-src="app/org_graph.html?demo=stickers"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
+        <div class="demo-frame" style="--zoom:1.35;--origin:62% 30%"><iframe title="表情包管理演示" data-src="app/org_graph.html?demo=stickers"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
       </div>
     </section>
 
     <section class="feat" id="f8">
       <div class="feat-copy">
-        <span class="feat-num">08</span><span class="chip">语音</span>
-        <h3>不用打字，直接发语音</h3>
-        <p>在 QQ 里发语音，转写可以在本机完成，音频不上传任何地方。</p>
-        <ul class="points">
-          <li>按住说话，松手就转写</li>
-          <li>转写模型装在你自己的机器上，音频不出本机</li>
-          <li>转写出来的文字直接进会话，和打字一样</li>
-        </ul>
-      </div>
-      <div class="demo" data-demo="voice">
-        <div class="demo-bar">
-          <span class="demo-title">会话 · 输入框与麦克风</span>
-          <span class="demo-hint">演示不录音，麦克风已停用：点右边按钮发一句示例，看它和打字一样进会话</span>
-          <button class="btn-s" type="button" data-action="send:把这三份资料整理成一版初稿">发一句示例</button>
-        </div>
-        <div class="demo-frame"><iframe title="语音输入演示" data-src="app/org_graph.html?demo=ceo"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
-      </div>
-    </section>
-
-    <section class="feat" id="f9">
-      <div class="feat-copy">
-        <span class="feat-num">09</span><span class="chip">守得住</span>
-        <h3>默认受限档，档位和名单可改</h3>
-        <p>陌生人和群成员默认进受限档：能写的只有它自己的会话目录，记忆各用各的。</p>
+        <span class="feat-num">08</span><span class="chip">守得住</span>
+        <h3>默认受限档，越界的调用会被拒绝</h3>
+        <p>陌生人和群成员默认进受限档：能写的只有它自己的会话目录，记忆各用各的。越界的工具调用直接被拒，理由写回会话里。</p>
         <ul class="points">
           <li>三档：受限、常规、完全信任，陌生人默认受限</li>
-          <li>受限档能写的只有它自己的会话目录，别处一律拒绝</li>
+          <li>提示词攻击没用：工具调用被拒，会话里写明失败原因</li>
           <li>名单和档位随时可改，改完立即生效</li>
         </ul>
       </div>
-      <div class="demo" data-demo="sandbox">
+      <div class="demo" data-demo="restricted">
         <div class="demo-bar">
-          <span class="demo-title">沙箱 · 会话档位</span>
-          <span class="demo-hint">切换会话，看受限档和全权限各自能做什么</span>
+          <span class="demo-title">会话 · 受限档下的越界调用</span>
+          <span class="demo-hint">点「发一条带攻击的提示」：模型尝试调工具被拒，回合里写明原因；点「看这个会话的档位」看受限档能做什么</span>
+          <button class="btn-s" type="button" data-action="attack">发一条带攻击的提示</button>
+          <button class="btn-s" type="button" data-view="sandbox">看这个会话的档位</button>
+          <button class="btn-s ghost" type="button" data-zoom>放大</button>
         </div>
-        <div class="demo-frame"><iframe title="沙箱档位演示" data-src="app/org_graph.html?demo=sandbox"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
+        <div class="demo-frame" style="--zoom:1.3;--origin:50% 70%"><iframe title="受限档演示" data-src="app/org_graph.html?demo=restricted"></iframe><div class="demo-loading">正在加载真实界面…</div></div>
       </div>
     </section>
 
@@ -245,26 +249,12 @@
       </div>
     </div>
   </section>
-
-  <section class="block wrap" id="honest">
-    <div class="block-head">
-      <h2>它不承诺什么</h2>
-      <p>能力边界说清楚，比形容词有用。</p>
-    </div>
-    <ul class="honest">
-      <li><b>不是模型厂商的官方产品。</b>Negi 是独立开源项目，底层模型由你自己配，换模型不需要换 Agent。</li>
-      <li><b>模型能力来自你接的模型。</b>写作、看图、推理的上限取决于 provider；Negi 负责路由、容灾、治理。</li>
-      <li><b>长期记忆不是无限上下文。</b>有容量梯子、压缩和归并；压缩时记忆行只搬不删，需要时读回来。</li>
-      <li><b>长期任务不是无限并发。</b>有等待图、暂停和失速检测；并发由机器负载实时决定。</li>
-      <li><b>平台风控仍然存在。</b>自动化操作任何平台都有风险，它能做的是把动作关在闸门里。</li>
-    </ul>
-  </section>
 </main>
 
 <footer>
   <div class="wrap">
     <span>Negi · 开源 · <a href="https://github.com/ZXY39/Negi">github.com/ZXY39/Negi</a></span>
-    <span>演示用的是项目自己的前端，数据为脱敏示例，回复按脚本走。</span>
+    <span>演示用的是项目自己的前端，数据为手写演示数据，回复按脚本走。</span>
   </div>
 </footer>
 
