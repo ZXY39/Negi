@@ -1168,7 +1168,8 @@ def _event_bundle_content(
         "[SESSION EVENTS]",
         "## EVENT BUNDLE",
         f"当前时间（本次唤醒时刻）：{render_local_time()}",
-        "以下是后台事件，不是用户输入。无需告知用户时，最后调用 silent 收尾，不要输出文本。",
+        "以下是后台事件，不是用户输入。无需告知用户时，最后调用 silent 收尾，不要输出文本；"
+        "但若本轮同时还有欠着用户的答复（例如用户消息尚未回复），先正常答复用户，不要因本事件调用 silent 静默整轮。",
     ]
     retrieval_parts: list[str] = []
     for raw_event in list(events or []):

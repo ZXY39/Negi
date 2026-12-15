@@ -255,7 +255,7 @@ def test_task_stall_bundle_carries_facts_only_and_no_disposition_guidance(tmp_pa
 
     旧契约在稳定规则段里教模型「重投怎么停」（`action=pause/fail/success`、
     `subtree_not_fully_paused`、`task_progress(task_id)` 等）。内部回合删除后那条稳定规则段
-    整体没了；事件束头部只留一句通用提醒：无需告知用户时用 silent 收尾。
+    整体没了；事件束头部只留一句通用提醒：无需告知用户时用 silent 收尾（同轮还欠着用户答复时先答复用户）。
     """
     from g3ku.heartbeat.prompt_lane import build_heartbeat_prompt_lane
 
@@ -289,6 +289,8 @@ def test_task_stall_bundle_carries_facts_only_and_no_disposition_guidance(tmp_pa
     # 头部那句通用提醒。
     assert "以下是后台事件，不是用户输入" in text
     assert "最后调用 silent 收尾" in text
+    assert "先正常答复用户" in text
+    assert "不要因本事件调用 silent 静默整轮" in text
     # 处置指引一条都不剩。
     assert "only a task-level state stops it" not in text
     assert "keep_paused on nodes" not in text

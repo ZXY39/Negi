@@ -199,5 +199,8 @@ def test_silence_rules_state_which_turn_they_govern() -> None:
     # 事件束正文自界：明确"不是用户输入"，静默指令因此只治理这一批后台事件。
     assert '以下是后台事件，不是用户输入。' in lane
     assert '最后调用 silent 收尾' in lane
+    # 事件在中途注入同轮时，不得把该轮欠用户的那句答复一起静默掉。
+    assert '先正常答复用户' in lane
+    assert '不要因本事件调用 silent 静默整轮' in lane
     assert '用户在提问时必须正常回答' in frontdoor
     assert '不要用静默省略本应给出的答复' in frontdoor
