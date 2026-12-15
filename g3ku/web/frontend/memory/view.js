@@ -1540,6 +1540,7 @@ function ensureMemoryBrowserUi() {
                 <button type="button" class="toolbar-btn ghost" id="memory-browser-domain-pick" hidden>选择会话或任务</button>
                 <span id="memory-browser-domain-label" class="memory-browser-domain-label"></span>
                 <span class="memory-browser-domain-spacer"></span>
+                <button type="button" class="toolbar-btn ghost" id="memory-browser-retired">归并记忆</button>
                 <button type="button" class="toolbar-btn ghost" id="memory-browser-dream">整理记忆</button>
             </div>
             <div class="memory-browser-toolbar">
@@ -1633,6 +1634,7 @@ function ensureMemoryBrowserUi() {
     U.memoryBrowserDomainBar = drawer.querySelector("#memory-browser-domain-bar");
     U.memoryBrowserDomainPick = drawer.querySelector("#memory-browser-domain-pick");
     U.memoryBrowserDomainLabel = drawer.querySelector("#memory-browser-domain-label");
+    U.memoryBrowserRetired = drawer.querySelector("#memory-browser-retired");
     U.memoryBrowserDream = drawer.querySelector("#memory-browser-dream");
     U.memoryBrowserTitle = drawer.querySelector("#memory-browser-title");
     U.memoryBrowserSubtitle = drawer.querySelector("#memory-browser-subtitle");
@@ -1658,6 +1660,7 @@ function ensureMemoryBrowserUi() {
         button.addEventListener("click", () => setMemoryBrowserDomainMode(button.dataset.memoryDomainMode || ""));
     });
     U.memoryBrowserDomainPick?.addEventListener("click", () => void openMemoryDomainPicker());
+    U.memoryBrowserRetired?.addEventListener("click", () => void openMemoryRetiredBrowser());
     U.memoryBrowserDream?.addEventListener("click", () => void runMemoryDreamTrigger());
     U.memoryBrowserBackdrop?.addEventListener("click", () => closeMemoryBrowser());
     U.memoryBrowserEditToggle?.addEventListener("click", () => toggleMemoryBrowserEditMode());
@@ -2654,3 +2657,171 @@ function renderMemoryFailedCard(item) {
         </article>
     `;
 }
+
+function ensureMemoryRetiredState() {
+    if (!S.memoryRetired || typeof S.memoryRetired !== "object") {
+        S.memoryRetired = { open: false, q: "", limit: 20, offset: 0, total: 0, items: [], busy: false, error: "", hasMore: false };
+    }
+    return S.memoryRetired;
+}
+
+function ensureMemoryRetiredUi() {
+    if (U.memoryRetiredBackdrop && U.memoryRetiredDialog) return;
+    const host = U.viewMemory || document.body;
+    const backdrop = document.createElement("div");
+    backdrop.id = "memory-retired-backdrop";
+    backdrop.className = "detail-backdrop";
+    backdrop.setAttribute("aria-hidden", "true");
+    const dialog = document.createElement("section");
+    dialog.id = "memory-retired-dialog";
+    dialog.className = "panel detail-drawer memory-retired-dialog";
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.setAttribute("aria-hidden", "true");
+    dialog.setAttribute("aria-labelledby", "memory-retired-title");
+    dialog.tabIndex = -1;
+    dialog.innerHTML = `
+        <div class="detail-modal-header">
+            <div class="memory-retired-head">
+                <h2 id="memory-retired-title">归并记忆</h2>
+                <p class="subtitle">已从上下文退场的记忆；模型按关键词用 memory_search 取回。</p>
+            </div>
+            <div class="memory-note-head-actions">
+                <button type="button" class="toolbar-btn ghost" data-memory-retired-close data-modal-close>关闭</button>
+            </div>
+        </div>
+        <div class="detail-modal-body">
+            <div class="memory-retired-toolbar">
+                <input id="memory-retired-search" class="resource-search memory-retired-search-input" type="search" placeholder="搜索正文 / 关键词 / ID" aria-label="搜索归并记忆" />
+            </div>
+            <div id="memory-retired-status" class="memory-note-preview-status" hidden></div>
+            <div id="memory-retired-list" class="memory-retired-list"></div>
+            <div class="memory-retired-pager">
+                <button type="button" class="toolbar-btn ghost" data-memory-retired-prev>上一页</button>
+                <span id="memory-retired-range" class="memory-retired-range"></span>
+                <button type="button" class="toolbar-btn ghost" data-memory-retired-next>下一页</button>
+            </div>
+        </div>
+    `;
+    host.appendChild(backdrop);
+    host.appendChild(dialog);
+    U.memoryRetiredBackdrop = backdrop;
+    U.memoryRetiredDialog = dialog;
+    U.memoryRetiredSearch = dialog.querySelector("#memory-retired-search");
+    U.memoryRetiredStatus = dialog.querySelector("#memory-retired-status");
+    U.memoryRetiredList = dialog.querySelector("#memory-retired-list");
+    U.memoryRetiredRange = dialog.querySelector("#memory-retired-range");
+    U.memoryRetiredPrev = dialog.querySelector("[data-memory-retired-prev]");
+    U.memoryRetiredNext = dialog.querySelector("[data-memory-retired-next]");
+    dialog.querySelector("[data-memory-retired-close]")?.addEventListener("click", () => closeMemoryRetiredBrowser());
+    backdrop.addEventListener("click", () => closeMemoryRetiredBrowser());
+    U.memoryRetiredSearch?.addEventListener("input", () => {
+        const state = ensureMemoryRetiredState();
+        state.q = String(U.memoryRetiredSearch.value || "");
+        state.offset = 0;
+        void loadMemoryRetired();
+    });
+    U.memoryRetiredPrev?.addEventListener("click", () => {
+        const state = ensureMemoryRetiredState();
+        state.offset = Math.max(0, state.offset - state.limit);
+        void loadMemoryRetired();
+    });
+    U.memoryRetiredNext?.addEventListener("click", () => {
+        const state = ensureMemoryRetiredState();
+        if (!state.hasMore) return;
+        state.offset += state.limit;
+        void loadMemoryRetired();
+    });
+}
+
+async function openMemoryRetiredBrowser() {
+    ensureMemoryRetiredUi();
+    const state = ensureMemoryRetiredState();
+    state.open = true;
+    state.offset = 0;
+    renderMemoryRetired();
+    await loadMemoryRetired();
+}
+
+function closeMemoryRetiredBrowser() {
+    const state = ensureMemoryRetiredState();
+    state.open = false;
+    renderMemoryRetired();
+}
+
+async function loadMemoryRetired() {
+    const state = ensureMemoryRetiredState();
+    const domain = memoryBrowserDomainQuery();
+    if (!domain) {
+        state.items = [];
+        state.total = 0;
+        state.hasMore = false;
+        state.error = "请先选择会话或任务。";
+        state.busy = false;
+        renderMemoryRetired();
+        return;
+    }
+    state.busy = true;
+    state.error = "";
+    renderMemoryRetired();
+    try {
+        const data = await ApiClient.listRetiredMemories({
+            q: state.q,
+            limit: state.limit,
+            offset: state.offset,
+            domain,
+        });
+        state.items = Array.isArray(data.items) ? data.items : [];
+        state.total = Number(data.total || 0);
+        state.hasMore = Boolean(data.hasMore);
+    } catch (error) {
+        state.items = [];
+        state.total = 0;
+        state.hasMore = false;
+        state.error = memoryDomainMissingError(error)
+            ? "这个会话或任务还没有归并记忆。"
+            : (error?.message || "归并记忆暂时不可读取，请稍后刷新。");
+    } finally {
+        state.busy = false;
+        renderMemoryRetired();
+    }
+}
+
+function renderMemoryRetired() {
+    if (!U.memoryRetiredDialog) return;
+    const state = ensureMemoryRetiredState();
+    if (U.memoryRetiredSearch && document.activeElement !== U.memoryRetiredSearch) {
+        U.memoryRetiredSearch.value = String(state.q || "");
+    }
+    if (U.memoryRetiredStatus) {
+        U.memoryRetiredStatus.textContent = state.busy ? "正在加载归并记忆..." : String(state.error || "");
+        U.memoryRetiredStatus.hidden = !(state.busy || state.error);
+        U.memoryRetiredStatus.classList.toggle("is-error", Boolean(state.error) && !state.busy);
+    }
+    if (U.memoryRetiredList) {
+        const rows = state.items.map((item) => {
+            const keyword = String(item?.keyword || "").trim();
+            const retiredAt = String(item?.retired_at || "").trim();
+            const meta = [String(item?.memory_id || ""), retiredAt ? retiredAt.slice(0, 16).replace("T", " ") : ""]
+                .filter(Boolean)
+                .join(" · ");
+            return `<article class="memory-retired-row">
+                <div class="memory-retired-row-head">
+                    <span class="memory-retired-keyword">${esc(keyword || "（还没有关键词）")}</span>
+                    <span class="memory-retired-meta">${esc(meta)}</span>
+                </div>
+                <div class="memory-retired-body">${esc(String(item?.body || ""))}</div>
+            </article>`;
+        }).join("");
+        U.memoryRetiredList.innerHTML = rows || `<div class="memory-retired-empty">${state.busy ? "" : "没有匹配的归并记忆。"}</div>`;
+    }
+    if (U.memoryRetiredRange) {
+        const start = state.total ? state.offset + 1 : 0;
+        const end = Math.min(state.offset + state.items.length, state.total);
+        U.memoryRetiredRange.textContent = state.total ? `第 ${start}–${end} 条 / 共 ${state.total} 条` : "";
+    }
+    if (U.memoryRetiredPrev) U.memoryRetiredPrev.disabled = state.busy || state.offset <= 0;
+    if (U.memoryRetiredNext) U.memoryRetiredNext.disabled = state.busy || !state.hasMore;
+    setDrawerOpen(U.memoryRetiredBackdrop, U.memoryRetiredDialog, Boolean(state.open));
+}
+

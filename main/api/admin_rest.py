@@ -4415,6 +4415,54 @@ async def get_current_memories(scope: str = Query(''), domain: str = Query('')):
     }
 
 
+@router.get('/memory/retired')
+async def get_retired_memories(
+    scope: str = Query(''),
+    domain: str = Query(''),
+    q: str = Query(''),
+    limit: int = Query(20),
+    offset: int = Query(0),
+):
+    """已退场记忆的只读列表：分页，可按正文、关键词或 ID 搜索。"""
+    manager = _runtime_memory_manager_for_domain(domain or scope, allow_missing=True)
+    if manager is None:
+        return {'ok': True, 'items': [], 'total': 0, 'limit': limit, 'offset': offset, 'has_more': False}
+    reader = getattr(manager, 'list_retired_memories', None)
+    if not callable(reader):
+        raise HTTPException(status_code=503, detail='memory_retired_unavailable')
+    try:
+        payload = reader(query=q, limit=limit, offset=offset)
+        if isawaitable(payload):
+            payload = await payload
+    except Exception as exc:
+        raise _memory_read_error(
+            code='memory_retired_read_failed',
+            message='归并记忆暂时不可读取，请稍后刷新。',
+        ) from exc
+    return dict(payload or {'ok': True, 'items': [], 'total': 0, 'limit': limit, 'offset': offset, 'has_more': False})
+
+
+@router.post('/memory/keyword-backfill')
+async def trigger_keyword_backfill(scope: str = Query(''), domain: str = Query('')):
+    """给已退场但没有检索关键词的记忆排一批补关键词请求。"""
+    manager = _runtime_memory_manager_for_domain(domain or scope, allow_missing=True)
+    if manager is None:
+        raise HTTPException(status_code=404, detail='memory_domain_not_found')
+    trigger = getattr(manager, 'queue_keyword_backfill', None)
+    if not callable(trigger):
+        raise HTTPException(status_code=503, detail='memory_keyword_backfill_unavailable')
+    try:
+        result = trigger()
+        if isawaitable(result):
+            result = await result
+    except Exception as exc:
+        raise _memory_read_error(
+            code='memory_keyword_backfill_failed',
+            message='补关键词请求暂时无法入队，请稍后重试。',
+        ) from exc
+    return dict(result or {'ok': False, 'reason': 'unknown', 'memory_ids': []})
+
+
 @router.post('/memory/current/update')
 async def update_current_memory(request: Request, payload: dict | None = Body(default=None)):
     """管理页编辑不再直写记忆库：它入队，由记忆 agent 落库。

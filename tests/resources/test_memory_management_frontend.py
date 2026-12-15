@@ -2129,3 +2129,17 @@ def test_processed_detail_shows_processing_duration_instead_of_start_time() -> N
     assert result["hour"] == "1 时 2 分"
     assert result["seconds"] == "45 秒"
     assert result["fallback"] == "20 秒"
+
+
+def test_the_retired_memory_browser_is_wired_with_search_and_paging() -> None:
+    view_js = (REPO_ROOT / "g3ku/web/frontend/memory/view.js").read_text(encoding="utf-8")
+    api_js = (REPO_ROOT / "g3ku/web/frontend/client_api/memory.js").read_text(encoding="utf-8")
+
+    assert 'id="memory-browser-retired"' in view_js
+    assert "async function openMemoryRetiredBrowser()" in view_js
+    assert "async function loadMemoryRetired()" in view_js
+    assert 'id="memory-retired-search"' in view_js
+    assert "data-memory-retired-prev" in view_js and "data-memory-retired-next" in view_js
+    assert "async listRetiredMemories(" in api_js
+    assert '"/api/memory/retired"' in api_js
+

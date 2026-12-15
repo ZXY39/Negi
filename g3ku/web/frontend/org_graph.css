@@ -22652,3 +22652,68 @@ a.artifact-item-link:focus-visible {
     border-radius: var(--ui-radius-control);
     font-size: 13px;
 }
+
+/* 归并记忆窗口：已退场的记忆按页列出，关键词是模型取回它的把手。 */
+.memory-retired-dialog .detail-modal-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.memory-retired-toolbar {
+    display: flex;
+    gap: 8px;
+}
+
+.memory-retired-search-input {
+    flex: 1 1 auto;
+}
+
+.memory-retired-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 220px;
+    max-height: min(52vh, 560px);
+    overflow: auto;
+}
+
+.memory-retired-row {
+    border: 1px solid var(--border-color);
+    border-radius: 14px;
+    padding: 10px 14px;
+    background: color-mix(in srgb, var(--bg-app) 82%, var(--bg-panel) 18%);
+}
+
+.memory-retired-row-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    align-items: baseline;
+    margin-bottom: 6px;
+}
+
+.memory-retired-keyword {
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.memory-retired-meta,
+.memory-retired-range,
+.memory-retired-empty {
+    color: var(--text-muted);
+    font-size: 0.82rem;
+}
+
+.memory-retired-body {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 0.9rem;
+}
+
+.memory-retired-pager {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}

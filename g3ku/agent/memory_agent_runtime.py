@@ -408,7 +408,7 @@ def _memory_request_lane(*, op: str, trigger_source: str) -> str:
     else's batch.
     """
     normalized_op = str(op or "").strip().lower()
-    if normalized_op == "consolidate":
+    if normalized_op in {"consolidate", "keyword_backfill"}:
         return "runtime"
     if normalized_op == "dream":
         return "dream"
@@ -1864,6 +1864,9 @@ class _MemoryValidatedWrite:
     # Consolidation lane: the rows this batch retires, each with its retrieval keyword.
     is_consolidation: bool = False
     retirements: list[dict[str, str]] = field(default_factory=list)
+    # Keyword backfill lane: already-retired rows that finally get their keyword.
+    is_keyword_backfill: bool = False
+    keyword_backfill: dict[str, str] = field(default_factory=dict)
     # Post-commit trigger outcome: a consolidation batch queued at the queue head.
     consolidation_requested: bool = False
     consolidation_reason: str = ""
@@ -5269,7 +5272,7 @@ class MemoryManager:
         model_chain: list[str],
         lane: str = "memory",
     ) -> _MemoryAttemptResult:
-        consolidation = lane == "consolidate"
+        consolidation = lane in {"consolidate", "keyword_backfill"}
         if consolidation:
             offered_ids = [
                 str(memory_id or "").strip()
@@ -5284,10 +5287,16 @@ class MemoryManager:
             )
             tools = self._consolidation_agent_tools(session)
             system_prompt = self._consolidation_agent_system_prompt()
-            user_prompt = self._consolidation_agent_user_prompt(
-                batch=batch,
-                snapshot_text=before_text,
-                repair_reason=repair_reason,
+            user_prompt = (
+                self._keyword_backfill_agent_user_prompt(
+                    batch=batch, repair_reason=repair_reason
+                )
+                if lane == "keyword_backfill"
+                else self._consolidation_agent_user_prompt(
+                    batch=batch,
+                    snapshot_text=before_text,
+                    repair_reason=repair_reason,
+                )
             )
         else:
             session = _MemoryToolSession(
@@ -6052,11 +6061,226 @@ class MemoryManager:
             noop_reason=noop_reason,
         )
 
+    def _keyword_backfill_agent_user_prompt(self, *, batch: MemoryBatch, repair_reason: str) -> str:
+        requests = [
+            {
+                "request_id": item.request_id,
+                "op": item.op,
+                "payload_text": item.payload_text,
+                "created_at": item.created_at,
+            }
+            for item in batch.items
+        ]
+        repair_block = f"\n上一轮输出无效：{repair_reason}\n请修复后重试。\n" if repair_reason else ""
+        return (
+            f"待补关键词请求：\n{self._memory_request_prompt_block(requests)}\n"
+            "提交要求：\n"
+            "- 只允许使用一次 memory_consolidation_apply。\n"
+            "- retirements 每条给出 memory_id（只能取本批交来的那些）和 keyword。\n"
+            "- 这些记忆已经退场，本次只补关键词，不会再退场一次。\n"
+            "- keyword 是以后用 memory_search 把这条记忆找回来的那个词：必须精确（2–24 字），"
+            "不许笼统；可以与别的记忆用同一个词，但一个词覆盖的退场记忆超过上限时整批拒绝。\n"
+            "- 一条都不补时单独提交 no_consolidation_reason。\n"
+            f"{repair_block}"
+        )
+
+    def _build_keyword_backfill_payload(self) -> tuple[str, list[str]]:
+        """One slice of already-retired rows that still carry no retrieval keyword."""
+
+        picked: list[str] = []
+        blocks: list[str] = []
+        for row in self._memory_repo.retired_rows_missing_keywords():
+            if len(picked) >= _CONSOLIDATION_SLICE_SIZE:
+                break
+            memory_id = str(row.get("memory_id") or "").strip()
+            body = str(row.get("memory_body") or "").strip()
+            if not memory_id or not body:
+                continue
+            picked.append(memory_id)
+            head = f"{len(blocks) + 1}) [memory_id={memory_id}]"
+            note_ref = str(row.get("note_ref") or "").strip()
+            if note_ref:
+                head += f" (note: {note_ref})"
+            blocks.append(f"{head} {body}")
+        if not picked:
+            return "", []
+        payload = (
+            "下面每条记忆已经从长期记忆块退场，但还没有检索关键词。\n"
+            f"本批共 {len(picked)} 条，单批最多 {_CONSOLIDATION_SLICE_SIZE} 条。\n"
+            "给每条写一个能把它找回来的关键词；它们不会再退场一次。\n\n"
+            "## 待补关键词的记忆\n" + "\n\n".join(blocks) + "\n"
+        )
+        return payload, picked
+
+    def _queued_keyword_backfill_request(self) -> MemoryQueueRequest | None:
+        for row in self._read_queue_requests():
+            if str(row.op or "").strip().lower() == "keyword_backfill":
+                return row
+        return None
+
+    def queue_keyword_backfill(self, *, now_iso: str | None = None) -> dict[str, Any]:
+        """Queue one slice that gives already-retired rows their retrieval keyword."""
+
+        effective_now = str(now_iso or self._now_iso())
+        if self._queued_keyword_backfill_request() is not None:
+            return {"ok": False, "reason": "already_queued", "memory_ids": []}
+        payload, memory_ids = self._build_keyword_backfill_payload()
+        if not memory_ids:
+            return {"ok": False, "reason": "nothing_to_backfill", "memory_ids": []}
+        self._insert_queue_request_at_head(
+            MemoryQueueRequest(
+                op="keyword_backfill",
+                decision_source="self",
+                payload_text=payload,
+                created_at=effective_now,
+                request_id=self._request_id("keyword_backfill"),
+                trigger_source="operator_keyword_backfill",
+                consolidation_memory_ids=list(memory_ids),
+            )
+        )
+        return {"ok": True, "reason": "queued", "memory_ids": list(memory_ids)}
+
+    def _build_keyword_backfill_from_apply_batch(
+        self,
+        *,
+        batch: MemoryBatch,
+        session: _ConsolidationToolSession,
+    ) -> _MemoryValidatedWrite:
+        if session.apply_count != 1 or not isinstance(session.applied_batch, dict):
+            raise _MemoryAgentValidationError(
+                "keyword backfill agent must call memory_consolidation_apply exactly once"
+            )
+        payload = dict(session.applied_batch)
+        raw = [dict(item) for item in list(payload.get("retirements") or [])]
+        offered = {
+            str(memory_id or "").strip()
+            for item in list(batch.items or [])
+            for memory_id in list(getattr(item, "consolidation_memory_ids", []) or [])
+            if str(memory_id or "").strip()
+        }
+        rows = {
+            str(row.get("memory_id") or "").strip(): row
+            for row in self._memory_repo.list_memories()
+        }
+
+        keywords: dict[str, str] = {}
+        for index, item in enumerate(raw):
+            memory_id = str(item.get("memory_id") or "").strip()
+            keyword = str(item.get("keyword") or "").strip()
+            if memory_id not in offered:
+                raise _MemoryAgentValidationError(
+                    f"retirements[{index}]: {memory_id or '(empty)'} was not offered in this batch"
+                )
+            row = rows.get(memory_id)
+            if row is None:
+                raise _MemoryAgentValidationError(
+                    f"retirements[{index}]: {memory_id} is not in the store"
+                )
+            if not str(row.get("consolidated_into") or "").strip():
+                raise _MemoryAgentValidationError(
+                    f"retirements[{index}]: {memory_id} is not retired"
+                )
+            if str(row.get("retrieval_keyword") or "").strip():
+                raise _MemoryAgentValidationError(
+                    f"retirements[{index}]: {memory_id} already has a keyword"
+                )
+            shape_error = _keyword_shape_error(keyword)
+            if shape_error:
+                raise _MemoryAgentValidationError(f"retirements[{index}]: {shape_error}")
+            keywords[memory_id] = keyword
+
+        self._refuse_over_broad_keywords(
+            retirements=[{"memory_id": key, "keyword": value} for key, value in keywords.items()],
+            rows=rows,
+            already_retired=True,
+        )
+
+        return _MemoryValidatedWrite(
+            document_text=self._managed_document_text(
+                self._document_text_from_sqlite_rows(self._memory_repo.list_memories())
+            ),
+            note_writes={},
+            note_refs_written=[],
+            memory_chars_after=self._resident_memory_chars(),
+            document_preview=self._document_preview(self.snapshot_text()),
+            is_keyword_backfill=True,
+            keyword_backfill=keywords,
+        )
+
+    def _commit_keyword_backfill_locked(
+        self, validated: _MemoryValidatedWrite, *, now_iso: str
+    ) -> None:
+        """Give already-retired rows their keyword; nothing else about them changes."""
+
+        rows_before = self._memory_repo.list_memories()
+        keywords = {
+            str(key or "").strip(): str(value or "").strip()
+            for key, value in dict(validated.keyword_backfill or {}).items()
+            if str(key or "").strip() and str(value or "").strip()
+        }
+        try:
+            self._memory_repo.set_retrieval_keywords(keywords)
+            self._rebuild_memory_snapshot_from_sqlite(now_iso=now_iso)
+        except Exception:
+            try:
+                self._memory_repo.restore_rows(rows_before=rows_before)
+                self._rebuild_memory_snapshot_from_sqlite(now_iso=now_iso)
+            except Exception as restore_exc:
+                logger.error(f"memory keyword backfill rollback failed: {restore_exc}")
+            raise
+        validated.memory_chars_after = self._resident_memory_chars()
+        validated.document_preview = self._document_preview(self.snapshot_text())
+
+    def list_retired_memories(
+        self, *, query: str = "", limit: int = 50, offset: int = 0
+    ) -> dict[str, Any]:
+        """Read-only retired rows for the operator surface, newest retirement first."""
+
+        rows = [
+            row
+            for row in self._memory_repo.list_memories()
+            if str(row.get("consolidated_into") or "").strip()
+        ]
+        needle = str(query or "").strip().casefold()
+        if needle:
+            rows = [
+                row
+                for row in rows
+                if needle in str(row.get("memory_body") or "").casefold()
+                or needle in str(row.get("retrieval_keyword") or "").casefold()
+                or needle in str(row.get("memory_id") or "").casefold()
+            ]
+        rows.sort(
+            key=lambda row: (str(row.get("retired_at") or ""), str(row.get("memory_id") or "")),
+            reverse=True,
+        )
+        start = max(int(offset or 0), 0)
+        size = max(1, min(int(limit or 50), 200))
+        page = rows[start : start + size]
+        return {
+            "ok": True,
+            "items": [
+                {
+                    "memory_id": str(row.get("memory_id") or ""),
+                    "body": str(row.get("memory_body") or ""),
+                    "keyword": str(row.get("retrieval_keyword") or ""),
+                    "retired_at": str(row.get("retired_at") or ""),
+                    "note_ref": str(row.get("note_ref") or ""),
+                }
+                for row in page
+            ],
+            "total": len(rows),
+            "limit": size,
+            "offset": start,
+            "has_more": start + size < len(rows),
+        }
+
     def _refuse_over_broad_keywords(
         self,
         *,
         retirements: list[dict[str, str]],
         rows: dict[str, dict[str, Any]],
+        already_retired: bool = False,
     ) -> None:
         """Refuse a batch whose keywords would each answer for too many retired memories.
 
@@ -6069,7 +6293,7 @@ class MemoryManager:
             return
         retired_total = sum(
             1 for row in rows.values() if str(row.get("consolidated_into") or "").strip()
-        ) + len(retirements)
+        ) + (0 if already_retired else len(retirements))
         cap = max(
             _KEYWORD_MAX_COVERAGE_FLOOR,
             int(retired_total * _KEYWORD_MAX_COVERAGE_RATIO),
@@ -6094,6 +6318,9 @@ class MemoryManager:
     def _commit_validated_write(self, validated: _MemoryValidatedWrite) -> None:
         now_iso = self._now_iso()
         with self._io_lock:
+            if validated.is_keyword_backfill:
+                self._commit_keyword_backfill_locked(validated, now_iso=now_iso)
+                return
             if validated.is_consolidation:
                 self._commit_consolidation_locked(validated, now_iso=now_iso)
                 return
@@ -10673,7 +10900,12 @@ class MemoryManager:
         current_runtime_config = runtime_config
         current_runtime_revision = int(runtime_revision or 0)
         current_model_chain = list(model_chain or [])
-        lane = "consolidate" if str(batch.op or "").strip().lower() == "consolidate" else "memory"
+        normalized_batch_op = str(batch.op or "").strip().lower()
+        lane = (
+            "consolidate"
+            if normalized_batch_op == "consolidate"
+            else ("keyword_backfill" if normalized_batch_op == "keyword_backfill" else "memory")
+        )
         processing_batch = batch
         if str(batch.op or "").strip().lower() == "assess":
             processing_batch = MemoryBatch(
@@ -10806,6 +11038,11 @@ class MemoryManager:
                     }
                 if lane == "consolidate":
                     validated = self._build_consolidation_write_from_apply_batch(
+                        batch=processing_batch,
+                        session=attempt.session,
+                    )
+                elif lane == "keyword_backfill":
+                    validated = self._build_keyword_backfill_from_apply_batch(
                         batch=processing_batch,
                         session=attempt.session,
                     )
@@ -11614,6 +11851,9 @@ class MemoryManager:
                     now_iso=effective_now,
                 )
                 self._settle_consolidation_noop(batch=batch, now_iso=effective_now)
+            elif validated_outcome.is_keyword_backfill:
+                # One slice landed: keep going until no retired row is left without a keyword.
+                self.queue_keyword_backfill(now_iso=effective_now)
             elif validated_outcome.is_consolidation:
                 # A fixed slice landed: continue the pass until the candidate pool is empty
                 # or the resident block is back at target, then close it (which arms the

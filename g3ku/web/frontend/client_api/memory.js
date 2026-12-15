@@ -69,6 +69,20 @@
         };
     },
 
+    async listRetiredMemories({ q = "", limit = 20, offset = 0, scope = "", domain = "" } = {}) {
+        const data = await this._request("GET", "/api/memory/retired", {
+            params: { q, limit, offset, ...scopeParams(scope), ...domainParams(domain) },
+            requestKey: `memory:retired:${domainKey(domain)}:${scopeKey(scope)}:${offset}:${limit}:${q}`,
+        });
+        return {
+            items: data.items || [],
+            total: data.total || 0,
+            limit: data.limit || limit,
+            offset: data.offset || offset,
+            hasMore: Boolean(data.has_more ?? data.hasMore),
+        };
+    },
+
     async getMemoryNote(ref, scope = "", domain = "") {
         const data = await this._request("GET", `/api/memory/notes/${encodeURIComponent(ref)}`, {
             params: { ...scopeParams(scope), ...domainParams(domain) },
