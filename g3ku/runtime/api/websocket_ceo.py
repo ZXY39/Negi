@@ -1582,6 +1582,80 @@ async def _deliver_snapshot_artifact_usage(
     return payload
 
 
+def _snapshot_item_timestamp(item: dict[str, Any]) -> datetime | None:
+    text = str(item.get("timestamp") or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    return parsed
+
+
+def _repair_displaced_anchorless_assistant_rows(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把被后续回合收尾竖插挤到回复之后的 assistant 行挪回打断它的用户行之前。
+
+    没有自身用户行的回合（唤醒/心跳/cron 注入）在快照里只有助手行。它被打断或收尾时
+    排在排队补充的用户行之前（写侧落位），但存量转录里可能被后续回合的收尾归位越过，
+    界面就会把上一轮的打断块画到新回合的最终回复后面。判据同时要求：该行没有同
+    turn_id 的其它可见行、紧邻前面的用户行之后已有该回合的助手行、且那些助手行的
+    时间晚于这一行的完成时间。任一不成立就保持原位，避免把旧行顶到最新位置。
+    """
+    if len(items) < 3:
+        return items
+    turn_id_counts: dict[str, int] = {}
+    for item in items:
+        turn_id = str(item.get("turn_id") or "").strip()
+        if turn_id:
+            turn_id_counts[turn_id] = turn_id_counts.get(turn_id, 0) + 1
+    displaced_ids: set[int] = set()
+    moved_before_ids: dict[int, list[dict[str, Any]]] = {}
+    for index, item in enumerate(items):
+        if item.get("role") != "assistant":
+            continue
+        turn_id = str(item.get("turn_id") or "").strip()
+        if not turn_id or turn_id_counts.get(turn_id, 0) != 1:
+            continue
+        item_time = _snapshot_item_timestamp(item)
+        if item_time is None:
+            continue
+        anchor_index = -1
+        for cursor in range(index - 1, -1, -1):
+            candidate = items[cursor]
+            if candidate.get("role") == "user" and str(candidate.get("turn_id") or "").strip():
+                anchor_index = cursor
+                break
+        if anchor_index < 0:
+            continue
+        anchor_turn_id = str(items[anchor_index].get("turn_id") or "").strip()
+        reply_times: list[datetime] = []
+        for between in items[anchor_index + 1:index]:
+            if between.get("role") != "assistant":
+                continue
+            if str(between.get("turn_id") or "").strip() != anchor_turn_id:
+                continue
+            parsed = _snapshot_item_timestamp(between)
+            if parsed is not None:
+                reply_times.append(parsed)
+        if not reply_times or not any(item_time < reply_time for reply_time in reply_times):
+            continue
+        displaced_ids.add(id(item))
+        moved_before_ids.setdefault(id(items[anchor_index]), []).append(item)
+    if not displaced_ids:
+        return items
+    rebuilt: list[dict[str, Any]] = []
+    for item in items:
+        if id(item) in displaced_ids:
+            continue
+        for moved in moved_before_ids.get(id(item), []):
+            rebuilt.append(moved)
+        rebuilt.append(item)
+    return rebuilt
+
+
 def _order_follow_up_interrupt_rows(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """把"被补充消息打断"的 assistant 行放回它所属回合的末尾。
 
@@ -1590,10 +1664,12 @@ def _order_follow_up_interrupt_rows(items: list[dict[str, Any]]) -> list[dict[st
     会把中途消息顶到上一轮上面，逻辑顺序应按回合归属算：这条回复紧跟在它自己回合
     的最后一行之后、在补充消息之前。没有打断行的快照原样返回。
 
-    回合的提问行不可见时（心跳/定时注入的 ui_visible=false 用户行）快照里没有可用的
-    锚点：这一行保持转录原位，不能追加到 feed 尾部——那会把几天前的旧回合顶到最新
-    位置，且每条快照都重放一次。
+    回合的提问行不可见时（唤醒/心跳/cron 注入的 ui_visible=false 用户行）快照里没有
+    可用的锚点：这一行保持转录原位，不能追加到 feed 尾部——那会把几天前的旧回合顶到
+    最新位置，且每条快照都重放一次。存量转录里被后续回合收尾归位越过的无锚行，投影
+    按完成时间与后续回复的相对顺序挪回打断它的可见用户行之前。
     """
+    items = _repair_displaced_anchorless_assistant_rows(items)
     interrupt_ids = {
         id(item)
         for item in items

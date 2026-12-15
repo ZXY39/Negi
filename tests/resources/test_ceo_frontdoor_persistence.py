@@ -11,7 +11,6 @@ from g3ku.config.schema import MemoryAssemblyConfig
 from g3ku.runtime import web_ceo_sessions
 from g3ku.runtime.api import websocket_ceo
 from g3ku.runtime.context.types import ContextAssemblyResult
-from main.runtime.turn_overlay import is_turn_only_system_note_message
 from g3ku.runtime.frontdoor import _ceo_runtime_ops as ceo_runtime_ops
 from g3ku.runtime.frontdoor import prompt_cache_contract
 from g3ku.runtime.frontdoor.ceo_runner import CeoFrontDoorRunner
@@ -26,6 +25,7 @@ from g3ku.runtime.frontdoor.tool_contract import (
 )
 from g3ku.runtime.skill_roster_notice import clear_skill_roster_notice_stores
 from g3ku.session.manager import SessionManager
+from main.runtime.turn_overlay import is_turn_only_system_note_message
 
 
 @pytest.fixture(autouse=True)
@@ -162,6 +162,75 @@ def test_ceo_snapshot_keeps_anchorless_interrupted_row_in_place() -> None:
         ("user", "t-user"),
         ("assistant", "t-cron"),
         ("assistant", "t-user"),
+    ]
+
+
+def test_ceo_snapshot_repairs_displaced_anchorless_assistant_row() -> None:
+    """无锚行被后续回合收尾竖插挤到回复之后时，投影把它挪回打断它的用户行之前。"""
+    snapshot = websocket_ceo._build_ceo_snapshot(
+        [
+            {
+                "role": "user",
+                "content": "后续问题",
+                "timestamp": "2026-12-15T08:56:04.010722",
+                "metadata": {"_transcript_turn_id": "t-user"},
+            },
+            {
+                "role": "assistant",
+                "content": "最终答复",
+                "turn_id": "t-user",
+                "timestamp": "2026-12-15T08:58:11.809780",
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "turn_id": "t-wake",
+                "timestamp": "2026-12-15T08:56:27.670026",
+                "thinking": {"seconds": 5.7, "chars": 1167, "est_tokens": 627, "tokens": 662},
+                "metadata": {"silent_reply": True, "follow_up_interrupt": True},
+            },
+        ],
+        session_id="web:ceo-a",
+    )
+
+    assert [(item["role"], item.get("turn_id")) for item in snapshot] == [
+        ("assistant", "t-wake"),
+        ("user", "t-user"),
+        ("assistant", "t-user"),
+    ]
+
+
+def test_ceo_snapshot_leaves_later_anchorless_row_after_previous_reply() -> None:
+    """完成时间晚于上一轮回复的无锚行保持原位，不被挪到对话前面。"""
+    snapshot = websocket_ceo._build_ceo_snapshot(
+        [
+            {
+                "role": "user",
+                "content": "后续问题",
+                "timestamp": "2026-12-15T08:56:04.010722",
+                "metadata": {"_transcript_turn_id": "t-user"},
+            },
+            {
+                "role": "assistant",
+                "content": "最终答复",
+                "turn_id": "t-user",
+                "timestamp": "2026-12-15T08:58:11.809780",
+            },
+            {
+                "role": "assistant",
+                "content": "后续唤醒汇报",
+                "turn_id": "t-wake",
+                "timestamp": "2026-12-15T09:05:00.000000",
+                "metadata": {"silent_reply": True},
+            },
+        ],
+        session_id="web:ceo-a",
+    )
+
+    assert [(item["role"], item.get("turn_id")) for item in snapshot] == [
+        ("user", "t-user"),
+        ("assistant", "t-user"),
+        ("assistant", "t-wake"),
     ]
 
 

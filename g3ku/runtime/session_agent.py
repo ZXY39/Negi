@@ -326,6 +326,9 @@ class RuntimeAgentSession:
         self._frontdoor_completed_continuity_bridge_pending: bool = False
         self._last_stop_reason: str = ""
         self._active_turn_id: str | None = None
+        # 轮次起点在转录里的行数（turn_id, count）：收尾行归位时不得越过起点之前
+        # 已存在的行，无自身用户行的唤醒/心跳回合靠它落在排队补充行之前。
+        self._turn_transcript_start_anchor: tuple[str, int | None] | None = None
         # 每轮可见 frontdoor 请求的累计 token 用量（turn_id -> {input_tokens, output_tokens, cache_hit_tokens, call_count}）。
         # 只在内存中累积、O(1) 更新，供气泡下方实时展示，不做磁盘读取。
         self._frontdoor_turn_usage: dict[str, dict[str, int]] = {}
@@ -3860,17 +3863,42 @@ class RuntimeAgentSession:
                 metadata[key] = value
         return metadata, str(output or "")
 
+    def _persisted_transcript_length(self) -> int | None:
+        store = getattr(self._loop, "sessions", None)
+        get_or_create = getattr(store, "get_or_create", None)
+        if not callable(get_or_create):
+            return None
+        try:
+            persisted_session = get_or_create(self._state.session_key)
+        except Exception:
+            return None
+        messages = getattr(persisted_session, "messages", None)
+        return len(messages) if isinstance(messages, list) else None
+
     def _relocate_transcript_assistant_row(self, persisted_session: Any, turn_id: str) -> None:
-        """把刚 append 的收尾行搬回本轮最后一行之后（只有后面还排着别的行时才搬）。
+        """把刚 append 的收尾行搬回本轮之后、排队补充的用户行之前。
 
         补充消息入队时就落 pending 用户行，而收尾行要到轮末才写；不搬的话转录物理顺序
         是 [提问, 排队补充, 答复]，界面重放、历史编辑与 Fork 都会看到错序，编辑排队行
         时截断还会把排在后面的上一轮答复当成被删轮一起切掉。
+
+        收尾行不得越过本轮起点锚点：排队补充同样是本轮开始之后才落盘，但它们属于后面
+        的回合。唤醒/心跳回合没有自己的用户行，没有锚点时会停在排队补充之后，随后补充
+        回合收尾竖插就会把这一行挤到最终回复后面。
         """
         resolved_turn_id = str(turn_id or "").strip()
         messages = getattr(persisted_session, "messages", None)
         if not resolved_turn_id or not isinstance(messages, list) or not messages:
             return
+        anchor_len: int | None = None
+        anchor = getattr(self, "_turn_transcript_start_anchor", None)
+        if (
+            isinstance(anchor, tuple)
+            and len(anchor) == 2
+            and str(anchor[0] or "").strip() == resolved_turn_id
+            and isinstance(anchor[1], int)
+        ):
+            anchor_len = anchor[1]
         last_own_index = -1
         # 不含刚 append 的那一行：它自己也带本轮的 turn_id，会把目标位置推到末尾。
         for index, raw in enumerate(list(messages)[:-1]):
@@ -3879,8 +3907,15 @@ class RuntimeAgentSession:
             row_turn_id = str(raw.get("turn_id") or "").strip() or self._message_turn_id(raw)
             if row_turn_id == resolved_turn_id:
                 last_own_index = index
-        target_index = last_own_index + 1
-        if target_index <= 0 or target_index >= len(messages) - 1:
+        if last_own_index >= 0:
+            target_index = last_own_index + 1
+        elif anchor_len is not None:
+            target_index = anchor_len
+        else:
+            return
+        if anchor_len is not None:
+            target_index = max(target_index, anchor_len)
+        if target_index < 0 or target_index >= len(messages) - 1:
             return
         relocated = messages.pop()
         messages.insert(target_index, relocated)
@@ -4552,6 +4587,10 @@ class RuntimeAgentSession:
                 self._seed_turn_usage_from_artifacts(adopted_turn_id)
             if internal_source is None:
                 self._ensure_user_batch_id(user_input)
+            self._turn_transcript_start_anchor = (
+                str(self._active_turn_id or "").strip(),
+                self._persisted_transcript_length(),
+            )
             self._last_prompt = user_input
             self._event_log = []
             self._last_stop_reason = ""
