@@ -879,21 +879,26 @@
 
   let pendingPlan = null;
 
-  function runTurn(session, plan, { source = 'user', senderLabel = '你', injected = false, degrade = false } = {}) {
+  function runTurn(session, plan, { source = 'user', senderLabel = '你', injected = false, systemLine = false, degrade = false } = {}) {
     if (!session || !plan || !plan.text) return;
     state.turnSeq += 1;
     const turnId = `turn-${state.turnSeq}`;
     session.running = true;
-    session.messages.push({ role: 'user', content: plan.text, sender_label: senderLabel, turn_id: turnId, timestamp: nowIso() });
+    // 事件唤醒不是用户打的字：写成系统行，不画成用户发送气泡。
+    if (systemLine) {
+      session.messages.push({ role: 'system', content: plan.text, turn_id: turnId, timestamp: nowIso() });
+    } else {
+      session.messages.push({ role: 'user', content: plan.text, sender_label: senderLabel, turn_id: turnId, timestamp: nowIso() });
+    }
     session.preview_text = plan.text;
     pushSessions(session);
     emitCeo(session.session_id, 'ceo.state', stateFrame(session, true, turnId, source));
     if (injected) {
-      // 注入的消息不是用户打的：重推一帧快照，让它按真实路径画成带来源的用户气泡并起回合。
+      // 注入的消息不是用户打的：重推一帧快照，让它按真实路径画进会话并起回合。
       emitCeo(session.session_id, 'snapshot.ceo', {
         messages: snapshotMessages(session),
         partial: false,
-        inflight_turn: inflightTurn(turnId, plan, source, senderLabel, true),
+        inflight_turn: inflightTurn(turnId, plan, source, senderLabel, !systemLine),
         preserved_turn: null,
         compression: null,
       });
@@ -1310,7 +1315,7 @@
       } else if (action === 'silent' && scripts.exchange) {
         runSilent(session, scripts.exchange.silent);
       } else if (action === 'drop' && scripts.event) {
-        runTurn(session, scripts.event, { source: 'event', senderLabel: scripts.event.sender_label, injected: true });
+        runTurn(session, scripts.event, { source: 'event', systemLine: true, injected: true });
       } else if (action === 'degrade' && scripts.chain) {
         const plan = scripts.chain;
         state.modelIndex = 0;

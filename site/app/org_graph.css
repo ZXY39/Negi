@@ -22708,3 +22708,17 @@ a.artifact-item-link:focus-visible {
     border-radius: var(--ui-radius-control);
     font-size: 13px;
 }
+
+/* 演示页的 iframe 宽度有限（分屏与 1320 上限）：模型徽标不占发送簇的横向空间，
+   移到发送按钮上方一行，避免和左下控件带重叠。 */
+@media (max-width: 1020px) {
+    .ceo-model-live-badge {
+        position: absolute;
+        right: 0;
+        bottom: calc(100% + 4px);
+        max-width: 220px;
+    }
+    #ceo-input {
+        padding-bottom: 76px;
+    }
+}

@@ -107,10 +107,9 @@
           },
         ],
       },
-      /* 第五块：文件夹多了个文件 → 会话被唤醒 */
+      /* 第五块：文件夹多了个文件 → 会话被唤醒（系统行，不是用户气泡） */
       event: {
-        sender_label: '文件夹事件',
-        text: '新增文件：选题清单.csv',
+        text: '收到文件夹事件：新增文件：选题清单.csv',
         tools: [
           { name: 'read_file', args: '读取 选题清单.csv', out: '已读 3 行候选', seconds: 0.9 },
           { name: 'memory_write', args: '写入候选：3 条选题', out: '已写入候选池', seconds: 1.0 },
