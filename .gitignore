@@ -54,6 +54,8 @@ memory/
 sessions/
 temp/
 externaltools/
+# 站点里的前端副本带一个 memory 目录（记忆页脚本），别被上面的运行态规则忽略。
+!site/app/memory/
 *.sqlite3*
 *.db*
 *.lock
