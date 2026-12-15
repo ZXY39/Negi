@@ -22731,3 +22731,13 @@ a.artifact-item-link:focus-visible {
     justify-content: space-between;
     gap: 12px;
 }
+
+/* 归并记忆窗口必须压在「查看记忆」抽屉（z-index 100）与 note 窗（105/110）之上，
+   否则它开在抽屉下面，点了像没反应。 */
+#memory-retired-backdrop {
+    z-index: 115;
+}
+
+#memory-retired-dialog {
+    z-index: 120;
+}
