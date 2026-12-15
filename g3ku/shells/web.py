@@ -70,6 +70,9 @@ _global_qq_official_sync_lock: Optional[asyncio.Lock] = None
 # 「拿到锁的排队者」全部推回去重跑整个启动体。
 _global_runtime_services_boot_completed = False
 _global_runtime_services_boot_in_flight = False
+# 退出窗口闸门：shutdown_web_runtime 一开始就立起，期间并发请求不得再重建
+# agent / 重跑启动体（否则会在垂死进程里触发 auto-resume 等副作用）。
+_global_runtime_shutting_down = False
 _global_queued_follow_up_replay_task: Optional[asyncio.Task] = None
 
 _NO_CEO_MODEL_CONFIGURED_MESSAGE = "No model configured for role 'ceo'."
@@ -227,10 +230,16 @@ def _build_web_cron_service(agent_holder: dict[str, AgentLoop]) -> CronService:
     )
 
 
+def is_web_runtime_shutting_down() -> bool:
+    return _global_runtime_shutting_down
+
+
 def get_agent() -> AgentLoop:
     global _global_agent, _global_bus, _global_runtime_manager, _global_web_heartbeat
     if not get_bootstrap_security_service().is_unlocked():
         raise RuntimeError('project is locked')
+    if _global_runtime_shutting_down:
+        raise RuntimeError('web runtime is shutting down')
     if not _global_agent:
         config, revision, _changed = get_runtime_config(force=True)
         provider = _make_provider(config, scope='ceo')
@@ -1095,9 +1104,10 @@ async def resume_shutdown_paused_sessions(
         # 把本轮唤醒当成"已注入"直接消费掉（不跑模型），会话永远停在已暂停。
         if enqueue(session_key, cycle_id=str(entry.get("created_at") or "").strip()):
             resumed += 1
-        # 消费点不在 enqueue：heartbeat 在事件束成功注入上下文后才
-        # mark_shutdown_pause_entry_consumed。这里保留 ledger 行，注入失败/进程重启后
-        # 启动重放还能再唤醒一次；同一 session 的重复入队由 heartbeat 队列 dedupe 挡住。
+        # 消费点不在 enqueue：heartbeat 在续跑回合成功收尾后才
+        # mark_shutdown_pause_entry_consumed。这里保留 ledger 行，注入失败、回合
+        # 被重启截断或模型失败后启动重放还能再唤醒一次；同一 session 的重复入队
+        # 由 heartbeat 队列 dedupe 挡住。
     if resumed:
         logger.info("auto-resumed {} session(s) paused by shutdown", resumed)
     return resumed
@@ -1317,6 +1327,9 @@ def _runtime_services_boot_done(agent: AgentLoop | None = None) -> bool:
 async def ensure_web_runtime_services(agent: AgentLoop | None = None) -> None:
     global _global_web_heartbeat
     global _global_runtime_services_boot_completed, _global_runtime_services_boot_in_flight
+    if _global_runtime_shutting_down:
+        logger.debug("web runtime services boot skipped during shutdown")
+        return
     # 所有权闸门放在最前：非 owner 进程连启动体都不进，补放、中断恢复、外发
     # 重放、定时任务、QQ 桥接与托盘全部跳过。正常启动由 lifespan 的
     # ensure_web_runtime_owned() 挡住非 owner，这里兜住脚本/测试里直接调用的情况。
@@ -1338,6 +1351,9 @@ async def ensure_web_runtime_services(agent: AgentLoop | None = None) -> None:
         return
 
     async with _get_runtime_services_lock():
+        if _global_runtime_shutting_down:
+            logger.debug("web runtime services boot skipped during shutdown")
+            return
         runtime_agent = agent or get_agent()
         if _runtime_services_boot_done(runtime_agent) and _cron_runtime_ready(runtime_agent):
             return
@@ -1420,6 +1436,15 @@ async def ensure_web_runtime_services(agent: AgentLoop | None = None) -> None:
 
 
 async def shutdown_web_runtime() -> None:
+    global _global_runtime_shutting_down
+    _global_runtime_shutting_down = True
+    try:
+        await _shutdown_web_runtime_impl()
+    finally:
+        _global_runtime_shutting_down = False
+
+
+async def _shutdown_web_runtime_impl() -> None:
     global _global_agent, _global_bus, _global_runtime_manager, _global_web_heartbeat
     global _global_outbound_drain_task, _global_task_worker_watchdog_task, _global_qq_official_services
     global _global_outbox_reconcile_task, _global_queued_follow_up_replay_task

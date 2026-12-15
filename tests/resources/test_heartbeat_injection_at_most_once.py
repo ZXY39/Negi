@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -524,6 +525,93 @@ async def test_previous_shutdown_cycle_bundle_does_not_swallow_the_next_wake(
     ]
 
 
+async def test_shutdown_resume_ledger_survives_interrupted_wake_and_retries(
+    tmp_path: Path,
+) -> None:
+    """续跑唤醒被模型失败/进程重启截断时台账不销账，同周期重放不被去重键吞掉。"""
+    persisted = _FakePersistedSession()
+    store = _FakeStore()
+    key = f"shutdown-resume:{KEY}:2026-12-15T09:23:51+08:00"
+    payload = {"session_id": KEY, "event_reason": "shutdown_resume"}
+
+    failed_session = _FrontdoorTurnSession(fail_after_assembly=True)
+    service = _build_service(tmp_path, failed_session, persisted, store)
+    _enqueue(service, reason="shutdown_resume", dedupe_key=key, payload=payload)
+
+    assert await service._run_session(KEY) is None
+
+    assert len(failed_session.prompts) == 1
+    assert len(failed_session.notice_messages) == 1
+    assert service._events.peek_ready(KEY) == []
+    # 事件文本虽然进了请求体，但回合没收尾：台账必须留着。
+    assert store.shutdown_marks == []
+    assert _delivered_keys() == [key]
+
+    retry_session = _FrontdoorTurnSession(output="已继续完成被中断的任务")
+    restarted = _build_service(tmp_path, retry_session, persisted, store)
+    _enqueue(restarted, reason="shutdown_resume", dedupe_key=key, payload=payload)
+
+    assert await restarted._run_session(KEY) is None
+
+    assert len(retry_session.prompts) == 1
+    assert len(retry_session.notice_messages) == 1
+    assert store.shutdown_marks == [("session", KEY)]
+
+
+async def test_cancelled_shutdown_resume_wake_keeps_ledger(tmp_path: Path) -> None:
+    """续跑唤醒被 CancelledError（进程关停）截断时不销账，下次启动可再续。"""
+
+    class _CancelledWakeSession(_FrontdoorTurnSession):
+        async def prompt(self, user_input, *, persist_transcript: bool = True) -> SimpleNamespace:
+            await super().prompt(user_input, persist_transcript=persist_transcript)
+            raise asyncio.CancelledError()
+
+    persisted = _FakePersistedSession()
+    store = _FakeStore()
+    service = _build_service(tmp_path, _CancelledWakeSession(), persisted, store)
+    _enqueue(
+        service,
+        reason="shutdown_resume",
+        dedupe_key=f"shutdown-resume:{KEY}:2026-12-15T09:23:51+08:00",
+        payload={"session_id": KEY, "event_reason": "shutdown_resume"},
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await service._run_session(KEY)
+
+    assert store.shutdown_marks == []
+    assert service._events.peek_ready(KEY) == []
+
+
+async def test_shutdown_resume_without_paused_archive_retires_ledger_without_wake(
+    tmp_path: Path,
+) -> None:
+    """转录尾部已无暂停归档行时，不再起空唤醒回合，直接退役台账并销事件。"""
+
+    class _NoResumableTargetSession(_FrontdoorTurnSession):
+        @staticmethod
+        def _find_resumable_paused_archive_turn_id(_persisted) -> str:
+            return ""
+
+    persisted = _FakePersistedSession()
+    store = _FakeStore()
+    session = _NoResumableTargetSession()
+    service = _build_service(tmp_path, session, persisted, store)
+    _enqueue(
+        service,
+        reason="shutdown_resume",
+        dedupe_key=f"shutdown-resume:{KEY}:2026-12-15T09:23:51+08:00",
+        payload={"session_id": KEY, "event_reason": "shutdown_resume"},
+    )
+
+    assert await service._run_session(KEY) is None
+
+    assert session.prompts == []
+    assert session.notice_messages == []
+    assert service._events.peek_ready(KEY) == []
+    assert store.shutdown_marks == [("session", KEY)]
+
+
 async def test_silent_turn_neither_notifies_the_channel_nor_publishes_an_ack(
     tmp_path: Path,
 ) -> None:
@@ -652,7 +740,7 @@ async def test_delivery_failure_bundle_has_no_machine_gate(tmp_path: Path) -> No
             "shutdown_resume",
             "shutdown-resume:ext:test",
             {"session_id": KEY},
-            "shutdown",
+            "deferred",
         ),
         (
             "task_distribution_error",
@@ -710,8 +798,9 @@ def test_consume_at_injection_marks_every_source_once(
         assert store.frontdoor_marks == ["m1"]
     elif expected == "node":
         assert store.node_marks == [34]
-    elif expected == "shutdown":
-        assert store.shutdown_marks == [("session", KEY)]
+    elif expected == "deferred":
+        # shutdown_resume 的台账延后到续跑回合成功收尾才销账，注入时不动。
+        assert store.shutdown_marks == []
     else:
         assert store.terminal_acks == []
         assert store.stall_acks == []

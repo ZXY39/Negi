@@ -412,14 +412,17 @@ class WebSessionHeartbeatService:
         The paused user request is reconciled back into the request seed by the
         frontdoor continuation path, and this internal turn instructs the model
         to finish the interrupted work and produce a user-visible reply.
-        Startup consumes the durable shutdown-pause ledger row after enqueuing.
+        The durable shutdown-pause ledger row is settled only after the resume
+        turn completes and lands its transcript row.
 
         `cycle_id` scopes the dedupe key to one ledger row (`created_at`). The
         at-injection pre-check reads the transcript's persisted dedupe keys and
         treats a match as "bundle already in context", so a constant key made
         every shutdown after a session's first resume look already delivered:
         the wake was consumed without a model turn and the session stayed
-        paused. Same-row replays (crash before injection) still match.
+        paused. The shutdown_resume event is exempted from that delivered-key
+        pre-check because its ledger row surviving means the previous wake did
+        not settle and must replay.
         """
         key = str(session_id or "").strip()
         if not key:
@@ -1274,10 +1277,6 @@ class WebSessionHeartbeatService:
                     pause_id = int(payload.get("pause_row_id") or 0)
                     if callable(mark) and pause_id > 0:
                         mark(pause_id)
-                elif reason == "shutdown_resume":
-                    mark = getattr(store, "mark_shutdown_pause_entry_consumed", None)
-                    if callable(mark):
-                        mark(kind="session", ref_id=key)
                 elif reason == "channel_digest":
                     n_end = int(payload.get("n_end") or 0)
                     if n_end > 0:
@@ -1666,6 +1665,9 @@ class WebSessionHeartbeatService:
                 event
                 for event in events
                 if str(getattr(event, "dedupe_key", "") or "").strip() in delivered_keys
+                # shutdown_resume 的台账只在续跑回合成功收尾后销账；同周期重放说明上次
+                # 唤醒被重启/崩溃截断，不能被已投递去重键静默吞掉。
+                and str(getattr(event, "reason", "") or "").strip().lower() != "shutdown_resume"
             ]
             if already_injected:
                 # 这一批早已进过上下文：只销账，不重复记停滞送达序号。
@@ -1725,6 +1727,34 @@ class WebSessionHeartbeatService:
             return
         persisted_session = self._session_manager.get_or_create(key)
         self._consume_heartbeat_events_at_injection(key, events, persisted_session)
+
+    def _settle_shutdown_resume_ledger(
+        self,
+        key: str,
+        events: list[SessionHeartbeatEvent],
+    ) -> None:
+        """续跑回合成功收尾后才销停机台账行；回合被截断时保留行供下次启动重试。"""
+        if not any(
+            str(getattr(event, "reason", "") or "").strip().lower() == "shutdown_resume"
+            for event in list(events or [])
+        ):
+            return
+        store = getattr(self._main_task_service, "store", None)
+        mark = getattr(store, "mark_shutdown_pause_entry_consumed", None)
+        if not callable(mark):
+            return
+        try:
+            mark(kind="session", ref_id=key)
+        except Exception:
+            logger.exception("shutdown resume ledger settlement failed for {}", key)
+
+    @staticmethod
+    def _is_pure_shutdown_resume_events(events: list[SessionHeartbeatEvent]) -> bool:
+        reasons = {
+            str(getattr(event, "reason", "") or "").strip().lower()
+            for event in list(events or [])
+        }
+        return reasons == {"shutdown_resume"}
 
     def _undelivered_events(
         self,
@@ -1837,6 +1867,16 @@ class WebSessionHeartbeatService:
 
         turn_metadata: dict[str, Any] = {}
         resume_turn_id = self._resume_turn_id_for_events(session, persisted_session, events)
+        if (
+            self._is_pure_shutdown_resume_events(events)
+            and callable(getattr(session, "_find_resumable_paused_archive_turn_id", None))
+            and not resume_turn_id
+        ):
+            # 转录尾部已没有可续的暂停归档行（已被别的回合回答或取代）：
+            # 退役台账并销掉事件，不再起一个没有认领对象的空唤醒回合。
+            self._consume_heartbeat_events_at_injection(key, events, persisted_session)
+            self._settle_shutdown_resume_ledger(key, events)
+            return self._next_wake_delay(key)
         if resume_turn_id:
             turn_metadata["_transcript_turn_id"] = resume_turn_id
             if any(str(event.reason or "").strip().lower() == "turn_interrupted" for event in events):
@@ -1907,6 +1947,7 @@ class WebSessionHeartbeatService:
         if not self._session_exists(key):
             self.clear_session(key)
             return None
+        self._settle_shutdown_resume_ledger(key, events)
         # 助手行、未读角标、目录补丁由普通回合收尾落；这里只补渠道投递——唤醒回合没有
         # 入站方在等这条回复。
         if output and not silent_reply:

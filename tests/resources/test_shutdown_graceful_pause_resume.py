@@ -522,6 +522,71 @@ def test_pause_state_unknown_task_returns_none(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
+async def test_shutdown_blocks_runtime_rebootstrap_and_agent_rebuild(monkeypatch) -> None:
+    """退出窗口内并发请求不得在垂死进程里重建 agent / 重跑启动体（含 auto-resume）。"""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _slow_pause(agent, runtime_manager):
+        _ = agent, runtime_manager
+        entered.set()
+        await release.wait()
+        return {"paused_sessions": 0, "paused_tasks": 0}
+
+    async def _noop_async(*args, **kwargs):
+        _ = args, kwargs
+        return None
+
+    async def _cancel_sessions(_key: str) -> int:
+        return 0
+
+    agent = SimpleNamespace(
+        cron_service=None,
+        _active_tasks={},
+        main_task_service=None,
+        background_pool=None,
+        cancel_session_tasks=_cancel_sessions,
+        close_mcp=_noop_async,
+    )
+    monkeypatch.setattr(web_shell, "_global_agent", agent)
+    monkeypatch.setattr(web_shell, "_global_bus", None)
+    monkeypatch.setattr(web_shell, "_global_runtime_manager", None)
+    monkeypatch.setattr(web_shell, "_global_web_heartbeat", None)
+    monkeypatch.setattr(web_shell, "_global_outbound_drain_task", None)
+    monkeypatch.setattr(web_shell, "_global_task_worker_watchdog_task", None)
+    monkeypatch.setattr(web_shell, "_global_outbox_reconcile_task", None)
+    monkeypatch.setattr(web_shell, "_global_queued_follow_up_replay_task", None)
+    monkeypatch.setattr(web_shell, "_global_tray_process", None)
+    monkeypatch.setattr(web_shell, "_global_qq_official_services", {})
+    monkeypatch.setattr(web_shell, "pause_running_work_for_shutdown", _slow_pause)
+    monkeypatch.setattr(web_shell, "shutdown_managed_task_worker", _noop_async)
+    monkeypatch.setattr(
+        web_shell,
+        "get_bootstrap_security_service",
+        lambda: SimpleNamespace(is_unlocked=lambda: True),
+    )
+
+    shutdown_task = asyncio.create_task(web_shell.shutdown_web_runtime())
+    await entered.wait()
+    assert web_shell.is_web_runtime_shutting_down() is True
+
+    boot_calls: list[str] = []
+    monkeypatch.setattr(
+        web_shell,
+        "_runtime_services_boot_done",
+        lambda _agent=None: boot_calls.append("boot_done") or False,
+    )
+    await web_shell.ensure_web_runtime_services(SimpleNamespace())
+    assert boot_calls == []
+    with pytest.raises(RuntimeError, match="shutting down"):
+        web_shell.get_agent()
+
+    release.set()
+    await shutdown_task
+    assert web_shell.is_web_runtime_shutting_down() is False
+
+
+@pytest.mark.asyncio
 async def test_pause_running_work_for_shutdown_records_sessions_and_tasks() -> None:
     calls: list[str] = []
     ledger: list[dict[str, str]] = []
@@ -753,7 +818,7 @@ async def test_resume_shutdown_paused_sessions_enqueues_and_keeps_ledger_until_i
         # 唤醒的去重键按台账行分期，必须有台账 created_at 作为 cycle id。
         assert cycles and cycles[0].strip()
         assert manager.created == ["web:resume|web|resume"]
-        # 缺失 session 的 retire 保留；成功 enqueue 的 ledger 行留到 heartbeat 注入后消费。
+        # 缺失 session 的 retire 保留；成功 enqueue 的 ledger 行留到续跑回合收尾后消费。
         remaining = store.list_shutdown_pause_entries(kind="session")
         assert [item["ref_id"] for item in remaining] == ["web:resume"]
     finally:

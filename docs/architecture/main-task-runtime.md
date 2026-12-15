@@ -220,11 +220,12 @@
 - **暂停命令的有效期**：`pause_task` 命令不携带世代，它表达的意图由任务的持久暂停标志承载。worker 应用前必须重读该意图（`pause_requested` 与 `is_paused` 至少一个为真；节点暂停不写任务旗标，这里只看任务级标志），否则直接以 `skipped: pause_intent_cleared` 结清命令。这道闸门的前提是排水等待并不总成立：超时或 worker 当时不可用时，命令会被留给下一个进程，而那个进程已经在 `startup()` 里按台账自动恢复过该任务（恢复会消费掉台账行）；没有这道闸门时遗留命令会把刚恢复的任务重新打成暂停，且此后它与「用户暂停」不可区分、任何重启都不会再自动恢复。web 侧两条生产者（`pause_task` / `force_pause_task_durably`）都先落标志再入队，因此真实暂停不会被闸门吞掉；恢复后操作员再次暂停会重新置位标志并带一条新命令，此时旧命令落回只是幂等地再暂停一次。
 - 台账：每条被暂停的工作写一行 `shutdown_pause_registry`（主运行时 SQLite 表，key 形如 `task:<task_id>` / `session:<session_key>`，会话行带 channel/chat_id）。**用户/agent 手动暂停的工作不写台账**——只有 shutdown 路径亲自暂停的才写。
 - 每次 shutdown 都会尝试一遍（信号、atexit、`/bootstrap/exit`、lifespan 收尾都会经过 `shutdown_web_runtime`）；已经暂停的工作跳过，因此多次收尾幂等。
+- **退出窗口闸门**：`shutdown_web_runtime` 入口立即置 shutting-down 标记（收尾结束复位）；窗口内并发的 `get_agent` 直接抛 `web runtime is shutting down`，`ensure_web_runtime_services` 直接跳过。缺少这道闸门时，已清空 globals 的垂死进程会被 `/api/internal/*`、`/ws/ceo` 等并发请求重建 agent 并重跑整套启动体，在即将退出的进程里触发 `resume_shutdown_paused_sessions` 与 `shutdown_resume` 唤醒；唤醒轮随进程退出被截断，而台账已消费，会话永久停在已暂停。
 
 启动自动恢复分两条轨道：
 
 - 任务轨道（worker / embedded 进程的 `MainRuntimeService.startup()` 扫库）：任务仍 `in_progress` + paused，且台账里有该任务 → `resume_task`（清暂停 + 重新入队），不触发「异常停止」恢复清洗、不写 `metadata.recovery_notice`；paused 但无台账行的任务保持暂停（用户暂停跨重启存活）；`in_progress` 未暂停的任务仍走 `_recover_interrupted_task`（异常中断清洗 + 恢复提示）。恢复时若 `task_runtime_frames` 无遗留帧，补造的帧只标 `runnable`（可运行、待调度）、不标 `active`——执行资格由随后的调度轮次授予，保证 `task_progress` 不会把「恢复后还没人跑」的任务渲染成运行中。已有帧时的整帧重写只重置标志位：帧的 messages 正文指针由 `_runtime_frame_record` 的保留规则守住（见`runtime-overview.md`「任务侧」帧写入条目），一次恢复不得缩减任何节点的 durable 历史。台账行消费后即删；引用已不存在任务的残留行在 startup 时退役。引擎级中断还有进程内兜底：`TaskActorService` 收到无标志 `CancelledError` 时经 `interrupted_task_requeue_callback` 触发 `MainRuntimeService._requeue_interrupted_task`——延迟 1s 后仅对「仍 `in_progress`、无取消/暂停标志、调度器未关闭」的任务重新入队（避免任务在存活进程内悬空，也限制杂散取消未消失时的重排回转速度）；进程退出收尾中调度器已关闭，该重排自然无效，任务由上述启动恢复兜底。
-- 会话轨道（web runtime `ensure_web_runtime_services` 收尾，heartbeat 启动之后）：按台账逐个重建 runtime session（恢复 frontdoor baseline），再经心跳 `shutdown_resume` 事件起一个空正文普通回合唤醒；被暂停的用户请求通过暂停回合种子对账回到模型上下文，模型继续执行并产出用户可见回复。lane 合同归 `heartbeat-system.md`「Shutdown Resume Wake」。会话文件已不存在的台账行直接退役。
+- 会话轨道（web runtime `ensure_web_runtime_services` 收尾，heartbeat 启动之后）：按台账逐个重建 runtime session（恢复 frontdoor baseline），再经心跳 `shutdown_resume` 事件起一个空正文普通回合唤醒；被暂停的用户请求通过暂停回合种子对账回到模型上下文，模型继续执行并产出用户可见回复。lane 合同归 `heartbeat-system.md`「Shutdown Resume Wake」。台账行在续跑回合成功收尾并落盘后才消费；续跑被关停/崩溃截断或模型失败时保留给下次启动重试。会话文件已不存在的台账行直接退役。
 - 恢复提示：`metadata.recovery_notice`（「本任务遇到异常停止…」）只在**非优雅中断**（进程被强杀、帧/事务被截断）的恢复清洗时写入；优雅暂停 + 自动恢复不产生该提示。UI 渲染合同见 `web-and-admin.md`「Task Recovery Notice UI Contract」。
 
 维护者须知：
