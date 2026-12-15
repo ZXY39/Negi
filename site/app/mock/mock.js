@@ -28,7 +28,15 @@
   const SEED_TIME = '2026-12-14T15:00:00';
   const IS_SANDBOX_PAGE = /sandbox\.html$/.test(location.pathname);
 
-  const nowIso = () => new Date().toISOString();
+  // 本地时区带偏移的 ISO 时间：演示页按本地时间显示，用 UTC 会差 8 小时。
+  const localIso = (date = new Date()) => {
+    const pad = (n) => String(n).padStart(2, '0');
+    const offset = -date.getTimezoneOffset();
+    const sign = offset >= 0 ? '+' : '-';
+    const abs = Math.abs(offset);
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+  };
+  const nowIso = () => localIso(new Date());
   const jsonResponse = (data, status = 200) =>
     new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
 
@@ -919,8 +927,8 @@
               delay_seconds: 2,
               error_message: plan.error || '上游超时',
               model_refs: state.chain.slice(),
-              last_retry_at: last.toISOString(),
-              next_retry_at: next.toISOString(),
+              last_retry_at: localIso(last),
+              next_retry_at: localIso(next),
             },
           }),
           preserved_turn: null,
@@ -1181,8 +1189,8 @@
     const started = new Date(finished.getTime() - Number(result.duration_ms || 4000));
     state.memory.processed.unshift(MEMORY.makeBatch(`write_demo_batch_live_${state.memory.batchSeq}`, {
       ...result,
-      processed_at: finished.toISOString(),
-      started_at: started.toISOString(),
+      processed_at: localIso(finished),
+      started_at: localIso(started),
       request_ids: [head.request_id],
       payload_texts: [head.payload_text],
       decision_sources: [head.decision_source || 'self'],

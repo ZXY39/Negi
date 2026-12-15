@@ -2,6 +2,17 @@
 (() => {
   const DATA = (window.__MOCK_DATA__ = window.__MOCK_DATA__ || {});
 
+  // 时间按「相对现在」生成并带本地时区偏移：同日只显示时分秒，不出现写死的日期。
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const localIso = (date) => {
+    const offset = -date.getTimezoneOffset();
+    const sign = offset >= 0 ? '+' : '-';
+    const abs = Math.abs(offset);
+    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}${sign}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;
+  };
+  const BASE_NOW = Date.now();
+  const ago = (minutes, extraSeconds = 0) => localIso(new Date(BASE_NOW - minutes * 60_000 - extraSeconds * 1000));
+
   const queueItem = (requestId, text, createdAt, decisionSource) => ({
     request_id: requestId,
     status: 'pending',
@@ -73,9 +84,9 @@
   });
 
   const QUEUE = [
-    queueItem('write_demo_0001', '格式规范：标题只用一级和二级；正文每段不超过三行；引用统一放段末。', '2026-12-14T16:31:00+08:00', 'user'),
-    queueItem('write_demo_0002', '交付口径：先给结论，再给依据；每条依据都要标出处。', '2026-12-14T16:32:10+08:00', 'user'),
-    queueItem('write_demo_0003', '流程规则：选题由人定，其余环节自动闭环。', '2026-12-14T16:33:40+08:00', 'self'),
+    queueItem('write_demo_0001', '格式规范：标题只用一级和二级；正文每段不超过三行；引用统一放段末。', ago(6), 'user'),
+    queueItem('write_demo_0002', '交付口径：先给结论，再给依据；每条依据都要标出处。', ago(4), 'user'),
+    queueItem('write_demo_0003', '流程规则：选题由人定，其余环节自动闭环。', ago(2), 'self'),
   ];
 
   /* 队列每条处理完落到已处理列的批次 */
@@ -115,8 +126,8 @@
     results: RESULTS,
     processed: [
       processedBatch('write_demo_batch_01', {
-        processed_at: '2026-12-14T15:20:00+08:00',
-        started_at: '2026-12-14T15:19:48+08:00',
+        processed_at: ago(22),
+        started_at: ago(22, 12),
         duration_ms: 12_000,
         request_ids: ['write_demo_0000'],
         payload_texts: ['排期规则：按既定时间点交付，做完回待命。'],
@@ -130,8 +141,8 @@
         trigger_sources: ['user'],
       }),
       processedBatch('write_demo_batch_02', {
-        processed_at: '2026-12-14T14:05:00+08:00',
-        started_at: '2026-12-14T14:04:41+08:00',
+        processed_at: ago(50),
+        started_at: ago(50, 19),
         duration_ms: 19_000,
         request_ids: ['write_demo_0000b'],
         payload_texts: ['复核规则：交付前先自检一遍口径和引用。'],
@@ -143,8 +154,8 @@
         chars_after: 45_700,
       }),
       processedBatch('write_demo_batch_03', {
-        processed_at: '2026-12-14T12:40:00+08:00',
-        started_at: '2026-12-14T12:39:52+08:00',
+        processed_at: ago(80),
+        started_at: ago(80, 8),
         duration_ms: 8_000,
         request_ids: ['write_demo_0000c'],
         payload_texts: ['音色定版：统一用同一种音色。'],
