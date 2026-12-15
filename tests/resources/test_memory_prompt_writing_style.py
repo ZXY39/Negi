@@ -92,3 +92,38 @@ def test_auto_review_batches_index_skills_and_notes_instead_of_copying() -> None
     assert "自动入队的复核批次" in text
     assert "不要把它们大段重复抄进记忆" in text
     assert "只给索引" in text
+
+
+def test_pending_request_prompt_embeds_payload_text_without_json_escaping(tmp_path: Path) -> None:
+    module = _module()
+    manager = module.MemoryManager(tmp_path, _cfg())
+    try:
+        payload_text = (
+            "[session_key] web:raw\n\n## 窗口回合 1\n\n[turn_id] turn-raw\n"
+            "tool_records:\n--- tool record ---\n"
+            'tool_name: exec\nstatus: success\narguments_text:\n{"command": "dir"}\n'
+            "output_text:\nok\nassistant_text:\n回答"
+        )
+        batch = module.MemoryBatch(
+            op="write",
+            items=[
+                module.MemoryQueueRequest(
+                    op="write",
+                    decision_source="self",
+                    payload_text=payload_text,
+                    created_at="2026-12-15T10:00:00+08:00",
+                    request_id="write_raw_1",
+                )
+            ],
+        )
+        prompt = manager._memory_agent_user_prompt(
+            batch=batch,
+            snapshot_text="---\nid:Ab12Cd\n2026/12/15-self：\n测试规则。\n",
+            repair_reason="",
+        )
+        assert '"request_id": "write_raw_1"' in prompt
+        assert f"payload_text:\n{payload_text}" in prompt
+        assert '\\"command\\"' not in prompt
+        assert '{"command": "dir"}' in prompt
+    finally:
+        manager.close()

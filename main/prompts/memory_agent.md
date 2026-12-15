@@ -135,7 +135,7 @@
 
 ## 载荷中的 tool_records 可见面
 
-复核载荷可能包含 `tool_records:` 段（嵌在待处理请求的 `payload_text` 里）：它是用户界面上按「中途输出文本 + 紧随工具」分组的扁平工具记录流（JSON 数组）。每条记录只带必要字段：`tool_name`、`status`，以及非空时的 `mid_text`（该工具所属进展文本）、`arguments_path`（路径类工具的路径）、`tool_purpose`（exec 的一句动机）；`arguments_text` 只在失败记录（`status` 非 `success`）里保留原文，成功记录只留短预览（超长以 `…` 收尾）；`output_text` 除 `memory_note` / `load_skill_context` 这类既有文档读取的回执压成短预览外保留原文（查看文件、命令结果与送达回执可能只有回执里才有）。call id、回合号、游标键等内部字段不进载荷。
+复核载荷可能包含 `tool_records:` 段（嵌在待处理请求的 `payload_text` 里）：它是用户界面上按「中途输出文本 + 紧随工具」分组的扁平工具记录流（纯文本块，每块以 `--- tool record ---` 开头，字段写成 `字段名: 值`，`arguments_text:` / `output_text:` 后接原文，不做 JSON 转义）。每条记录只带必要字段：`tool_name`、`status`，以及非空时的 `mid_text`（该工具所属进展文本）、`arguments_path`（路径类工具的路径）、`tool_purpose`（exec 的一句动机）；`arguments_text` 只在失败记录（`status` 非 `success`）里保留原文，成功记录只留短预览（超长以 `…` 收尾）；`output_text` 除 `memory_note` / `load_skill_context` 这类既有文档读取的回执压成短预览外保留原文（查看文件、命令结果与送达回执可能只有回执里才有），`content_open` / `exec` / `send_message` 的成功回执只保留非空与不重复的必要字段。call id、回合号、游标键等内部字段不进载荷。
 
 - 判「工具问题反复出现」按 `status` 数：同一工具在多条记录里反复失败就算，不需要逐条读原文。
 - 要写防错规则、需要报错原文或逐字参数时，只引用 `status` 非 `success` 的记录。

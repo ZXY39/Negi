@@ -2192,20 +2192,18 @@ async def test_v2_review_turn_payload_keeps_necessary_tool_record_fields(tmp_pat
         assert "tool_records:" in payload_text
         assert "assistant_text:" in payload_text
         # 失败记录整套必要字段原样带上，内部编号与游标键不进正文
-        assert '"key"' not in payload_text
-        assert '"tool_call_id"' not in payload_text
-        assert '"turn_id": "turn-1"' not in payload_text
-        assert '"seq": 3' not in payload_text
-        assert '"is_error"' not in payload_text
-        assert '"tool_name": "web_fetch"' in payload_text
-        assert '"status": "error"' in payload_text
-        assert "url=https://example.com" in payload_text
+        assert "call-visible-1" not in payload_text
+        assert "tool_call_id" not in payload_text
+        assert "is_error" not in payload_text
+        assert "tool_name: web_fetch" in payload_text
+        assert "status: error" in payload_text
+        assert "arguments_text:\nurl=https://example.com" in payload_text
         # 失败记录的正文不裁：头尾标记与整串原文都留下
         assert "HUGE_TOOL_OUTPUT_HEAD_MARKER" in payload_text
         assert "HUGE_TOOL_OUTPUT_TAIL_MARKER" in payload_text
         assert huge_output_text in payload_text
         # 出参只带一份：不复制 output_preview_text 镜像（那份会把每条原子的尺寸翻倍）
-        assert '"output_preview_text"' not in payload_text
+        assert "output_preview_text" not in payload_text
         assert payload_text.count(huge_output_text) == 1
         # 回合旁白是用户可见的，原样带
         assert round_narration in payload_text
@@ -2279,9 +2277,9 @@ async def test_v2_review_window_reports_new_tool_records_once_per_window(tmp_pat
         state = manager._read_review_state()
         pending = state["sessions"]["web:shared"]["pending_turns"]
         assert len(pending) == 3
-        assert '"tool_name": "web_search"' in pending[0]["payload_text"]
-        assert '"tool_name": "web_search"' not in pending[1]["payload_text"]
-        assert '"tool_name": "web_search"' in pending[2]["payload_text"]
+        assert "tool_name: web_search" in pending[0]["payload_text"]
+        assert "tool_name: web_search" not in pending[1]["payload_text"]
+        assert "tool_name: web_search" in pending[2]["payload_text"]
     finally:
         manager.close()
 
@@ -2324,8 +2322,8 @@ async def test_v2_review_tool_record_cursor_survives_flush(tmp_path: Path) -> No
         state = manager._read_review_state()
         pending = state["sessions"]["web:shared"]["pending_turns"]
         assert len(pending) == 2
-        assert '"tool_name": "web_search"' not in pending[0]["payload_text"]
-        assert '"tool_name": "web_search"' in pending[1]["payload_text"]
+        assert "tool_name: web_search" not in pending[0]["payload_text"]
+        assert "tool_name: web_search" in pending[1]["payload_text"]
     finally:
         manager.close()
 
@@ -2358,7 +2356,7 @@ async def test_v2_review_tool_records_full_capture_has_no_per_turn_cap(tmp_path:
         payload_text = state["sessions"]["web:shared"]["pending_turns"][0]["payload_text"]
         # Full capture: every new record of the turn lands in the buffered payload,
         # regardless of status or recency — no per-turn count cap.
-        assert payload_text.count('"tool_name": "web_search"') == 10
+        assert payload_text.count("tool_name: web_search") == 10
         assert all(f"out-{index}" in payload_text for index in range(10))
     finally:
         manager.close()
@@ -2413,9 +2411,9 @@ async def test_v2_review_partial_rereport_carries_only_the_new_record(tmp_path: 
         state = manager._read_review_state()
         pending = state["sessions"]["web:shared"]["pending_turns"]
         second_payload = pending[1]["payload_text"]
-        assert '"arguments_text": "q=call-2"' in second_payload
-        assert '"arguments_text": "q=call-1"' not in second_payload
-        assert second_payload.count('"tool_name": "web_search"') == 1
+        assert "arguments_text:\nq=call-2" in second_payload
+        assert "arguments_text:\nq=call-1" not in second_payload
+        assert second_payload.count("tool_name: web_search") == 1
         # 新记录带齐自己的入参与正文，不是只剩名字
         assert "q=call-2" in second_payload
         assert "out-call-2" in second_payload
@@ -2457,9 +2455,9 @@ async def test_v2_review_tool_records_empty_id_fingerprint_dedup(tmp_path: Path)
         state = manager._read_review_state()
         pending = state["sessions"]["web:shared"]["pending_turns"]
         assert len(pending) == 3
-        assert '"tool_name": "web_search"' in pending[0]["payload_text"]
-        assert '"tool_name": "web_search"' not in pending[1]["payload_text"]
-        assert '"tool_name": "web_search"' in pending[2]["payload_text"]
+        assert "tool_name: web_search" in pending[0]["payload_text"]
+        assert "tool_name: web_search" not in pending[1]["payload_text"]
+        assert "tool_name: web_search" in pending[2]["payload_text"]
         assert all(key.startswith("fingerprint:") for key in state["sessions"]["web:shared"]["reported_tool_keys"])
     finally:
         manager.close()
@@ -2468,6 +2466,36 @@ async def test_v2_review_tool_records_empty_id_fingerprint_dedup(tmp_path: Path)
 def _turns_with_tools(tools: list[dict[str, Any]], *, round_text: str = "") -> list[dict[str, Any]]:
     """一轮里带多条工具记录的载体。"""
     return [{"turn_id": "turn-1", "seq": 1, "text": round_text, "tools": tools}]
+
+
+def _parse_review_tool_records(payload_text: str) -> list[dict[str, str]]:
+    body = payload_text.split("tool_records:\n", 1)[1]
+    if "\nassistant_text:" in body:
+        body = body.split("\nassistant_text:", 1)[0]
+    records: list[dict[str, str]] = []
+    for block in body.split("--- tool record ---\n"):
+        if not block.strip():
+            continue
+        record: dict[str, str] = {}
+        lines = block.rstrip("\n").split("\n")
+        index = 0
+        while index < len(lines):
+            line = lines[index]
+            if line in ("arguments_text:", "output_text:"):
+                key = line[:-1]
+                index += 1
+                chunks: list[str] = []
+                while index < len(lines) and lines[index] not in ("arguments_text:", "output_text:"):
+                    chunks.append(lines[index])
+                    index += 1
+                record[key] = "\n".join(chunks)
+            else:
+                key, separator, value = line.partition(": ")
+                if separator:
+                    record[key] = value
+                index += 1
+        records.append(record)
+    return records
 
 
 @pytest.mark.asyncio
@@ -2511,9 +2539,9 @@ async def test_v2_review_success_records_keep_receipts_and_preview_arguments(tmp
             turns=carrier,
         )
         payload_text = manager._read_review_state()["sessions"]["web:clean"]["pending_turns"][0]["payload_text"]
-        records = json.loads(payload_text.split("tool_records:\n", 1)[1].split("\nassistant_text:", 1)[0])
+        records = _parse_review_tool_records(payload_text)
         by_name = {record["tool_name"]: record for record in records}
-        assert '"status": "success"' in payload_text
+        assert "status: success" in payload_text
         # 成功回执原文保留，长入参压成短预览
         assert "CLEAN_ARGS_TRAVEL" in payload_text
         assert "a" * 400 not in payload_text
@@ -2527,12 +2555,12 @@ async def test_v2_review_success_records_keep_receipts_and_preview_arguments(tmp
         assert len(by_name["memory_note"]["output_text"]) <= 241
         # 账本路径与回合旁白跟着记录带上
         assert by_name["web_fetch"]["arguments_path"] == "https://example.com/x"
-        assert json.loads(payload_text.split("tool_records:\n", 1)[1].split("\nassistant_text:", 1)[0])[0]["mid_text"] == "ROUND_NARRATION_STAYS"
+        assert records[0]["mid_text"] == "ROUND_NARRATION_STAYS"
         # 内部编号与游标键不进载荷
         assert "call-clean-1" not in payload_text
         assert "call-clean-2" not in payload_text
         assert "call-clean-3" not in payload_text
-        assert '"is_error"' not in payload_text
+        assert "is_error" not in payload_text
     finally:
         manager.close()
 
@@ -2569,8 +2597,8 @@ async def test_v2_review_failed_record_keeps_the_whole_record_detail(tmp_path: P
         )
         payload_text = manager._read_review_state()["sessions"]["web:dirty"]["pending_turns"][0]["payload_text"]
         # 防错规则要的是"失败前试了什么"：失败那条带齐自己的入参与正文。
-        assert '"status": "error"' in payload_text
-        assert '"is_error"' not in payload_text
+        assert "status: error" in payload_text
+        assert "is_error" not in payload_text
         assert "call-boom" not in payload_text
         assert "call-before" not in payload_text
         assert "BOOM_ARGS" in payload_text
@@ -3817,10 +3845,10 @@ def test_window_payload_split_packs_turns_and_keeps_every_record_whole() -> None
     for piece in pieces:
         assert piece.startswith("[session_key] web:ceo-1"), "每片都要自描述会话归属"
         assert module.estimate_tokens(piece) <= 2000, f"单片仍超目标: {module.estimate_tokens(piece)}"
-    ids = [m for piece in pieces for m in re.findall(r'"arguments_text": "q=(\d+)"', piece)]
+    ids = [m for piece in pieces for m in re.findall(r"arguments_text:\nq=(\d+)", piece)]
     assert ids == [str(i) for i in range(12)], f"工具记录必须按原顺序全数保留: {ids}"
     # 切的是记录条数，不是"少带这一轮说了什么"
-    turn_one_pieces = [piece for piece in pieces if re.search(r'"arguments_text": "q=\d+"', piece)]
+    turn_one_pieces = [piece for piece in pieces if re.search(r"arguments_text:\nq=\d+", piece)]
     assert all("第一条" in piece and "回答一" in piece for piece in turn_one_pieces)
     assert any("第二条" in piece and "回答二" in piece for piece in pieces), "第二个回合整片留在某一片里"
 
@@ -3882,7 +3910,7 @@ async def test_flush_review_window_splits_oversized_window_into_queue_rows(
         for row in queue_items:
             body = str(row["payload_text"] or "")
             assert module.estimate_tokens(body) <= 2000, f"单片仍超目标: {module.estimate_tokens(body)}"
-            collected.extend(re.findall(r'"arguments_text": "q=(\d+)"', body))
+            collected.extend(re.findall(r"arguments_text:\nq=(\d+)", body))
             # 拆完之后每片都要过闸门（窗口 4000 → 容量 3000）
             manager._memory_window_guard(
                 runtime_config=SimpleNamespace(),

@@ -356,6 +356,17 @@ _REVIEW_REPORTED_TOOL_ID_CAP = 5000
 _REVIEW_TOOL_ARGUMENT_PREVIEW_CHARS = 400
 _REVIEW_TOOL_REFERENCE_OUTPUT_PREVIEW_CHARS = 240
 _REVIEW_REFERENCE_OUTPUT_TOOLS = frozenset({"memory_note", "load_skill_context"})
+_REVIEW_COMPACT_OUTPUT_TOOLS = frozenset({"content_open", "exec", "send_message"})
+_REVIEW_TOOL_RECORD_MARKER = "--- tool record ---"
+# 纯文本载荷用行首标记分段；自由文本里撞上这些行首时加一个反斜杠，结构解析不靠运气。
+_REVIEW_RESERVED_LINE_PREFIXES = (
+    "## 窗口回合 ",
+    "[turn_id] ",
+    "user_messages:",
+    "tool_records:",
+    "assistant_text:",
+    _REVIEW_TOOL_RECORD_MARKER,
+)
 # 轮次窗口默认 5 轮，攒不满就一直躺在缓冲里（活体实测 48 个会话压着 78 轮、最老 8 天
 # 从未送达 memory agent），所以再加一条按龄出口。每 tick 最多倒 2 个会话是入队侧限速，
 # 真正的节奏由队列消费侧每个 tick 一批拿着。
@@ -6065,7 +6076,7 @@ class MemoryManager:
         return (
             f"当前记忆正文：\n{snapshot_text or '(empty)'}\n\n"
             f"现有分类 note：{json.dumps(categories, ensure_ascii=False)}\n"
-            f"待归并请求：\n{json.dumps(requests, ensure_ascii=False, indent=2)}\n"
+            f"待归并请求：\n{self._memory_request_prompt_block(requests)}\n"
             "提交要求：\n"
             "- 只允许使用一次 memory_consolidation_apply 完成所有归并。\n"
             "- note_writes 每条必须给 note_ref，并按整体新建（body）或局部改（edits）二选一；"
@@ -8393,12 +8404,125 @@ class MemoryManager:
         return records
 
     @staticmethod
+    def _compact_review_tool_output(tool_name: str, output_text: str) -> str:
+        """回执 JSON 信封的去重与压缩：只删空值、镜像字段和重复路径，不动内容正文。"""
+
+        if tool_name not in _REVIEW_COMPACT_OUTPUT_TOOLS:
+            return output_text
+        try:
+            payload = json.loads(output_text)
+        except Exception:
+            return output_text
+        if not isinstance(payload, dict):
+            return output_text
+        data = dict(payload)
+        if tool_name == "content_open":
+            ref = data.get("ref")
+            if ref:
+                for key in ("requested_ref", "resolved_ref", "input_ref"):
+                    if data.get(key) == ref:
+                        data.pop(key, None)
+            if data.get("resolved_ref") == data.get("requested_ref"):
+                data.pop("resolved_ref", None)
+            if data.get("input_path") and data.get("input_path") == data.get("requested_path"):
+                data.pop("input_path", None)
+            image_target = data.get("runtime_image_target")
+            if isinstance(image_target, dict):
+                image_target = dict(image_target)
+                if image_target.get("mime_type") == data.get("mime_type"):
+                    image_target.pop("mime_type", None)
+                if image_target.get("source_ref") in {data.get("requested_ref"), data.get("resolved_ref"), ref}:
+                    image_target.pop("source_ref", None)
+                if image_target.get("path") in {data.get("requested_path"), data.get("input_path")}:
+                    image_target.pop("path", None)
+                if image_target:
+                    data["runtime_image_target"] = image_target
+                else:
+                    data.pop("runtime_image_target", None)
+        elif tool_name == "exec":
+            ref = data.get("ref")
+            if ref and data.get("resolved_ref") == ref:
+                data.pop("resolved_ref", None)
+            if data.get("wrapper_ref") == "":
+                data.pop("wrapper_ref", None)
+            if data.get("tail_preview") == "":
+                data.pop("tail_preview", None)
+            for key in ("stdout_truncated", "stderr_truncated", "output_truncated"):
+                if data.get(key) is False:
+                    data.pop(key, None)
+            for key in ("stdout_captured_bytes", "stderr_captured_bytes"):
+                if data.get(key) == 0:
+                    data.pop(key, None)
+        elif tool_name == "send_message":
+            if data.get("legal_targets_truncated") is False:
+                data.pop("legal_targets_truncated", None)
+            if data.get("legal_targets") == []:
+                data.pop("legal_targets", None)
+            results = []
+            for item in list(data.get("results") or []):
+                if not isinstance(item, dict):
+                    results.append(item)
+                    continue
+                entry = dict(item)
+                if entry.get("reason") == "":
+                    entry.pop("reason", None)
+                if entry.get("chain_id") == entry.get("message_id"):
+                    entry.pop("chain_id", None)
+                if entry.get("resolved_node_id") == entry.get("target"):
+                    entry.pop("resolved_node_id", None)
+                entry.pop("worker_command_id", None)
+                for key in list(entry):
+                    if entry[key] in ("", [], {}, None):
+                        entry.pop(key, None)
+                results.append(entry)
+            if isinstance(data.get("results"), list):
+                data["results"] = results
+        for key in list(data):
+            if data[key] in ("", [], {}, None):
+                data.pop(key, None)
+        return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+    @staticmethod
+    def _review_single_line(value: Any) -> str:
+        text = str(value or "").strip()
+        if not text:
+            return ""
+        text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\\n")
+        return MemoryManager._review_guard_markers(text)
+
+    @staticmethod
+    def _review_guard_markers(text: str) -> str:
+        value = str(text or "")
+        if not value:
+            return ""
+        lines = value.split("\n")
+        for index, line in enumerate(lines):
+            if any(line.startswith(prefix) for prefix in _REVIEW_RESERVED_LINE_PREFIXES):
+                lines[index] = "\\" + line
+        return "\n".join(lines)
+
+    @staticmethod
+    def _review_tool_record_block(record: dict[str, Any]) -> str:
+        lines: list[str] = []
+        for key in ("tool_name", "status", "mid_text", "arguments_path", "tool_purpose"):
+            value = MemoryManager._review_single_line(record.get(key))
+            if value:
+                lines.append(f"{key}: {value}")
+        for key in ("arguments_text", "output_text"):
+            value = MemoryManager._review_guard_markers(str(record.get(key) or "").strip())
+            if value:
+                lines.append(f"{key}:")
+                lines.append(value)
+        return "\n".join(lines)
+
+    @staticmethod
     def _review_tool_record_view(record: dict[str, Any]) -> dict[str, Any]:
         """复核载荷里一条工具记录的可见面：内部编号与游标键不进正文。"""
 
         status = str(record.get("status") or "").strip() or "unknown"
+        tool_name = str(record.get("tool_name") or "").strip()
         entry: dict[str, Any] = {
-            "tool_name": str(record.get("tool_name") or "").strip(),
+            "tool_name": tool_name,
             "status": status,
         }
         for key in ("mid_text", "arguments_path", "tool_purpose"):
@@ -8406,11 +8530,13 @@ class MemoryManager:
             if value:
                 entry[key] = value
         failed = status.lower() != "success"
-        reference_output = str(record.get("tool_name") or "").strip() in _REVIEW_REFERENCE_OUTPUT_TOOLS
+        reference_output = tool_name in _REVIEW_REFERENCE_OUTPUT_TOOLS
         for key in ("arguments_text", "output_text"):
             value = str(record.get(key) or "").strip()
             if not value:
                 continue
+            if key == "output_text" and not failed and not reference_output:
+                value = MemoryManager._compact_review_tool_output(tool_name, value)
             if not failed and (key == "arguments_text" or reference_output):
                 limit = (
                     _REVIEW_TOOL_REFERENCE_OUTPUT_PREVIEW_CHARS
@@ -8443,7 +8569,7 @@ class MemoryManager:
     ) -> str:
         parts = [f"[turn_id] {str(turn_id or '').strip() or '(unknown)'}"]
         normalized_user_messages = [
-            str(item or "").strip()
+            MemoryManager._review_guard_markers(str(item or "").strip())
             for item in list(user_messages or [])
             if str(item or "").strip()
         ]
@@ -8457,8 +8583,10 @@ class MemoryManager:
         ]
         if records:
             parts.append("tool_records:")
-            parts.append(json.dumps(records, ensure_ascii=False, indent=2))
-        assistant = str(assistant_text or "").strip()
+            for record in records:
+                parts.append(_REVIEW_TOOL_RECORD_MARKER)
+                parts.append(MemoryManager._review_tool_record_block(record))
+        assistant = MemoryManager._review_guard_markers(str(assistant_text or "").strip())
         if assistant:
             parts.append("assistant_text:")
             parts.append(assistant)
@@ -8474,15 +8602,20 @@ class MemoryManager:
 
         value = str(section or "")
         tool_marker = "\ntool_records:\n"
-        if tool_marker in value:
-            head, _, body_and_tail = value.partition(tool_marker)
+        if tool_marker not in value:
+            return [value]
+        head, _, body_and_tail = value.partition(tool_marker)
+        # 升级前入队、仍在缓冲里的旧轮次仍是 JSON 数组记录，保留旧边界切法直到它们冲刷完。
+        if body_and_tail.lstrip().startswith("["):
+            stripped = body_and_tail.lstrip()
+            offset = len(body_and_tail) - len(stripped)
             try:
-                records, consumed = json.JSONDecoder().raw_decode(body_and_tail)
+                records, consumed = json.JSONDecoder().raw_decode(stripped)
             except ValueError:
                 return [value]
             if not isinstance(records, list) or len(records) < 2:
                 return [value]
-            tail = body_and_tail[consumed:]
+            tail = body_and_tail[offset + consumed:]
             record_sizes = [
                 max(1, estimate_tokens(json.dumps(record, ensure_ascii=False, indent=2)))
                 for record in records
@@ -8504,7 +8637,52 @@ class MemoryManager:
             if group:
                 sections.append(f"{head}{tool_marker}{json.dumps(group, ensure_ascii=False, indent=2)}{tail}")
             return sections or [value]
-        return [value]
+        record_marker = _REVIEW_TOOL_RECORD_MARKER
+        tail_marker = "\nassistant_text:\n"
+        if tail_marker in body_and_tail:
+            body, _, tail_rest = body_and_tail.partition(tail_marker)
+            tail = tail_marker + tail_rest
+        else:
+            body, tail = body_and_tail, ""
+        lines = body.split("\n")
+        if not lines or lines[0] != record_marker:
+            return [value]
+        blocks: list[str] = []
+        current: list[str] = []
+        for line in lines[1:]:
+            if line == record_marker:
+                blocks.append("\n".join(current))
+                current = []
+            else:
+                current.append(line)
+        blocks.append("\n".join(current))
+        if len(blocks) < 2:
+            return [value]
+
+        def render_group(group_blocks: list[str]) -> str:
+            return "\n".join(f"{record_marker}\n{block}" for block in group_blocks)
+
+        record_sizes = [
+            max(1, estimate_tokens(f"{record_marker}\n{block}"))
+            for block in blocks
+        ]
+        budget = max(1, max_tokens - estimate_tokens(f"{head}{tool_marker}{tail}"))
+        if sum(record_sizes) <= budget:
+            return [value]
+        sections = []
+        group_blocks: list[str] = []
+        used_tokens = 0
+        for block, size in zip(blocks, record_sizes):
+            if group_blocks and used_tokens + size > budget:
+                sections.append(f"{head}{tool_marker}{render_group(group_blocks)}{tail}")
+                group_blocks = [block]
+                used_tokens = size
+            else:
+                group_blocks.append(block)
+                used_tokens += size
+        if group_blocks:
+            sections.append(f"{head}{tool_marker}{render_group(group_blocks)}{tail}")
+        return sections or [value]
 
     @classmethod
     def _split_window_payload(cls, payload_text: str, *, max_tokens: int) -> list[str]:
@@ -10236,6 +10414,21 @@ class MemoryManager:
             "不要写成操作员的个人偏好。"
         )
 
+    @staticmethod
+    def _memory_request_prompt_block(requests: list[dict[str, Any]]) -> str:
+        """待处理请求以原始文本块嵌入：元数据一行 JSON，payload_text 不再做二次转义。"""
+
+        blocks: list[str] = []
+        for index, item in enumerate(list(requests or []), start=1):
+            meta = {key: value for key, value in item.items() if key != "payload_text"}
+            payload_text = str(item.get("payload_text") or "")
+            blocks.append(
+                f"--- 请求 {index} ---\n"
+                f"{json.dumps(meta, ensure_ascii=False)}\n"
+                f"payload_text:\n{payload_text}"
+            )
+        return "\n\n".join(blocks)
+
     def _memory_agent_user_prompt(
         self,
         *,
@@ -10323,7 +10516,7 @@ class MemoryManager:
             f"不要指望靠删字压进上限。\n"
             f"当前批次类型：{batch.op}\n"
             f"{request_order_block}"
-            f"待处理请求：\n{json.dumps(requests, ensure_ascii=False, indent=2)}\n"
+            f"待处理请求：\n{self._memory_request_prompt_block(requests)}\n"
             "提交要求：\n"
             "- 所有修改用一次 memory_apply_batch 交清；预览不对可以改完重交，后一版覆盖前一版并作废它的确认。\n"
             "- 行号是每张完整行卡第一行开头的整数，填进 rewrites/deletes/inspired_lines，不要把它抄进 content。\n"
