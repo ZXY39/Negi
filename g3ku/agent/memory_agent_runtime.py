@@ -350,6 +350,9 @@ def resolve_note_token(
     return normalized
 
 _REVIEW_REPORTED_TOOL_ID_CAP = 5000
+# 复核载荷的工具记录渲染：失败记录保留入参与回执原文（防错规则的原料），
+# 成功记录只留短预览，避免整段文件内容、命令输出与文档正文淹没待处理内容。
+_REVIEW_TOOL_SUCCESS_DETAIL_PREVIEW_CHARS = 240
 # 轮次窗口默认 5 轮，攒不满就一直躺在缓冲里（活体实测 48 个会话压着 78 轮、最老 8 天
 # 从未送达 memory agent），所以再加一条按龄出口。每 tick 最多倒 2 个会话是入队侧限速，
 # 真正的节奏由队列消费侧每个 tick 一批拿着。
@@ -8375,18 +8378,39 @@ class MemoryManager:
                 records.append(
                     {
                         "key": MemoryManager._review_turn_tool_record_key(tool),
-                        "tool_call_id": str(tool.get("tool_call_id") or "").strip(),
-                        "turn_id": str(turn.get("turn_id") or "").strip(),
-                        "seq": int(turn.get("seq") or 0),
-                        "mid_text": mid_text,
                         "tool_name": tool_name,
                         "status": status or "unknown",
-                        "is_error": bool(status) and status != "success",
+                        "mid_text": mid_text,
+                        "arguments_path": str(tool.get("arguments_path") or "").strip(),
+                        "tool_purpose": str(tool.get("tool_purpose") or "").strip(),
                         "arguments_text": str(tool.get("arguments_text") or "").strip(),
                         "output_text": str(tool.get("output_text") or "").strip(),
                     }
                 )
         return records
+
+    @staticmethod
+    def _review_tool_record_view(record: dict[str, Any]) -> dict[str, Any]:
+        """复核载荷里一条工具记录的可见面：内部编号与游标键不进正文。"""
+
+        status = str(record.get("status") or "").strip() or "unknown"
+        entry: dict[str, Any] = {
+            "tool_name": str(record.get("tool_name") or "").strip(),
+            "status": status,
+        }
+        for key in ("mid_text", "arguments_path", "tool_purpose"):
+            value = str(record.get(key) or "").strip()
+            if value:
+                entry[key] = value
+        failed = status.lower() != "success"
+        for key in ("arguments_text", "output_text"):
+            value = str(record.get(key) or "").strip()
+            if not value:
+                continue
+            if not failed and len(value) > _REVIEW_TOOL_SUCCESS_DETAIL_PREVIEW_CHARS:
+                value = value[:_REVIEW_TOOL_SUCCESS_DETAIL_PREVIEW_CHARS].rstrip() + "…"
+            entry[key] = value
+        return entry
 
     @staticmethod
     def _review_window_payload(*, session_key: str, pending_turns: list[dict[str, Any]]) -> str:
@@ -8416,7 +8440,11 @@ class MemoryManager:
         if normalized_user_messages:
             parts.append("user_messages:")
             parts.extend(f"- {item}" for item in normalized_user_messages)
-        records = list(tool_records or [])
+        records = [
+            MemoryManager._review_tool_record_view(record)
+            for record in list(tool_records or [])
+            if isinstance(record, dict)
+        ]
         if records:
             parts.append("tool_records:")
             parts.append(json.dumps(records, ensure_ascii=False, indent=2))
@@ -8472,7 +8500,7 @@ class MemoryManager:
     def _split_window_payload(cls, payload_text: str, *, max_tokens: int) -> list[str]:
         """复核窗口的拆片：先按窗口回合装箱，单回合仍超则按工具记录边界再切。
 
-        目标不是少带内容（工具明细按既有合同继续全带），而是让每一片都落在发送闸门
+        目标不是少带内容（工具记录按精简后的可见面继续全带），而是让每一片都落在发送闸门
         之内——超容量的整批只会停在停车区等人工，那条路上没有自动出口。
         单片仍超（一个 stage 就装不下）时照原样发出，由闸门按真实原因拒。
         """

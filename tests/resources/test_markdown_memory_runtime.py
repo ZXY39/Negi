@@ -2147,12 +2147,12 @@ async def test_v2_flush_review_window_ignores_non_compression_trigger(tmp_path: 
 
 
 @pytest.mark.asyncio
-async def test_v2_review_turn_payload_carries_the_whole_visible_tool_record(tmp_path: Path) -> None:
-    """一条工具记录整套字段原样进载荷：记录时全量捕获，渲染侧不裁尺寸。
+async def test_v2_review_turn_payload_keeps_necessary_tool_record_fields(tmp_path: Path) -> None:
+    """复核载荷只留可见面必要字段：失败记录保留原文，内部编号与游标键不进正文。
 
-    防错规则要的是"失败前试了什么"，所以入参与回执正文都得活着送达内部 memory agent；
-    载荷里的记录就是 `_collect_turn_tool_records` 的那一份，阶段时代的 goal/summary
-    不在载体上，也不该出现在正文里。
+    防错规则要的是"失败前试了什么"，所以失败记录的入参与回执正文都得活着送达内部
+    memory agent；成功记录的入参与回执只留短预览。载荷不再携带 key / tool_call_id /
+    turn_id / seq / is_error 等账本与去重字段。
     """
     module = _load_memory_agent_runtime_module()
     manager = module.MemoryManager(tmp_path, _memory_cfg())
@@ -2191,15 +2191,16 @@ async def test_v2_review_turn_payload_carries_the_whole_visible_tool_record(tmp_
         assert "[turn_id] turn-1" in payload_text
         assert "tool_records:" in payload_text
         assert "assistant_text:" in payload_text
-        # 记录整套字段原样带上
-        assert '"key": "call-visible-1"' in payload_text
-        assert '"tool_call_id": "call-visible-1"' in payload_text
-        assert '"seq": 3' in payload_text
+        # 失败记录整套必要字段原样带上，内部编号与游标键不进正文
+        assert '"key"' not in payload_text
+        assert '"tool_call_id"' not in payload_text
+        assert '"turn_id": "turn-1"' not in payload_text
+        assert '"seq": 3' not in payload_text
+        assert '"is_error"' not in payload_text
         assert '"tool_name": "web_fetch"' in payload_text
         assert '"status": "error"' in payload_text
-        assert '"is_error": true' in payload_text
         assert "url=https://example.com" in payload_text
-        # 正文不裁：头尾标记与整串原文都留下
+        # 失败记录的正文不裁：头尾标记与整串原文都留下
         assert "HUGE_TOOL_OUTPUT_HEAD_MARKER" in payload_text
         assert "HUGE_TOOL_OUTPUT_TAIL_MARKER" in payload_text
         assert huge_output_text in payload_text
@@ -2412,12 +2413,13 @@ async def test_v2_review_partial_rereport_carries_only_the_new_record(tmp_path: 
         state = manager._read_review_state()
         pending = state["sessions"]["web:shared"]["pending_turns"]
         second_payload = pending[1]["payload_text"]
-        assert '"tool_call_id": "call-2"' in second_payload
-        assert '"tool_call_id": "call-1"' not in second_payload
+        assert '"arguments_text": "q=call-2"' in second_payload
+        assert '"arguments_text": "q=call-1"' not in second_payload
         assert second_payload.count('"tool_name": "web_search"') == 1
         # 新记录带齐自己的入参与正文，不是只剩名字
         assert "q=call-2" in second_payload
         assert "out-call-2" in second_payload
+        assert "out-call-1" not in second_payload
         # 两条都记进了游标，第三轮再重报就一条也不带
         assert set(state["sessions"]["web:shared"]["reported_tool_keys"]) == {"call-1", "call-2"}
     finally:
@@ -2469,12 +2471,8 @@ def _turns_with_tools(tools: list[dict[str, Any]], *, round_text: str = "") -> l
 
 
 @pytest.mark.asyncio
-async def test_v2_review_success_records_keep_their_detail_too(tmp_path: Path) -> None:
-    """全成功的批次不按状态筛明细：闸门那边要的是完整过程，不是只留工具名。
-
-    曾经有一道"这轮没失败就只带 tool_name/status"的收窄，阶段账本一起删掉了它；
-    现行合同是逐条整套带（`runtime-overview.md`「Memory Runtime State」的记录时全量捕获）。
-    """
+async def test_v2_review_success_records_carry_only_necessary_preview(tmp_path: Path) -> None:
+    """成功调用只留必要明细与短预览：长入参与长回执截断，内部编号不进载荷。"""
     module = _load_memory_agent_runtime_module()
     manager = module.MemoryManager(tmp_path, _memory_cfg())
     try:
@@ -2484,8 +2482,9 @@ async def test_v2_review_success_records_keep_their_detail_too(tmp_path: Path) -
                     "tool_call_id": "call-clean-1",
                     "tool_name": "web_fetch",
                     "status": "success",
-                    "arguments_text": "url=CLEAN_ARGS_TRAVEL",
-                    "output_text": "CLEAN_OUTPUT_TRAVEL",
+                    "arguments_text": "url=CLEAN_ARGS_TRAVEL " + "a" * 400,
+                    "output_text": "CLEAN_OUTPUT_TRAVEL " + "b" * 400,
+                    "arguments_path": "https://example.com/x",
                 },
                 {
                     "tool_call_id": "call-clean-2",
@@ -2508,12 +2507,21 @@ async def test_v2_review_success_records_keep_their_detail_too(tmp_path: Path) -
         assert '"tool_name": "web_fetch"' in payload_text
         assert '"tool_name": "filesystem_stat"' in payload_text
         assert '"status": "success"' in payload_text
+        # 短入参与短回执原样保留，长文本压成短预览
         assert "CLEAN_ARGS_TRAVEL" in payload_text
         assert "CLEAN_OUTPUT_TRAVEL" in payload_text
+        assert "a" * 400 not in payload_text
+        assert "b" * 400 not in payload_text
+        assert "…" in payload_text
         assert "CLEAN_ARGS_2_TRAVEL" in payload_text
         assert "CLEAN_OUTPUT_2_TRAVEL" in payload_text
-        # 回合旁白跟着每条记录带上
+        # 账本路径与回合旁白跟着记录带上
+        assert '"arguments_path": "https://example.com/x"' in payload_text
         assert "ROUND_NARRATION_STAYS" in payload_text
+        # 内部编号与游标键不进载荷
+        assert "call-clean-1" not in payload_text
+        assert "call-clean-2" not in payload_text
+        assert '"is_error"' not in payload_text
     finally:
         manager.close()
 
@@ -2549,8 +2557,11 @@ async def test_v2_review_failed_record_keeps_the_whole_record_detail(tmp_path: P
             turns=carrier,
         )
         payload_text = manager._read_review_state()["sessions"]["web:dirty"]["pending_turns"][0]["payload_text"]
-        # 防错规则要的是"失败前试了什么"：失败那条带齐自己的入参与正文，同轮的前一条也不被裁。
-        assert '"is_error": true' in payload_text
+        # 防错规则要的是"失败前试了什么"：失败那条带齐自己的入参与正文。
+        assert '"status": "error"' in payload_text
+        assert '"is_error"' not in payload_text
+        assert "call-boom" not in payload_text
+        assert "call-before" not in payload_text
         assert "BOOM_ARGS" in payload_text
         assert "BOOM_OUTPUT" in payload_text
         assert "KEEP_SIBLING_ARGS" in payload_text
@@ -3775,7 +3786,7 @@ def test_window_payload_split_packs_turns_and_keeps_every_record_whole() -> None
         {
             "tool_call_id": f"c{i}",
             "tool_name": "web_search",
-            "status": "success",
+            "status": "error",
             "arguments_text": f"q={i}",
             "output_text": "y" * 1600,
         }
@@ -3795,10 +3806,10 @@ def test_window_payload_split_packs_turns_and_keeps_every_record_whole() -> None
     for piece in pieces:
         assert piece.startswith("[session_key] web:ceo-1"), "每片都要自描述会话归属"
         assert module.estimate_tokens(piece) <= 2000, f"单片仍超目标: {module.estimate_tokens(piece)}"
-    ids = [m for piece in pieces for m in re.findall(r'"tool_call_id": "c(\d+)"', piece)]
+    ids = [m for piece in pieces for m in re.findall(r'"arguments_text": "q=(\d+)"', piece)]
     assert ids == [str(i) for i in range(12)], f"工具记录必须按原顺序全数保留: {ids}"
     # 切的是记录条数，不是"少带这一轮说了什么"
-    turn_one_pieces = [piece for piece in pieces if re.search(r'"tool_call_id": "c\d+"', piece)]
+    turn_one_pieces = [piece for piece in pieces if re.search(r'"arguments_text": "q=\d+"', piece)]
     assert all("第一条" in piece and "回答一" in piece for piece in turn_one_pieces)
     assert any("第二条" in piece and "回答二" in piece for piece in pieces), "第二个回合整片留在某一片里"
 
@@ -3835,7 +3846,7 @@ async def test_flush_review_window_splits_oversized_window_into_queue_rows(
             {
                 "tool_call_id": f"c{i}",
                 "tool_name": "web_search",
-                "status": "success",
+                "status": "error",
                 "arguments_text": f"q={i}",
                 "output_text": "y" * 1600,
             }
@@ -3860,7 +3871,7 @@ async def test_flush_review_window_splits_oversized_window_into_queue_rows(
         for row in queue_items:
             body = str(row["payload_text"] or "")
             assert module.estimate_tokens(body) <= 2000, f"单片仍超目标: {module.estimate_tokens(body)}"
-            collected.extend(re.findall(r'"tool_call_id": "c(\d+)"', body))
+            collected.extend(re.findall(r'"arguments_text": "q=(\d+)"', body))
             # 拆完之后每片都要过闸门（窗口 4000 → 容量 3000）
             manager._memory_window_guard(
                 runtime_config=SimpleNamespace(),
@@ -3887,7 +3898,7 @@ async def test_flush_review_window_splits_oversized_window_into_queue_rows(
                         {
                             "tool_call_id": "fat",
                             "tool_name": "filesystem_read",
-                            "status": "success",
+                            "status": "error",
                             "arguments_text": "path=big",
                             "output_text": "z" * 40000,
                         }
