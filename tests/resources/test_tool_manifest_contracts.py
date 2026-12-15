@@ -264,6 +264,7 @@ def test_rerunnable_tools_are_exactly_the_declared_list():
         'load_skill_context',
         'load_tool_context',
         'memory_note',
+        'memory_search',  # read-only keyword search over the caller's own memory
         'perf_inspect_cn',
         'search_session_history',  # reads the current session transcript only
         'show_sticker_category',

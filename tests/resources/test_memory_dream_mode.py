@@ -914,24 +914,6 @@ def test_dream_can_edit_notes_from_different_families_in_one_batch(tmp_path: Pat
         manager.close()
 
 
-def test_dream_category_delete_accepts_any_existing_category(tmp_path: Path) -> None:
-    manager = _manager(tmp_path)
-    try:
-        _add(manager, "常驻规则")
-        retired = _add(manager, "已退场规则")
-        (manager.index_dir / "note_outside.md").write_text("外部分类\n", encoding="utf-8")
-        manager._memory_repo.mark_consolidated([retired], category_ref="note_outside")
-        _paint(manager)
-        tools = {tool.name: tool for tool in manager._memory_agent_tools(_dream_session(manager))}
-
-        staged = tools["memory_apply_batch"].invoke({"category_deletes": ["note_outside"]})
-
-        assert staged["ok"] is True, staged
-        assert staged["preview"]["purged_categories"][0]["note_ref"] == "note_outside"
-    finally:
-        manager.close()
-
-
 def test_dream_rejects_operator_request_deletes(tmp_path: Path) -> None:
     manager = _manager(tmp_path)
     try:
@@ -1084,7 +1066,7 @@ async def test_scheduler_enqueues_one_full_sweep_with_every_resident_row_and_not
         (manager.notes_dir / "note_other.md").write_text("note other\n", encoding="utf-8")
         (manager.notes_dir / "note_orphan.md").write_text("orphan note\n", encoding="utf-8")
         (manager.index_dir / "note_category.md").write_text("category note\n", encoding="utf-8")
-        manager._memory_repo.mark_consolidated([retired], category_ref="note_category")
+        manager._memory_repo.retire_memories([retired], retired_at="2026-04-25T00:00:00+08:00", keywords={})
         _paint(manager)
         _revision(manager, 1, changed_ids=[first, first])
         assert await manager._maybe_enqueue_dream_locked("2026-04-25T00:00:02+08:00") is None
@@ -1952,7 +1934,7 @@ def test_legacy_cluster_dream_scope_view_still_resolves_rows_and_notes(tmp_path:
         retired_id = _add(manager, "retired body")
         (manager.notes_dir / "note_play_x.md").write_text("ordinary note", encoding="utf-8")
         (manager.index_dir / "note_cat_y.md").write_text("category note", encoding="utf-8")
-        manager._memory_repo.mark_consolidated([retired_id], category_ref="note_cat_y")
+        manager._memory_repo.retire_memories([retired_id], retired_at="2026-04-25T00:00:00+08:00", keywords={})
         _paint(manager)
 
         payload = json.dumps({
@@ -1973,7 +1955,7 @@ def test_legacy_cluster_dream_scope_view_still_resolves_rows_and_notes(tmp_path:
         assert by_id[resident_id]["missing"] is False
         assert by_id[resident_id]["retired_into"] == ""
         assert by_id[retired_id]["line"] is None
-        assert by_id[retired_id]["retired_into"] == "note_cat_y"
+        assert by_id[retired_id]["retired_into"] == "retired"
         assert by_id["deadbeef"]["missing"] is True
         notes = {item["ref"]: item for item in scope["notes"]}
         assert notes["note_play_x"]["kind"] == "ordinary" and notes["note_play_x"]["exists"] is True

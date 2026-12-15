@@ -1572,44 +1572,6 @@ def test_memory_operation_chips_use_one_color_per_operation() -> None:
     assert css.count("--ui-retire:") == 2
 
 
-def test_memory_processed_card_renders_a_category_purge_as_its_own_operation() -> None:
-    """A section purge lands as one `category_purge` row per retired memory; the ledger has
-    no other place that names which category they came from, so a card that dropped the type
-    would leave "what did that batch really remove" unanswerable."""
-    result = _run_app_script(
-        """
-        const item = {
-          batch_id: "write_purge_demo",
-          op: "write",
-          source_op: "write",
-          status: "applied",
-          processed_at: "2026-10-16T11:00:00+08:00",
-          changes: [
-            { type: "add", memory_id: "Ab12Z9qw", content: "新的一条" },
-            { type: "category_purge", memory_id: "Cd34Efgh", note_ref: "note_resume", original_content: "求职偏好只看社招" },
-          ],
-        };
-
-        __out.cardHtml = context.__testExports.renderMemoryProcessedCard(item);
-        __out.label = context.__testExports.memoryProcessedOpLabel(item);
-        __out.blocks = context.__testExports.renderMemoryChangeList(item.changes);
-        """,
-        ["renderMemoryProcessedCard", "memoryProcessedOpLabel", "renderMemoryChangeList"],
-    )
-
-    card_html = str(result["cardHtml"])
-    assert 'data-op="category_purge"' in card_html
-    assert 'data-op="delete"' not in card_html, "a purge must not render under the single-delete chip"
-    assert str(result["label"]) == "增加 / 摘除分类导航"
-
-    blocks = str(result["blocks"])
-    assert "摘除分类导航" in blocks
-    assert "note_resume" in blocks
-    assert "求职偏好只看社招" in blocks
-    assert "新增内容" not in blocks.split("摘除分类导航")[1], "purged rows must not fall through to the add template"
-
-
-
 def test_note_edit_and_note_reap_records_survive_into_the_memory_surfaces() -> None:
     """The ledger keeps these records precisely so "was a note swept or edited by
     mistake" is answerable; a card that drops the type or a block that falls through to
@@ -1975,9 +1937,10 @@ def test_memory_queue_cards_carry_cancel_cross_and_browser_owns_dream_button() -
     assert 'id="memory-dream-btn"' not in memory_html
     assert 'id="memory-index-notes-btn"' not in memory_html
     assert 'id="memory-browser-dream"' in view_js
-    assert 'id="memory-browser-index-notes"' in view_js
+    # 归并不再产出分类 note，浏览面里没有「已归并记忆」这一档。
+    assert 'id="memory-browser-index-notes"' not in view_js
     assert ">整理记忆</button>" in view_js
-    assert ">已归并记忆</button>" in view_js
+    assert ">已归并记忆</button>" not in view_js
 
     result = _run_app_script(
         """

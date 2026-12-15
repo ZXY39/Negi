@@ -750,7 +750,7 @@ def test_consolidation_pass_queues_the_next_slice(tmp_path: Path) -> None:
         assert inserted is True and reason == "queued", (inserted, reason)
         assert len(first) == 80, len(first)
         manager._drop_request_ids({row.request_id for row in manager._read_queue_requests()})
-        manager._memory_repo.mark_consolidated(first, category_ref="note_bulk")
+        manager._memory_repo.retire_memories(first, retired_at="2026-04-25T00:00:00+08:00", keywords={})
         (manager.index_dir / "note_bulk.md").write_text("# 批量分类\n- 触发词\n", encoding="utf-8")
         _paint(manager)
 

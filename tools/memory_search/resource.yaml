@@ -1,0 +1,47 @@
+schema_version: 1
+kind: tool
+name: memory_search
+description: "Find retired memories and notes by keyword when the resident block has nothing on the topic. The keyword list in context is highly compressed - one word per retired memory - so when a listed keyword fits exactly, pass it as is and do not expand it: that is what guarantees the hit. Otherwise pass divergent words (synonyms, Chinese and English spellings, broader and narrower terms), up to eight. Search once per question: if nothing comes back, answer from general knowledge and say so - do not retry with reworded keywords and do not go inspect the machine. Many hits mean the keywords are too wide; narrow them before paging with offset. A note name you already have is read with memory_note, not searched."
+tool_result_delivery_contract: runtime_managed
+source:
+  type: ''
+  url: ''
+  ref: ''
+current_version:
+  summary: Repository-managed keyword search over the caller's readable retired memories and notes; visibility is permission-derived (the caller must sync at least one memory domain).
+  compare_rule: Treat changes in main implementation, parameters, permissions, settings, or return payload shape as version changes.
+  source_of_truth: This resource.yaml and the main implementation are authoritative; toolskills supplement usage guidance when present.
+protocol: mcp
+mcp:
+  transport: embedded
+requires:
+  tools: []
+  bins: []
+  env: []
+permissions:
+  network: false
+  filesystem: []
+parameters:
+  type: object
+  properties:
+    keywords:
+      type: array
+      minItems: 1
+      maxItems: 8
+      items:
+        type: string
+      description: "One to eight literal, case-insensitive terms; regex syntax is not interpreted. A term from the context keyword list that fits exactly goes in unchanged."
+    offset:
+      type: integer
+      minimum: 0
+      default: 0
+      description: "Hits to skip in both sections; page with next_offset."
+  required:
+    - keywords
+recovery_policy:
+  rerun_safe: true
+exposure:
+  agent: true
+  main_runtime: true
+toolskill:
+  enabled: true

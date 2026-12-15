@@ -587,9 +587,7 @@ function memoryChangeTypeLabel(type) {
     if (normalized === "note_edit") return "编辑 Note";
     if (normalized === "note_section") return "Note 段落";
     if (normalized === "note_reaped") return "回收 Note";
-    if (normalized === "category_note") return "归并记忆";
     if (normalized === "consolidate") return "记忆退场";
-    if (normalized === "category_purge") return "摘除分类导航";
     if (normalized === "compress_for_capacity") return "容量降级";
     return normalized || "变更";
 }
@@ -833,7 +831,6 @@ function ensureMemoryNotePreviewUi() {
             <nav id="memory-note-preview-trail" class="memory-note-preview-trail" hidden aria-label="归并记忆浏览路径"></nav>
             <div class="memory-note-preview-shell">
                 <div id="memory-note-preview-status" class="memory-note-preview-status"></div>
-                <div id="memory-note-index-list" class="memory-note-index-list" hidden></div>
             <!-- note 正文按 Markdown 渲染：容器用 div，pre 会把排版元素间的空白原样留出来。 -->
             <div id="memory-note-preview-body" class="memory-note-preview-body markdown-content"></div>
                 <textarea id="memory-note-edit-body" class="memory-note-edit-body" rows="12" hidden aria-label="note 正文编辑"></textarea>
@@ -855,7 +852,6 @@ function ensureMemoryNotePreviewUi() {
     U.memoryNoteStatus = drawer.querySelector("#memory-note-preview-status");
     U.memoryNoteBody = drawer.querySelector("#memory-note-preview-body");
     U.memoryNoteTrail = drawer.querySelector("#memory-note-preview-trail");
-    U.memoryNoteIndexList = drawer.querySelector("#memory-note-index-list");
     U.memoryNoteEditBody = drawer.querySelector("#memory-note-edit-body");
     U.memoryNoteEditFooter = drawer.querySelector("#memory-note-edit-footer");
     U.memoryNoteEditToggle = drawer.querySelector("[data-memory-note-edit-toggle]");
@@ -876,10 +872,6 @@ function ensureMemoryNotePreviewUi() {
     // 的委托会让一次点击开出两个窗，两级内容还各说各话。
     drawer.addEventListener("click", (e) => {
         const preview = S.memoryNotePreview;
-        if (e.target.closest("[data-memory-note-index-back]")) {
-            void openMemoryNoteBrowser();
-            return;
-        }
         // 这一层是浏览道：分类 note 的写侧只有归并 agent，note 更新端点对 memory/index/
         // 回 404，所以这里的开关一律不给编辑——留着就是点了必失败的假门。
         const readOnly = { editable: false, origin: "index" };
@@ -942,12 +934,6 @@ function renderMemoryNotePreview() {
             U.memoryNoteStatus.classList.remove("is-error");
         }
     }
-    if (U.memoryNoteIndexList) {
-        U.memoryNoteIndexList.hidden = !isIndex;
-        if (isIndex) {
-            setInnerHtmlPreservingScroll(U.memoryNoteIndexList, renderMemoryNoteIndexListHtml(preview));
-        }
-    }
     if (U.memoryNoteBody) {
         U.memoryNoteBody.hidden = isIndex || editMode;
         if (!isIndex && !editMode) {
@@ -976,9 +962,9 @@ function renderMemoryNotePreview() {
 }
 
 function renderMemoryNoteTrailHtml(preview) {
-    // 面包屑只在从「归并记忆」进来的那条道上出现；从记忆行/队列点开的预览仍是一层窗一句标题。
+    // 面包屑只在 note 之间一路点下去的那条道上出现；从记忆行/队列点开的预览仍是一层窗一句标题。
     if (String(preview.origin || "direct") !== "index") return "";
-    const crumbs = [{ label: "归并记忆", back: true }];
+    const crumbs = [];
     (Array.isArray(preview.trail) ? preview.trail : []).forEach((entry) => {
         const ref = String(entry?.ref || "").trim();
         if (ref) crumbs.push({ label: ref, ref });
@@ -990,91 +976,8 @@ function renderMemoryNoteTrailHtml(preview) {
         if (crumb.current) {
             return `<span class="memory-note-trail-crumb is-current">${esc(crumb.label)}</span>`;
         }
-        if (crumb.ref) {
-            return `<button type="button" class="memory-note-trail-crumb" data-memory-note-trail-ref="${esc(crumb.ref)}">${esc(crumb.label)}</button>`;
-        }
-        return `<button type="button" class="memory-note-trail-crumb" data-memory-note-index-back aria-label="返回归并记忆列表">${esc(crumb.label)}</button>`;
+        return `<button type="button" class="memory-note-trail-crumb" data-memory-note-trail-ref="${esc(crumb.ref)}">${esc(crumb.label)}</button>`;
     }).join(`<span class="memory-note-trail-sep">/</span>`);
-}
-
-function renderMemoryNoteIndexListHtml(preview) {
-    if (preview.indexBusy) return `<div class="memory-note-index-empty">正在加载归并记忆...</div>`;
-    const errorText = String(preview.indexError || "").trim();
-    if (errorText) return `<div class="memory-note-index-empty is-error">${esc(errorText)}</div>`;
-    const items = Array.isArray(preview.indexItems) ? preview.indexItems : [];
-    if (!items.length) return `<div class="memory-note-index-empty">归并区还没有分类 note。</div>`;
-    const rows = items.map((item) => {
-        const ref = String(item?.note_ref || "").trim();
-        const handle = String(item?.handle || "").trim();
-        const scope = String(item?.scope_line || "").trim();
-        const unusable = Boolean(item?.unusable);
-        const overLimit = Boolean(item?.scope_line_over_limit);
-        const count = Number(item?.entry_count || 0);
-        return `<tr class="memory-note-index-row${unusable ? " is-unusable" : ""}">
-            <td><button type="button" class="memory-note-ref-trigger" data-memory-note-ref="${esc(ref)}">${esc(ref)}</button></td>
-            <td>${esc(handle) || "-"}</td>
-            <td class="memory-note-index-cell-scope">${
-                scope && !overLimit
-                    ? esc(scope)
-                    : overLimit
-                        ? `说明行 ${scope.length} 字，过长未进常驻块`
-                        : "分类 note 缺失或没有说明行"
-            }</td>
-            <td class="memory-note-index-cell-count">${count}</td>
-        </tr>`;
-    }).join("");
-    return `<table class="memory-note-index-table">
-        <thead><tr><th>分类 note</th><th>常驻句柄</th><th>说明行</th><th>条目</th></tr></thead>
-        <tbody>${rows}</tbody>
-    </table>`;
-}
-
-async function openMemoryNoteBrowser() {
-    ensureMemoryNotePreviewUi();
-    const preview = S.memoryNotePreview;
-    preview.open = true;
-    preview.mode = "index";
-    preview.origin = "index";
-    preview.trail = [];
-    preview.ref = "";
-    preview.body = "";
-    preview.error = "";
-    preview.editMode = false;
-    preview.editBody = "";
-    preview.requestToken += 1;
-    renderMemoryNotePreview();
-    await loadMemoryIndexNotes();
-}
-
-async function loadMemoryIndexNotes() {
-    const preview = S.memoryNotePreview;
-    if (!memoryBrowserDomainQuery()) {
-        preview.indexItems = [];
-        preview.indexError = "请先选择会话或任务。";
-        preview.indexBusy = false;
-        renderMemoryNotePreview();
-        return;
-    }
-    preview.indexBusy = true;
-    preview.indexToken += 1;
-    const requestToken = preview.indexToken;
-    renderMemoryNotePreview();
-    try {
-        const data = await ApiClient.listMemoryIndexNotes("", memoryBrowserDomainQuery());
-        if (requestToken !== preview.indexToken) return;
-        preview.indexItems = Array.isArray(data?.items) ? data.items : [];
-        preview.indexError = "";
-    } catch (error) {
-        if (requestToken !== preview.indexToken) return;
-        preview.indexItems = [];
-        preview.indexError = memoryDomainMissingError(error)
-            ? "这个会话或任务还没有归并记忆。"
-            : (error?.message || "归并记忆暂时不可读取，请稍后刷新。");
-    } finally {
-        if (requestToken !== preview.indexToken) return;
-        preview.indexBusy = false;
-        renderMemoryNotePreview();
-    }
 }
 
 function toggleMemoryNoteEditMode() {
@@ -1621,7 +1524,7 @@ function ensureMemoryBrowserUi() {
         <div class="detail-modal-header">
             <div class="memory-browser-head">
                 <h2 id="memory-browser-title">当前记忆</h2>
-                <p id="memory-browser-subtitle" class="subtitle">只列仍在上下文里的记忆；已退场的看「归并记忆」。</p>
+                <p id="memory-browser-subtitle" class="subtitle">只列仍在上下文里的记忆；已退场的记忆不再列在这里，按关键词检索召回。</p>
             </div>
             <div class="memory-browser-head-actions">
                 <button type="button" class="toolbar-btn ghost" id="memory-browser-edit-toggle" title="进入编辑模式：批量选择、修改与删除记忆">编辑</button>
@@ -1637,7 +1540,6 @@ function ensureMemoryBrowserUi() {
                 <button type="button" class="toolbar-btn ghost" id="memory-browser-domain-pick" hidden>选择会话或任务</button>
                 <span id="memory-browser-domain-label" class="memory-browser-domain-label"></span>
                 <span class="memory-browser-domain-spacer"></span>
-                <button type="button" class="toolbar-btn ghost" id="memory-browser-index-notes">已归并记忆</button>
                 <button type="button" class="toolbar-btn ghost" id="memory-browser-dream">整理记忆</button>
             </div>
             <div class="memory-browser-toolbar">
@@ -1731,7 +1633,6 @@ function ensureMemoryBrowserUi() {
     U.memoryBrowserDomainBar = drawer.querySelector("#memory-browser-domain-bar");
     U.memoryBrowserDomainPick = drawer.querySelector("#memory-browser-domain-pick");
     U.memoryBrowserDomainLabel = drawer.querySelector("#memory-browser-domain-label");
-    U.memoryBrowserIndexNotes = drawer.querySelector("#memory-browser-index-notes");
     U.memoryBrowserDream = drawer.querySelector("#memory-browser-dream");
     U.memoryBrowserTitle = drawer.querySelector("#memory-browser-title");
     U.memoryBrowserSubtitle = drawer.querySelector("#memory-browser-subtitle");
@@ -1757,7 +1658,6 @@ function ensureMemoryBrowserUi() {
         button.addEventListener("click", () => setMemoryBrowserDomainMode(button.dataset.memoryDomainMode || ""));
     });
     U.memoryBrowserDomainPick?.addEventListener("click", () => void openMemoryDomainPicker());
-    U.memoryBrowserIndexNotes?.addEventListener("click", () => void openMemoryNoteBrowser());
     U.memoryBrowserDream?.addEventListener("click", () => void runMemoryDreamTrigger());
     U.memoryBrowserBackdrop?.addEventListener("click", () => closeMemoryBrowser());
     U.memoryBrowserEditToggle?.addEventListener("click", () => toggleMemoryBrowserEditMode());

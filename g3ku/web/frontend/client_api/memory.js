@@ -69,17 +69,6 @@
         };
     },
 
-    async listMemoryIndexNotes(scope = "", domain = "") {
-        const data = await this._request("GET", "/api/memory/index-notes", {
-            params: { ...scopeParams(scope), ...domainParams(domain) },
-            requestKey: `memory:index-notes:${domainKey(domain)}:${scopeKey(scope)}`,
-        });
-        return {
-            items: data.items || [],
-            total: data.total || 0,
-        };
-    },
-
     async getMemoryNote(ref, scope = "", domain = "") {
         const data = await this._request("GET", `/api/memory/notes/${encodeURIComponent(ref)}`, {
             params: { ...scopeParams(scope), ...domainParams(domain) },

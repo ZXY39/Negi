@@ -342,32 +342,6 @@ def test_persona_and_reconcile_placeholders_index_sections(tmp_path: Path) -> No
         manager.close()
 
 
-def test_consolidation_category_note_indexes_sections(tmp_path: Path) -> None:
-    manager = _manager(tmp_path)
-    try:
-        memory_id = _add(manager, "retired body")
-        validated = _module()._MemoryValidatedWrite(
-            document_text="",
-            note_writes={},
-            note_refs_written=[],
-            memory_chars_after=0,
-            document_preview="",
-            is_consolidation=True,
-            consolidation_writes=[{
-                "note_ref": "note_category_sections",
-                "body": "# 分类\n\n## 方法论\n- retired body\n",
-                "edits": [],
-            }],
-            retirements=[{"memory_id": memory_id, "note_ref": "note_category_sections"}],
-        )
-        manager._commit_validated_write(validated)
-        rows = manager._memory_repo.list_note_sections("category:note_category_sections")
-        assert {row["section_key"] for row in rows} >= {"分类", "分类 > 方法论"}
-        assert all(row["status"] == "unknown" for row in rows)
-    finally:
-        manager.close()
-
-
 def test_ordinary_prompt_and_dream_tools_expose_related_sections(tmp_path: Path) -> None:
     manager = _manager(tmp_path)
     try:

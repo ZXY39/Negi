@@ -178,28 +178,6 @@ def test_orphan_delete_removes_note_metadata(tmp_path: Path) -> None:
         manager.close()
 
 
-def test_consolidation_category_note_uses_the_same_freshness_lane(tmp_path: Path) -> None:
-    manager = _manager(tmp_path)
-    try:
-        memory_id = _add(manager, "retired body", now_iso="2026-11-20T10:00:00+08:00")
-        manager._now_iso = lambda: "2026-11-26T09:24:30+08:00"
-        validated = _module()._MemoryValidatedWrite(
-            document_text="", note_writes={}, note_refs_written=[], memory_chars_after=0,
-            document_preview="", is_consolidation=True,
-            consolidation_writes=[{
-                "note_ref": "note_category_fresh",
-                "body": "分类:测试\n\n- retired body\n",
-                "edits": [],
-            }],
-            retirements=[{"memory_id": memory_id, "note_ref": "note_category_fresh"}],
-        )
-        manager._commit_validated_write(validated)
-        assert _meta(manager, "note_category_fresh", "category")["updated_at"] == "2026-11-26T09:24:30+08:00"
-        assert _row(manager, memory_id)["updated_at"] == "2026-11-20T10:00:00+08:00"
-    finally:
-        manager.close()
-
-
 def test_external_note_rewrite_is_reported_as_stale(tmp_path: Path) -> None:
     manager = _manager(tmp_path)
     try:

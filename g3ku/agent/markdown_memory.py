@@ -162,40 +162,48 @@ def note_file_name(ref: str) -> str:
     return f"{normalized}.md"
 
 
-# 归并区：记忆退场后留在文档里的分类导航。字节由渲染层从库里派生，模型不写这一段的
-# 形状；它的存在只为让常驻块里的每条退场记忆还能被找到。措辞一次定稿就不再改：这段
-# 注入在 message index 1，改一个字节等于顶掉身后整段历史的 prompt cache。
+# 归并区：退场记忆的关键词表。字节由渲染层从库里派生，模型不写这一段的形状；它的存在只为让
+# 退场的记忆还能被关键词找回来。措辞一次定稿就不再改：这段注入在 message index 1，改一个字节
+# 等于顶掉身后整段历史的 prompt cache。
 CONSOLIDATION_HEADING = "## 归并记忆"
 CONSOLIDATION_REMINDER = (
-    "note 是过去沉淀的经验，需要参考。冲突时以长期记忆为准，其次 note 正文，本节描述只作导航。"
+    "下面每行是一条已从长期记忆退场的记忆的关键词，一行一条。"
+    "要确认以前是否记过某件事，用 memory_search 按关键词定位；"
+    "表里的词正好符合就直接用它，不要扩写。"
 )
-# 每行说明的唯一上限。这一行是读者决定要不要打开这份 note 之前看到的整句信息，也是这段
-# 永久保留的字节里唯一由归并 agent 写的内容；超线的行不进常驻块，由 doctor 与浏览面报出。
-CONSOLIDATION_SCOPE_LINE_MAX_CHARS = 500
-
-
-def consolidation_scope_line(text: str) -> str:
-    """The category note's first non-empty line - the one row it gets in the resident block."""
-
-    return next((line.strip() for line in str(text or "").splitlines() if line.strip()), "")
+# 关键词表在常驻块里占的字节上限。超限时按整行截断、最老的退场先丢：退场行仍在库里，正文
+# 匹配照样能召回它们，丢的只是提示。
+CONSOLIDATION_KEYWORD_LIST_MAX_CHARS = 20000
 
 
 def render_consolidation_block(rows: list[tuple[str, str]]) -> str:
-    """Render the consolidation block from (scope_line, note_ref) pairs, in given order.
+    """Render the retired-memory keyword list: one line per retired memory.
 
-    The pair carries the real file name; the line shows its handle, so the description is
-    the only topical text a reader sees before deciding to open the note.
+    `rows` are `(retired_at, keyword)` pairs in oldest-first order. The list is capped at
+    `CONSOLIDATION_KEYWORD_LIST_MAX_CHARS` and truncated at a whole line, so the oldest
+    retirements drop out first and no line is ever cut in half. A row without a keyword
+    contributes nothing: it stays reachable by body search, it just has no hint here.
     """
-    items = [
-        (str(scope_line or "").strip(), str(note_ref or "").strip())
-        for scope_line, note_ref in list(rows or [])
-        if str(scope_line or "").strip() and str(note_ref or "").strip()
-    ]
-    if not items:
+
+    lines: list[str] = []
+    for retired_at, keyword in list(rows or []):
+        text = str(keyword or "").strip()
+        if not text:
+            continue
+        date_text = str(retired_at or "").strip()
+        lines.append(f"- {date_text} {text}" if date_text else f"- {text}")
+    kept: list[str] = []
+    used = 0
+    for line in reversed(lines):
+        cost = len(line) + 1
+        if kept and used + cost > CONSOLIDATION_KEYWORD_LIST_MAX_CHARS:
+            break
+        kept.append(line)
+        used += cost
+    if not kept:
         return ""
-    lines = [CONSOLIDATION_HEADING, CONSOLIDATION_REMINDER]
-    lines.extend(f"- {scope_line} (note: {note_handle(note_ref, category=True)})" for scope_line, note_ref in items)
-    return "\n".join(lines) + "\n"
+    kept.reverse()
+    return "\n".join([CONSOLIDATION_HEADING, CONSOLIDATION_REMINDER, *kept]) + "\n"
 
 
 def split_consolidation_block(text: str) -> tuple[str, str]:

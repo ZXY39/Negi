@@ -4,7 +4,7 @@
 - 只有"居民行渲染结果变了"的提交才写修订；计数更新不写。
 - 会话按 rev 游标消费增量，首次投递只对齐游标（index 1 的冻结快照就是那份文档）。
 - skill 名单与记忆增量合成同一条 `[RUNTIME_NOTICE]` 消息，两节都空时不投。
-- 归并提交让下一次投递走 rebase（整份文档），增量超上限同样 rebase。
+- 归并提交不写修订：退场只改库与镜像，会话侧收不到增量。
 """
 
 from __future__ import annotations
@@ -101,8 +101,8 @@ def test_revision_is_written_only_for_visible_changes(tmp_path) -> None:
         manager.close()
 
 
-def test_consolidation_commit_reports_retired_rows_as_deleted(tmp_path) -> None:
-    """归并不再重发整篇：被退场的行以 `Deleted memories:` 一节进增量。"""
+def test_consolidation_commit_notifies_nothing(tmp_path) -> None:
+    """归并只动库与镜像：退场不写修订，会话侧收不到任何增量。"""
     manager = _manager(tmp_path)
     try:
         retired = manager._memory_repo.create_memory(
@@ -123,24 +123,18 @@ def test_consolidation_commit_reports_retired_rows_as_deleted(tmp_path) -> None:
         module = _module()
         validated = module._MemoryValidatedWrite(
             document_text="",
-            note_writes={"play_flow": "## 方法论\n- 先读再写\n"},
-            note_refs_written=["play_flow"],
+            note_writes={},
+            note_refs_written=[],
             memory_chars_after=0,
             document_preview="",
             is_consolidation=True,
-            consolidation_writes=[
-                {"note_ref": "play_flow", "body": "## 方法论\n- 先读再写\n", "edits": []}
-            ],
-            retirements=[{"memory_id": retired["memory_id"], "note_ref": "play_flow"}],
+            retirements=[{"memory_id": retired["memory_id"], "keyword": "退场关键词"}],
         )
         manager._commit_validated_write(validated)
 
-        assert manager.latest_memory_revision() >= 1
+        assert manager.latest_memory_revision() == 0
         delta = manager.memory_notice_delta(since_rev=0)
-        assert delta["rebase"] is False
-        assert "Deleted memories:" in delta["text"]
-        assert "要归并的规则" in delta["text"]
-        assert "保留的规则" not in delta["text"]
+        assert delta["text"] == ""
     finally:
         manager.close()
 

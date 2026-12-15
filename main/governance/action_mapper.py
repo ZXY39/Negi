@@ -52,6 +52,17 @@ DEFAULT_TOOL_GOVERNANCE: dict[str, dict[str, Any]] = {
         'destructive': False,
         'allowed_roles': WRITE_ALLOWED_ROLES,
     },
+    'memory_search': {
+        'display_name': 'Search Memory',
+        'description': 'Keyword search over the retired memories and notes this caller can read.',
+        'risk_level': 'low',
+        'destructive': False,
+        # 权限派生工具：可用性由「调用方是否至少同步一份记忆」决定（节点道看根节点与会话域，
+        # 前门看记忆视图）。角色不可编辑、页面不展示；本表只提供默认角色兜底。
+        'allowed_roles': WRITE_ALLOWED_ROLES,
+        'admin_visible': False,
+        'admin_mode': 'readonly_system',
+    },
     'memory_runtime': {
         'display_name': 'Memory Runtime',
         'description': 'Expose queued markdown memory runtime internals.',

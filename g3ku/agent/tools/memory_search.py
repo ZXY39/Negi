@@ -1,0 +1,117 @@
+"""Keyword search over the caller's readable long-term memory."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from g3ku.agent.memory_search import merge_and_page, normalize_keywords
+from g3ku.agent.tools.base import Tool
+
+
+class MemorySearchTool(Tool):
+    # 瞬时只读工具：不向模型暴露统一 timeout_seconds 参数。
+    hide_universal_timeout_parameter = True
+
+    def __init__(self, *, manager: Any):
+        self._manager = manager
+
+    @property
+    def name(self) -> str:
+        return "memory_search"
+
+    @property
+    def description(self) -> str:
+        return (
+            "Find retired memories and notes by keyword when the resident block has nothing on "
+            "the topic. The keyword list in context is highly compressed - one word per retired "
+            "memory - so when a listed keyword fits exactly, pass it as is and do not expand it: "
+            "that is what guarantees the hit. Otherwise pass divergent words (synonyms, Chinese "
+            "and English spellings, broader and narrower terms), up to eight. Search once per "
+            "question: if nothing comes back, answer from general knowledge and say so - do not "
+            "retry with reworded keywords and do not go inspect the machine. Many hits mean the "
+            "keywords are too wide; narrow them before paging with offset. A note name you "
+            "already have is read with memory_note, not searched."
+        )
+
+    @property
+    def parameters(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "keywords": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "maxItems": 8,
+                    "description": (
+                        "One to eight literal, case-insensitive terms; regex syntax is not "
+                        "interpreted. A term from the context keyword list that fits exactly "
+                        "goes in unchanged."
+                    ),
+                },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 0,
+                    "description": "Hits to skip in both sections; page with next_offset.",
+                },
+            },
+            "required": ["keywords"],
+        }
+
+    def validate_params(self, params: dict[str, Any]) -> list[str]:
+        errors = super().validate_params(params)
+        if not normalize_keywords((params or {}).get("keywords")):
+            errors.append("keywords must contain at least one non-empty term")
+        return errors
+
+    async def execute(
+        self,
+        keywords: list[str] | None = None,
+        offset: int = 0,
+        **kwargs: Any,
+    ) -> str:
+        runtime_raw = kwargs.pop("__g3ku_runtime", None)
+        runtime = runtime_raw if isinstance(runtime_raw, dict) else {}
+        terms = normalize_keywords(keywords)
+        if not terms:
+            return json.dumps({"ok": False, "error": "keywords_required"}, ensure_ascii=False)
+
+        view = runtime.get("memory_view")
+        session_key = str(runtime.get("session_key") or "")
+        task_id = str(runtime.get("task_id") or "")
+        if view is None and (session_key or task_id):
+            # 私有域（会话域 / 任务域）的记忆也要搜得到：没有前门视图时按会话键与任务 id
+            # 问进程内活动路由，读侧不会凭空建域。
+            try:
+                from g3ku.runtime.memory_scope_router import active_memory_scope_router
+
+                router = active_memory_scope_router()
+                if router is not None:
+                    view = router.view_for_session(session_key, task_id=task_id)
+            except Exception:
+                view = None
+        readers = getattr(view, "readable_managers", None) if view is not None else None
+        managers = list(readers()) if callable(readers) else [self._manager]
+
+        sections: list[dict[str, Any]] = []
+        for manager in managers:
+            search = getattr(manager, "search_retired_and_notes", None)
+            if not callable(search):
+                continue
+            try:
+                sections.append(search(terms))
+            except Exception as exc:  # noqa: BLE001
+                return json.dumps(
+                    {"ok": False, "error": f"memory_search_failed: {exc}"},
+                    ensure_ascii=False,
+                )
+        if not sections:
+            return json.dumps({"ok": False, "error": "no_readable_memory"}, ensure_ascii=False)
+
+        payload = merge_and_page(sections, offset=offset)
+        payload["ok"] = True
+        payload["keywords"] = terms
+        payload["offset"] = max(int(offset or 0), 0)
+        return json.dumps(payload, ensure_ascii=False)

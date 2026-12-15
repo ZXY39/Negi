@@ -26,6 +26,9 @@ CEO_FIXED_BUILTIN_TOOL_NAMES: tuple[str, ...] = (
     "filesystem_stat",
     "memory_update",
     "memory_note",
+    # 关键词检索只对同步了记忆的调用方有意义（搜不到就是搜不到），可见性另按记忆域收口；
+    # 常驻只省掉契约投递那一跳。
+    "memory_search",
     # 选图是每轮都要现取的回合内动作：走候选车道时第一次调用只交回契约、不渲染拼图，
     # 等于每次精确选图都白跑一轮模型请求。
     "show_sticker_category",
@@ -58,6 +61,7 @@ NODE_FIXED_BUILTIN_TOOL_NAMES: tuple[str, ...] = (
     # `memory_note` 仍按 RBAC。两者常驻不等于扩权。
     "memory_note",
     "memory_update",
+    "memory_search",
     "load_skill_context",
     "load_tool_context",
 )

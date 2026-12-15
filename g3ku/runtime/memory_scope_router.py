@@ -188,6 +188,19 @@ class MemoryScopeView:
             if manager is not None
         ]
 
+    def readable_managers(self) -> list[Any]:
+        """Every manager this caller may read, private domains first and global last.
+
+        Same resolution order as `read_note`: a name that exists in two domains resolves to
+        the private one, so a search hit has to be ordered the same way. An empty list means
+        this caller syncs no memory at all, and a search over it could only return nothing.
+        """
+
+        managers = list(self._domain_chain())
+        if self.include_local_memory:
+            managers.append(self.local_manager)
+        return managers
+
     def read_note(self, ref: str) -> str:
         normalized = str(ref or "").strip()
         for manager in self._domain_chain():

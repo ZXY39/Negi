@@ -169,24 +169,6 @@ def test_ordinary_memory_cannot_attach_the_persona_note(tmp_path: Path) -> None:
         manager.close()
 
 
-def test_consolidation_cannot_claim_the_persona_name(tmp_path: Path) -> None:
-    manager = _manager(tmp_path)
-    try:
-        session = _module()._ConsolidationToolSession(
-            notes_dir=manager.notes_dir,
-            index_dir=manager.index_dir,
-            category_names=[],
-        )
-        result = session.apply_batch(
-            note_writes=[{"note_ref": PERSONA_NOTE_REF, "body": "人设: 玲音"}],
-            retirements=[],
-        )
-        assert result["ok"] is False
-        assert PERSONA_NOTE_REF in json.dumps(result["errors"], ensure_ascii=False)
-    finally:
-        manager.close()
-
-
 def test_memory_agent_sees_the_persona_pointer_not_the_body(tmp_path: Path) -> None:
     manager = _manager(tmp_path)
     try:

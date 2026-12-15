@@ -103,35 +103,6 @@ class _StubMemoryManager:
     def list_current_memories(self):
         return [{"memory_id": "Ab12Z9", "memory_body": "旧内容", "minimal_memory": "old->body"}]
 
-    def list_consolidation_categories(self):
-        self.calls.append(("list_consolidation_categories", ()))
-        return [
-            {
-                "note_ref": "note_local_env",
-                "handle": "n0bfc7",
-                "scope_line": "大类:端口、反代、18790",
-                "scope_line_over_limit": False,
-                "entry_count": 2,
-                "unusable": False,
-            },
-            {
-                "note_ref": "note_gone",
-                "handle": "n1a2b3",
-                "scope_line": "",
-                "scope_line_over_limit": False,
-                "entry_count": 1,
-                "unusable": True,
-            },
-            {
-                "note_ref": "note_long",
-                "handle": "c9f8e7",
-                "scope_line": "大类:" + "词" * 600,
-                "scope_line_over_limit": True,
-                "entry_count": 3,
-                "unusable": True,
-            },
-        ]
-
     async def enqueue_operator_request(
         self,
         *,
@@ -565,26 +536,6 @@ async def test_update_note_writes_body_and_rejects_empty_or_missing(tmp_path: Pa
 # ---------------------------------------------------------------------------
 # 归并记忆浏览面（只读列表）
 # ---------------------------------------------------------------------------
-
-
-def test_index_notes_endpoint_lists_classes_and_keeps_broken_ones(stub_env):
-    workspace, manager, client = stub_env
-
-    response = client.get("/api/memory/index-notes")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["ok"] is True
-    assert payload["total"] == 3
-    assert payload["items"][0]["note_ref"] == "note_local_env"
-    assert payload["items"][0]["handle"] == "n0bfc7"
-    # 断链分类照样返回：浏览面少一类比多一类更难查
-    assert payload["items"][1]["unusable"] is True
-    # 超线的说明行不进常驻块，但这一位必须留给浏览面去说
-    assert payload["items"][2]["scope_line_over_limit"] is True
-    assert payload["items"][2]["unusable"] is True
-    assert ("list_consolidation_categories", ()) in manager.calls
-    assert _audit_lines(workspace) == []
 
 
 def test_memory_dream_trigger_endpoint_queues_and_audits(stub_env):

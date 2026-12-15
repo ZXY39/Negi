@@ -672,13 +672,12 @@ def test_memory_doctor_reads_ownership_from_the_store(monkeypatch, tmp_path: Pat
 
 
 def test_memory_doctor_keeps_the_category_axis_off_the_note_checks(monkeypatch, tmp_path: Path) -> None:
-    """分类名住在 memory/index/：算成缺 note 文件就每轮误报，它自己的名字是 broken_category_links。"""
+    """退场不再指向任何分类 note：doctor 不把它算成缺 note 文件，也没有分类断链读数。"""
     memory_cli = _memory_cli_module()
     runtime = _memory_agent_runtime_module()
     _mount_real_memory_manager(monkeypatch, tmp_path)
     memory_dir = tmp_path / "memory"
     (memory_dir / "notes").mkdir(parents=True, exist_ok=True)
-    (memory_dir / "index").mkdir(parents=True, exist_ok=True)
 
     writer = runtime.MemoryManager(tmp_path, _memory_cfg())
     try:
@@ -699,33 +698,23 @@ def test_memory_doctor_keeps_the_category_axis_off_the_note_checks(monkeypatch, 
         )
         assert owned and retired
         (memory_dir / "notes" / "note_ports.md").write_text("端口笔记正文" + chr(10), encoding="utf-8")
-        category_file = memory_dir / "index" / "note_tasks.md"
-        category_file.write_text("异步任务:派发、验收" + chr(10), encoding="utf-8")
         writer._initialize_note_sections()
-        writer._memory_repo.mark_consolidated(
+        writer._memory_repo.retire_memories(
             [str(retired["memory_id"])],
-            category_ref="note_tasks",
+            retired_at="2026-04-25T00:00:00+08:00",
+            keywords={str(retired["memory_id"]): "异步任务验收"},
         )
     finally:
         writer.close()
 
-    def _run_doctor() -> tuple[int, str]:
-        console = _ConsoleStub()
-        result = CliRunner().invoke(memory_cli.build_memory_app(console), ["doctor"])
-        return result.exit_code, chr(10).join(console.messages).lower()
+    console = _ConsoleStub()
+    result = CliRunner().invoke(memory_cli.build_memory_app(console), ["doctor"])
+    joined = chr(10).join(console.messages).lower()
 
-    exit_code, joined = _run_doctor()
-    assert exit_code == 0, joined
+    assert result.exit_code == 0, joined
     assert "missing note refs: none" in joined
     assert "orphan notes: none" in joined
-    assert "note_tasks" not in joined
-
-    # 分类文件消失报的是断链，而不是缺一份 note 文件
-    category_file.unlink()
-    exit_code, joined = _run_doctor()
-    assert exit_code == 1, joined
-    assert "missing note refs: none" in joined
-    assert "retired memories pointing at missing category notes: note_tasks" in joined
+    assert "category" not in joined
 
 
 def test_memory_doctor_prints_stale_note_sections(monkeypatch, tmp_path: Path) -> None:

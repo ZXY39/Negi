@@ -10,7 +10,7 @@ from main.protocol import now_iso
 IMPLICIT_TOOL_ROLE_BACKFILL_META_KEY = 'implicit_tool_role_backfill_v1_applied'
 # 权限派生工具：角色不是可编辑维度，刷新时一律跟随发现到的默认值，
 # 不让历史脏值或操作员旧选择把它们锁死。
-PERMISSION_DERIVED_TOOL_IDS = frozenset({'memory_update'})
+PERMISSION_DERIVED_TOOL_IDS = frozenset({'memory_update', 'memory_search'})
 
 
 class MainRuntimeResourceRegistry:

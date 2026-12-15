@@ -66,7 +66,6 @@ function selectMemoryBrowserDomain(domainKey, label) {
 async function reloadMemoryBrowserForDomain() {
     if (!S.memoryBrowser || !S.memoryBrowser.open) return;
     await loadMemoryBrowser();
-    if (S.memoryNotePreview?.open && S.memoryNotePreview.mode === "index") await loadMemoryIndexNotes();
 }
 
 async function openMemoryDomainPicker() {

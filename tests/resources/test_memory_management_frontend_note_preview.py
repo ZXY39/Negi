@@ -263,46 +263,6 @@ def test_memory_note_read_endpoint_admits_the_resident_handle(monkeypatch: pytes
     assert stub_manager.calls == ["note_ports", "c106dd"]
 
 
-def test_consolidation_note_browser_wires_the_read_only_lane() -> None:
-    app_js = _memory_js()
-    api_js = _source("g3ku/web/frontend/client_api/memory.js")
-    admin_py = _source("main/api/admin_rest.py")
-    runtime_py = _source("g3ku/agent/memory_agent_runtime.py")
-
-    # 入口在「查看记忆」旁边，读的是同一份 sqlite 派生出的归并区分类
-    assert 'id="memory-browser-index-notes"' in app_js
-    assert 'U.memoryBrowserIndexNotes = drawer.querySelector("#memory-browser-index-notes")' in app_js
-    assert 'U.memoryBrowserIndexNotes?.addEventListener("click", () => void openMemoryNoteBrowser());' in app_js
-    assert "`memory:index-notes:${domainKey(domain)}:${scopeKey(scope)}`" in api_js
-    assert '"/api/memory/index-notes"' in api_js
-
-    # 列表与正文共用一个窗：index/note 两种形态在同一个 DOM 槽位里换，不叠第二层抽屉
-    assert '<div id="memory-note-index-list" class="memory-note-index-list" hidden></div>' in app_js
-    assert '<nav id="memory-note-preview-trail" class="memory-note-preview-trail"' in app_js
-    assert 'const isIndex = String(preview.mode || "note") === "index";' in app_js
-    # 轮询/重绘必须保住滚动位置（变更内容滚动条被重置是回归 bug）
-    assert "setInnerHtmlPreservingScroll(U.memoryNoteIndexList, renderMemoryNoteIndexListHtml(preview));" in app_js
-    assert "setInnerHtmlPreservingScroll(" in app_js
-    # 正文里的下一级：句柄形状与旧标记都渲染成可点令牌，其余文本按 Markdown 排版
-    assert "renderMemoryNoteBodyHtml(bodyText)" in app_js
-    # 浏览层整条只读：分类 note 没有管理面写路径，编辑开关留着就是点了必失败的假门
-    assert 'const readOnly = { editable: false, origin: "index" };' in app_js
-
-    # 只读面：端点不调任何写方法，断链的分类也照样列出（少一类比多一类更难查）
-    route = _admin_route_fragment(admin_py, "@router.get('/memory/index-notes')")
-    assert "list_consolidation_categories" in route
-    for writer in ("enqueue_operator_request", "uncompress_current_memory", "update_note", "apply_batch"):
-        assert writer not in route
-
-    # 句柄分两棵树：`n` 是 memory/notes/，`c` 是 memory/index/，闸门与前端令牌都要认两种
-    assert 'MEMORY_NOTE_HANDLE_RE = re.compile(r"^[nc][0-9a-f]{5}$")' in admin_py
-    assert "[nc][0-9a-f]{5}" in app_js
-
-    assert "def list_consolidation_categories(self)" in runtime_py
-    # 常驻行仍只渲染可用分类：浏览面放宽不能顺手把断链印进上下文
-    assert 'if not entry["unusable"]' in runtime_py
-
-
 def test_memory_note_names_endpoint_resolves_handles(monkeypatch: pytest.MonkeyPatch) -> None:
     """轨迹列表要把常驻块句柄换回实名：端点只收形状合法的 ref，解析不出的原样返回。"""
     api_client_js = "\n".join(

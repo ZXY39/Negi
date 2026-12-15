@@ -352,7 +352,11 @@ def test_preview_keeps_consolidation_block_and_prices_the_same_document(tmp_path
             now_iso="2026-04-25T00:00:00+08:00",
         )["memory_id"]
         (manager.index_dir / "note_cat.md").write_text("# 分类视线\n- 触发词\n", encoding="utf-8")
-        manager._memory_repo.mark_consolidated([memory_id], category_ref="note_cat")
+        manager._memory_repo.retire_memories(
+            [memory_id],
+            retired_at="2026-04-25T00:00:00+08:00",
+            keywords={memory_id: "触发词"},
+        )
         manager._rebuild_memory_snapshot_from_sqlite(now_iso="2026-04-25T00:00:01+08:00")
         (manager.notes_dir / "note_plain.md").write_text("# 普通笔记\n旧行\n", encoding="utf-8")
 
@@ -366,7 +370,7 @@ def test_preview_keeps_consolidation_block_and_prices_the_same_document(tmp_path
         preview = staged["preview"]
         assert "## 归并记忆" in manager.snapshot_text()
         assert not any(
-            line.startswith("-## 归并记忆") or line.strip() == "-note 是过去沉淀的经验"
+            line.startswith("-## 归并记忆") or line.startswith("-- 26")
             for line in preview["diff"]
         ), preview["diff"]
         assert preview["chars_after"] == preview["chars_before"], preview

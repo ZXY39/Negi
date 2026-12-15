@@ -105,6 +105,7 @@ LIMITED_DEFAULT_TOOL_NAMES: frozenset[str] = frozenset(
         # 记忆、调度、渠道提醒
         "memory_update",
         "memory_note",
+        "memory_search",
         "cron",
         "schedule_wake",
         "mention_member",

@@ -11120,7 +11120,7 @@ class MainRuntimeService:
             visible_rbac_tool_names = list(ordered_visible_tool_names)
         if not (node is not None and self._node_memory_sync_allowed(node)):
             visible_rbac_tool_names = [
-                name for name in visible_rbac_tool_names if name != 'memory_update'
+                name for name in visible_rbac_tool_names if name not in ('memory_update', 'memory_search')
             ]
         # 常驻判定与候选派生的上界是治理可见集，不是本轮已构建的对象字典。对象字典按
         # 候选回读 frame 构建（_tool_provider -> _restore_node_context_selection_entry），
@@ -15943,14 +15943,14 @@ class MainRuntimeService:
     def _node_visible_tool_names(self, *, node: NodeRecord, actor_role: str, session_key: str) -> list[str]:
         """节点可见工具名的唯一取数口：角色可见集，再按记忆同步权限收口。
 
-        `memory_update` 是权限派生工具：只有同步记忆的节点（根节点）拿得到，
-        RBAC 不再单独决定它。`memory_note` 不受这条约束。
+        `memory_update` 与 `memory_search` 是权限派生工具：只有同步记忆的节点（根节点）
+        拿得到，RBAC 不再单独决定它们。`memory_note` 不受这条约束。
         """
         names = self._normalized_tool_name_list(
             list(self.list_effective_tool_names(actor_role=actor_role, session_id=session_key) or [])
         )
         if not self._node_memory_sync_allowed(node):
-            names = [name for name in names if name != 'memory_update']
+            names = [name for name in names if name not in ('memory_update', 'memory_search')]
         return names
 
     def _node_memory_scope_supplier(self, *, task, node: NodeRecord) -> dict[str, Any]:

@@ -843,6 +843,7 @@ class MemoryAssemblyConfig(Base):
             'task_summary',
             'memory_update',
             'memory_note',
+            'memory_search',
             'load_skill_context',
             'load_tool_context',
         ]

@@ -3238,9 +3238,6 @@ def test_admin_memory_routes_resolve_the_global_domain_key(monkeypatch):
         def list_current_memories(self):
             return [{'memory_id': 'm1'}]
 
-        def list_consolidation_categories(self):
-            return []
-
         def load_note(self, ref):
             return 'note body'
 
@@ -3250,7 +3247,6 @@ def test_admin_memory_routes_resolve_the_global_domain_key(monkeypatch):
     client = TestClient(app)
 
     assert client.get('/api/memory/current?domain=global').status_code == 200
-    assert client.get('/api/memory/index-notes?domain=global').status_code == 200
     assert client.get('/api/memory/notes/note_a?domain=global').status_code == 200
 
     # 未知域键仍然 404，不静默回落到全局。

@@ -60,11 +60,11 @@ def test_retiring_a_memory_is_not_a_modification(tmp_path: Path) -> None:
         updated = str(_row(manager, memory_id)["updated_at"])
         assert updated.startswith("2026-04-26"), f"夹具要先证 rewrite 确实动了时间，实测 {updated}"
 
-        retired = manager._memory_repo.mark_consolidated([memory_id], category_ref="note_output_standards")
+        retired = manager._memory_repo.retire_memories([memory_id], retired_at="2026-04-25T00:00:00+08:00", keywords={})
 
         assert retired == [memory_id]
         row = _row(manager, memory_id)
-        assert str(row["consolidated_into"]) == "note_output_standards"
+        assert str(row["consolidated_into"]) == "retired"
         assert str(row["updated_at"]) == updated, "归并不是修改，updated_at 必须留在归并前那一次"
         assert str(row["created_at"]).startswith("2026-04-25"), "创建时间也不许被动"
     finally:
@@ -102,128 +102,6 @@ def test_same_body_rewrite_keeps_the_content_timestamp(tmp_path: Path) -> None:
             now_iso="2026-04-26T09:00:00+08:00",
         )
         assert str(_row(manager, memory_id)["updated_at"]) == before
-    finally:
-        manager.close()
-
-
-def test_the_consolidation_payload_numbers_rows_and_the_backend_stamps_the_date(tmp_path: Path) -> None:
-    """归并载荷只给编号：时间不靠模型照抄，退场那行由后端按来源绑定的真实修改日盖上去。"""
-    module = _module()
-    manager = _manager(tmp_path)
-    try:
-        memory_id = _add(manager, body="改完代码贴受影响文件清单" + "单" * 60, minimal="改完->贴清单",
-                         now_iso="2026-04-21T00:00:00+08:00")
-        rewritten = "改完代码要贴本次影响的文件清单" + "单" * 60
-        manager._memory_repo.apply_mutation(
-            adds=[],
-            rewrites=[{"id": memory_id, "content": rewritten, "minimal_memory": "改完->贴清单"}],
-            deletes=[],
-            inspired_memory_ids=[],
-            now_iso="2026-04-27T00:00:00+08:00",
-        )
-        manager._memory_repo.mark_compressed(memory_id)
-        manager._rebuild_memory_snapshot_from_sqlite(now_iso="2026-04-28T00:00:00+08:00")
-
-        payload, picked = manager._build_consolidation_payload(trigger=16000, target=1)
-
-        assert picked == [memory_id]
-        assert "1) " in payload, payload[:400]
-        assert "创建" not in payload and "修改" not in payload, "两枚时间都不再交给模型抄"
-        assert memory_id not in payload, "编号是它唯一能指回去的把手"
-
-        category = "note_work_habits"
-        manager.index_dir.mkdir(parents=True, exist_ok=True)
-        note_path = manager.index_dir / f"{category}.md"
-        note_path.write_text("工作习惯\n", encoding="utf-8")
-
-        session = module._ConsolidationToolSession(
-            notes_dir=manager.notes_dir,
-            index_dir=manager.index_dir,
-            offered_lines={1},
-        )
-        staged = session.apply_batch(
-            note_writes=[
-                {
-                    "note_ref": category,
-                    "body": f"工作习惯\n\n- {rewritten}\n",
-                    "new_entries": [{"text": rewritten, "source_lines": [1]}],
-                }
-            ],
-            retirements=[{"line": 1, "note_ref": category}],
-        )
-        assert staged["ok"] is True, staged
-
-        validated = manager._build_consolidation_write_from_apply_batch(
-            batch=module.MemoryBatch(
-                op="consolidate",
-                items=[
-                    module.MemoryQueueRequest(
-                        op="consolidate",
-                        decision_source="self",
-                        payload_text=payload,
-                        created_at="2026-04-28T00:00:30+08:00",
-                        request_id="consolidate_time_1",
-                        consolidation_memory_ids=[memory_id],
-                    )
-                ],
-            ),
-            session=session,
-        )
-        manager._commit_validated_write(validated)
-
-        assert "- 260427:" in note_path.read_text(encoding="utf-8"), "盖的是归并前那一次真实修改日"
-        assert validated.note_line_stamps == {"stamped": 1, "unmatched": 0}
-    finally:
-        manager.close()
-
-
-def test_entry_date_uses_a_real_source_time_and_never_today(tmp_path: Path) -> None:
-    module = _module()
-    manager = _manager(tmp_path)
-    try:
-        memory_id = _add(manager, body="来源时间必须真实", minimal="来源->真实时间",
-                         now_iso="2026-04-21T00:00:00+08:00")
-        manager._memory_repo.mark_compressed(memory_id)
-        _set_times(manager, memory_id, created_at="not-a-time", updated_at="not-a-time")
-        category = "note_time_sources"
-        note_path = manager.index_dir / f"{category}.md"
-        note_path.write_text("时间来源\n", encoding="utf-8")
-        batch = module.MemoryBatch(
-            op="consolidate",
-            items=[
-                module.MemoryQueueRequest(
-                    op="consolidate",
-                    decision_source="self",
-                    payload_text="## 待归并记忆\n",
-                    created_at="2026-04-28T00:00:30+08:00",
-                    request_id="consolidate_time_missing",
-                    consolidation_memory_ids=[memory_id],
-                )
-            ],
-        )
-
-        missing = module._ConsolidationToolSession(
-            notes_dir=manager.notes_dir, index_dir=manager.index_dir, offered_lines={1}
-        )
-        assert missing.apply_batch(
-            note_writes=[
-                {
-                    "note_ref": category,
-                    "body": "时间来源\n- 来源时间必须真实\n",
-                    "new_entries": [{"text": "来源时间必须真实", "source_lines": [1]}],
-                }
-            ],
-            retirements=[{"line": 1, "note_ref": category}],
-        )["ok"] is True
-        with pytest.raises(module._MemoryAgentValidationError, match="no parseable updated_at or created_at"):
-            manager._build_consolidation_write_from_apply_batch(batch=batch, session=missing)
-        assert note_path.read_text(encoding="utf-8") == "时间来源\n"
-        assert str(_row(manager, memory_id)["consolidated_into"] or "") == ""
-
-        assert manager._retirement_date_prefix(
-            [{"updated_at": "not-a-time", "created_at": "2026-04-21T00:00:00+08:00"}]
-        ) == "260421"
-        assert manager._retirement_date_prefix([{"updated_at": "not-a-time", "created_at": ""}]) == ""
     finally:
         manager.close()
 

@@ -5552,6 +5552,26 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         excluded_set = set(excluded) | self._frontdoor_repair_required_tool_name_set(state)
         return [name for name in granted if name not in excluded_set]
 
+    def _frontdoor_session_reads_memory(
+        self, state: CeoGraphState | dict[str, Any] | None
+    ) -> bool:
+        """Whether this session syncs at least one memory domain into its context.
+
+        `memory_search` can only search what the caller reads, so a session with no readable
+        domain would get an answer that is always empty.
+        """
+        normalized_state = state if isinstance(state, dict) else {}
+        session_key = str(normalized_state.get("session_key") or "").strip()
+        router = getattr(self._loop, "memory_scope_router", None)
+        if router is None or not session_key:
+            return False
+        try:
+            view = router.view_for_session(session_key)
+        except Exception:
+            return False
+        readers = getattr(view, "readable_managers", None)
+        return bool(callable(readers) and readers())
+
     def _frontdoor_callable_tool_names_for_state(
         self,
         state: CeoGraphState | dict[str, Any] | None,
@@ -5593,6 +5613,9 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         policy = session_policy(str(normalized_state.get("session_key") or ""))
         if policy.restricted:
             normalized = [name for name in normalized if policy.tool_allowed(name)]
+        # 记忆检索同理：会话一份记忆都没同步时它必然搜不到东西，同样要在常驻内置并进来之后减。
+        if not self._frontdoor_session_reads_memory(normalized_state):
+            normalized = [name for name in normalized if name != "memory_search"]
         return normalized
 
     def _frontdoor_runtime_visible_tool_names_for_state(

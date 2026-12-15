@@ -197,7 +197,7 @@ Start here when you are new to the repository or when a change crosses subsystem
 - 初次引导不弹、卡在半途、照片没进 `my_image`、设置页画廊空、保存模型链后人设没入队 → `web-and-admin.md`「First-Run Onboarding And Persona Contract」+ `operations-and-maintenance.md`「人设与初次引导」
 - 设置入口或人设按钮的红点不亮/一直亮、空人设点不进去、照片空态文案不对 → `web-and-admin.md`「First-Run Onboarding And Persona Contract」
 - 隐藏的 `internal:persona_photo` 会话出现在网页会话列表或记忆复核里 → `web-and-admin.md`「First-Run Onboarding And Persona Contract」
-- 某条记忆从长期记忆块里消失了、`memory/index/` 出现新文件、归并区的一整节摘不掉，或医生检查报 `broken_category_links` → `runtime-overview.md`「Memory Runtime State」（退场写 `consolidated_into`、归并区派生、摘整节按句柄寻址、机器压缩只降级不删除）
+- 某条记忆从长期记忆块里消失了、归并区多出一行关键词，或退场的记忆搜不回来 → `runtime-overview.md`「Memory Runtime State」（退场写三列、关键词表派生与 20000 字符上限、`memory_search` 的召回面、机器压缩只降级不删除）
 - 记忆批次停在停车区而错误文本是 `memory_apply_confirm is required`、`line N is outside the memory block`、`line N is outside the candidate list`、`names no category with retired memories` → `runtime-overview.md`「Memory Runtime State」（两次提交那道门与行号的解释时刻）
 - note 新鲜度显示 unknown、doctor 报 `note_meta_stale` / `note_section_meta_stale`，或怀疑一次删除缺权威依据 → `runtime-overview.md`「Memory Runtime State」+ `operations-and-maintenance.md`「Memory Queue Workflow」（note meta、section 权威、删除意图与 `deletion_impact` 取证）
 - 日志审计侧栏角标不更新、原始日志为空或翻页停在空白页、时间显示与事件时间戳不一致、`/api/audit` 503 → `web-and-admin.md`「Log Audit Page And Event Contract」

@@ -4,7 +4,7 @@ Load the detailed body of a note whose token is already visible in the memory bl
 
 ## Must Use
 
-- Before you state a long-term rule, workflow or spec that a memory row points at. A memory entry shows a `note:` line, or a `归并记忆` line shows `(note: ...)`, and that topic is what the current turn needs.
+- Before you state a long-term rule, workflow or spec that a memory row points at. A memory entry shows a `note:` line, and that topic is what the current turn needs. A note name that came back from `memory_search` is read the same way.
 - The row is the entry only: steps, thresholds and interfaces live in the note body.
 
 ## Input
