@@ -1668,8 +1668,6 @@ async function ensureTraceOutputCodeBlockContent(
     }
 }
 
-const TRACE_ARGUMENTS_MISSING_TEXT = "完整入参已不在账本里，这里只有调用提示";
-
 // 入参回取的作用域：会话轨道读 frontdoor 账本，节点详情读节点自己的窄口。
 function traceArgumentsScopeFromElement(element) {
     const nodeId = String(element?.dataset?.argumentsNodeId || "").trim();
@@ -1749,7 +1747,7 @@ async function ensureTraceArgumentsCodeBlockContent(element) {
     } catch (error) {
         if (!traceHydrationIsCurrent(element, hydrationGeneration)) return String(element.textContent || "");
         if (isTraceOutputMissingError(error)) {
-            setTextContentPreservingScroll(element, `${previewText}\n\n${TRACE_ARGUMENTS_MISSING_TEXT}`);
+            setTextContentPreservingScroll(element, previewText);
             element.dataset.outputHydrated = "cleaned";
             return previewText;
         }

@@ -85,7 +85,7 @@ header.nav {
 }
 .demo-bar {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--panel);
+  padding: 10px 14px; border-top: 1px solid var(--line); background: var(--panel);
   font-size: 13px; color: var(--muted);
 }
 .demo-title { font-weight: 600; color: var(--text); }
@@ -134,6 +134,8 @@ pre {
   padding: 6px 14px; font: inherit; font-size: 13px; cursor: pointer;
 }
 .copy:hover { border-color: var(--accent); }
+.install-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.install-actions .btn { height: 34px; padding: 0 14px; font-size: 13px; }
 .install-card p { margin: 12px 0 0; font-size: 13px; color: var(--muted); }
 
 ul.honest { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
