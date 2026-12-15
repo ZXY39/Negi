@@ -2471,8 +2471,8 @@ def _turns_with_tools(tools: list[dict[str, Any]], *, round_text: str = "") -> l
 
 
 @pytest.mark.asyncio
-async def test_v2_review_success_records_carry_only_necessary_preview(tmp_path: Path) -> None:
-    """成功调用只留必要明细与短预览：长入参与长回执截断，内部编号不进载荷。"""
+async def test_v2_review_success_records_keep_receipts_and_preview_arguments(tmp_path: Path) -> None:
+    """成功记录的回执保留原文（查看文件/命令结果/送达回执可能只有回执才有），入参只留短预览。"""
     module = _load_memory_agent_runtime_module()
     manager = module.MemoryManager(tmp_path, _memory_cfg())
     try:
@@ -2493,6 +2493,13 @@ async def test_v2_review_success_records_carry_only_necessary_preview(tmp_path: 
                     "arguments_text": "path=CLEAN_ARGS_2_TRAVEL",
                     "output_text": "CLEAN_OUTPUT_2_TRAVEL",
                 },
+                {
+                    "tool_call_id": "call-clean-3",
+                    "tool_name": "memory_note",
+                    "status": "success",
+                    "arguments_text": '{"ref": "note_x"}',
+                    "output_text": "DOC_OUTPUT_TRAVEL " + "n" * 500,
+                },
             ],
             round_text="ROUND_NARRATION_STAYS",
         )
@@ -2504,23 +2511,27 @@ async def test_v2_review_success_records_carry_only_necessary_preview(tmp_path: 
             turns=carrier,
         )
         payload_text = manager._read_review_state()["sessions"]["web:clean"]["pending_turns"][0]["payload_text"]
-        assert '"tool_name": "web_fetch"' in payload_text
-        assert '"tool_name": "filesystem_stat"' in payload_text
+        records = json.loads(payload_text.split("tool_records:\n", 1)[1].split("\nassistant_text:", 1)[0])
+        by_name = {record["tool_name"]: record for record in records}
         assert '"status": "success"' in payload_text
-        # 短入参与短回执原样保留，长文本压成短预览
+        # 成功回执原文保留，长入参压成短预览
         assert "CLEAN_ARGS_TRAVEL" in payload_text
-        assert "CLEAN_OUTPUT_TRAVEL" in payload_text
         assert "a" * 400 not in payload_text
-        assert "b" * 400 not in payload_text
         assert "…" in payload_text
-        assert "CLEAN_ARGS_2_TRAVEL" in payload_text
-        assert "CLEAN_OUTPUT_2_TRAVEL" in payload_text
+        assert by_name["web_fetch"]["output_text"] == "CLEAN_OUTPUT_TRAVEL " + "b" * 400
+        assert by_name["filesystem_stat"]["arguments_text"] == "path=CLEAN_ARGS_2_TRAVEL"
+        assert by_name["filesystem_stat"]["output_text"] == "CLEAN_OUTPUT_2_TRAVEL"
+        # 可复读的既有文档读取：入参保留 ref，文档回执只留短预览
+        assert by_name["memory_note"]["arguments_text"] == '{"ref": "note_x"}'
+        assert by_name["memory_note"]["output_text"].endswith("…")
+        assert len(by_name["memory_note"]["output_text"]) <= 241
         # 账本路径与回合旁白跟着记录带上
-        assert '"arguments_path": "https://example.com/x"' in payload_text
-        assert "ROUND_NARRATION_STAYS" in payload_text
+        assert by_name["web_fetch"]["arguments_path"] == "https://example.com/x"
+        assert json.loads(payload_text.split("tool_records:\n", 1)[1].split("\nassistant_text:", 1)[0])[0]["mid_text"] == "ROUND_NARRATION_STAYS"
         # 内部编号与游标键不进载荷
         assert "call-clean-1" not in payload_text
         assert "call-clean-2" not in payload_text
+        assert "call-clean-3" not in payload_text
         assert '"is_error"' not in payload_text
     finally:
         manager.close()

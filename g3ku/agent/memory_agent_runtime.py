@@ -350,9 +350,12 @@ def resolve_note_token(
     return normalized
 
 _REVIEW_REPORTED_TOOL_ID_CAP = 5000
-# 复核载荷的工具记录渲染：失败记录保留入参与回执原文（防错规则的原料），
-# 成功记录只留短预览，避免整段文件内容、命令输出与文档正文淹没待处理内容。
-_REVIEW_TOOL_SUCCESS_DETAIL_PREVIEW_CHARS = 240
+# 复核载荷的工具记录渲染：失败记录保留入参与回执原文（防错规则的原料）；成功记录的
+# 入参只留短预览，回执默认保留原文（文件内容、命令与送达回执可能只有回执里才有），
+# 只有可复读的既有文档读取工具把回执压成短预览。
+_REVIEW_TOOL_ARGUMENT_PREVIEW_CHARS = 400
+_REVIEW_TOOL_REFERENCE_OUTPUT_PREVIEW_CHARS = 240
+_REVIEW_REFERENCE_OUTPUT_TOOLS = frozenset({"memory_note", "load_skill_context"})
 # 轮次窗口默认 5 轮，攒不满就一直躺在缓冲里（活体实测 48 个会话压着 78 轮、最老 8 天
 # 从未送达 memory agent），所以再加一条按龄出口。每 tick 最多倒 2 个会话是入队侧限速，
 # 真正的节奏由队列消费侧每个 tick 一批拿着。
@@ -8403,12 +8406,19 @@ class MemoryManager:
             if value:
                 entry[key] = value
         failed = status.lower() != "success"
+        reference_output = str(record.get("tool_name") or "").strip() in _REVIEW_REFERENCE_OUTPUT_TOOLS
         for key in ("arguments_text", "output_text"):
             value = str(record.get(key) or "").strip()
             if not value:
                 continue
-            if not failed and len(value) > _REVIEW_TOOL_SUCCESS_DETAIL_PREVIEW_CHARS:
-                value = value[:_REVIEW_TOOL_SUCCESS_DETAIL_PREVIEW_CHARS].rstrip() + "…"
+            if not failed and (key == "arguments_text" or reference_output):
+                limit = (
+                    _REVIEW_TOOL_REFERENCE_OUTPUT_PREVIEW_CHARS
+                    if key == "output_text"
+                    else _REVIEW_TOOL_ARGUMENT_PREVIEW_CHARS
+                )
+                if len(value) > limit:
+                    value = value[:limit].rstrip() + "…"
             entry[key] = value
         return entry
 

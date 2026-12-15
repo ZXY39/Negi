@@ -57,7 +57,7 @@ def test_review_turn_payload_uses_flat_tool_records() -> None:
             assert internal_key not in record
 
 
-def test_review_tool_record_view_previews_success_and_keeps_failure_whole() -> None:
+def test_review_tool_record_view_keeps_receipts_and_previews_arguments() -> None:
     records = MemoryManager._collect_turn_tool_records(
         turns=[
             {
@@ -72,6 +72,13 @@ def test_review_tool_record_view_previews_success_and_keeps_failure_whole() -> N
                         "arguments_text": "A" * 500,
                         "output_text": "B" * 500,
                         "arguments_path": "C:/tmp/a.py",
+                    },
+                    {
+                        "tool_call_id": "call-note",
+                        "tool_name": "memory_note",
+                        "status": "success",
+                        "arguments_text": '{"ref": "note_x"}',
+                        "output_text": "N" * 500,
                     },
                     {
                         "tool_call_id": "call-bad",
@@ -92,16 +99,21 @@ def test_review_tool_record_view_previews_success_and_keeps_failure_whole() -> N
         tool_records=records,
     )
 
-    ok, bad = _records_from_payload(payload)
+    ok, note, bad = _records_from_payload(payload)
     assert ok["arguments_path"] == "C:/tmp/a.py"
     assert ok["arguments_text"].endswith("…")
-    assert len(ok["arguments_text"]) <= 241
-    assert ok["output_text"].endswith("…")
-    assert len(ok["output_text"]) <= 241
+    assert len(ok["arguments_text"]) <= 401
+    # 成功回执原样保留：查看文件与命令结果可能只有回执里才有
+    assert ok["output_text"] == "B" * 500
+    # 可复读的既有文档读取：文档回执只留短预览，入参保留 ref
+    assert note["arguments_text"] == '{"ref": "note_x"}'
+    assert note["output_text"].endswith("…")
+    assert len(note["output_text"]) <= 241
     assert bad["tool_purpose"] == "跑脚本"
     assert bad["arguments_text"] == "C" * 500
     assert bad["output_text"] == "D" * 500
     assert "call-ok" not in payload
+    assert "call-note" not in payload
     assert "call-bad" not in payload
 
 
