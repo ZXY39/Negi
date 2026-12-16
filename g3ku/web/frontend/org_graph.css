@@ -4773,39 +4773,52 @@ textarea {
     display: flex;
     gap: 6px;
     flex-wrap: nowrap;
-    overflow-x: auto;
+    /* scroll 而非 auto：Chromium 的 scrollbar-gutter 只给纵向滚动条留槽，横向不预留，
+       auto 下只有溢出的行才长出轨道，把下面的行推走一截。scroll 让轨道恒定占位，
+       溢出与不溢出的行同高。 */
+    overflow-x: scroll;
     overflow-y: hidden;
     /* 工具行去掉左右内边距后整条左移，让图标跟上方文字同列对齐。 */
     margin-left: -8px;
     padding-bottom: 0;
     scrollbar-gutter: stable;
     align-items: stretch;
+    /* 复位标准属性，::-webkit-scrollbar 才生效（Chrome 121+ 一旦设了 scrollbar-width /
+       scrollbar-color 就忽略伪元素，厚度退回 thin 的 10px）。 */
+    scrollbar-width: auto;
+    scrollbar-color: auto;
 }
 
-/* 横向滚动条只在悬停/键盘聚焦这一行时出现：常驻的灰条会把每一行工具都切出一条
-   多余的横线。scrollbar-gutter 仍保留，出现时不挤压 chip、不改变行高。 */
-.task-trace-round-strip,
-.task-trace-live-strip {
-    scrollbar-width: none;
-}
-
+/* 纵向留槽沿用原先 thin 档的 10px，横向轨道 6px。 */
 .task-trace-round-strip::-webkit-scrollbar,
 .task-trace-live-strip::-webkit-scrollbar {
-    height: 0;
+    width: 10px;
+    height: 6px;
 }
 
-.task-trace-round-strip:hover,
-.task-trace-live-strip:hover,
-.task-trace-round-strip:focus-within,
-.task-trace-live-strip:focus-within {
-    scrollbar-width: thin;
+.task-trace-round-strip::-webkit-scrollbar-track,
+.task-trace-live-strip::-webkit-scrollbar-track {
+    background: transparent;
 }
 
-.task-trace-round-strip:hover::-webkit-scrollbar,
-.task-trace-live-strip:hover::-webkit-scrollbar,
-.task-trace-round-strip:focus-within::-webkit-scrollbar,
-.task-trace-live-strip:focus-within::-webkit-scrollbar {
-    height: 8px;
+/* 轨道恒定占位，滑块默认透明：指针进了这一行或压到滑块上才上色，显隐不改行高。 */
+.task-trace-round-strip::-webkit-scrollbar-thumb,
+.task-trace-live-strip::-webkit-scrollbar-thumb {
+    border: 0;
+    border-radius: 999px;
+    background-color: transparent;
+}
+
+.task-trace-round-strip:hover::-webkit-scrollbar-thumb,
+.task-trace-live-strip:hover::-webkit-scrollbar-thumb,
+.task-trace-round-strip:focus-within::-webkit-scrollbar-thumb,
+.task-trace-live-strip:focus-within::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+}
+
+.task-trace-round-strip::-webkit-scrollbar-thumb:hover,
+.task-trace-live-strip::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
 }
 
 
@@ -22554,10 +22567,12 @@ a.artifact-item-link:focus-visible {
         min-inline-size: 44px !important;
     }
 
-    /* 触屏没有 hover：工具条保留细滚动条，别把「还能横滑」的提示藏掉。 */
+    /* 触屏没有 hover：滑块常驻上色，别把「还能横滑」的提示藏掉。走标准属性是因为
+       触屏档常是悬浮滚动条、伪元素画不出来；轨道回到 thin 档，overflow-x: scroll 仍保证各行同高。 */
     .task-trace-round-strip,
     .task-trace-live-strip {
         scrollbar-width: thin;
+        scrollbar-color: var(--scrollbar-thumb) transparent;
     }
 }
 

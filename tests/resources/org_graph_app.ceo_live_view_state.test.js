@@ -273,7 +273,7 @@ test("同一回合并行 purpose exec 保持一条横向工具条", () => {
     const strip = /\.task-trace-round-strip,\s*\n\.task-trace-live-strip\s*\{([^}]+)\}/.exec(APP_CSS);
     assert.ok(strip, "round strip rule not found");
     assert.match(strip[1], /flex-wrap:\s*nowrap;/);
-    assert.match(strip[1], /overflow-x:\s*auto;/);
+    assert.match(strip[1], /overflow-x:\s*scroll;/);
     const wrappingPurposeStrip = /\.task-trace-round-strip:has\(\.task-trace-round-chip\.has-purpose\)\s*\{([^}]+)\}/.exec(APP_CSS);
     assert.equal(Boolean(wrappingPurposeStrip), false, "purpose exec must not switch the shared strip to wrapping");
     const purposeChip = /\.task-trace-round-chip\.has-purpose\s*\{([^}]+)\}/.exec(APP_CSS);

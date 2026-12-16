@@ -308,11 +308,27 @@ test("CSS 合同：助手回复不装盒，特异性压过 V2 气泡层", () => 
 });
 
 test("CSS 合同：滚动条、工具栏高度、文件窗口宽度与模型字号", () => {
-    // 在飞条带与账本条带共用这一组滚动条规则（合并选择器）：默认不画，悬停/聚焦才显形。
-    assert.match(CSS, /\.task-trace-round-strip,\n\.task-trace-live-strip \{\n\s*scrollbar-width: none;/);
+    // 在飞条带与账本条带共用这一组滚动条规则（合并选择器）：轨道恒定占位，滑块默认透明、
+    // 指针进这一行或压到滑块上才上色——溢出与不溢出的行同高，滚动条显隐不再推动下面的行。
+    const stripBase = /\.task-trace-round-strip,\n\.task-trace-live-strip \{([\s\S]*?)\n\}/.exec(CSS);
+    assert.ok(stripBase, "工具条基础规则没找到");
+    assert.match(stripBase[1], /overflow-x:\s*scroll;/);
+    assert.match(stripBase[1], /scrollbar-width:\s*auto;/);
     assert.match(
         CSS,
-        /\.task-trace-round-strip:hover,\n\.task-trace-live-strip:hover,\n\.task-trace-round-strip:focus-within,\n\.task-trace-live-strip:focus-within \{\n\s*scrollbar-width: thin;/,
+        /\.task-trace-round-strip::-webkit-scrollbar,\n\.task-trace-live-strip::-webkit-scrollbar \{\n\s*width: 10px;\n\s*height: 6px;/,
+    );
+    assert.match(
+        CSS,
+        /\.task-trace-round-strip::-webkit-scrollbar-thumb,\n\.task-trace-live-strip::-webkit-scrollbar-thumb \{[\s\S]*?background-color: transparent;/,
+    );
+    assert.match(
+        CSS,
+        /\.task-trace-round-strip:hover::-webkit-scrollbar-thumb,\n\.task-trace-live-strip:hover::-webkit-scrollbar-thumb,\n\.task-trace-round-strip:focus-within::-webkit-scrollbar-thumb,\n\.task-trace-live-strip:focus-within::-webkit-scrollbar-thumb \{\n\s*background-color: var\(--scrollbar-thumb\);/,
+    );
+    assert.match(
+        CSS,
+        /\.task-trace-round-strip::-webkit-scrollbar-thumb:hover,\n\.task-trace-live-strip::-webkit-scrollbar-thumb:hover \{\n\s*background-color: var\(--scrollbar-thumb-hover\);/,
     );
     assert.match(cssRule(".ceo-shell.is-session-panel-expanded .ceo-session-tabs"), /--ceo-session-tab-pad: 3px/);
     assert.match(cssRule(".ceo-session-bulk-toggle"), /height: 42px/);

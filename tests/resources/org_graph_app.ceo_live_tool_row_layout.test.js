@@ -62,7 +62,7 @@ test("在飞条带还能右滚时画右缘渐隐，条带本身不换行", () =>
 
 // 三处同形（计划 6.5）：在飞条带、账本条带、节点详情条带（后两处是同一条
 // .task-trace-round-strip）必须逐项同值，否则交接那一刻会跳位、换页面就换一套排法。
-test("在飞条带与账本/节点详情条带逐项同值：nowrap、6px、横向滚、同左移与滚动条槽", () => {
+test("在飞条带与账本/节点详情条带逐项同值：nowrap、6px、恒定横向轨道、同左移与滚动条槽", () => {
     const live = cssBlock(".task-trace-live-strip");
     const ledger = cssBlock(".task-trace-round-strip");
     assert.ok(live, "live strip block not found");
@@ -71,7 +71,8 @@ test("在飞条带与账本/节点详情条带逐项同值：nowrap、6px、横�
         ["flex", /display:\s*flex;/],
         ["不换行", /flex-wrap:\s*nowrap;/],
         ["间距", /gap:\s*6px;/],
-        ["横向滚", /overflow-x:\s*auto;/],
+        // scroll 而非 auto：轨道恒定占位，溢出与不溢出的行同高。
+        ["恒定横向轨道", /overflow-x:\s*scroll;/],
         ["纵向裁掉", /overflow-y:\s*hidden;/],
         ["左移", /margin-left:\s*-8px;/],
         ["滚动条槽", /scrollbar-gutter:\s*stable/],
