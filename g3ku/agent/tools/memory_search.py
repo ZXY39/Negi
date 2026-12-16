@@ -5,8 +5,11 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from g3ku.agent.memory_search import merge_and_page, normalize_keywords
+from g3ku.agent.memory_search import merge_and_page, normalize_keywords, strip_private_fields
 from g3ku.agent.tools.base import Tool
+
+# A usage signal must not hold the read path behind the memory worker's transaction.
+_TOUCH_BUSY_TIMEOUT_SECONDS = 1.0
 
 
 class MemorySearchTool(Tool):
@@ -31,7 +34,9 @@ class MemorySearchTool(Tool):
             "question: if nothing comes back, answer from general knowledge and say so - do not "
             "retry with reworded keywords and do not go inspect the machine. Many hits mean the "
             "keywords are too wide; narrow them before paging with offset. A note name you "
-            "already have is read with memory_note, not searched."
+            "already have is read with memory_note, not searched. `retired_memories` carry "
+            "`retired_memory_id`, the id of that retired row; `resident_memories` are memories "
+            "that already came back to the resident block and carry no id."
         )
 
     @property
@@ -54,7 +59,7 @@ class MemorySearchTool(Tool):
                     "type": "integer",
                     "minimum": 0,
                     "default": 0,
-                    "description": "Hits to skip in both sections; page with next_offset.",
+                    "description": "Hits to skip in every section; page with next_offset.",
                 },
             },
             "required": ["keywords"],
@@ -65,6 +70,32 @@ class MemorySearchTool(Tool):
         if not normalize_keywords((params or {}).get("keywords")):
             errors.append("keywords must contain at least one non-empty term")
         return errors
+
+    @staticmethod
+    def _warm_exact_hits(hits: list[dict[str, Any]]) -> None:
+        """Count a recall only for the retired rows this page returned on their own keyword.
+
+        The page is the boundary on purpose: hits beyond it were never shown to the caller,
+        so warming them would let one call reset a whole library. The write is best effort -
+        the manager swallows a busy or read-only store - and a row that is back in the
+        resident block is not a retired row any more, so it is never touched here.
+        """
+
+        by_manager: dict[int, tuple[Any, list[str]]] = {}
+        for hit in list(hits or []):
+            if not hit.get("_exact"):
+                continue
+            manager = hit.get("_manager")
+            memory_id = str(hit.get("retired_memory_id") or "").strip()
+            if manager is None or not memory_id:
+                continue
+            bucket = by_manager.setdefault(id(manager), (manager, []))
+            bucket[1].append(memory_id)
+        for manager, memory_ids in by_manager.values():
+            touch = getattr(manager, "touch_retired_rows", None)
+            if not callable(touch):
+                continue
+            touch(memory_ids, timeout=_TOUCH_BUSY_TIMEOUT_SECONDS)
 
     async def execute(
         self,
@@ -101,16 +132,25 @@ class MemorySearchTool(Tool):
             if not callable(search):
                 continue
             try:
-                sections.append(search(terms))
+                section = search(terms)
             except Exception as exc:  # noqa: BLE001
                 return json.dumps(
                     {"ok": False, "error": f"memory_search_failed: {exc}"},
                     ensure_ascii=False,
                 )
+            # A hit has to remember which store answered it: the usage signal is written
+            # back into that store, not into whichever manager this tool was built with.
+            for key in ("retired_memories", "resident_memories"):
+                for hit in list(section.get(key) or []):
+                    hit["_manager"] = manager
+            sections.append(section)
         if not sections:
             return json.dumps({"ok": False, "error": "no_readable_memory"}, ensure_ascii=False)
 
-        payload = merge_and_page(sections, offset=offset)
+        payload = merge_and_page(sections, offset=offset, keep_private=True)
+        self._warm_exact_hits(list(payload.get("retired_memories") or []))
+        payload["retired_memories"] = strip_private_fields(payload.get("retired_memories") or [])
+        payload["resident_memories"] = strip_private_fields(payload.get("resident_memories") or [])
         payload["ok"] = True
         payload["keywords"] = terms
         payload["offset"] = max(int(offset or 0), 0)

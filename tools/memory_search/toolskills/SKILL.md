@@ -15,16 +15,18 @@ by keyword. It only searches what the caller can read.
   context list that fits exactly goes in unchanged - that exact word is what brings its
   memory back. Otherwise pass divergent words: synonyms, Chinese and English spellings,
   broader and narrower terms.
-- `offset`: skip hits in both sections; page with `next_offset`.
+- `offset`: skip hits in every section; page with `next_offset`.
 
 ## Output
 
-- `memories`: retired rows, whole body, `at` date, `note` when the row owns one, and
-  `via: "keyword"` when the row's own keyword matched.
+- `retired_memories`: retired rows, whole body, `at` date, `note` when the row owns one,
+  `via: "keyword"` when the row's own keyword matched, and `retired_memory_id`.
+- `resident_memories`: rows that already came back to the resident block and kept their
+  keyword. They answer on the keyword alone, carry `resident: true` and no id.
 - `notes`: note name, one hit snippet, `matched` (keywords hit) and `hits` (occurrences).
   A note already named by a returned memory is not repeated here.
-- `searched`: how many retired rows and notes were scanned, so an empty answer means the
-  library was covered rather than skipped.
+- `searched`: how many retired rows, keyword-bearing resident rows and notes were scanned,
+  so an empty answer means the library was covered rather than skipped.
 
 ## Do Not Use
 

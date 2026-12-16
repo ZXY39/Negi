@@ -398,6 +398,8 @@ _ACTIVE_TRIGGER_SOURCES = frozenset(
 _ACTIVE_SEAL_MAX_SECONDS = 30
 # 主动优先的公平例外：复核行等够这么久就插到主动前面，否则持续对话会把复核饿死。
 _REVIEW_FAIRNESS_MAX_WAIT_SECONDS = 600
+# 调用方读工具写回"被触及"计数时最多等锁多久：读路径不能被 worker 的事务压住。
+_TOUCH_BUSY_TIMEOUT_SECONDS = 1.0
 
 
 def _memory_request_lane(*, op: str, trigger_source: str) -> str:
@@ -1956,13 +1958,17 @@ class _MemorySqliteRepository:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._ensure_schema()
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self, *, timeout: float | None = None) -> sqlite3.Connection:
         if self.read_only:
             # The guarantee lives in the driver, not in a per-method check: every write
             # raises `attempt to write a readonly database`.
             conn = sqlite3.connect(f"file:{self.path.as_posix()}?mode=ro", uri=True)
-        else:
+        elif timeout is None:
             conn = sqlite3.connect(str(self.path))
+        else:
+            # A caller-side usage signal must not sit behind the worker's transaction for
+            # the driver's default five seconds; it is a best-effort counter write.
+            conn = sqlite3.connect(str(self.path), timeout=float(timeout))
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -1984,6 +1990,7 @@ class _MemorySqliteRepository:
                     consolidated_into TEXT NOT NULL DEFAULT '',
                     retired_at TEXT NOT NULL DEFAULT '',
                     retrieval_keyword TEXT NOT NULL DEFAULT '',
+                    last_touched_at TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 )
@@ -2053,7 +2060,13 @@ class _MemorySqliteRepository:
             # Stores created before these columns existed get them in place; SQLite has
             # no IF NOT EXISTS for ADD COLUMN, so probe first and keep it re-runnable.
             present = {str(row[1]) for row in conn.execute("PRAGMA table_info(memories)")}
-            for column in ("note_ref", "consolidated_into", "retired_at", "retrieval_keyword"):
+            for column in (
+                "note_ref",
+                "consolidated_into",
+                "retired_at",
+                "retrieval_keyword",
+                "last_touched_at",
+            ):
                 if column not in present:
                     conn.execute(f"ALTER TABLE memories ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
             revision_columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(memory_revisions)")}
@@ -2656,10 +2669,11 @@ class _MemorySqliteRepository:
                             consolidated_into,
                             retired_at,
                             retrieval_keyword,
+                            last_touched_at,
                             created_at,
                             updated_at
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             str(existing_row.get("memory_id") or "").strip(),
@@ -2674,6 +2688,7 @@ class _MemorySqliteRepository:
                             str(existing_row.get("consolidated_into") or "").strip(),
                             str(existing_row.get("retired_at") or "").strip(),
                             str(existing_row.get("retrieval_keyword") or "").strip(),
+                            str(existing_row.get("last_touched_at") or "").strip(),
                             str(existing_row.get("created_at") or timestamp),
                             timestamp,
                         ),
@@ -2708,10 +2723,11 @@ class _MemorySqliteRepository:
                             consolidated_into,
                             retired_at,
                             retrieval_keyword,
+                            last_touched_at,
                             created_at,
                             updated_at
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             str(row.get("memory_id") or ""),
@@ -2726,6 +2742,7 @@ class _MemorySqliteRepository:
                             str(row.get("consolidated_into") or ""),
                             str(row.get("retired_at") or ""),
                             str(row.get("retrieval_keyword") or ""),
+                            str(row.get("last_touched_at") or ""),
                             str(row.get("created_at") or ""),
                             str(row.get("updated_at") or ""),
                         ),
@@ -3027,6 +3044,73 @@ class _MemorySqliteRepository:
         finally:
             conn.close()
         return updated
+
+    def touch_retired_rows(
+        self,
+        memory_ids: list[str],
+        *,
+        now_iso: str,
+        timeout: float | None = None,
+    ) -> list[str]:
+        """Warm the retired rows a caller actually used.
+
+        `passed_count` goes back to zero and the row is stamped once, so the survival order
+        can tell a used row from one nobody has touched since it left the block. Only retired
+        rows answer - a resident row keeps the commit-driven counters - and nothing rendered
+        changes here, so no revision and no mirror rebuild follow.
+        """
+
+        stamp = str(now_iso or "").strip()
+        touched: list[str] = []
+        conn = self._connect(timeout=timeout)
+        try:
+            with conn:
+                for memory_id in list(memory_ids or []):
+                    normalized = str(memory_id or "").strip()
+                    if not normalized:
+                        continue
+                    cursor = conn.execute(
+                        "UPDATE memories SET passed_count = 0, last_touched_at = ? "
+                        "WHERE memory_id = ? AND consolidated_into != ''",
+                        (stamp, normalized),
+                    )
+                    if int(cursor.rowcount or 0) > 0:
+                        touched.append(normalized)
+        finally:
+            conn.close()
+        return touched
+
+    def touch_retired_rows_by_note(
+        self,
+        note_ref: str,
+        *,
+        now_iso: str,
+        timeout: float | None = None,
+    ) -> list[str]:
+        """Same warming for every retired row that owns one note."""
+
+        normalized = str(note_ref or "").strip()
+        if not normalized:
+            return []
+        stamp = str(now_iso or "").strip()
+        conn = self._connect(timeout=timeout)
+        try:
+            with conn:
+                rows = conn.execute(
+                    "SELECT memory_id FROM memories "
+                    "WHERE note_ref = ? AND consolidated_into != ''",
+                    (normalized,),
+                ).fetchall()
+                touched = [str(row["memory_id"]) for row in rows]
+                if touched:
+                    conn.execute(
+                        "UPDATE memories SET passed_count = 0, last_touched_at = ? "
+                        "WHERE note_ref = ? AND consolidated_into != ''",
+                        (stamp, normalized),
+                    )
+        finally:
+            conn.close()
+        return touched
 
 
 def _lane_names(values: list[Any]) -> list[str]:
@@ -3767,6 +3851,54 @@ class MemoryManager:
             notes_dir=self.notes_dir,
             keywords=list(keywords or []),
         )
+
+    def touch_retired_rows(
+        self,
+        memory_ids: list[str],
+        *,
+        now_iso: str | None = None,
+        timeout: float | None = None,
+    ) -> list[str]:
+        """Caller-side usage signal: warm the retired rows that were actually used.
+
+        Best effort by design: a read tool must still answer when the store is busy or
+        read-only, so a failure is logged and the caller gets an empty list.
+        """
+
+        repo = getattr(self, "_memory_repo", None)
+        if repo is None or self._read_only_init:
+            return []
+        try:
+            return repo.touch_retired_rows(
+                list(memory_ids or []),
+                now_iso=str(now_iso or self._now_iso()),
+                timeout=timeout,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"memory touch failed for retired rows: {exc}")
+            return []
+
+    def touch_retired_rows_by_note(
+        self,
+        note_ref: str,
+        *,
+        now_iso: str | None = None,
+        timeout: float | None = None,
+    ) -> list[str]:
+        """Same signal, for every retired row that owns the note a caller just read."""
+
+        repo = getattr(self, "_memory_repo", None)
+        if repo is None or self._read_only_init:
+            return []
+        try:
+            return repo.touch_retired_rows_by_note(
+                str(note_ref or ""),
+                now_iso=str(now_iso or self._now_iso()),
+                timeout=timeout,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"memory touch failed for note {note_ref}: {exc}")
+            return []
 
     def memory_line_for_id(self, memory_id: str) -> int:
         """The 1-based line a stored memory currently occupies, or 0 when it is not resident.
@@ -4748,8 +4880,17 @@ class MemoryManager:
     def load_note(self, ref: str) -> str:
         """Read one note for the CEO's `memory_note` tool: ordinary notes and category
         notes both resolve, so a retired memory stays reachable. The token's first
-        character picks the tree; a bare file name keeps the ordinary-first order."""
-        return self._note_path(ref).read_text(encoding="utf-8")
+        character picks the tree; a bare file name keeps the ordinary-first order.
+
+        A caller reading a note is a usage signal for every retired memory that owns it.
+        The internal agent reads through its own session helper, so this lane stays
+        caller-side only.
+        """
+
+        path = self._note_path(ref)
+        text = path.read_text(encoding="utf-8")
+        self.touch_retired_rows_by_note(path.stem, timeout=_TOUCH_BUSY_TIMEOUT_SECONDS)
+        return text
 
     def close(self) -> None:
         self._stop_event.set()
