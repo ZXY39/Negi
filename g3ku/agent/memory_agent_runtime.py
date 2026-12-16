@@ -422,7 +422,7 @@ def _memory_request_lane(*, op: str, trigger_source: str) -> str:
     else's batch.
     """
     normalized_op = str(op or "").strip().lower()
-    if normalized_op in {"consolidate", "keyword_backfill", "reflux"}:
+    if normalized_op in {"consolidate", "keyword_backfill", "reflux", "retired_edit"}:
         return "runtime"
     if normalized_op == "dream":
         return "dream"
@@ -493,6 +493,9 @@ class MemoryQueueRequest:
     # The candidate set a consolidate row was built from: retirement scope and the noop
     # gate both read this, because the block prints no ids to recover from its payload.
     consolidation_memory_ids: list[str] = field(default_factory=list)
+    # The retired rows a retired-edit row was addressed to. The lane resolves them at
+    # processing time, so a row that came back in the meantime can be re-routed.
+    retired_memory_ids: list[str] = field(default_factory=list)
     # Operator asked to cancel a request that is already in flight. The running attempt
     # polls this between model rounds and aborts before committing; a pending request is
     # dropped outright instead.
@@ -1717,6 +1720,26 @@ class _ConsolidationRetirement(BaseModel):
     keyword: str
 
 
+class _RetiredEditItem(BaseModel):
+    """One retired memory this batch rewrites, addressed by id because it has no line."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    memory_id: str
+    content: str | None = None
+    minimal_memory: str | None = None
+    keyword: str | None = None
+
+
+class _RetiredDeleteItem(BaseModel):
+    """One retired memory this batch removes for good, with the reason it goes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    memory_id: str
+    reason: str
+
+
 # The keyword is a retrieval word: short enough to be typed back into `memory_search`,
 # long enough to name something. Length is the only shape gate; whether a keyword is
 # precise is measured by how many retired rows it ends up covering.
@@ -1831,6 +1854,204 @@ class _ConsolidationToolSession:
 
 
 @dataclass(slots=True)
+class _RetiredEditToolSession:
+    """Staging surface of the retired-edit lane: rows addressed by id, never by line.
+
+    A retired row has no line number, so the resident staging surface cannot address it.
+    This lane reaches only the rows this batch was offered and the notes those rows already
+    own - no adds, no resident rows, no note it does not own.
+    """
+
+    notes_dir: Path
+    offered_ids: set[str] = field(default_factory=set)
+    owned_note_refs: set[str] = field(default_factory=set)
+    applied_batch: dict[str, Any] | None = None
+    apply_count: int = 0
+    confirm_count: int = 0
+
+    def read_note(self, ref: str) -> str:
+        normalized = str(ref or "").strip()
+        if not normalized:
+            raise ValueError("note ref is required")
+        path = self.notes_dir / note_file_name(normalized)
+        if not path.exists():
+            raise FileNotFoundError(f"memory note not found: {normalized}")
+        return path.read_text(encoding="utf-8")
+
+    def batch_needs_confirm(self) -> bool:
+        staged = self.applied_batch if isinstance(self.applied_batch, dict) else {}
+        return bool(staged.get("deletes") or staged.get("note_upserts") or staged.get("note_edits"))
+
+    def apply_batch(
+        self,
+        *,
+        edits: list[dict[str, Any]] | None = None,
+        deletes: list[dict[str, Any]] | None = None,
+        note_upserts: dict[str, str] | None = None,
+        note_edits: dict[str, list[dict[str, str]]] | None = None,
+        no_change_reason: str | None = None,
+    ) -> dict[str, Any]:
+        errors: dict[str, str] = {}
+        normalized_edits: list[dict[str, str]] = []
+        normalized_deletes: list[dict[str, str]] = []
+        normalized_note_upserts: dict[str, str] = {}
+        normalized_note_edits: dict[str, list[dict[str, str]]] = {}
+        seen_ids: set[str] = set()
+
+        raw_edits = edits if edits is not None else []
+        if not isinstance(raw_edits, list):
+            errors["edits"] = "edits must be a list"
+        else:
+            for index, raw in enumerate(raw_edits):
+                if not isinstance(raw, dict):
+                    errors[f"edits[{index}]"] = "edit must be an object with memory_id"
+                    continue
+                unknown_keys = sorted(set(raw) - {"memory_id", "content", "minimal_memory", "keyword"})
+                if unknown_keys:
+                    errors[f"edits[{index}]"] = f"unknown field(s): {', '.join(unknown_keys)}"
+                    continue
+                memory_id = str(raw.get("memory_id") or "").strip()
+                if not memory_id:
+                    errors[f"edits[{index}].memory_id"] = "memory_id must not be empty"
+                    continue
+                if memory_id not in self.offered_ids:
+                    errors[f"edits[{index}].memory_id"] = (
+                        f"{memory_id} is not one of the memories offered in this batch"
+                    )
+                    continue
+                if memory_id in seen_ids:
+                    errors[f"edits[{index}].memory_id"] = f"{memory_id} appears twice in one batch"
+                    continue
+                if not any(str(raw.get(key) or "").strip() for key in ("content", "minimal_memory", "keyword")):
+                    errors[f"edits[{index}]"] = "an edit needs content, minimal_memory or keyword"
+                    continue
+                seen_ids.add(memory_id)
+                normalized_edits.append(
+                    {
+                        "memory_id": memory_id,
+                        "content": str(raw.get("content") or "").strip(),
+                        "minimal_memory": str(raw.get("minimal_memory") or "").strip(),
+                        "keyword": str(raw.get("keyword") or "").strip(),
+                    }
+                )
+
+        raw_deletes = deletes if deletes is not None else []
+        if not isinstance(raw_deletes, list):
+            errors["deletes"] = "deletes must be a list"
+        else:
+            for index, raw in enumerate(raw_deletes):
+                if not isinstance(raw, dict):
+                    errors[f"deletes[{index}]"] = "delete must be an object with memory_id and reason"
+                    continue
+                unknown_keys = sorted(set(raw) - {"memory_id", "reason"})
+                if unknown_keys:
+                    errors[f"deletes[{index}]"] = f"unknown field(s): {', '.join(unknown_keys)}"
+                    continue
+                memory_id = str(raw.get("memory_id") or "").strip()
+                reason = str(raw.get("reason") or "").strip()
+                if not memory_id:
+                    errors[f"deletes[{index}].memory_id"] = "memory_id must not be empty"
+                    continue
+                if memory_id not in self.offered_ids:
+                    errors[f"deletes[{index}].memory_id"] = (
+                        f"{memory_id} is not one of the memories offered in this batch"
+                    )
+                    continue
+                if memory_id in seen_ids:
+                    errors[f"deletes[{index}].memory_id"] = f"{memory_id} appears twice in one batch"
+                    continue
+                if not reason:
+                    errors[f"deletes[{index}].reason"] = "reason must not be empty"
+                    continue
+                seen_ids.add(memory_id)
+                normalized_deletes.append({"memory_id": memory_id, "reason": reason})
+
+        raw_note_upserts = note_upserts if note_upserts is not None else {}
+        if not isinstance(raw_note_upserts, dict):
+            errors["note_upserts"] = "note_upserts must be an object of note name to body"
+        else:
+            for ref, body in dict(raw_note_upserts).items():
+                normalized_ref = str(ref or "").strip()
+                if normalized_ref not in self.owned_note_refs:
+                    errors[f"note_upserts[{normalized_ref or '(empty)'}]"] = (
+                        "this lane only writes notes the offered memories already own"
+                    )
+                    continue
+                normalized_note_upserts[normalized_ref] = str(body or "")
+
+        raw_note_edits = note_edits if note_edits is not None else {}
+        if not isinstance(raw_note_edits, dict):
+            errors["note_edits"] = "note_edits must be an object of note name to edit operations"
+        else:
+            for ref, ops in dict(raw_note_edits).items():
+                normalized_ref = str(ref or "").strip()
+                if normalized_ref not in self.owned_note_refs:
+                    errors[f"note_edits[{normalized_ref or '(empty)'}]"] = (
+                        "this lane only edits notes the offered memories already own"
+                    )
+                    continue
+                if not isinstance(ops, list) or not ops:
+                    errors[f"note_edits[{normalized_ref}]"] = "edits must be a non-empty list"
+                    continue
+                normalized_ops: list[dict[str, str]] = []
+                for op_index, op in enumerate(ops):
+                    if not isinstance(op, dict):
+                        errors[f"note_edits[{normalized_ref}][{op_index}]"] = "edit must be an object"
+                        continue
+                    if "old_text" in op:
+                        normalized_ops.append(
+                            {"old_text": str(op.get("old_text") or ""), "new_text": str(op.get("new_text") or "")}
+                        )
+                    elif "anchor" in op:
+                        normalized_ops.append(
+                            {"anchor": str(op.get("anchor") or ""), "new_text": str(op.get("new_text") or "")}
+                        )
+                    else:
+                        errors[f"note_edits[{normalized_ref}][{op_index}]"] = "edit needs old_text or anchor"
+                normalized_note_edits[normalized_ref] = normalized_ops
+
+        normalized_reason = str(no_change_reason or "").strip()
+        has_change = bool(
+            normalized_edits or normalized_deletes or normalized_note_upserts or normalized_note_edits
+        )
+        if normalized_reason and has_change:
+            errors["no_change_reason"] = (
+                "no_change_reason may not be combined with edits, deletes or note writes"
+            )
+        if not normalized_reason and not has_change:
+            errors["batch"] = "at least one edit or delete, or a no_change_reason, is required"
+        if errors:
+            return {"ok": False, "errors": errors}
+
+        self.apply_count += 1
+        # A later submission replaces the staged batch and voids its confirmation, exactly
+        # as the resident lane does.
+        self.confirm_count = 0
+        self.applied_batch = {
+            "edits": normalized_edits,
+            "deletes": normalized_deletes,
+            "note_upserts": normalized_note_upserts,
+            "note_edits": normalized_note_edits,
+            "no_change_reason": normalized_reason,
+        }
+        needs_confirm = self.batch_needs_confirm()
+        return {
+            "ok": True,
+            "status": "batch_staged",
+            "needs_confirm": needs_confirm,
+            "next_step": (
+                "call memory_retired_confirm to land it" if needs_confirm else "staged as final"
+            ),
+        }
+
+    def confirm(self) -> dict[str, Any]:
+        if self.apply_count < 1 or not isinstance(self.applied_batch, dict):
+            return {"ok": False, "errors": {"batch": "stage one batch with memory_retired_apply first"}}
+        self.confirm_count += 1
+        return {"ok": True, "status": "batch_confirmed"}
+
+
+@dataclass(slots=True)
 class _MemoryAttemptResult:
     session: _MemoryToolSession
     usage: dict[str, int]
@@ -1881,6 +2102,11 @@ class _MemoryValidatedWrite:
     # Keyword backfill lane: already-retired rows that finally get their keyword.
     is_keyword_backfill: bool = False
     keyword_backfill: dict[str, str] = field(default_factory=dict)
+    # Retired-edit lane: rows addressed by id, rewritten or removed without ever entering
+    # the resident block.
+    is_retired_edit: bool = False
+    retired_edits: list[dict[str, str]] = field(default_factory=list)
+    retired_deletes: list[dict[str, str]] = field(default_factory=list)
     # Post-commit trigger outcome: a consolidation batch queued at the queue head.
     consolidation_requested: bool = False
     consolidation_reason: str = ""
@@ -3150,6 +3376,75 @@ class _MemorySqliteRepository:
             conn.close()
         return refluxed
 
+    def row_by_id(self, memory_id: str) -> dict[str, Any] | None:
+        """One stored row whatever state it is in, or nothing when the id is unknown."""
+
+        normalized = str(memory_id or "").strip()
+        if not normalized:
+            return None
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT * FROM memories WHERE memory_id = ?", (normalized,)).fetchone()
+            return self._row_dict(row) if row is not None else None
+        finally:
+            conn.close()
+
+    def apply_retired_edit(
+        self,
+        *,
+        edits: list[dict[str, str]] | None,
+        deletes: list[str] | None,
+        now_iso: str,
+    ) -> dict[str, list[str]]:
+        """Rewrite or remove rows that already left the resident block.
+
+        An edit is a real use of the memory: both counters go back to zero and the row is
+        stamped, while `updated_at` moves only when the body actually changed - the same
+        rule a resident rewrite follows. An empty keyword keeps the one the row carries.
+        """
+
+        stamp = str(now_iso or "").strip()
+        edited: list[str] = []
+        deleted: list[str] = []
+        conn = self._connect()
+        try:
+            with conn:
+                for item in list(edits or []):
+                    memory_id = str(item.get("memory_id") or "").strip()
+                    if not memory_id:
+                        continue
+                    row = conn.execute(
+                        "SELECT * FROM memories WHERE memory_id = ? AND consolidated_into != ''",
+                        (memory_id,),
+                    ).fetchone()
+                    if row is None:
+                        continue
+                    body = str(item.get("content") or "") or str(row["memory_body"] or "")
+                    minimal = str(item.get("minimal_memory") or "") or str(row["minimal_memory"] or "")
+                    keyword = str(item.get("keyword") or "") or str(row["retrieval_keyword"] or "")
+                    body_changed = body != str(row["memory_body"] or "")
+                    conn.execute(
+                        "UPDATE memories SET memory_body = ?, minimal_memory = ?, retrieval_keyword = ?, "
+                        "refresh_count = 0, passed_count = 0, last_touched_at = ?, "
+                        "updated_at = CASE WHEN ? != 0 THEN ? ELSE updated_at END "
+                        "WHERE memory_id = ? AND consolidated_into != ''",
+                        (body, minimal, keyword, stamp, 1 if body_changed else 0, stamp, memory_id),
+                    )
+                    edited.append(memory_id)
+                for memory_id in list(deletes or []):
+                    normalized = str(memory_id or "").strip()
+                    if not normalized:
+                        continue
+                    cursor = conn.execute(
+                        "DELETE FROM memories WHERE memory_id = ? AND consolidated_into != ''",
+                        (normalized,),
+                    )
+                    if int(cursor.rowcount or 0) > 0:
+                        deleted.append(normalized)
+        finally:
+            conn.close()
+        return {"edited": edited, "deleted": deleted}
+
 
 def _lane_names(values: list[Any]) -> list[str]:
     """停车/重投日志里的车道读数：去重保序，空值画成 ``-`` 而不是漏项。"""
@@ -4101,6 +4396,444 @@ class MemoryManager:
             logger.error(f"memory reflux settlement failed: {exc}")
         self._drop_request_ids(set(request_ids))
 
+    def memory_row(self, memory_id: str) -> dict[str, Any] | None:
+        """One stored row whatever state it is in, for callers that resolve an id."""
+
+        repo = getattr(self, "_memory_repo", None)
+        if repo is None:
+            return None
+        try:
+            return repo.row_by_id(memory_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"memory row lookup failed for {memory_id}: {exc}")
+            return None
+
+    async def enqueue_retired_edit_request(
+        self,
+        *,
+        session_key: str,
+        decision_source: str,
+        payload_text: str,
+        trigger_source: str,
+        retired_memory_ids: list[str],
+        node_id: str = "",
+        task_id: str = "",
+        memory_domain: str = "",
+        domain_key: str = "",
+    ) -> dict[str, Any]:
+        """Queue a change aimed at retired rows; the lane resolves the ids when it runs."""
+
+        ids = [str(item or "").strip() for item in list(retired_memory_ids or []) if str(item or "").strip()]
+        payload = str(payload_text or "").strip()
+        if not ids:
+            return {"ok": False, "status": "rejected", "reason": "retired_memory_ids_required"}
+        if not payload:
+            return {"ok": False, "status": "rejected", "reason": "empty_payload"}
+        request = MemoryQueueRequest(
+            op="retired_edit",
+            decision_source=self._normalize_decision_source(decision_source),
+            payload_text=payload,
+            created_at=self._now_iso(),
+            session_key=str(session_key or "").strip(),
+            node_id=str(node_id or "").strip(),
+            task_id=str(task_id or "").strip(),
+            memory_domain=str(memory_domain or "").strip().lower(),
+            domain_key=str(domain_key or "").strip(),
+            trigger_source=str(trigger_source or "").strip(),
+            request_id=self._request_id("retired_edit"),
+            retired_memory_ids=ids,
+        )
+        # Ahead of the review backlog like any other submission, but never merged with it:
+        # the runtime lane takes one row at a time.
+        self._insert_queue_request_runtime(request)
+        return {"ok": True, "request_id": request.request_id, "status": "queued"}
+
+    def _reroute_retired_edit_rows(self, now_iso: str) -> None:
+        """Re-address a retired-edit row whose target moved, instead of refusing it.
+
+        The memory agent reads the newest store, so a row that flowed back is an ordinary
+        resident row now: the request becomes a normal write that names the ids as a hint.
+        A row that is gone from the store has nothing left to change, so it is dropped with
+        a ledger line rather than replayed against nothing.
+        """
+
+        rows = self._read_queue_requests()
+        if not any(str(row.op or "").strip().lower() == "retired_edit" for row in rows):
+            return
+        updated: list[MemoryQueueRequest] = []
+        changed = False
+        for row in rows:
+            if str(row.op or "").strip().lower() != "retired_edit":
+                updated.append(row)
+                continue
+            still_retired: list[str] = []
+            back_in_block: list[str] = []
+            gone: list[str] = []
+            for memory_id in list(getattr(row, "retired_memory_ids", []) or []):
+                stored = self._memory_repo.row_by_id(memory_id)
+                if stored is None:
+                    gone.append(memory_id)
+                elif str(stored.get("consolidated_into") or "").strip():
+                    still_retired.append(memory_id)
+                else:
+                    back_in_block.append(memory_id)
+            if not back_in_block and not gone:
+                updated.append(row)
+                continue
+            changed = True
+            if still_retired:
+                updated.append(
+                    self._normalize_queue_request(replace(row, retired_memory_ids=still_retired))
+                )
+            if back_in_block:
+                updated.append(
+                    self._normalize_queue_request(
+                        replace(
+                            row,
+                            op="write",
+                            request_id=self._request_id("write"),
+                            payload_text=(
+                                f"{str(row.payload_text or '').strip()}\n"
+                                f"（这些记忆现在在常驻块里，按内容找到它们：{', '.join(back_in_block)}）"
+                            ),
+                            retired_memory_ids=[],
+                        )
+                    )
+                )
+            if gone and not still_retired and not back_in_block:
+                self._append_ops_payload(
+                    {
+                        "batch_id": self._request_id("retired_edit"),
+                        "op": "retired_edit",
+                        "source_op": "retired_edit",
+                        "status": "discarded",
+                        "discard_reason": "retired_memory_gone",
+                        "processed_at": now_iso,
+                        "request_ids": [str(row.request_id or "").strip()],
+                        "request_count": 1,
+                        "decision_sources": [str(row.decision_source or "")],
+                        "session_keys": [str(row.session_key or "")],
+                        "memory_domains": [str(row.memory_domain or "")],
+                        "domain_keys": [str(row.domain_key or "")],
+                        "payload_texts": [str(row.payload_text or "")],
+                    }
+                )
+        if changed:
+            self._write_queue_requests(updated)
+
+    def _retired_edit_agent_system_prompt(self) -> str:
+        return load_prompt("memory_retired_editor.md").strip()
+
+    def _retired_edit_agent_tools(self, session: _RetiredEditToolSession) -> list[_MemoryTool]:
+        def memory_read_note(ref: str) -> str:
+            """Read one ordinary note by ref without the .md suffix."""
+
+            return session.read_note(ref)
+
+        def memory_retired_apply(
+            edits: list[_RetiredEditItem] | None = None,
+            deletes: list[_RetiredDeleteItem] | None = None,
+            note_upserts: dict[str, str] | None = None,
+            note_edits: dict[str, list[dict[str, str]]] | None = None,
+            no_change_reason: str | None = None,
+        ) -> dict[str, Any]:
+            """Stage one complete batch over the retired memories this request named.
+
+            `edits` rewrites a memory's body, its minimal line or its retrieval keyword;
+            `deletes` removes one for good and needs a reason; `note_upserts` and
+            `note_edits` only reach the notes those memories already own. A batch that
+            deletes a row or writes a note lands only after `memory_retired_confirm`.
+            """
+
+            return session.apply_batch(
+                edits=[
+                    item if isinstance(item, dict) else item.model_dump() for item in list(edits or [])
+                ],
+                deletes=[
+                    item if isinstance(item, dict) else item.model_dump() for item in list(deletes or [])
+                ],
+                note_upserts=dict(note_upserts or {}),
+                note_edits=dict(note_edits or {}),
+                no_change_reason=no_change_reason,
+            )
+
+        def memory_retired_confirm() -> dict[str, Any]:
+            """Land the staged batch that deletes a row or writes a note."""
+
+            return session.confirm()
+
+        return [
+            _build_memory_tool(name="memory_read_note", fn=memory_read_note),
+            _build_memory_tool(name="memory_retired_apply", fn=memory_retired_apply),
+            _build_memory_tool(name="memory_retired_confirm", fn=memory_retired_confirm),
+        ]
+
+    def _retired_edit_agent_user_prompt(self, *, batch: MemoryBatch, repair_reason: str) -> str:
+        requests = [
+            {
+                "request_id": item.request_id,
+                "op": item.op,
+                "payload_text": item.payload_text,
+                "created_at": item.created_at,
+            }
+            for item in batch.items
+        ]
+        rows = {
+            str(row.get("memory_id") or "").strip(): row
+            for row in self._memory_repo.list_memories()
+        }
+        offered: list[str] = []
+        for item in batch.items:
+            for memory_id in list(getattr(item, "retired_memory_ids", []) or []):
+                normalized = str(memory_id or "").strip()
+                if normalized and normalized not in offered:
+                    offered.append(normalized)
+        blocks: list[str] = []
+        for index, memory_id in enumerate(offered, start=1):
+            row = rows.get(memory_id)
+            if row is None or not str(row.get("consolidated_into") or "").strip():
+                continue
+            head = (
+                f"{index}) [memory_id={memory_id}] "
+                f"keyword={str(row.get('retrieval_keyword') or '(none)')}"
+            )
+            note_ref = str(row.get("note_ref") or "").strip()
+            if note_ref:
+                head += f" (note: {note_ref})"
+            block = f"{head}\nmemory_body: {str(row.get('memory_body') or '').strip()}"
+            if note_ref:
+                try:
+                    note_body = (self.notes_dir / note_file_name(note_ref)).read_text(encoding="utf-8")
+                except OSError:
+                    note_body = ""
+                if note_body.strip():
+                    block += f"\nnote_body ({note_ref}):\n{note_body.strip()}"
+            blocks.append(block)
+        repair_block = f"\n上一轮输出无效：{repair_reason}\n请修复后重试。\n" if repair_reason else ""
+        return (
+            "下面是本批可以改的退场记忆。它们已经不在常驻块里，所以按 memory_id 寻址，"
+            "没有行号：\n"
+            f"{chr(10).join(blocks) if blocks else '(本批没有仍在退场的目标)'}\n\n"
+            f"待处理请求：\n{self._memory_request_prompt_block(requests)}\n"
+            "提交要求：\n"
+            "- 只允许用 memory_retired_apply 交一次；改完重交会覆盖前一版并作废它的确认。\n"
+            "- edits 的 memory_id 只能取本批交来的那些；正文仍是一行，minimal_memory 不得长于正文。\n"
+            "- keyword 改掉以后，这条记忆就靠新词被 memory_search 找回来：必须精确，不许笼统。\n"
+            "- deletes 会把这条记忆连同它独占的 note 一起删掉，必须给 reason。\n"
+            "- note_upserts / note_edits 只能动这些记忆已经拥有的 note。\n"
+            "- 涉及 deletes 或 note 写入的批次要再调一次 memory_retired_confirm 才落地。\n"
+            "- 本轮无需任何变更时单独提交 no_change_reason。\n"
+            f"{repair_block}"
+        )
+
+    def _build_retired_edit_from_apply_batch(
+        self,
+        *,
+        batch: MemoryBatch,
+        session: _RetiredEditToolSession,
+    ) -> _MemoryValidatedWrite:
+        if not isinstance(session.applied_batch, dict):
+            raise _MemoryAgentValidationError(
+                "retired edit agent must stage a batch with memory_retired_apply"
+            )
+        if session.batch_needs_confirm() and session.confirm_count != 1:
+            raise _MemoryAgentValidationError(
+                "memory_retired_confirm is required before this batch lands"
+            )
+        payload = dict(session.applied_batch)
+        offered = {
+            str(memory_id or "").strip()
+            for item in list(batch.items or [])
+            for memory_id in list(getattr(item, "retired_memory_ids", []) or [])
+            if str(memory_id or "").strip()
+        }
+        rows = {
+            str(row.get("memory_id") or "").strip(): row
+            for row in self._memory_repo.list_memories()
+        }
+        summary_limit = int(getattr(self.config.document, "summary_max_chars", 300) or 300)
+
+        def _retired_row(field: str, index: int, memory_id: str) -> dict[str, Any]:
+            if memory_id not in offered:
+                raise _MemoryAgentValidationError(
+                    f"{field}[{index}]: {memory_id or '(empty)'} was not offered in this batch"
+                )
+            row = rows.get(memory_id)
+            if row is None:
+                raise _MemoryAgentValidationError(f"{field}[{index}]: {memory_id} is not in the store")
+            if not str(row.get("consolidated_into") or "").strip():
+                raise _MemoryAgentValidationError(f"{field}[{index}]: {memory_id} is not retired")
+            return row
+
+        edits: list[dict[str, str]] = []
+        for index, item in enumerate(list(payload.get("edits") or [])):
+            memory_id = str(item.get("memory_id") or "").strip()
+            row = _retired_row("edits", index, memory_id)
+            raw_content = str(item.get("content") or "").strip()
+            content = (
+                self._normalize_memory_content_text(raw_content, field=f"edits[{index}].content")
+                if raw_content
+                else str(row.get("memory_body") or "")
+            )
+            body_changed = content != str(row.get("memory_body") or "")
+            raw_minimal = str(item.get("minimal_memory") or "").strip()
+            if raw_minimal:
+                minimal = self._normalize_minimal_memory_text(
+                    raw_minimal, summary_max_chars=summary_limit
+                )
+            elif body_changed:
+                minimal = content
+            else:
+                minimal = str(row.get("minimal_memory") or "")
+            if len(minimal) > len(content):
+                raise _MemoryAgentValidationError(self._minimal_too_long_message(len(minimal), len(content)))
+            keyword = str(row.get("retrieval_keyword") or "")
+            raw_keyword = str(item.get("keyword") or "").strip()
+            if raw_keyword:
+                shape_error = _keyword_shape_error(raw_keyword)
+                if shape_error:
+                    raise _MemoryAgentValidationError(f"edits[{index}].keyword: {shape_error}")
+                keyword = raw_keyword
+            edits.append(
+                {
+                    "memory_id": memory_id,
+                    "content": content,
+                    "minimal_memory": minimal,
+                    "keyword": keyword,
+                }
+            )
+
+        deletes: list[dict[str, str]] = []
+        for index, item in enumerate(list(payload.get("deletes") or [])):
+            memory_id = str(item.get("memory_id") or "").strip()
+            _retired_row("deletes", index, memory_id)
+            reason = str(item.get("reason") or "").strip()
+            if not reason:
+                raise _MemoryAgentValidationError(f"deletes[{index}].reason must not be empty")
+            deletes.append({"memory_id": memory_id, "reason": reason})
+
+        changed_keywords = [
+            {"memory_id": item["memory_id"], "keyword": item["keyword"]}
+            for item in edits
+            if item["keyword"] != str(rows.get(item["memory_id"], {}).get("retrieval_keyword") or "")
+        ]
+        if changed_keywords:
+            self._refuse_over_broad_keywords(
+                retirements=changed_keywords, rows=rows, already_retired=True
+            )
+
+        owned_refs = {
+            str(rows[memory_id].get("note_ref") or "").strip()
+            for memory_id in offered
+            if memory_id in rows
+        } - {""}
+        note_upserts = {str(ref or "").strip(): str(body or "") for ref, body in dict(payload.get("note_upserts") or {}).items()}
+        note_edits = dict(payload.get("note_edits") or {})
+        for ref in [*note_upserts, *note_edits]:
+            if str(ref or "").strip() not in owned_refs:
+                raise _MemoryAgentValidationError(
+                    f"note {ref} is not owned by a memory offered in this batch"
+                )
+
+        return _MemoryValidatedWrite(
+            document_text=self._managed_document_text(
+                self._document_text_from_sqlite_rows(self._memory_repo.list_memories())
+            ),
+            note_writes=note_upserts,
+            note_refs_written=sorted(note_upserts),
+            memory_chars_after=self._resident_memory_chars(),
+            document_preview=self._document_preview(self.snapshot_text()),
+            is_retired_edit=True,
+            retired_edits=edits,
+            retired_deletes=deletes,
+            note_upserts=note_upserts,
+            note_edits=note_edits,
+            noop_reason=str(payload.get("no_change_reason") or "").strip(),
+            original_bodies=self._memory_repo.fetch_bodies(
+                [item["memory_id"] for item in edits] + [item["memory_id"] for item in deletes]
+            ),
+            commit_op="retired_edit",
+        )
+
+    def _commit_retired_edit_locked(self, validated: _MemoryValidatedWrite, *, now_iso: str) -> None:
+        """Rewrite or remove retired rows; the resident block never sees this commit.
+
+        No structured resident mutation runs, so no resident revision is written - only a
+        note this batch touched still produces the note-only revision the notice lane
+        expects.
+        """
+
+        rows_before = self._memory_repo.list_memories()
+        rows_before_by_id = {str(row.get("memory_id") or "").strip(): row for row in rows_before}
+        changed_note_refs: set[str] = set()
+        for ref, body in dict(validated.note_writes or {}).items():
+            note_path = self._note_write_path(ref)
+            if self._write_note_text(note_path, body, now_iso=now_iso):
+                changed_note_refs.add(str(ref or "").strip())
+        edit_paths = {
+            str(ref): self._note_edit_target(str(ref)) for ref in dict(validated.note_edits or {})
+        }
+        edit_hashes_before = {
+            ref: self._note_content_sha256(path) if path.exists() else ""
+            for ref, path in edit_paths.items()
+        }
+        validated.note_edit_results = self._apply_note_edits_locked(
+            validated.note_edits, now_iso=now_iso
+        )
+        for ref, path in edit_paths.items():
+            if path.exists() and self._note_content_sha256(path) != edit_hashes_before[ref]:
+                changed_note_refs.add(ref)
+        for ref in sorted(changed_note_refs):
+            path = self._note_edit_target(ref)
+            if path.exists():
+                self._sync_note_sections_for_path(path, now_iso=now_iso)
+
+        try:
+            outcome = self._memory_repo.apply_retired_edit(
+                edits=validated.retired_edits,
+                deletes=[str(item.get("memory_id") or "").strip() for item in validated.retired_deletes],
+                now_iso=now_iso,
+            )
+            self._rebuild_memory_snapshot_from_sqlite(now_iso=now_iso)
+        except Exception:
+            try:
+                self._memory_repo.restore_rows(rows_before=rows_before)
+                self._rebuild_memory_snapshot_from_sqlite(now_iso=now_iso)
+            except Exception as restore_exc:
+                logger.error(f"memory retired edit rollback failed: {restore_exc}")
+            raise
+
+        rows_after = self._memory_repo.list_memories()
+        owned_after = {
+            str(row.get("note_ref") or "").strip() for row in rows_after if str(row.get("note_ref") or "").strip()
+        }
+        written_refs = {str(ref or "").strip() for ref in list(validated.note_refs_written or [])}
+        for memory_id in outcome["deleted"]:
+            ref = str(rows_before_by_id.get(memory_id, {}).get("note_ref") or "").strip()
+            if not ref or ref in owned_after or ref in written_refs:
+                continue
+            try:
+                (self.notes_dir / note_file_name(ref)).unlink()
+            except OSError:
+                continue
+            self._memory_repo.delete_note_meta(ref, "ordinary")
+            self._memory_repo.delete_note_sections(f"ordinary:{ref}")
+            validated.reaped_notes.append({"note_ref": ref, "reason": "memory_deleted"})
+            changed_note_refs.add(ref)
+
+        self._record_memory_revision_locked(
+            now_iso=now_iso,
+            op="retired_edit",
+            rows_before=rows_before,
+            rows_after=rows_after,
+            changed_note_refs=sorted(changed_note_refs),
+        )
+        validated.memory_chars_after = self._resident_memory_chars()
+        validated.document_preview = self._document_preview(self.snapshot_text())
+        if outcome["edited"]:
+            # An edit is a use: the rows are warm again and may come back at the next settlement.
+            self.enqueue_reflux_request()
+
     def memory_line_for_id(self, memory_id: str) -> int:
         """The 1-based line a stored memory currently occupies, or 0 when it is not resident.
 
@@ -4287,6 +5020,29 @@ class MemoryManager:
             if str(row.status or "").strip() == "processing":
                 continue
             if str(row.op or "").strip().lower() == "consolidate":
+                continue
+            if _memory_request_lane(op=row.op, trigger_source=row.trigger_source) != "active":
+                index = position
+                break
+        rows.insert(index, self._normalize_queue_request(request))
+        self._write_queue_requests(rows)
+
+    def _insert_queue_request_runtime(self, request: MemoryQueueRequest) -> None:
+        """Place a runtime-lane submission ahead of the review backlog, in submission order.
+
+        Rows of the same op stay FIFO: a later submission must not jump ahead of an earlier
+        one that is waiting for the same lane. Consolidation and the in-flight head still
+        come first.
+        """
+
+        rows = self._read_queue_requests()
+        index = len(rows)
+        op = str(request.op or "").strip().lower()
+        for position, row in enumerate(rows):
+            if str(row.status or "").strip() == "processing":
+                continue
+            row_op = str(row.op or "").strip().lower()
+            if row_op in {"consolidate", op}:
                 continue
             if _memory_request_lane(op=row.op, trigger_source=row.trigger_source) != "active":
                 index = position
@@ -5213,6 +5969,11 @@ class MemoryManager:
                 for item in list(getattr(request, "consolidation_memory_ids", []) or [])
                 if str(item or "").strip()
             ],
+            retired_memory_ids=[
+                str(item or "").strip()
+                for item in list(getattr(request, "retired_memory_ids", []) or [])
+                if str(item or "").strip()
+            ],
             cancel_requested=bool(getattr(request, "cancel_requested", False)),
         )
 
@@ -5615,7 +6376,32 @@ class MemoryManager:
         lane: str = "memory",
     ) -> _MemoryAttemptResult:
         consolidation = lane in {"consolidate", "keyword_backfill"}
-        if consolidation:
+        retired_edit = lane == "retired_edit"
+        if retired_edit:
+            offered_ids = [
+                str(memory_id or "").strip()
+                for item in list(batch.items or [])
+                for memory_id in list(getattr(item, "retired_memory_ids", []) or [])
+            ]
+            rows_by_id = {
+                str(row.get("memory_id") or "").strip(): row
+                for row in self._memory_repo.list_memories()
+            }
+            session: Any = _RetiredEditToolSession(
+                notes_dir=self.notes_dir,
+                offered_ids={memory_id for memory_id in offered_ids if memory_id},
+                owned_note_refs={
+                    str(rows_by_id[memory_id].get("note_ref") or "").strip()
+                    for memory_id in offered_ids
+                    if memory_id in rows_by_id and str(rows_by_id[memory_id].get("note_ref") or "").strip()
+                },
+            )
+            tools = self._retired_edit_agent_tools(session)
+            system_prompt = self._retired_edit_agent_system_prompt()
+            user_prompt = self._retired_edit_agent_user_prompt(
+                batch=batch, repair_reason=repair_reason
+            )
+        elif consolidation:
             offered_ids = [
                 str(memory_id or "").strip()
                 for item in list(batch.items or [])
@@ -5770,7 +6556,9 @@ class MemoryManager:
                             "name": str(tool_call.get("name") or ""),
                         }
                     )
-                if self._memory_batch_is_final(session, hop_results, consolidation=consolidation):
+                if self._memory_batch_is_final(
+                    session, hop_results, consolidation=consolidation, retired_edit=retired_edit
+                ):
                     break
         finally:
             release_memory_route()
@@ -5788,6 +6576,7 @@ class MemoryManager:
         results: list[dict[str, Any]],
         *,
         consolidation: bool,
+        retired_edit: bool = False,
     ) -> bool:
         """True when this hop already produced the batch's final staged state.
 
@@ -5804,6 +6593,16 @@ class MemoryManager:
             if not isinstance(inner, dict):
                 continue
             tool = str(envelope.get("tool") or "").strip()
+            if retired_edit:
+                if tool == "memory_retired_confirm" and inner.get("status") == "batch_confirmed":
+                    return True
+                if (
+                    tool == "memory_retired_apply"
+                    and inner.get("status") == "batch_staged"
+                    and not session.batch_needs_confirm()
+                ):
+                    return True
+                continue
             if consolidation:
                 if tool == "memory_consolidation_apply" and inner.get("status") == "batch_staged":
                     return True
@@ -6048,6 +6847,16 @@ class MemoryManager:
             key = str(item.get("section_key") or item.get("section_id") or "").strip()
             if ref and key:
                 parts.append(f"Note 段落 {ref}/{key}：{item.get('before_status') or 'new'}→{item.get('status') or 'unknown'}")
+        for item in list(validated.retired_edits or []):
+            memory_id = str(item.get("memory_id") or "").strip()
+            content = self._inline_preview_text(item.get("content") or "")
+            if memory_id and content:
+                parts.append(f"改退场记忆 {memory_id}：{content}")
+        for item in list(validated.retired_deletes or []):
+            memory_id = str(item.get("memory_id") or "").strip()
+            reason = str(item.get("reason") or "").strip()
+            if memory_id:
+                parts.append(f"删退场记忆 {memory_id}：{reason}" if reason else f"删退场记忆 {memory_id}")
         if not parts:
             return ""
         return self._inline_preview_text("；".join(parts), max_chars=400)
@@ -6141,6 +6950,32 @@ class MemoryManager:
                     }
                 )
             changes.append(change)
+        for item in list(validated.retired_edits or []):
+            memory_id = str(item.get("memory_id") or "").strip()
+            if not memory_id:
+                continue
+            changes.append(
+                {
+                    "type": "retired_edit",
+                    "memory_id": memory_id,
+                    "original_content": original_bodies.get(memory_id, ""),
+                    "content": str(item.get("content") or ""),
+                    "minimal_memory": str(item.get("minimal_memory") or ""),
+                    "keyword": str(item.get("keyword") or ""),
+                }
+            )
+        for item in list(validated.retired_deletes or []):
+            memory_id = str(item.get("memory_id") or "").strip()
+            if not memory_id:
+                continue
+            changes.append(
+                {
+                    "type": "retired_delete",
+                    "memory_id": memory_id,
+                    "original_content": original_bodies.get(memory_id, ""),
+                    "delete_reason": str(item.get("reason") or ""),
+                }
+            )
         for ref, body in sorted(dict(validated.note_upserts or {}).items()):
             normalized_ref = str(ref or "").strip()
             if not normalized_ref:
@@ -6665,6 +7500,9 @@ class MemoryManager:
                 return
             if validated.is_consolidation:
                 self._commit_consolidation_locked(validated, now_iso=now_iso)
+                return
+            if validated.is_retired_edit:
+                self._commit_retired_edit_locked(validated, now_iso=now_iso)
                 return
             # Note bodies land before the store mutation. If the mutation is later
             # rejected, an orphan note file is only surplus bytes - the next successful
@@ -11246,7 +12084,11 @@ class MemoryManager:
         lane = (
             "consolidate"
             if normalized_batch_op == "consolidate"
-            else ("keyword_backfill" if normalized_batch_op == "keyword_backfill" else "memory")
+            else (
+                "keyword_backfill"
+                if normalized_batch_op == "keyword_backfill"
+                else ("retired_edit" if normalized_batch_op == "retired_edit" else "memory")
+            )
         )
         processing_batch = batch
         if str(batch.op or "").strip().lower() == "assess":
@@ -11385,6 +12227,11 @@ class MemoryManager:
                     )
                 elif lane == "keyword_backfill":
                     validated = self._build_keyword_backfill_from_apply_batch(
+                        batch=processing_batch,
+                        session=attempt.session,
+                    )
+                elif lane == "retired_edit":
+                    validated = self._build_retired_edit_from_apply_batch(
                         batch=processing_batch,
                         session=attempt.session,
                     )
@@ -11985,6 +12832,8 @@ class MemoryManager:
             self._promote_aged_review_row(now_iso=effective_now)
             # 回流先结算：它抢的是已存在的有用记忆，新写入排在这一批之后。
             self._settle_pending_reflux(effective_now)
+            # 退场编辑的目标若已回流，请求改走常驻道，而不是被拒或对着空目标重放。
+            self._reroute_retired_edit_rows(effective_now)
             batch = await self.collect_due_batch(now_iso=effective_now)
             if batch is None or not batch.items:
                 dream_request = await self._maybe_enqueue_dream_locked(effective_now, force=force_dream)

@@ -10,23 +10,33 @@ from g3ku.runtime.frontdoor._ceo_runtime_ops import (
 )
 
 
-def test_memory_update_schema_exposes_content_and_scope() -> None:
+def test_memory_update_schema_exposes_both_areas_and_scope() -> None:
     tool = MemoryUpdateTool(manager=object())
 
     assert tool.name == "memory_update"
-    assert list(tool.parameters["properties"].keys()) == ["content", "scope"]
-    assert tool.parameters["required"] == ["content", "scope"]
+    assert list(tool.parameters["properties"].keys()) == [
+        "content",
+        "retired_content",
+        "retired_memory_ids",
+        "scope",
+    ]
+    assert tool.parameters["required"] == ["scope"]
     assert tool.parameters["properties"]["scope"]["enum"] == ["global", "private"]
 
 
-def test_memory_update_provider_visible_schema_uses_content_and_scope() -> None:
+def test_memory_update_provider_visible_schema_uses_both_areas_and_scope() -> None:
     tool = MemoryUpdateTool(manager=object())
 
     _description, schema = _provider_visible_tool_contract(tool)
 
     assert isinstance(schema, dict)
-    assert list((schema.get("properties") or {}).keys()) == ["content", "scope"]
-    assert schema.get("required") == ["content", "scope"]
+    assert list((schema.get("properties") or {}).keys()) == [
+        "content",
+        "retired_content",
+        "retired_memory_ids",
+        "scope",
+    ]
+    assert schema.get("required") == ["scope"]
 
 
 def test_memory_update_keeps_the_one_call_rule_on_the_provider_surface() -> None:
@@ -57,7 +67,12 @@ def test_frontdoor_selected_tool_schemas_strip_provider_unsupported_combinators(
     assert "anyOf" not in parameters
     assert "oneOf" not in parameters
     assert "allOf" not in parameters
-    assert list((parameters.get("properties") or {}).keys()) == ["content", "scope"]
+    assert list((parameters.get("properties") or {}).keys()) == [
+        "content",
+        "retired_content",
+        "retired_memory_ids",
+        "scope",
+    ]
 
 
 async def test_memory_update_enqueues_through_the_write_lane() -> None:
@@ -87,12 +102,20 @@ async def test_memory_update_enqueues_through_the_write_lane() -> None:
     assert calls[0]["payload_text"] == "忘掉我喜欢简洁回答这条偏好"
 
 
-def test_memory_update_refuses_blank_content_and_missing_scope() -> None:
+def test_memory_update_refuses_an_empty_request_and_a_missing_scope() -> None:
     tool = MemoryUpdateTool(manager=object())
 
-    assert tool.validate_params({"content": "   ", "scope": "global"}) == ["content must not be empty"]
+    assert tool.validate_params({"content": "   ", "scope": "global"}) == [
+        "content or retired_content must not be empty"
+    ]
     assert tool.validate_params({"content": "记住甲"}) == ["missing required scope"]
     assert tool.validate_params({"content": "记住甲", "scope": "shared"}) == [
         "scope must be one of ['global', 'private']"
     ]
     assert tool.validate_params({"content": "记住甲", "scope": "private"}) == []
+    assert tool.validate_params({"retired_memory_ids": ["abc"], "scope": "global"}) == [
+        "retired_memory_ids needs retired_content: say what to change about them"
+    ]
+    assert tool.validate_params(
+        {"retired_content": "改掉这条", "retired_memory_ids": ["abc"], "scope": "global"}
+    ) == []
