@@ -5444,6 +5444,7 @@ class MemoryManager:
         name_collisions = self._note_name_collisions()
         note_meta_stale = self._note_meta_stale()
         note_section_meta_stale = self._note_section_meta_stale()
+        resident_retirement_leftovers = self._resident_retirement_leftovers()
         queue_rows, queue_parse_errors = self._read_queue_requests_with_diagnostics()
         stuck_processing_head = self._stuck_processing_head(
             queue_rows=queue_rows,
@@ -5505,6 +5506,13 @@ class MemoryManager:
                 "detail": "none" if not name_collisions else ", ".join(name_collisions),
             },
             {
+                "name": "resident_retirement_leftovers",
+                "ok": not resident_retirement_leftovers,
+                "detail": "none"
+                if not resident_retirement_leftovers
+                else ", ".join(resident_retirement_leftovers[:8]),
+            },
+            {
                 "name": "note_meta_stale",
                 "ok": not note_meta_stale,
                 "detail": "none"
@@ -5563,6 +5571,7 @@ class MemoryManager:
             "persona_note_present": self._persona_note_path().exists(),
             "persona_note_chars": len(self.persona_text()),
             "note_name_collisions": name_collisions,
+            "resident_retirement_leftovers": resident_retirement_leftovers,
             "note_meta_stale": note_meta_stale,
             "note_section_meta_stale": note_section_meta_stale,
             "consolidation_chars": len(consolidation_text),
@@ -5810,6 +5819,28 @@ class MemoryManager:
         already there.
         """
         return sorted(self._ordinary_note_names() & self._category_note_names())
+
+    def _resident_retirement_leftovers(self) -> list[str]:
+        """Resident rows that still carry a retirement stamp.
+
+        A row that came back clears both retirement columns and keeps only its keyword, so
+        a resident row with a `retired_at` means a reflux landed without its columns. The
+        keyword itself is not a leftover: it is what still finds the row.
+        """
+
+        repo = getattr(self, "_memory_repo", None)
+        if repo is None:
+            return []
+        try:
+            rows = repo.list_memories()
+        except Exception:
+            return []
+        return sorted(
+            str(row.get("memory_id") or "").strip()
+            for row in rows
+            if not str(row.get("consolidated_into") or "").strip()
+            and str(row.get("retired_at") or "").strip()
+        )
 
     def resolve_note_ref(self, ref: str) -> str:
         """Map the handle the resident block shows back to the note file it stands for.
@@ -7463,6 +7494,7 @@ class MemoryManager:
                     "body": str(row.get("memory_body") or ""),
                     "keyword": str(row.get("retrieval_keyword") or ""),
                     "retired_at": str(row.get("retired_at") or ""),
+                    "last_touched_at": str(row.get("last_touched_at") or ""),
                     "note_ref": str(row.get("note_ref") or ""),
                 }
                 for row in page

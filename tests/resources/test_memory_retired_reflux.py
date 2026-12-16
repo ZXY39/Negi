@@ -214,6 +214,33 @@ def test_a_reflux_that_would_break_the_document_cap_rolls_back(tmp_path: Path) -
         manager.close()
 
 
+def test_doctor_reports_a_resident_row_that_still_carries_a_retirement_stamp(tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    try:
+        memory_id = _add(manager, body="被用过的退场记忆", minimal="退场->暖")
+        _retire(manager, memory_id, "归并关键词甲")
+        manager._memory_repo.reflux_rows([memory_id])
+
+        assert manager.doctor_report()["resident_retirement_leftovers"] == []
+
+        conn = manager._memory_repo._connect()
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE memories SET retired_at = ? WHERE memory_id = ?",
+                    ("2026-04-25T01:00:00+08:00", memory_id),
+                )
+        finally:
+            conn.close()
+
+        report = manager.doctor_report()
+        assert report["resident_retirement_leftovers"] == [memory_id]
+        check = next(item for item in report["checks"] if item["name"] == "resident_retirement_leftovers")
+        assert check["ok"] is False
+    finally:
+        manager.close()
+
+
 def test_the_machine_row_is_hidden_from_the_operator_and_dropped_after_settlement(tmp_path: Path) -> None:
     manager = _manager(tmp_path)
     try:
