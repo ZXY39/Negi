@@ -400,6 +400,18 @@ _ACTIVE_SEAL_MAX_SECONDS = 30
 _REVIEW_FAIRNESS_MAX_WAIT_SECONDS = 600
 # 调用方读工具写回"被触及"计数时最多等锁多久：读路径不能被 worker 的事务压住。
 _TOUCH_BUSY_TIMEOUT_SECONDS = 1.0
+# 回流只填到压缩触发线以下，并给下一次写入留这么多字：顶满触发线会让每次提交都再排一轮归并。
+_REFLUX_HEADROOM_CHARS = 2000
+
+
+def _is_machine_reflux_row(row: Any) -> bool:
+    """A reflux row is a settlement request, not a memory request: no payload, no model.
+
+    It is kept out of the operator's queue readouts and out of batch collection; the worker
+    settles and drops it at the start of its tick.
+    """
+
+    return str(getattr(row, "op", "") or "").strip().lower() == "reflux"
 
 
 def _memory_request_lane(*, op: str, trigger_source: str) -> str:
@@ -410,7 +422,7 @@ def _memory_request_lane(*, op: str, trigger_source: str) -> str:
     else's batch.
     """
     normalized_op = str(op or "").strip().lower()
-    if normalized_op in {"consolidate", "keyword_backfill"}:
+    if normalized_op in {"consolidate", "keyword_backfill", "reflux"}:
         return "runtime"
     if normalized_op == "dream":
         return "dream"
@@ -3112,6 +3124,32 @@ class _MemorySqliteRepository:
             conn.close()
         return touched
 
+    def reflux_rows(self, memory_ids: list[str]) -> list[str]:
+        """Bring retired rows back into the resident block; nothing else about them changes.
+
+        The keyword stays on purpose: it is what still finds a row that came back, and the
+        derived keyword list drops the line by itself because the row is no longer retired.
+        """
+
+        refluxed: list[str] = []
+        conn = self._connect()
+        try:
+            with conn:
+                for memory_id in list(memory_ids or []):
+                    normalized = str(memory_id or "").strip()
+                    if not normalized:
+                        continue
+                    cursor = conn.execute(
+                        "UPDATE memories SET consolidated_into = '', retired_at = '' "
+                        "WHERE memory_id = ? AND consolidated_into != ''",
+                        (normalized,),
+                    )
+                    if int(cursor.rowcount or 0) > 0:
+                        refluxed.append(normalized)
+        finally:
+            conn.close()
+        return refluxed
+
 
 def _lane_names(values: list[Any]) -> list[str]:
     """停车/重投日志里的车道读数：去重保序，空值画成 ``-`` 而不是漏项。"""
@@ -3869,7 +3907,7 @@ class MemoryManager:
         if repo is None or self._read_only_init:
             return []
         try:
-            return repo.touch_retired_rows(
+            touched = repo.touch_retired_rows(
                 list(memory_ids or []),
                 now_iso=str(now_iso or self._now_iso()),
                 timeout=timeout,
@@ -3877,6 +3915,9 @@ class MemoryManager:
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"memory touch failed for retired rows: {exc}")
             return []
+        if touched:
+            self.enqueue_reflux_request()
+        return touched
 
     def touch_retired_rows_by_note(
         self,
@@ -3891,7 +3932,7 @@ class MemoryManager:
         if repo is None or self._read_only_init:
             return []
         try:
-            return repo.touch_retired_rows_by_note(
+            touched = repo.touch_retired_rows_by_note(
                 str(note_ref or ""),
                 now_iso=str(now_iso or self._now_iso()),
                 timeout=timeout,
@@ -3899,6 +3940,166 @@ class MemoryManager:
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"memory touch failed for note {note_ref}: {exc}")
             return []
+        if touched:
+            self.enqueue_reflux_request()
+        return touched
+
+    def enqueue_reflux_request(self) -> bool:
+        """Ask the worker to settle a reflux; at most one machine row waits at a time.
+
+        The settlement reads the store, not the queue, so a second row would only repeat
+        the same decision one tick later.
+        """
+
+        if self._read_only_init:
+            return False
+        try:
+            rows = self._read_queue_requests()
+            if any(_is_machine_reflux_row(row) for row in rows):
+                return False
+            rows.append(
+                self._normalize_queue_request(
+                    MemoryQueueRequest(
+                        op="reflux",
+                        decision_source="self",
+                        payload_text="",
+                        created_at=self._now_iso(),
+                        request_id=self._request_id("reflux"),
+                        trigger_source="memory_usage_signal",
+                    )
+                )
+            )
+            self._write_queue_requests(rows)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"memory reflux enqueue failed: {exc}")
+            return False
+
+    def _reflux_candidates(self) -> list[dict[str, Any]]:
+        """Retired rows a caller actually used that outrank the coldest row we still keep.
+
+        `compression_candidates()` is the one survival order both capacity steps read, so
+        "warmer than the coldest resident row" is a position in that list rather than a
+        second ranking. Warmest first: the budget goes to the rows most worth keeping.
+        """
+
+        ordered = self._memory_repo.compression_candidates()
+        coldest_resident = next(
+            (
+                index
+                for index, row in enumerate(ordered)
+                if not str(row.get("consolidated_into") or "").strip()
+            ),
+            None,
+        )
+        if coldest_resident is None:
+            return []
+        candidates = [
+            row
+            for row in ordered[coldest_resident + 1 :]
+            if str(row.get("consolidated_into") or "").strip()
+            and str(row.get("last_touched_at") or "").strip()
+        ]
+        candidates.reverse()
+        return candidates
+
+    def _reflux_budget_chars(self) -> int:
+        """Room a reflux may spend: up to the trigger line, minus the headroom we keep."""
+
+        trigger = _compress_trigger_chars(self.config.document)
+        return max(trigger - _REFLUX_HEADROOM_CHARS - self._resident_memory_chars(), 0)
+
+    def _reflux_row_cost(self, row: dict[str, Any]) -> int:
+        """What the row will cost once it is back, measured with the mirror's own ruler."""
+
+        probe = dict(row)
+        probe["consolidated_into"] = ""
+        return self._row_rendered_chars(probe)
+
+    def _run_reflux_settlement(self, *, now_iso: str, request_ids: list[str]) -> dict[str, Any]:
+        """Bring the warmest used rows back, within the room the block still has.
+
+        No revision is written: a row that comes back changes the mirror, and the session
+        picks the new base up at its next boundary - notifying it here would open a second
+        path into message index 1.
+        """
+
+        budget = self._reflux_budget_chars()
+        picked: list[tuple[dict[str, Any], int]] = []
+        used = 0
+        for row in self._reflux_candidates():
+            cost = self._reflux_row_cost(row)
+            if cost <= 0 or used + cost > budget:
+                continue
+            used += cost
+            picked.append((row, cost))
+        if not picked:
+            return {"refluxed": [], "chars": 0}
+
+        rows_before = self._memory_repo.list_memories()
+        try:
+            refluxed = self._memory_repo.reflux_rows(
+                [str(row.get("memory_id") or "").strip() for row, _cost in picked]
+            )
+            self._rebuild_memory_snapshot_from_sqlite(now_iso=now_iso)
+        except Exception:
+            try:
+                self._memory_repo.restore_rows(rows_before=rows_before)
+                self._rebuild_memory_snapshot_from_sqlite(now_iso=now_iso)
+            except Exception as restore_exc:
+                logger.error(f"memory reflux rollback failed: {restore_exc}")
+            raise
+
+        priced = {str(row.get("memory_id") or "").strip(): (row, cost) for row, cost in picked}
+        changes = [
+            {
+                "type": "reflux",
+                "memory_id": memory_id,
+                "passed_count": int(priced[memory_id][0].get("passed_count") or 0),
+                "refresh_count": int(priced[memory_id][0].get("refresh_count") or 0),
+                "last_touched_at": str(priced[memory_id][0].get("last_touched_at") or ""),
+                "rendered_chars": int(priced[memory_id][1]),
+            }
+            for memory_id in refluxed
+            if memory_id in priced
+        ]
+        self._append_ops_payload(
+            {
+                "batch_id": self._request_id("reflux"),
+                "op": "reflux",
+                "source_op": "reflux",
+                "status": "applied",
+                "processed_at": now_iso,
+                "request_ids": [str(item or "").strip() for item in list(request_ids or []) if str(item or "").strip()],
+                "request_count": len(list(request_ids or [])),
+                "decision_sources": ["self"],
+                "session_keys": [""],
+                "memory_domains": [""],
+                "domain_keys": [""],
+                "payload_texts": [""],
+                "trigger_sources": ["memory_usage_signal"],
+                "memory_chars_after": self._resident_memory_chars(),
+                "changes": changes,
+            }
+        )
+        return {"refluxed": [str(item["memory_id"]) for item in changes], "chars": used}
+
+    def _settle_pending_reflux(self, now_iso: str) -> None:
+        """One machine settlement per tick, before any batch is collected.
+
+        The row is dropped whether or not it found room: a reflux is an opportunity, not a
+        request, so it never parks and never waits for an operator.
+        """
+
+        rows = [row for row in self._read_queue_requests() if _is_machine_reflux_row(row)]
+        if not rows:
+            return
+        request_ids = [str(row.request_id or "").strip() for row in rows if str(row.request_id or "").strip()]
+        try:
+            self._run_reflux_settlement(now_iso=now_iso, request_ids=request_ids)
+        except Exception as exc:  # noqa: BLE001
+            logger.error(f"memory reflux settlement failed: {exc}")
+        self._drop_request_ids(set(request_ids))
 
     def memory_line_for_id(self, memory_id: str) -> int:
         """The 1-based line a stored memory currently occupies, or 0 when it is not resident.
@@ -4137,7 +4338,7 @@ class MemoryManager:
         the same list `collect_due_batch` reads and counts in place.
         """
         wanted = str(status or "").strip().lower()
-        rows = self._read_queue_requests()
+        rows = [row for row in self._read_queue_requests() if not _is_machine_reflux_row(row)]
         if not wanted:
             return len(rows)
         return sum(
@@ -4147,13 +4348,13 @@ class MemoryManager:
         )
 
     async def list_queue(self, *, limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
-        rows = self._read_queue_requests()
+        rows = [row for row in self._read_queue_requests() if not _is_machine_reflux_row(row)]
         start = max(int(offset or 0), 0)
         end = start + max(int(limit or 0), 0)
         return [asdict(item) for item in rows[start:end]]
 
     async def list_queue_page(self, *, limit: int = 20, offset: int = 0) -> dict[str, Any]:
-        rows = self._read_queue_requests()
+        rows = [row for row in self._read_queue_requests() if not _is_machine_reflux_row(row)]
         disk_progress = self._read_live_progress_file()
         start = max(int(offset or 0), 0)
         page_size = max(int(limit or 0), 0)
@@ -4764,7 +4965,7 @@ class MemoryManager:
         return report
 
     async def collect_due_batch(self, *, now_iso: str) -> MemoryBatch | None:
-        rows = self._read_queue_requests()
+        rows = [row for row in self._read_queue_requests() if not _is_machine_reflux_row(row)]
         if not rows:
             return None
         head = rows[0]
@@ -11782,6 +11983,8 @@ class MemoryManager:
             )
             effective_now = str(now_iso or self._now_iso()).strip()
             self._promote_aged_review_row(now_iso=effective_now)
+            # 回流先结算：它抢的是已存在的有用记忆，新写入排在这一批之后。
+            self._settle_pending_reflux(effective_now)
             batch = await self.collect_due_batch(now_iso=effective_now)
             if batch is None or not batch.items:
                 dream_request = await self._maybe_enqueue_dream_locked(effective_now, force=force_dream)
