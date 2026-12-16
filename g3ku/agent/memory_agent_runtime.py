@@ -4373,7 +4373,7 @@ class MemoryManager:
                 continue
             row, rendered_chars = priced[memory_id]
             # Keep the returned body in the ledger, like a consolidation keeps what left.
-            summary = (row.get("minimal_memory") if row.get("is_compressed") else row.get("memory_body")) or ""
+            summary = (row.get("memory_body") or row.get("minimal_memory")) or ""
             changes.append(
                 {
                     "type": "reflux",
@@ -5159,7 +5159,9 @@ class MemoryManager:
         page_size = max(int(limit or 0), 0)
         end = start + page_size
         items = [
-            self._project_processed_row_for_read(self._backfill_legacy_changes(row))
+            self._project_processed_row_for_read(
+                self._backfill_reflux_change_contents(self._backfill_legacy_changes(row))
+            )
             for row in ordered[start:end]
         ]
         return {
@@ -7192,6 +7194,53 @@ class MemoryManager:
         enriched = dict(row)
         enriched["changes"] = changes
         enriched["changes_reconstructed"] = True
+        return enriched
+
+    def _backfill_reflux_change_contents(self, row: dict[str, Any]) -> dict[str, Any]:
+        """Fill missing reflux change bodies from the store for display.
+
+        Ledger rows written before the settlement kept `content` name only the memory
+        id; the row itself stays in sqlite, so its current rendering can ride along.
+        Read-only enrichment: the ledger file is never rewritten, and a row deleted
+        from the store keeps its id only.
+        """
+
+        if not isinstance(row, dict) or str(row.get("op") or "").strip().lower() != "reflux":
+            return row
+        changes = row.get("changes")
+        if not isinstance(changes, list) or not changes:
+            return row
+        repo = getattr(self, "_memory_repo", None)
+        if repo is None:
+            return row
+        patched = False
+        enriched_changes: list[Any] = []
+        for change in changes:
+            if (
+                not isinstance(change, dict)
+                or str(change.get("type") or "").strip().lower() != "reflux"
+                or str(change.get("content") or "").strip()
+            ):
+                enriched_changes.append(change)
+                continue
+            memory_id = str(change.get("memory_id") or "").strip()
+            stored = repo.row_by_id(memory_id) if memory_id else None
+            summary = (
+                str((stored.get("memory_body") or stored.get("minimal_memory")) or "").strip()
+                if stored is not None
+                else ""
+            )
+            if not summary:
+                enriched_changes.append(change)
+                continue
+            item = dict(change)
+            item["content"] = summary
+            enriched_changes.append(item)
+            patched = True
+        if not patched:
+            return row
+        enriched = dict(row)
+        enriched["changes"] = enriched_changes
         return enriched
 
     def _commit_consolidation_locked(self, validated: _MemoryValidatedWrite, *, now_iso: str) -> None:

@@ -127,7 +127,7 @@ def test_a_used_row_warmer_than_the_coldest_resident_row_comes_back(tmp_path: Pa
         ledger = [row for row in manager._read_processed_batches() if str(row.get("op")) == "reflux"]
         assert len(ledger) == 1
         assert [change["memory_id"] for change in ledger[0]["changes"]] == [used_warm]
-        assert ledger[0]["changes"][0]["content"] == "退场->暖", "the ledger carries what came back"
+        assert ledger[0]["changes"][0]["content"] == "被用过的退场记忆", "the ledger carries what came back"
     finally:
         manager.close()
 
@@ -188,6 +188,32 @@ def test_the_reflux_ledger_keeps_the_body_that_came_back(tmp_path: Path) -> None
         assert report["refluxed"] == [used]
         ledger = [row for row in manager._read_processed_batches() if str(row.get("op")) == "reflux"]
         assert ledger[0]["changes"][0]["content"] == "被用过的退场记忆"
+    finally:
+        manager.close()
+
+
+def test_the_processed_read_backfills_bodies_for_old_reflux_rows(tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    try:
+        resident = _add(manager, body="在驻的一条", minimal="在驻")
+        used = _add(manager, body="被用过的退场记忆", minimal="退场->暖")
+        _retire(manager, used, "归并关键词甲")
+        _set_row(manager, resident, passed=5)
+        _set_row(manager, used, passed=0, touched="2026-04-25T01:00:00+08:00")
+        _settle(manager)
+        rows = manager._read_processed_batches()
+        for row in rows:
+            if str(row.get("op")) == "reflux":
+                for change in row.get("changes") or []:
+                    change.pop("content", None)
+        manager._write_processed_batches(rows)
+
+        page = asyncio.run(manager.list_processed_page(limit=5))
+
+        reflux = next(item for item in page["items"] if str(item.get("op")) == "reflux")
+        assert reflux["changes"][0]["content"] == "被用过的退场记忆"
+        stored = [row for row in manager._read_processed_batches() if str(row.get("op")) == "reflux"]
+        assert "content" not in (stored[0]["changes"][0] or {}), "read enrichment must not rewrite the ledger"
     finally:
         manager.close()
 
