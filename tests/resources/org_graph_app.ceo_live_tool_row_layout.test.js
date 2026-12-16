@@ -113,3 +113,18 @@ test("展开的面板挂在条带下方，chip 自己不铺面板样式", () => 
         assert.doesNotMatch(CSS, new RegExp(`\\.${scope.replace(/\./g, "\\.")} \\.interaction-step-detail\\s*\\{`));
     });
 });
+
+// 列表层直接承载轮次的容器都要补回组卡那段正文列缩进（条目 4 + 正文列 22），补偿按结构给、
+// 不按标记给：交接时 pruneCeoLiveToolSteps / clearCeoLiveToolSteps 会摘掉 task-trace-live-steps
+// 类只留 data-ceo-rail-round-host，挂在类名上的补偿跟着掉，这一批轮次整条左移 26px。
+test("列表层承载轮次的容器按结构补回正文列缩进", () => {
+    const withoutComments = CSS.replace(/\/\*[\s\S]*?\*\//g, "");
+    const structural = /\.interaction-flow-list\s*>\s*:has\(\s*>\s*\.task-trace-live-round\s*,\s*>\s*\.task-trace-round-group\s*\)\s*\{([^}]*)\}/.exec(withoutComments);
+    assert.ok(structural, "结构选择器的补偿规则没找到");
+    assert.match(structural[1], /padding-left:\s*calc\(4px \+ 16px \+ 6px\);/);
+
+    // 类名那条留着：空的在飞宿主还没有轮子元素，结构选择器够不着它。
+    const classRule = cssBlock(".interaction-flow-list > .task-trace-live-steps");
+    assert.ok(classRule, "在飞宿主的类名补偿规则没找到");
+    assert.match(classRule, /padding-left:\s*calc\(4px \+ 16px \+ 6px\);/);
+});

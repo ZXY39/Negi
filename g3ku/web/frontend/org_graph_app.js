@@ -7499,11 +7499,9 @@ function patchCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = "i
     if (cacheField === "inflight_turn" && turnId && isCeoPausedTurnId(targetSessionId, turnId)) {
         return false;
     }
-    if (
-        cacheField === "preserved_turn"
-        && turnId
-        && ceoAssistantTurnAlreadyPersisted(turnId, { sessionId: targetSessionId })
-    ) {
+    // 一个 turn_id 只画一条轨道：账本行已经落了这个回合，这份快照（inflight 与 preserved 同理）
+    // 就不再画第二遍，缓存里的残留一并清掉。
+    if (!ceoTurnSnapshotShouldRender(snapshot, { sessionId: targetSessionId, cacheField })) {
         if (targetSessionId) setCeoSessionSnapshotCache(targetSessionId, { [cacheField]: null });
         return false;
     }
@@ -7583,7 +7581,13 @@ function patchCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = "i
         if (renderedGroups) {
             turn.flowEl.hidden = false;
         }
-        setCeoTurnUsage(turn, snapshot?.usage);
+        // 已收尾的在飞快照要把读数定稿：头部秒数没有 completedAt 就一直按「现在」往上加。
+        // paused 不写终点：那一轮还可能同 turn_id 续跑，写死会让续跑段的读数停住。
+        const settledCompletedAt = (status === "completed" || status === "error") && !turn.completedAt
+            ? (String(snapshot?.completed_at || snapshot?.finished_at || snapshot?.ended_at || "").trim()
+                || new Date().toISOString())
+            : "";
+        setCeoTurnUsage(turn, snapshot?.usage, { completedAt: settledCompletedAt });
         setCeoTurnUsageCollapsed(turn, status !== "running");
         applyCeoThinkingFromInflightSnapshot(turn, snapshot?.reasoning);
         icons();
@@ -7616,6 +7620,11 @@ function patchCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = "i
 
 function restoreCeoInflightTurn(snapshot = null, { sessionId = "", cacheField = "inflight_turn" } = {}) {
     if (!snapshot || typeof snapshot !== "object") return;
+    // 账本行已经落了这个回合：整份快照都不再恢复（用户行、回复行、工具轨道都不画第二遍）。
+    if (!ceoTurnSnapshotShouldRender(snapshot, { sessionId, cacheField })) {
+        if (sessionId) setCeoSessionSnapshotCache(sessionId, { [cacheField]: null });
+        return;
+    }
     const source = normalizeCeoTurnSource(snapshot?.source || "");
     const turnId = normalizeCeoTurnId(snapshot?.turn_id || "");
     const userMessages = normalizeCeoSnapshotUserMessages(snapshot?.user_messages, snapshot?.user_message);
@@ -8066,15 +8075,18 @@ function renderCeoSnapshot(messages = [], inflightTurn = null, { sessionId = "",
     if (shouldScrollToLatest || String(S.ceoFeedRenderSessionId || "") !== targetSessionId) {
         S.ceoFeedFollowLatest = true;
     }
-    const normalizedPreservedTurn = (
-        preservedTurn
-        && ceoAssistantTurnAlreadyPersisted(preservedTurn?.turn_id || "", { messages, sessionId: targetSessionId })
-    ) ? null : preservedTurn;
-    const normalizedInflightTurn = dedupeInflightUserMessageAgainstMessages(messages, inflightTurn);
+    // 账本行已经落了这个回合，在飞/保留快照就不再画第二遍（同一 turn_id 两条轨道）。
+    const normalizedPreservedTurn = ceoTurnSnapshotShouldRender(preservedTurn, { messages, sessionId: targetSessionId, cacheField: "preserved_turn" })
+        ? preservedTurn
+        : null;
+    const dedupedInflightTurn = dedupeInflightUserMessageAgainstMessages(messages, inflightTurn);
+    const normalizedInflightTurn = ceoTurnSnapshotShouldRender(dedupedInflightTurn, { messages, sessionId: targetSessionId, cacheField: "inflight_turn" })
+        ? dedupedInflightTurn
+        : null;
     const renderSignature = buildCeoRenderSignature(
         messages,
-        normalizedInflightTurn,
-        normalizedPreservedTurn
+        dedupedInflightTurn,
+        preservedTurn
     );
     // 同一会话收到与当前渲染完全相同的快照(重连引导重复推送等)时跳过整页重建,
     // 滚动与展开位置零抖动。初次加载(scrollToLatest)与跨会话渲染不跳过。

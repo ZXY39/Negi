@@ -772,6 +772,19 @@ def _build_live_turn_payload(
     # 闸门夹在两步之间：账本已经挂上，工具尾巴还没拼。回合已结束就只留账本，
     # 残留在飞工具不许再被拼成一条 `running` 尾巴。
     inflight_turn = _settle_stale_inflight_turn(session, inflight_turn)
+    if isinstance(inflight_turn, dict):
+        settled_turn_id = str(inflight_turn.get("turn_id") or "").strip()
+        settled_status = str(inflight_turn.get("status") or "").strip().lower()
+        # 账本行已经落了这个回合：在飞快照再下发一遍，前端会按同一 turn_id 画第二条轨道
+        # （实盘：刷新后同一轮工具画两遍，头部秒数各走各的）。暂停那一轮还没真正收尾
+        # （status=paused），留着它把仍在飞的工具画完。
+        if (
+            settled_turn_id
+            and settled_status != "paused"
+            and not _turn_snapshot_is_live(session, inflight_turn)
+            and _assistant_turn_already_persisted(persisted_session, turn_id=settled_turn_id)
+        ):
+            inflight_turn = None
     for turn_snapshot in (inflight_turn, preserved_turn):
         if not isinstance(turn_snapshot, dict):
             continue

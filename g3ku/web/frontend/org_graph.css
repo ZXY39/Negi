@@ -4713,6 +4713,14 @@ textarea {
     padding-left: calc(4px + 16px + 6px);
 }
 
+/* 同一段缩进再挂到结构上：列表层凡是直接承载轮次的容器（裸块组卡、在飞宿主、交接后
+   只剩 data-ceo-rail-round-host 的宿主）都要补回正文列，补偿不再依赖宿主上的类名或属性。
+   交接时 pruneCeoLiveToolSteps / clearCeoLiveToolSteps 会摘掉 task-trace-live-steps 类，
+   挂在类名上的那段补偿跟着掉，这一批轮次就整条左移 26px。 */
+.interaction-flow-list > :has(> .task-trace-live-round, > .task-trace-round-group) {
+    padding-left: calc(4px + 16px + 6px);
+}
+
 /* 在飞 chip 与账本工具卡是同一颗：结构与内边距都由 .task-trace-round-chip 那一份给，
    条带里不再单独铺尺寸。这里只留「还能往右滚」时的一层右缘渐隐——滑到最右
    自动撤掉（org_graph_app.js syncCeoLiveStripEdgeFade 按真实溢出量挂/摘这个类）。

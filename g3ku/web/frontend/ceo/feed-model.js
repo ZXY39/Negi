@@ -15,6 +15,25 @@ function ceoAssistantTurnAlreadyPersisted(turnId = "", { messages = null, sessio
     ));
 }
 
+// 一个 turn_id 在界面上只能有一条轨道：账本行已经落了这个回合，这份快照再画一遍就是同一轮
+// 两条轨道（实盘：同一 turn_id 的 messages 行与 inflight_turn 同时在，刷新后整轮工具画两遍，
+// 头部秒数也各走各的）。两条车道的契约不同：
+// - preserved 是「停着的旧轮」：已落账本一律不再画；
+// - inflight 是当前轮：仍在跑才画——续跑轮与被截断那一跳共用 turn_id，渲染侧靠
+//   discardPausedCeoArchiveTurn 摘掉已渲染的暂停气泡。
+function ceoTurnSnapshotShouldRender(snapshot = null, { messages = null, sessionId = "", cacheField = "inflight_turn" } = {}) {
+    if (!snapshot || typeof snapshot !== "object") return false;
+    const turnId = normalizeCeoTurnId(snapshot?.turn_id || "");
+    if (!turnId) return true;
+    const persisted = ceoAssistantTurnAlreadyPersisted(turnId, {
+        messages,
+        sessionId: String(sessionId || "").trim() || activeSessionId(),
+    });
+    if (!persisted) return true;
+    if (cacheField === "preserved_turn") return false;
+    return String(snapshot?.status || "").trim().toLowerCase() === "running";
+}
+
 function findCeoSnapshotMessageByTurnId(sessionId, turnId) {
     const key = String(sessionId || "").trim();
     const target = String(turnId || "").trim();
