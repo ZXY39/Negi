@@ -148,6 +148,27 @@ test("带空格的本地路径仍渲染成图片，而不是把 markdown 和 tok
     assert.doesNotMatch(bracketed, /E:\\Projects/);
 });
 
+test("标签内嵌成对方括号的图片与文件引用仍按引用解析", () => {
+    const { renderInlineMarkdown } = loadApp();
+
+    const card = renderInlineMarkdown(
+        '![[Python 八股答案集] interview_prep_python_八股_20261217.md](interview_prep_python_八股_20261217.md "/api/ceo/media/original?token=abc")'
+    );
+    assert.match(card, /class="msg-file-chip"/);
+    assert.doesNotMatch(card, /!\[/);
+    assert.match(card, /data-media-name="interview_prep_python_八股_20261217\.md"/);
+    assert.match(card, /data-media-title="\[Python 八股答案集\] interview_prep_python_八股_20261217\.md"/);
+
+    const image = renderInlineMarkdown('![[截图] 结果.png](/x.png "/api/ceo/media/original?token=abc")');
+    assert.match(image, /<img class="msg-inline-image"/);
+    assert.doesNotMatch(image, /!\[/);
+    assert.match(image, /data-media-title="\[截图\] 结果\.png"/);
+
+    const chip = renderInlineMarkdown("[[报告] 周报.pdf](/api/ceo/media/original?token=abc)");
+    assert.match(chip, /class="msg-file-chip"/);
+    assert.match(chip, /data-media-name="\[报告\] 周报\.pdf"/);
+});
+
 test("会话附件卡按类型标记，图片显式声明 image", () => {
     const { renderStructuredChatAttachmentCard } = loadApp();
 

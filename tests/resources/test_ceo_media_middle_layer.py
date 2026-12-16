@@ -713,3 +713,61 @@ def test_bare_path_scan_does_not_eat_existing_links(monkeypatch, tmp_path):
     ), rewritten
 
 
+
+
+def test_extract_attachments_accepts_balanced_brackets_in_the_label(tmp_path):
+    """标签里嵌成对方括号（`![[分类] 文件名.md](路径)`）是合法 CommonMark link text，
+    也要能提取成附件并从正文整段摘掉。"""
+    doc = tmp_path / "interview_prep_python_八股_20261217.md"
+    doc.write_text("# 八股", encoding="utf-8")
+    content = f"答案集：\n\n![[Python 八股答案集] {doc.name}]({doc})\n\n22,320 B。"
+
+    text, attachments = ceo_media.extract_local_media_attachments(
+        content, allowed_roots=(tmp_path,)
+    )
+
+    assert [item["name"] for item in attachments] == [doc.name]
+    assert attachments[0]["inline_media"] is True
+    assert "Python 八股答案集" not in text and doc.name not in text
+    assert text == "答案集：\n\n22,320 B。"
+
+    rewritten = ceo_media.rewrite_media_links_signed(
+        f"![[Python 八股答案集] {doc.name}]({doc})", allowed_roots=(tmp_path,)
+    )
+    assert rewritten.startswith("![[Python 八股答案集]")
+    assert ceo_media.VIEWER_ROUTE in rewritten
+
+
+def test_rewrite_assistant_media_content_accepts_balanced_brackets_in_the_label(tmp_path):
+    doc = tmp_path / "report.md"
+    doc.write_text("# report", encoding="utf-8")
+    rewritten = ceo_media.rewrite_assistant_media_content(
+        "sess_nested", f"![[周报] {doc.name}]({doc})"
+    )
+
+    assert rewritten.startswith(f'![[周报] {doc.name}]({doc.name} "')
+    assert ceo_media.VIEWER_ROUTE in rewritten
+
+
+def test_extract_attachments_reports_malformed_local_markdown_reference(tmp_path):
+    """语法坏到解析器认不出时也要带原因回执，下一轮才能提醒模型改写；合法但
+    不存在的引用仍按 file not found 记，不能被重复记成语毛病。"""
+    doc = tmp_path / "report.md"
+    doc.write_text("ok", encoding="utf-8")
+    malformed = f"![报告]({doc}"
+    failures: list[dict[str, str]] = []
+    text, attachments = ceo_media.extract_local_media_attachments(
+        malformed, allowed_roots=(tmp_path,), failures=failures
+    )
+
+    assert attachments == []
+    assert text == malformed
+    assert failures == [{"key": malformed, "reason": ceo_media.MEDIA_REF_MALFORMED}]
+
+    failures = []
+    ceo_media.extract_local_media_attachments(
+        f"![缺]({tmp_path / 'gone.md'})", allowed_roots=(tmp_path,), failures=failures
+    )
+    assert failures == [
+        {"key": str(tmp_path / "gone.md"), "reason": ceo_media.MEDIA_REF_MISSING}
+    ]

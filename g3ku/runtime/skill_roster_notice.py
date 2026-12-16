@@ -68,8 +68,10 @@ _STICKER_FAILURE_MAX_ROWS = 8
 # 失败同一条通知、同一处清账；模型可见文案英文。
 MEDIA_FAILURE_NOTICE_HEADING = '### Media files that did not go out'
 MEDIA_FAILURE_NOTICE_HINT = (
-    'Files under the workspace, the data-root output/ or temp/ directory, and this '
-    'session\'s workspace can be sent; copy the file there and reference it again.'
+    'Use one standard Markdown reference per file: `![file name](absolute path)` '
+    'with balanced brackets and no `)` inside the path. Files under the workspace, '
+    'the data-root output/ or temp/ directory, and this session\'s workspace can be '
+    'sent; copy the file there and reference it again.'
 )
 _MEDIA_FAILURE_MAX_ROWS = 8
 # 会话关联名册的变化出口：头部钉住块只在压缩边界重印，两次重印之间的增删

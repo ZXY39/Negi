@@ -25,7 +25,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterator
 from urllib.parse import unquote
 
 from fastapi import APIRouter, HTTPException, Query
@@ -95,12 +95,124 @@ _KNOWN_MEDIA_MIME = {
 # 目标里允许空格：Windows 路径几乎都带（实盘 `E:\Projects\Negi Data\...`），
 # 旧写法把空格当目标结束符，整条引用连附件都提取不到，QQ 端只剩文件名。
 # 标题仍在 `_TITLE_RE` 里按结尾的 ` "..."` 剥离，括号内不支持再嵌 `)`。
-_MD_IMAGE_RE = re.compile(r'!\[([^\]]*)\]\(([^)]+)\)')
-_MD_LINK_RE = re.compile(r'\[([^\]]+)\]\(([^)]+)\)')
+# 标签允许成对嵌套方括号（CommonMark link text 的写法）：模型常写成
+# `![[分类] 文件名.md](路径)`，旧的 `[^\]]*` 在第一个 `]` 就截断、整条漏成裸文本。
+# 这里按括号深度扫描，目标仍不支持再嵌 `)`。
+class _MarkdownRefMatch:
+    """``re.Match`` 的最小替身：``group(0/1/2)`` 对应整条、标签、目标。"""
+
+    __slots__ = ("_whole", "_label", "_target", "start", "end")
+
+    def __init__(self, whole: str, label: str, target: str, start: int, end: int) -> None:
+        self._whole = whole
+        self._label = label
+        self._target = target
+        self.start = start
+        self.end = end
+
+    def group(self, index: int = 0) -> str:
+        if index == 0:
+            return self._whole
+        if index == 1:
+            return self._label
+        if index == 2:
+            return self._target
+        raise IndexError(index)
+
+
+def _balanced_bracket_end(text: str, open_index: int) -> int | None:
+    depth = 0
+    index = open_index
+    size = len(text)
+    while index < size:
+        char = text[index]
+        if char == "\\" and index + 1 < size:
+            index += 2
+            continue
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return None
+
+
+class _MarkdownRefPattern:
+    """``re.Pattern.sub`` 形状的匹配器：``![alt](target)`` 或 ``[label](target)``。"""
+
+    def __init__(self, *, image: bool, leading_space: bool = False) -> None:
+        self._image = image
+        self._leading_space = leading_space
+
+    def iter_matches(self, text: str) -> Iterator[_MarkdownRefMatch]:
+        source = str(text or "")
+        if not source:
+            return
+        size = len(source)
+        index = 0
+        while index < size:
+            if self._image:
+                if source[index] != "!" or index + 1 >= size or source[index + 1] != "[":
+                    index += 1
+                    continue
+                open_index = index + 1
+            else:
+                if source[index] != "[":
+                    index += 1
+                    continue
+                open_index = index
+            close_index = _balanced_bracket_end(source, open_index)
+            if close_index is None:
+                index += 1
+                continue
+            label = source[open_index + 1 : close_index]
+            if not self._image and not label:
+                index += 1
+                continue
+            if close_index + 1 >= size or source[close_index + 1] != "(":
+                index += 1
+                continue
+            target_start = close_index + 2
+            target_end = target_start
+            while target_end < size and source[target_end] != ")":
+                target_end += 1
+            if target_end >= size or target_end == target_start:
+                index += 1
+                continue
+            start = index
+            if self._leading_space and start > 0 and source[start - 1] in " \t":
+                start -= 1
+            yield _MarkdownRefMatch(
+                source[start : target_end + 1],
+                label,
+                source[target_start:target_end],
+                start,
+                target_end + 1,
+            )
+            index = target_end + 1
+
+    def sub(self, repl: Callable[[_MarkdownRefMatch], str], text: str) -> str:
+        source = str(text or "")
+        if not source:
+            return source
+        pieces: list[str] = []
+        cursor = 0
+        for match in self.iter_matches(source):
+            pieces.append(source[cursor:match.start])
+            pieces.append(str(repl(match)))
+            cursor = match.end
+        pieces.append(source[cursor:])
+        return "".join(pieces)
+
+
+_MD_IMAGE_RE = _MarkdownRefPattern(image=True)
+_MD_LINK_RE = _MarkdownRefPattern(image=False)
 # 被提取成附件的引用要从正文里整段消失，左边那一枚水平空白跟着一起吞：模型常把引用
 # 写在句中（"看图 ![](x.png)"），只摘标记会留下一枚孤空格。
-_MD_IMAGE_REF_RESIDUE_RE = re.compile(rf"[ \t]?{_MD_IMAGE_RE.pattern}")
-_MD_LINK_REF_RESIDUE_RE = re.compile(rf"[ \t]?{_MD_LINK_RE.pattern}")
+_MD_IMAGE_REF_RESIDUE_RE = _MarkdownRefPattern(image=True, leading_space=True)
+_MD_LINK_REF_RESIDUE_RE = _MarkdownRefPattern(image=False, leading_space=True)
 _TRAILING_SPACES_RE = re.compile(r"[ \t]+\n")
 _EXCESS_BLANK_LINES_RE = re.compile(r"\n{3,}")
 _TITLE_RE = re.compile(r'\s+"([^"]*)"$')
@@ -128,6 +240,87 @@ _FENCED_CODE_RE = re.compile(r"```.*?```", re.S)
 MEDIA_REF_MISSING = "file not found"
 MEDIA_REF_UNRESOLVED = "path could not be resolved"
 MEDIA_REF_OUTSIDE_ROOTS = "outside the allowed directories"
+MEDIA_REF_MALFORMED = "markdown reference could not be parsed"
+# 残余引用扫描只认本地路径形状（盘符、file:// 或带目录和扩展名的相对路径），
+# 普通方括号文字与网页链接不算"看起来像文件引用"。
+_LOCAL_REF_HINT_RE = re.compile(
+    r"(?:[A-Za-z]:[\\/]|file://|(?:[\w@~.%+-]+[\\/])+[\w@~.%+-]+\.[A-Za-z0-9]{1,10})"
+)
+
+
+def _valid_ref_spans(text: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    for pattern in (_MD_IMAGE_RE, _MD_LINK_RE):
+        spans.extend((match.start, match.end) for match in pattern.iter_matches(text))
+    return spans
+
+
+def _position_covered(position: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start <= position < end for start, end in spans)
+
+
+def _malformed_media_refs(text: str) -> list[dict[str, str]]:
+    """找出"像本地文件 markdown 引用、却没被解析器认领"的残余片段。
+
+    只报带本地路径提示、且路径不在任何合法引用 span 里的候选：合法引用即使
+    文件不存在或越界也有各自的原因，不能被重复记成语法错误。语法不成立时
+    没有引用被提取，正文里剩余的那行原文就是回给模型的 key。
+    """
+    source = str(text or "")
+    if not source:
+        return []
+    spans = _valid_ref_spans(source)
+    rows: list[dict[str, str]] = []
+    seen: set[str] = set()
+    line_start = 0
+    for line in source.split("\n"):
+        hints = [
+            match.start() + line_start for match in _LOCAL_REF_HINT_RE.finditer(line)
+        ]
+        if hints:
+
+            def has_uncovered_hint(offset: int) -> bool:
+                return any(
+                    hint >= line_start + offset and not _position_covered(hint, spans)
+                    for hint in hints
+                )
+
+            def note(snippet: str) -> None:
+                key = " ".join(snippet.split())
+                if key and key not in seen:
+                    seen.add(key)
+                    rows.append({"key": key, "reason": MEDIA_REF_MALFORMED})
+
+            cursor = 0
+            while True:
+                bang = line.find("![", cursor)
+                if bang < 0:
+                    break
+                if not _position_covered(line_start + bang, spans) and has_uncovered_hint(bang):
+                    note(line[bang:])
+                cursor = bang + 2
+
+            cursor = 0
+            while True:
+                close_paren = line.find("](", cursor)
+                if close_paren < 0:
+                    break
+                if not _position_covered(line_start + close_paren, spans) and has_uncovered_hint(
+                    close_paren
+                ):
+                    bang_before = line.rfind("![", 0, close_paren)
+                    if bang_before >= 0 and not _position_covered(line_start + bang_before, spans):
+                        # 同一行里 `![` 规则已经把这条残缺图片引用记过一遍了。
+                        cursor = close_paren + 2
+                        continue
+                    bracket = line.rfind("[", 0, close_paren)
+                    start = bracket if bracket >= 0 else close_paren
+                    if start > 0 and line[start - 1] == "!":
+                        start -= 1
+                    note(line[start:])
+                cursor = close_paren + 2
+        line_start += len(line) + 1
+    return rows
 
 
 def guess_media_mime(name: str) -> str:
@@ -432,7 +625,7 @@ def rewrite_assistant_media_content(session_id: str, content: Any) -> Any:
         placeholders.append(markdown)
         return f"\x00{len(placeholders) - 1}\x00"
 
-    def replace_image(match: re.Match[str]) -> str:
+    def replace_image(match: _MarkdownRefMatch) -> str:
         alt, target = match.group(1), match.group(2)
         raw_src = _TITLE_RE.sub("", target).strip()
         source = _resolve_local_source(raw_src, None)
@@ -453,7 +646,7 @@ def rewrite_assistant_media_content(session_id: str, content: Any) -> Any:
         # 改成普通链接会把扩展名一起丢掉，点开就只能下载。
         return stash(f'![{alt or source.name}]({source.name} "{original_view_url(source)}")')
 
-    def replace_link(match: re.Match[str]) -> str:
+    def replace_link(match: _MarkdownRefMatch) -> str:
         label, target = match.group(1), match.group(2)
         raw_src = _TITLE_RE.sub("", target).strip()
         source = _resolve_local_source(raw_src, None)
@@ -528,7 +721,7 @@ def rewrite_media_links_signed(
     if not isinstance(content, str) or not content.strip():
         return content
 
-    def replace_image(match: re.Match[str]) -> str:
+    def replace_image(match: _MarkdownRefMatch) -> str:
         alt, target = match.group(1), match.group(2)
         raw_src = _TITLE_RE.sub("", target).strip()
         source = _resolve_local_source(raw_src, allowed_roots)
@@ -536,7 +729,7 @@ def rewrite_media_links_signed(
             return match.group(0)
         return f"![{alt}]({original_view_url(source)})"
 
-    def replace_link(match: re.Match[str]) -> str:
+    def replace_link(match: _MarkdownRefMatch) -> str:
         label, target = match.group(1), match.group(2)
         raw_src = _TITLE_RE.sub("", target).strip()
         source = _resolve_local_source(raw_src, allowed_roots)
@@ -603,6 +796,10 @@ def extract_local_media_attachments(
         reported.add((key, reason))
         failures.append({"key": key, "reason": reason})
 
+    if failures is not None:
+        for item in _malformed_media_refs(content):
+            note_failure(item["key"], item["reason"])
+
     def stash(source: Path, *, inline_media: bool) -> bool:
         key = str(source)
         if key in seen:
@@ -611,7 +808,7 @@ def extract_local_media_attachments(
         attachments.append(build_attachment_descriptor(source, inline_media=inline_media))
         return True
 
-    def replace_image(match: re.Match[str]) -> str:
+    def replace_image(match: _MarkdownRefMatch) -> str:
         raw_src = _TITLE_RE.sub("", match.group(2)).strip()
         source, reason = _resolve_local_source_detail(raw_src, allowed_roots)
         if source is None:
@@ -622,7 +819,7 @@ def extract_local_media_attachments(
             return match.group(0)
         return "" if stash(source, inline_media=True) else match.group(0)
 
-    def replace_link(match: re.Match[str]) -> str:
+    def replace_link(match: _MarkdownRefMatch) -> str:
         raw_src = _TITLE_RE.sub("", match.group(2)).strip()
         source, reason = _resolve_local_source_detail(raw_src, allowed_roots)
         if source is None:

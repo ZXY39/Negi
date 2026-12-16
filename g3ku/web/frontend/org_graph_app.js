@@ -3541,13 +3541,84 @@ function autolinkMarkdownText(text, tokens) {
     return output;
 }
 
+// `![alt](target)` / `[label](target)` 的标签允许成对嵌套方括号（CommonMark
+// link text 的写法，如 `![[分类] 文件名.md](路径)`）。旧正则 `[^\]]*` 在第一个
+// `]` 就截断，把整条引用漏成原文；这里按括号深度扫描。
+function replaceMarkdownRefs(text, { image }, replacer) {
+    const source = String(text ?? "");
+    const pieces = [];
+    let cursor = 0;
+    let index = 0;
+    while (index < source.length) {
+        const isImage = source[index] === "!" && source[index + 1] === "[";
+        if (image ? !isImage : source[index] !== "[") {
+            index += 1;
+            continue;
+        }
+        const open = isImage ? index + 1 : index;
+        let depth = 0;
+        let close = -1;
+        for (let scan = open; scan < source.length; scan += 1) {
+            const ch = source[scan];
+            if (ch === "\\" && scan + 1 < source.length) {
+                scan += 1;
+                continue;
+            }
+            if (ch === "[") depth += 1;
+            else if (ch === "]") {
+                depth -= 1;
+                if (depth === 0) {
+                    close = scan;
+                    break;
+                }
+            }
+        }
+        if (close < 0 || source[close + 1] !== "(") {
+            index += 1;
+            continue;
+        }
+        const label = source.slice(open + 1, close);
+        if (!image && !label) {
+            index += 1;
+            continue;
+        }
+        const targetStart = close + 2;
+        let targetEnd = targetStart;
+        while (
+            targetEnd < source.length
+            && source[targetEnd] !== ")"
+            && source[targetEnd] !== "\n"
+        ) {
+            targetEnd += 1;
+        }
+        if (source[targetEnd] !== ")" || targetEnd === targetStart) {
+            index += 1;
+            continue;
+        }
+        pieces.push(source.slice(cursor, index));
+        pieces.push(
+            String(
+                replacer(
+                    source.slice(index, targetEnd + 1),
+                    label,
+                    source.slice(targetStart, targetEnd)
+                )
+            )
+        );
+        cursor = targetEnd + 1;
+        index = cursor;
+    }
+    pieces.push(source.slice(cursor));
+    return pieces.join("");
+}
+
 function renderInlineMarkdown(value, { allowLinks = true } = {}) {    let text = String(value ?? "");
     if (!text) return "";
     const tokens = [];
 
     text = text.replace(/`([^`\n]+)`/g, (_match, code) => createMarkdownToken(tokens, `<code>${esc(code)}</code>`));
     if (allowLinks) {
-        text = text.replace(/!\[([^\]]*)\]\(([^)\n]+)\)/g, (_match, alt, target) => {
+        text = replaceMarkdownRefs(text, { image: true }, (_match, alt, target) => {
             const parsed = splitMarkdownTarget(target);
             const rawSrc = parsed.target;
             const safeSrc = ceoMarkdownImageSrc(rawSrc);
@@ -3579,7 +3650,7 @@ function renderInlineMarkdown(value, { allowLinks = true } = {}) {    let text =
                 `<a class="msg-inline-image-link" href="${openHref}" data-media-open="auto" data-media-name="${openName}" data-media-title="${label}">${imgTag}</a>`
             );
         });
-        text = text.replace(/\[([^\]]+)\]\(([^)\n]+)\)/g, (_match, label, target) => {
+        text = replaceMarkdownRefs(text, { image: false }, (_match, label, target) => {
             const href = splitMarkdownTarget(target).target;
             if (/^\/api\/ceo\/media\/original\?/.test(href)) {
                 const chipLabel = esc(String(label || "file").trim() || "file");

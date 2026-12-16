@@ -146,3 +146,29 @@ def test_outbound_drain_extraction_queues_unsent_media_for_the_session():
     assert pending_media_failures(notice_context_for(SCOPE)) == [
         {"key": str(outside), "reason": "file not found"}
     ]
+
+
+def test_malformed_media_reference_queues_next_turn_notice(tmp_path):
+    from g3ku.runtime import external_events
+    from g3ku.runtime.api import ceo_media
+
+    clear_skill_roster_notice_stores()
+    doc = tmp_path / "interview_prep.md"
+    doc.write_text("# 八股", encoding="utf-8")
+    malformed = f"![报告]({doc}"
+    text, attachments = external_events._extract_media_attachments(
+        malformed, session_key="ext:qq-official-1906342047:98051d4c7475d34f"
+    )
+
+    assert attachments == []
+    assert malformed in text
+    assert pending_media_failures(notice_context_for(SCOPE)) == [
+        {"key": malformed, "reason": ceo_media.MEDIA_REF_MALFORMED}
+    ]
+
+    message, _delivered = deliver_for_scope(SCOPE, [], now="2026-12-16T00:00:00+08:00")
+    content = str(message["content"])
+    assert MEDIA_FAILURE_NOTICE_HEADING in content
+    assert ceo_media.MEDIA_REF_MALFORMED in content
+    assert "`![file name](absolute path)`" in MEDIA_FAILURE_NOTICE_HINT
+    assert MEDIA_FAILURE_NOTICE_HINT in content
