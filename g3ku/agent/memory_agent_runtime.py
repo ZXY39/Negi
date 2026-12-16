@@ -1185,6 +1185,7 @@ class _MemoryToolSession:
         note_section_updates: list[dict[str, Any]] | None = None,
         note_deletes: list[str] | None = None,
         inspired_lines: list[int] | None = None,
+        inspired_memory_ids: list[str] | None = None,
         noop_reason: str | None = None,
         already_satisfied: str | None = None,
     ) -> dict[str, Any]:
@@ -1197,6 +1198,7 @@ class _MemoryToolSession:
         normalized_note_edits: dict[str, list[dict[str, str]]] = {}
         normalized_note_section_updates: list[dict[str, Any]] = []
         normalized_inspired_lines: list[int] = []
+        normalized_inspired_memory_ids: list[str] = []
         normalized_note_deletes: list[str] = []
         budget_rows: list[dict[str, Any]] = []
         budget_warnings: list[str] = []
@@ -1602,6 +1604,21 @@ class _MemoryToolSession:
                 seen_inspired_lines.add(line)
                 normalized_inspired_lines.append(line)
 
+        raw_inspired_memory_ids = inspired_memory_ids
+        if raw_inspired_memory_ids is None:
+            raw_inspired_memory_ids = []
+        elif not isinstance(raw_inspired_memory_ids, list):
+            errors["inspired_memory_ids"] = "inspired_memory_ids must be a list"
+        else:
+            for index, item in enumerate(raw_inspired_memory_ids):
+                memory_id = str(item or "").strip()
+                if not memory_id:
+                    errors[f"inspired_memory_ids[{index}]"] = "memory id must not be empty"
+                    continue
+                if memory_id in normalized_inspired_memory_ids:
+                    continue
+                normalized_inspired_memory_ids.append(memory_id)
+
         raw_note_deletes = list(note_deletes or [])
         if note_deletes is not None and not isinstance(note_deletes, list):
             errors["note_deletes"] = "note_deletes must be a list"
@@ -1701,6 +1718,7 @@ class _MemoryToolSession:
             "note_section_updates": normalized_note_section_updates,
             "note_deletes": normalized_note_deletes,
             "inspired_lines": normalized_inspired_lines,
+            "inspired_memory_ids": normalized_inspired_memory_ids,
             "noop_reason": normalized_noop_reason,
             "already_satisfied": normalized_already_satisfied,
         }
@@ -2107,6 +2125,9 @@ class _MemoryValidatedWrite:
     is_retired_edit: bool = False
     retired_edits: list[dict[str, str]] = field(default_factory=list)
     retired_deletes: list[dict[str, str]] = field(default_factory=list)
+    # Retired rows a review batch named as used. They are warmed, never refreshed: the
+    # resident commit path does not know them, and they stay out of the resident block.
+    mention_retired_ids: list[str] = field(default_factory=list)
     # Post-commit trigger outcome: a consolidation batch queued at the queue head.
     consolidation_requested: bool = False
     consolidation_reason: str = ""
@@ -7674,6 +7695,10 @@ class MemoryManager:
             validated.consolidation_reason = str(compression_result.get("consolidation_reason") or "").strip()
             if compression_result.get("compressed_details"):
                 validated.compressed_details = list(compression_result.get("compressed_details") or [])
+            if validated.mention_retired_ids:
+                # A review batch that named retired rows as used warms them. It does not
+                # refresh them: the resident commit path above never saw these rows.
+                self.touch_retired_rows(validated.mention_retired_ids, now_iso=now_iso)
             # The pre-commit lane may already have named the rung this commit ended on; the
             # post-commit pass only overwrites it when it actually took a capacity action.
             post_action = str(compression_result.get("capacity_action") or "").strip()
@@ -10406,6 +10431,7 @@ class MemoryManager:
             note_section_updates: list[dict[str, Any]] | None = None,
             note_deletes: list[str] | None = None,
             inspired_lines: list[int] | None = None,
+            inspired_memory_ids: list[str] | None = None,
             noop_reason: str | None = None,
             already_satisfied: str | None = None,
         ) -> dict[str, Any]:
@@ -10421,7 +10447,10 @@ class MemoryManager:
             `authority_basis`, `scope_match`, and optional `replacement_line` / `evidence`.
             The separate `delete_reasons` list remains available for mixed or legacy calls.
             `inspired_lines` takes the line numbers this request actually decided on. Lines
-            outside the block are refused per item, the rest of the batch still stands. Do
+            outside the block are refused per item, the rest of the batch still stands.
+            `inspired_memory_ids` names retired memories this request actually used, by the
+            `retired_memory_id` a memory_search answer in this batch's tool records carried;
+            only a review batch accepts it, and only for ids that answer showed. Do
             not write a date, id, `note_ref=` metadata or row-card prefix into `content` -
             note ownership belongs in the item's `note_ref` field.
 
@@ -10458,6 +10487,7 @@ class MemoryManager:
                 note_section_updates=note_section_updates,
                 note_deletes=note_deletes,
                 inspired_lines=inspired_lines,
+                inspired_memory_ids=inspired_memory_ids,
                 noop_reason=noop_reason,
                 already_satisfied=already_satisfied,
             )
@@ -11083,6 +11113,8 @@ class MemoryManager:
             "- note 段落的 active/superseded/unknown 用 note_section_updates 声明；"
             "superseded 必须给 scope_key、superseded_by 与 evidence，确认后自动删除旧段；需要改替代段正文时再用 note_edits。\n"
             "- inspired_lines 可选，填当前正文里对本批判断有实质帮助的行号。\n"
+            "- inspired_memory_ids 可选，只在复核批次里填本批工具回执中出现过的退场记忆 id"
+            "（memory_search 出参的 retired_memory_id）；没在本批回执里出现过的 id 会被打回。\n"
             "- minimal_memory 写成 `条件->要求关键词`；方法论无 note 时右侧只写动作名，"
             "不许把判据、阈值数字、接口路径或选择器写进箭头右侧；有 note 时右侧写 `读 note_play_xxx`；"
             "两种都保留箭头左侧的触发条件。\n"
@@ -11765,6 +11797,41 @@ class MemoryManager:
             inspired_lines_as_ids.append(memory_id)
         inspired_memory_ids = inspired_lines_as_ids
 
+        raw_mention_ids = payload.get("inspired_memory_ids")
+        mention_retired_ids: list[str] = []
+        if raw_mention_ids:
+            if not isinstance(raw_mention_ids, list):
+                raise _MemoryAgentValidationError("inspired_memory_ids must be a list")
+            lanes = {
+                _memory_request_lane(op=batch.op, trigger_source=item.trigger_source)
+                for item in list(batch.items or [])
+            }
+            if lanes != {"review"}:
+                raise _MemoryAgentValidationError(
+                    "inspired_memory_ids is only accepted by a review batch"
+                )
+            payload_texts = [str(item.payload_text or "") for item in list(batch.items or [])]
+            for index, raw in enumerate(raw_mention_ids):
+                memory_id = str(raw or "").strip()
+                if not memory_id:
+                    raise _MemoryAgentValidationError(
+                        f"inspired_memory_ids[{index}] must not be empty"
+                    )
+                if not any(memory_id in text for text in payload_texts):
+                    raise _MemoryAgentValidationError(
+                        f"inspired_memory_ids[{index}]: {memory_id} was not shown in this batch's tool records"
+                    )
+                row = stored_rows_by_id.get(memory_id)
+                if row is None:
+                    raise _MemoryAgentValidationError(
+                        f"inspired_memory_ids[{index}]: {memory_id} is not in the store"
+                    )
+                if not str(row.get("consolidated_into") or "").strip():
+                    raise _MemoryAgentValidationError(
+                        f"inspired_memory_ids[{index}]: {memory_id} is not retired"
+                    )
+                mention_retired_ids.append(memory_id)
+
         existing_ids = set(existing_by_id)
         date_text = self._memory_date_text()
         after_entries: list[MemoryEntry] = []
@@ -11957,6 +12024,7 @@ class MemoryManager:
             note_section_updates=note_section_updates,
             note_deletes=note_deletes,
             inspired_memory_ids=list(inspired_memory_ids),
+            mention_retired_ids=mention_retired_ids,
             write_mode=self._validated_write_mode(
                 adds=adds,
                 rewrites=rewrites,

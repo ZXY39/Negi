@@ -94,6 +94,11 @@
 - `inspired_lines?: number[]`
   - 列出当前正文中，对本批判断有实质帮助的行号
   - 可选；被列出的记忆会延后压缩清理。只列你真正用过的
+- `inspired_memory_ids?: string[]`
+  - 列出本批**工具回执里出现过的退场记忆**（`memory_search` 出参的 `retired_memory_id`），即这一批判断确实用到的那些
+  - 只在复核批次可用；没在本批回执里出现过的 id 一律打回，只能点名你真的看到过的
+  - 可选、不设条数上限；被点名的退场记忆通过次数归零，下次有机会时优先回到常驻块
+  - 常驻记忆不填这里：它们用 `inspired_lines`
 - `noop_reason?: string`
   - 零变更专用：本轮既不新增、也不改写、删除、归并任何记忆时才用
   - 只能单独使用，不能与 `adds`、`rewrites`、`deletes`、`note_upserts`、`note_edits`、`note_section_updates`、`note_deletes` 混用；混合场景（忽略本批候选、同时又要改写或删除某条旧记忆）只交变更字段
