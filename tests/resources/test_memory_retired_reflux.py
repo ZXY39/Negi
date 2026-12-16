@@ -127,6 +127,7 @@ def test_a_used_row_warmer_than_the_coldest_resident_row_comes_back(tmp_path: Pa
         ledger = [row for row in manager._read_processed_batches() if str(row.get("op")) == "reflux"]
         assert len(ledger) == 1
         assert [change["memory_id"] for change in ledger[0]["changes"]] == [used_warm]
+        assert ledger[0]["changes"][0]["content"] == "退场->暖", "the ledger carries what came back"
     finally:
         manager.close()
 
@@ -169,6 +170,24 @@ def test_the_budget_stops_after_the_warmest_row_that_fits(tmp_path: Path) -> Non
 
         assert report["refluxed"] == [newer], "the warmest row spends the room first"
         assert str(_row(manager, older)["consolidated_into"]) != ""
+    finally:
+        manager.close()
+
+
+def test_the_reflux_ledger_keeps_the_body_that_came_back(tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    try:
+        resident = _add(manager, body="在驻的一条", minimal="在驻")
+        used = _add(manager, body="被用过的退场记忆", minimal="退场->暖")
+        _retire(manager, used, "归并关键词甲")
+        _set_row(manager, resident, passed=5)
+        _set_row(manager, used, passed=0, touched="2026-04-25T01:00:00+08:00")
+
+        report = _settle(manager)
+
+        assert report["refluxed"] == [used]
+        ledger = [row for row in manager._read_processed_batches() if str(row.get("op")) == "reflux"]
+        assert ledger[0]["changes"][0]["content"] == "被用过的退场记忆"
     finally:
         manager.close()
 

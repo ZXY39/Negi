@@ -4367,18 +4367,24 @@ class MemoryManager:
             raise
 
         priced = {str(row.get("memory_id") or "").strip(): (row, cost) for row, cost in picked}
-        changes = [
-            {
-                "type": "reflux",
-                "memory_id": memory_id,
-                "passed_count": int(priced[memory_id][0].get("passed_count") or 0),
-                "refresh_count": int(priced[memory_id][0].get("refresh_count") or 0),
-                "last_touched_at": str(priced[memory_id][0].get("last_touched_at") or ""),
-                "rendered_chars": int(priced[memory_id][1]),
-            }
-            for memory_id in refluxed
-            if memory_id in priced
-        ]
+        changes: list[dict[str, Any]] = []
+        for memory_id in refluxed:
+            if memory_id not in priced:
+                continue
+            row, rendered_chars = priced[memory_id]
+            # Keep the returned body in the ledger, like a consolidation keeps what left.
+            summary = (row.get("minimal_memory") if row.get("is_compressed") else row.get("memory_body")) or ""
+            changes.append(
+                {
+                    "type": "reflux",
+                    "memory_id": memory_id,
+                    "content": str(summary).strip(),
+                    "passed_count": int(row.get("passed_count") or 0),
+                    "refresh_count": int(row.get("refresh_count") or 0),
+                    "last_touched_at": str(row.get("last_touched_at") or ""),
+                    "rendered_chars": int(rendered_chars),
+                }
+            )
         self._append_ops_payload(
             {
                 "batch_id": self._request_id("reflux"),

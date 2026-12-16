@@ -588,6 +588,7 @@ function memoryChangeTypeLabel(type) {
     if (normalized === "note_section") return "Note 段落";
     if (normalized === "note_reaped") return "回收 Note";
     if (normalized === "consolidate") return "记忆退场";
+    if (normalized === "reflux") return "记忆回流";
     if (normalized === "compress_for_capacity") return "容量降级";
     return normalized || "变更";
 }
@@ -724,6 +725,25 @@ function renderMemoryChangeBlock(change) {
             <div class="memory-change-col">
                 <div class="memory-change-col-label">退场的正文</div>
                 <div class="memory-change-text">${renderMemoryTextWithNoteRefs(original) || "-"}</div>
+            </div>
+        `;
+    } else if (type === "reflux") {
+        // 回流是机器把暖起来的退场行搬回常驻块，没有请求载荷；正文可能因老台账缺失，
+        // 读数（占用字数 / 最近使用）始终在，缺正文时就靠它把这一笔说清。
+        const rawChars = change?.rendered_chars;
+        const renderedChars = rawChars === null || rawChars === undefined || rawChars === "" ? NaN : Number(rawChars);
+        const touchedText = formatCompactTime(change?.last_touched_at) || String(change?.last_touched_at || "").trim();
+        const facts = [];
+        if (Number.isFinite(renderedChars)) facts.push(`占用 ${Math.max(Math.round(renderedChars), 0)} 字`);
+        if (touchedText) facts.push(`最近使用 ${touchedText}`);
+        bodyHtml = `
+            <div class="memory-change-col">
+                <div class="memory-change-col-label">回到常驻块</div>
+                <div class="memory-change-text">${content.trim()
+                    ? renderMemoryTextWithNoteRefs(content)
+                    : esc(facts.length ? `退场记忆回到常驻块（${facts.join(" · ")}）` : "退场记忆回到常驻块。")}</div>
+                ${content.trim() && facts.length ? `<div class="memory-change-col-label">回流读数</div>
+                <div class="memory-change-text">${esc(facts.join(" · "))}</div>` : ""}
             </div>
         `;
     } else if (type === "category_purge") {
@@ -1246,6 +1266,11 @@ function renderMemoryDetailPreview() {
     }
     const dreamStructured = Boolean(preview.isDream && preview.dreamScope);
     const dreamFull = dreamStructured && memoryDreamIsFullScope(preview.dreamScope);
+    const primaryBlocks = Array.isArray(preview.primaryBlocks) ? preview.primaryBlocks : [];
+    const primaryText = String(preview.primaryText || "").trim();
+    // 机器结算（回流）没有请求载荷：整块「原始请求内容」藏起来，只留变更内容。
+    const hidePrimary = preview.kind === "processed" && !dreamStructured && !primaryBlocks.length && !primaryText;
+    if (U.memoryDetailPrimarySection) U.memoryDetailPrimarySection.hidden = hidePrimary;
     if (U.memoryDetailPrimaryTitle) {
         U.memoryDetailPrimaryTitle.textContent = dreamFull
             ? "全量整理"
@@ -1254,7 +1279,7 @@ function renderMemoryDetailPreview() {
                 : (preview.kind === "processed" ? "原始请求内容" : "请求正文"));
     }
     if (U.memoryDetailPrimary) {
-        const blocks = Array.isArray(preview.primaryBlocks) ? preview.primaryBlocks : [];
+        const blocks = primaryBlocks;
         if (dreamStructured) {
             // dream 行主区给可读的整理范围；原始 JSON 载荷折叠保留作取证，不删存储。
             const rawHtml = blocks.length
@@ -1269,8 +1294,8 @@ function renderMemoryDetailPreview() {
                 renderMemoryPayloadBlocks(blocks, String(preview.kind || "").trim(), String(preview.key || "").trim()),
             );
         } else {
-            const primaryText = String(preview.primaryText || "").trim() || "当前没有可显示的正文。";
-            setInnerHtmlPreservingScroll(U.memoryDetailPrimary, renderMemoryTextWithNoteRefs(primaryText));
+            const fallbackText = primaryText || "当前没有可显示的正文。";
+            setInnerHtmlPreservingScroll(U.memoryDetailPrimary, renderMemoryTextWithNoteRefs(fallbackText));
         }
     }
     const secondaryText = String(preview.secondaryText || "").trim();

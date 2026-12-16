@@ -1532,6 +1532,47 @@ def test_consolidation_records_survive_into_the_memory_surfaces() -> None:
     assert "ref:note_local_env" in blocks
 
 
+def test_reflux_records_survive_into_the_memory_surfaces() -> None:
+    """A reflux batch is a machine settlement with no payload; it must still read as one,
+    not fall through to the add template or an empty 已应用 card."""
+    result = _run_app_script(
+        """
+        const item = {
+          batch_id: "reflux_d05454857b25",
+          op: "reflux",
+          source_op: "reflux",
+          status: "applied",
+          processed_at: "2026-12-16T13:17:37+08:00",
+          payload_texts: [""],
+          changes: [
+            { type: "reflux", memory_id: "TfQ1DbIf", content: "退场记忆的正文", passed_count: 0, refresh_count: 0, last_touched_at: "2026-12-16T13:17:37+08:00", rendered_chars: 64 },
+            { type: "reflux", memory_id: "Ppz9QoML", passed_count: 2, refresh_count: 1, last_touched_at: "2026-12-16T13:00:00+08:00", rendered_chars: 69 },
+          ],
+        };
+
+        __out.cardHtml = context.__testExports.renderMemoryProcessedCard(item);
+        __out.label = context.__testExports.memoryProcessedOpLabel(item);
+        __out.blocks = context.__testExports.renderMemoryChangeList(item.changes);
+        """,
+        ["renderMemoryProcessedCard", "memoryProcessedOpLabel", "renderMemoryChangeList"],
+    )
+
+    card_html = str(result["cardHtml"])
+    assert 'data-op="reflux"' in card_html
+    assert "记忆回流" in card_html
+    assert str(result["label"]) == "记忆回流"
+
+    blocks = str(result["blocks"])
+    assert "新增内容" not in blocks, "reflux records must not fall through to the add template"
+    assert "记忆回流" in blocks
+    assert "退场记忆的正文" in blocks
+    assert "TfQ1DbIf" in blocks
+    assert "占用 64 字" in blocks
+    assert "回到常驻块" in blocks
+    # 老台账没存正文时仍按读数说清这一笔，不留一个只有 ID 的空块
+    assert "占用 69 字" in blocks
+
+
 def test_memory_operation_chips_use_one_color_per_operation() -> None:
     css = (REPO_ROOT / "g3ku/web/frontend/org_graph.css").read_text(encoding="utf-8")
     colors = {}
@@ -1553,11 +1594,12 @@ def test_memory_operation_chips_use_one_color_per_operation() -> None:
         "note_reaped",
         "category_note",
         "consolidate",
+        "reflux",
         "category_purge",
         "compress_for_capacity",
         "nochange",
     }
-    assert len(set(colors.values())) == 10
+    assert len(set(colors.values())) == 11
     assert colors["delete"] == colors["category_purge"] == "var(--ui-danger)"
     assert colors["rewrite"] == "var(--ui-warning)"
     assert colors["add"] == "var(--ui-success)"
@@ -1567,6 +1609,8 @@ def test_memory_operation_chips_use_one_color_per_operation() -> None:
     # 容量降级是机器把渲染换成摘要，谁也没改内容；玫红是这套调色板唯一空着的色相，
     # 用灰色就会和"回收 Note"看起来像同一件事。
     assert colors["compress_for_capacity"] == "#be185d"
+    # 记忆回流与记忆退场成对：同一条正文在常驻块与归并区之间来回，紫色对退场的黄。
+    assert colors["reflux"] == "#7c3aed"
     # 无变化不与任何操作共用色：它什么也没发生
     assert colors["nochange"] == "var(--ui-text-secondary)"
     assert css.count("--ui-retire:") == 2

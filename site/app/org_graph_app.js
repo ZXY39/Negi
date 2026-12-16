@@ -13942,6 +13942,7 @@ const MEMORY_OP_KINDS = {
     note_reaped: { label: "回收 Note", icon: "trash-2" },
     category_note: { label: "归并记忆", icon: "notebook-pen" },
     consolidate: { label: "记忆退场", icon: "pencil" },
+    reflux: { label: "记忆回流", icon: "undo-2" },
     category_purge: { label: "摘除分类导航", icon: "trash-2" },
     compress_for_capacity: { label: "容量降级", icon: "arrow-down-wide-narrow" },
 };
