@@ -22,3 +22,9 @@
 ## 脚本兼容性备注
 
 - 并入的 `scripts/export_utils.py` 已保留 Windows 控制台编码容错与 CLI 参数转发修正，可在当前仓库环境中抽样导出示例 skill。
+
+## 上游摘编来源
+
+- `references/skill-writing-guide.md`、`references/skill-eval-loop.md`：摘编自 Anthropic 官方 `anthropics/skills` → `skills/skill-creator/SKILL.md`（commit `c82f95bc9d46711013adb11f692b915f559ce0`）。
+- `references/skill-audit.md`：摘编自社区 `FrancyJGLisboa/agent-skills-platform` v6.1.0 → `references/skill-audit.md`（commit `0c6900a0597622791d1daaafc1c19b2fead0e8d4`）。
+- 未引入上游脚本；正文以 Negi 现行机制为准（候选名单 `id | name | description` 按描述选、`resource.yaml` description 160 字符上限）。

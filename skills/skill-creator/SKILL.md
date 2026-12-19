@@ -54,7 +54,7 @@
 
 1. 先读 `references/tool-integration-workflow.md`
 2. 再读 `references/g3ku-resource-spec.md`
-3. 如涉及复杂工具接入，再参考 `skills/add-tool/SKILL.md`
+3. 如涉及复杂工具接入，可参考同实例的 `add-tool` skill（若已安装）
 
 ## 两条工作流的共同要求
 
@@ -63,6 +63,8 @@
 - 从现有仓库或 skill 迁移时，优先把关键参考资料镜像到本地 `references/`，不要只留下外链。
 - 资源落盘后必须实测加载：skill 走 `load_skill_context` 四态复核，tool 走 `load_tool_context`；load 成功只证明读路径可用，交付前还要真实调用一次，或在执行侧确认 `available` / `callable` / `repair_required`。遇到待修复先修复再交付，规则见 `references/g3ku-resource-spec.md`「创建后复核与修复（四态）」与「`requires` 声明与可用性探测」。
 - 不要留下 `TODO`、空函数、占位字段、`__pycache__` 或一次性导出产物。
+- 写主 `SKILL.md` 时照 `references/skill-writing-guide.md`（渐进加载三层、description 要写清触发情境、解释 why 不堆 MUST）；要验证 skill 好不好用，参照 `references/skill-eval-loop.md` 的评测闭环（with-skill vs baseline、断言、benchmark、description 触发优化）。
+- 用户指向一个**不是自己写的** skill 问能不能装时，照 `references/skill-audit.md` 的四问与裁决规则走。
 
 ## 参考路由
 
@@ -81,6 +83,9 @@
 - **跨平台兼容、安装与导出**：`references/cross-platform-guide.md`、`references/export-guide.md`、`references/upstream-README.md`、`references/upstream-SKILL.md`
 - **渐进学习 / AgentDB**：`references/agentdb-integration.md`
 - **示例 skill**：`references/examples/stock-analyzer/`
+- **skill 写作指南（Negi 版）**：`references/skill-writing-guide.md`
+- **skill 评测与迭代闭环（Negi 版）**：`references/skill-eval-loop.md`
+- **外来 skill 审计四问（Negi 版）**：`references/skill-audit.md`
 - **整合说明**：`references/adaptation-notes.md`
 
 ## 可复用脚本
