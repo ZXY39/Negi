@@ -3612,11 +3612,60 @@ function replaceMarkdownRefs(text, { image }, replacer) {
     return pieces.join("");
 }
 
+function backtickRunEnd(source, index) {
+    let cursor = index;
+    while (cursor < source.length && source[cursor] === "`") cursor += 1;
+    return cursor;
+}
+
+// 代码段按 CommonMark 配对：N 枚反引号开，下一个恰好 N 枚的串收尾，途中别的长度的
+// 串保持字面，落单的串也是字面。旧的 /`([^`\n]+)`/g 在双反引号上会错配，把整句
+// 正文吞进 <code>（会话 web:ceo-0907d7122739 实案）。不跨行：段落按行拼，跨行配对
+// 会把整段吞掉。后端按同一套规则保护代码区，两边必须一致。
+function tokenizeCodeSpans(text, tokens) {
+    const source = String(text ?? "");
+    let output = "";
+    let cursor = 0;
+    let index = 0;
+    while (index < source.length) {
+        if (source[index] !== "`") {
+            index += 1;
+            continue;
+        }
+        const openEnd = backtickRunEnd(source, index);
+        const width = openEnd - index;
+        let scan = openEnd;
+        let closeStart = -1;
+        while (scan < source.length && source[scan] !== "\n") {
+            if (source[scan] !== "`") {
+                scan += 1;
+                continue;
+            }
+            const runEnd = backtickRunEnd(source, scan);
+            if (runEnd - scan === width) {
+                closeStart = scan;
+                break;
+            }
+            scan = runEnd;
+        }
+        if (closeStart < 0) {
+            index = openEnd;
+            continue;
+        }
+        const closeEnd = backtickRunEnd(source, closeStart);
+        output += source.slice(cursor, index);
+        output += createMarkdownToken(tokens, `<code>${esc(source.slice(openEnd, closeStart))}</code>`);
+        cursor = closeEnd;
+        index = closeEnd;
+    }
+    return output + source.slice(cursor);
+}
+
 function renderInlineMarkdown(value, { allowLinks = true } = {}) {    let text = String(value ?? "");
     if (!text) return "";
     const tokens = [];
 
-    text = text.replace(/`([^`\n]+)`/g, (_match, code) => createMarkdownToken(tokens, `<code>${esc(code)}</code>`));
+    text = tokenizeCodeSpans(text, tokens);
     if (allowLinks) {
         text = replaceMarkdownRefs(text, { image: true }, (_match, alt, target) => {
             const parsed = splitMarkdownTarget(target);

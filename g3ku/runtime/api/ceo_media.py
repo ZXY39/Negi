@@ -234,6 +234,129 @@ _BARE_FILE_PATH_RE = re.compile(
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 # 围栏代码块里的路径是示例，不是引用：整块先收进占位符，避免被当成可点文件。
 _FENCED_CODE_RE = re.compile(r"```.*?```", re.S)
+_FENCE_OPEN_RE = re.compile(r"^```([\w-]+)?\s*$")
+
+
+def _backtick_run_end(text: str, index: int) -> int:
+    size = len(text)
+    while index < size and text[index] == "`":
+        index += 1
+    return index
+
+
+def commonmark_code_spans(text: str) -> list[tuple[int, int]]:
+    """Code-span ranges (delimiters included) paired the way CommonMark pairs them.
+
+    A run of N backticks closes at the next run of exactly N; runs of any other
+    length in between stay literal, and a run without a partner is literal text.
+    Spans never cross a newline: the frontend renders every code span on one
+    line, so a pair that would swallow a line break stays plain backticks.
+    """
+    source = str(text or "")
+    size = len(source)
+    spans: list[tuple[int, int]] = []
+    index = 0
+    while index < size:
+        if source[index] != "`":
+            index += 1
+            continue
+        open_end = _backtick_run_end(source, index)
+        width = open_end - index
+        cursor = open_end
+        close_start = -1
+        while cursor < size and source[cursor] != "\n":
+            if source[cursor] != "`":
+                cursor += 1
+                continue
+            run_end = _backtick_run_end(source, cursor)
+            if run_end - cursor == width:
+                close_start = cursor
+                break
+            cursor = run_end
+        if close_start < 0:
+            index = open_end
+            continue
+        close_end = _backtick_run_end(source, close_start)
+        spans.append((index, close_end))
+        index = close_end
+    return spans
+
+
+def _fenced_block_ranges(text: str) -> list[tuple[int, int]]:
+    """Fence ranges the way the frontend splits blocks, unclosed fences included."""
+    source = str(text or "")
+    lines = source.split("\n")
+    offsets: list[int] = []
+    offset = 0
+    for line in lines:
+        offsets.append(offset)
+        offset += len(line) + 1
+    ranges: list[tuple[int, int]] = []
+    index = 0
+    while index < len(lines):
+        if not _FENCE_OPEN_RE.match(lines[index]):
+            index += 1
+            continue
+        start = offsets[index]
+        cursor = index + 1
+        while cursor < len(lines) and not lines[cursor].startswith("```"):
+            cursor += 1
+        end_line = cursor + 1 if cursor < len(lines) else len(lines)
+        end = offsets[end_line] - 1 if end_line < len(lines) else len(source)
+        ranges.append((start, end))
+        index = end_line
+    return ranges
+
+
+def code_region_ranges(text: str) -> list[tuple[int, int]]:
+    """Every region the frontend can render as code, merged and ordered.
+
+    The union is deliberate: the frontend escapes a code region wholesale, so
+    anything injected inside one is never parsed as markdown and shows up as
+    literal text. Both pairings are covered because a browser may still be
+    running the older single-backtick scanner.
+    """
+    source = str(text or "")
+    ranges: list[tuple[int, int]] = []
+    ranges.extend((match.start(), match.end()) for match in _FENCED_CODE_RE.finditer(source))
+    ranges.extend(_fenced_block_ranges(source))
+    ranges.extend((match.start(), match.end()) for match in _INLINE_CODE_RE.finditer(source))
+    ranges.extend(commonmark_code_spans(source))
+    ranges.sort()
+    merged: list[tuple[int, int]] = []
+    for start, end in ranges:
+        if merged and start <= merged[-1][1]:
+            if end > merged[-1][1]:
+                merged[-1] = (merged[-1][0], end)
+            continue
+        merged.append((start, end))
+    return merged
+
+
+def _minted_viewer_url_inside_code(original: str, rewritten: str) -> bool:
+    """Whether a viewer URL this call minted ended up inside a code region.
+
+    Tokens are minted per call, so a URL absent from ``original`` is ours. One
+    landing in a code region would print the signed link — and the absolute path
+    inside it — as text in the bubble.
+    """
+    for start, end in code_region_ranges(rewritten):
+        segment = rewritten[start:end]
+        for match in re.finditer(re.escape(VIEWER_ROUTE) + r"\?token=[A-Za-z0-9._-]+", segment):
+            if match.group(0) not in original:
+                return True
+    return False
+
+
+def _markdown_label(value: str) -> str:
+    # 反引号会让前端先切出代码段，把整条链接连同签名 URL 一起转义成文本。
+    return str(value or "").replace("`", "")
+
+
+def _markdown_target_is_safe(value: str) -> bool:
+    # 目标里出现 `)` / 换行 / 引号 / 反引号时，前端解析会断在中间，剩下的半截
+    # 连同签名 URL 会以字面文本漏出来。
+    return not any(char in str(value or "") for char in '`)\n"')
 
 # 渠道车道把「语法像本地引用、这一发却没出去」的原因带回给模型：下一轮由
 # `[RUNTIME_NOTICE]` 点名（台账见 `g3ku/runtime/skill_roster_notice.py`）。
@@ -625,36 +748,6 @@ def rewrite_assistant_media_content(session_id: str, content: Any) -> Any:
         placeholders.append(markdown)
         return f"\x00{len(placeholders) - 1}\x00"
 
-    def replace_image(match: _MarkdownRefMatch) -> str:
-        alt, target = match.group(1), match.group(2)
-        raw_src = _TITLE_RE.sub("", target).strip()
-        source = _resolve_local_source(raw_src, None)
-        if source is None or not source.is_file():
-            return match.group(0)
-        if is_raster_image(source.name):
-            url = original_view_url(source)
-            if source.suffix.lower() in _ANIMATED_RASTER_SUFFIXES:
-                staged = _stage_animated_original(session_id, source)
-                if staged is None:
-                    return match.group(0)
-                return stash(f'![{alt}]({staged} "{url}")')
-            thumb = _stage_thumbnail(session_id, source)
-            if thumb is None:
-                return match.group(0)
-            return stash(f'![{alt}]({thumb} "{url}")')
-        # 非图片保留 `![]` 形状：前端靠 src 位的文件名判类型（预览 or 保存），
-        # 改成普通链接会把扩展名一起丢掉，点开就只能下载。
-        return stash(f'![{alt or source.name}]({source.name} "{original_view_url(source)}")')
-
-    def replace_link(match: _MarkdownRefMatch) -> str:
-        label, target = match.group(1), match.group(2)
-        raw_src = _TITLE_RE.sub("", target).strip()
-        source = _resolve_local_source(raw_src, None)
-        if source is None or not source.is_file():
-            return match.group(0)
-        # 和图片一样收进占位符：裸路径那一遍不该再看见链接里的 URL。
-        return stash(f"[{label}]({original_view_url(source)})")
-
     def signed_file_link(raw: str) -> str:
         # 门槛先按形状挡一次：行内代码里大量是命令/标识符，没必要为它们碰磁盘。
         candidate = str(raw or "").strip()
@@ -665,21 +758,72 @@ def rewrite_assistant_media_content(session_id: str, content: Any) -> Any:
             return ""
         return f"[{candidate}]({original_view_url(source)})"
 
-    def replace_inline_code(match: re.Match[str]) -> str:
-        # `` `output/x.md` `` → chip：反引号连同内容一起换掉，不再留代码样式。
-        # 生成的链接先收进占位符，否则下一遍裸路径扫描会把 label 里的路径又包一层。
-        link = signed_file_link(match.group(1))
-        return stash(link) if link else match.group(0)
+    # 代码区整段先收进占位符：图片 / 链接 / 裸路径三遍都不许往里注入语法，否则前端
+    # 把代码段整体转义，签名 URL 连同里面的绝对路径一起以字面文本摊在气泡里
+    # （会话 web:ceo-0907d7122739 实案）。只有「整段恰好是一个代码段」的那几段才把
+    # 反引号连同内容换成 chip：删掉整段定界符不会改变别处的配对，只删一半反而会把
+    # 链接留在代码区里。
+    code_spans = set(commonmark_code_spans(content))
+    pieces: list[str] = []
+    cursor = 0
+    for start, end in code_region_ranges(content):
+        pieces.append(content[cursor:start])
+        if (start, end) in code_spans:
+            width = _backtick_run_end(content, start) - start
+            link = signed_file_link(content[start + width : end - width])
+            if link:
+                pieces.append(stash(link))
+                cursor = end
+                continue
+        pieces.append(stash(content[start:end]))
+        cursor = end
+    pieces.append(content[cursor:])
+    text = "".join(pieces)
+
+    def replace_image(match: _MarkdownRefMatch) -> str:
+        alt, target = _markdown_label(match.group(1)), match.group(2)
+        raw_src = _TITLE_RE.sub("", target).strip()
+        source = _resolve_local_source(raw_src, None)
+        if source is None or not source.is_file():
+            return match.group(0)
+        if is_raster_image(source.name):
+            url = original_view_url(source)
+            if source.suffix.lower() in _ANIMATED_RASTER_SUFFIXES:
+                staged = _stage_animated_original(session_id, source)
+                if staged is None or not _markdown_target_is_safe(str(staged)):
+                    return match.group(0)
+                return stash(f'![{alt}]({staged} "{url}")')
+            thumb = _stage_thumbnail(session_id, source)
+            if thumb is None or not _markdown_target_is_safe(str(thumb)):
+                return match.group(0)
+            return stash(f'![{alt}]({thumb} "{url}")')
+        # 非图片保留 `![]` 形状：前端靠 src 位的文件名判类型（预览 or 保存），
+        # 改成普通链接会把扩展名一起丢掉，点开就只能下载。
+        if not _markdown_target_is_safe(source.name):
+            return match.group(0)
+        return stash(f'![{alt or source.name}]({source.name} "{original_view_url(source)}")')
+
+    def replace_link(match: _MarkdownRefMatch) -> str:
+        label, target = _markdown_label(match.group(1)), match.group(2)
+        raw_src = _TITLE_RE.sub("", target).strip()
+        source = _resolve_local_source(raw_src, None)
+        if source is None or not source.is_file():
+            return match.group(0)
+        # 和图片一样收进占位符：裸路径那一遍不该再看见链接里的 URL。
+        return stash(f"[{label}]({original_view_url(source)})")
 
     def replace_bare_path(match: re.Match[str]) -> str:
         return signed_file_link(match.group(1)) or match.group(0)
 
-    text = _FENCED_CODE_RE.sub(lambda m: stash(m.group(0)), content)
     text = _MD_IMAGE_RE.sub(replace_image, text)
     text = _MD_LINK_RE.sub(replace_link, text)
-    text = _INLINE_CODE_RE.sub(replace_inline_code, text)
     text = _BARE_FILE_PATH_RE.sub(replace_bare_path, text)
-    return _PLACEHOLDER_RE.sub(lambda m: placeholders[int(m.group(1))], text)
+    rewritten = _PLACEHOLDER_RE.sub(lambda m: placeholders[int(m.group(1))], text)
+    if _minted_viewer_url_inside_code(content, rewritten):
+        # 兜底：注入点漏进了前端会转义的区间，宁可不改写也不能把签名 URL 印出来。
+        logger.warning("ceo media rewrite skipped: a minted viewer url landed in a code region")
+        return content
+    return rewritten
 
 
 def render_assistant_reply_media(session_id: str, content: Any) -> Any:

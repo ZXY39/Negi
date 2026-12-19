@@ -771,3 +771,76 @@ def test_extract_attachments_reports_malformed_local_markdown_reference(tmp_path
     assert failures == [
         {"key": str(tmp_path / "gone.md"), "reason": ceo_media.MEDIA_REF_MISSING}
     ]
+
+
+def _make_code_region_tree(tmp_path: Path) -> None:
+    for rel in (
+        "g3ku/resources/description_limits.py",
+        "g3ku/resources/registry.py",
+        "skills/skill-creator/scripts/validate.py",
+        "output/note.md",
+    ):
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+
+
+def test_code_regions_never_receive_injected_viewer_urls(monkeypatch, tmp_path):
+    """前端把代码段整体转义成 <code>：注入进去的签名 URL 会连同里面的绝对路径一起
+    以字面文本摊在气泡里（会话 web:ceo-0907d7122739 实案）。行内代码里带行号或命令
+    前缀的路径、双反引号段、以及写在反引号里的 markdown 引用都不得被改写。"""
+    monkeypatch.chdir(tmp_path)
+    _make_code_region_tree(tmp_path)
+
+    content = (
+        "上限见 `g3ku/resources/description_limits.py:28`；"
+        "跑 `python skills/skill-creator/scripts/validate.py`；"
+        "格式 `` `id` | name | description ``；"
+        "引用 `![图](output/note.md)`。"
+    )
+    rewritten = ceo_media.rewrite_assistant_media_content("sess_code", content)
+
+    assert ceo_media.VIEWER_ROUTE not in rewritten
+    assert rewritten == content
+
+
+def test_minted_viewer_urls_never_land_in_a_code_region(monkeypatch, tmp_path):
+    """不变式：改写后，任何本次铸造的签名 URL 都不得落在前端会当代码渲染的区间里。"""
+    monkeypatch.chdir(tmp_path)
+    _make_code_region_tree(tmp_path)
+    weird = tmp_path / "we`ird.md"
+    weird.write_text("x", encoding="utf-8")
+
+    cases = [
+        "见 output/note.md 与 `output/note.md:12`。",
+        "`` `id` | name `` 后接 output/note.md",
+        "未闭合围栏 ```\noutput/note.md",
+        "落单反引号 ` 与 output/note.md",
+        "![al`t](output/note.md)",
+        f"![怪名]({weird})",
+        "见 g3ku/resources/registry.py 与 `g3ku/resources/registry.py:147`。",
+    ]
+    url_re = re.compile(re.escape(ceo_media.VIEWER_ROUTE) + r"\?token=[A-Za-z0-9._-]+")
+
+    for index, case in enumerate(cases):
+        rewritten = ceo_media.rewrite_assistant_media_content(f"sess_inv_{index}", case)
+        for start, end in ceo_media.code_region_ranges(rewritten):
+            for url in url_re.findall(rewritten[start:end]):
+                assert url in case, (case, rewritten)
+
+
+def test_guard_detects_a_minted_url_inside_a_code_region():
+    minted = ceo_media.VIEWER_ROUTE + "?token=body.signature"
+
+    assert ceo_media._minted_viewer_url_inside_code("原文", f"见 `{minted}`") is True
+    # 原文里本来就有的 URL 不是这一发铸造的，不算注入。
+    assert ceo_media._minted_viewer_url_inside_code(f"见 `{minted}`", f"见 `{minted}`") is False
+
+
+def test_rewrite_falls_back_to_the_raw_text_when_the_guard_trips(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    _make_code_region_tree(tmp_path)
+    monkeypatch.setattr(ceo_media, "_minted_viewer_url_inside_code", lambda *_: True)
+
+    content = "见 output/note.md。"
+    assert ceo_media.rewrite_assistant_media_content("sess_guard", content) == content
