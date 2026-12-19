@@ -54,7 +54,7 @@
 
 参数：
 - `domain: string`
-  - 必填：这一批落到哪个记忆域（`d1` / `d2` …）。行号、note 名与字符预算都以该域自己的记忆块为准
+  - 这一批落到哪个记忆域（`d1` / `d2` …）；省略时落在本请求排进的那个域。行号、note 名与字符预算都以该域自己的记忆块为准
   - 要改多个域就每个域各交一次；每个域各自暂存、各自预览
 - `adds?: Array<{ content: string, minimal_memory: string, decision_source: "user" | "self", note_ref?: string }>`
   - 仅用于“独立的新记忆”
