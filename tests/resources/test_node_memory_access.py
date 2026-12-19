@@ -422,7 +422,7 @@ def test_memory_head_refreshes_on_scope_signature_change() -> None:
     assert changed.startswith("memory-2")
     assert "## 记忆块的上下文" in changed
     assert "## 记忆域" in changed
-    assert "`scope` 参数在本会话作废" in changed
+    assert "本会话的记忆变更只会落在它自己的私有记忆里" in changed
     assert len(calls) == 2
 
 

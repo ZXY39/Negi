@@ -4234,7 +4234,7 @@ class ReActToolLoop:
         return (
             '## 记忆域\n'
             '- 本会话已被隔离全局记忆：读不到全局长期记忆，也写不进全局记忆。\n'
-            '- `memory_update` 的 `scope` 参数在本会话作废：填 `global` 或 `private` 都只会写私有记忆。'
+            '- 本会话的记忆变更只会落在它自己的私有记忆里。'
         )
 
     @staticmethod

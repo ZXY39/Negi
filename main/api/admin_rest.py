@@ -4012,16 +4012,15 @@ async def get_memory_local_sync_sessions():
 
 
 def _memory_isolation_switch_action_text(*, isolated: bool) -> str:
-    """切换通知的正文：读写两侧后果 + `scope` 参数是否作废，一次说清。"""
+    """切换通知的正文：读写两侧后果，一次说清。"""
     if isolated:
         return (
             "isolated this session from global memory: it can no longer read or write global "
-            "long-term memory, and the `scope` argument of `memory_update` has no effect here — "
-            "every memory change lands in this session's private memory"
+            "long-term memory, so every memory change lands in this session's private memory"
         )
     return (
         "re-enabled global memory for this session: it can read and write global long-term "
-        "memory again, and `memory_update` with `scope=\"global\"` writes global memory"
+        "memory again"
     )
 
 

@@ -1,7 +1,7 @@
 schema_version: 1
 kind: tool
 name: memory_update
-description: "Queue a long-term memory change; do not edit `memory/` files. One call covers many needs, but it targets one area: the resident block (plain language, no ids) or retired memories (ids from memory_search's `retired_memory_id`). Fill at least one side; when both need a change, make two calls. `scope` picks the memory domain: `global`, the shared default, for content any session or task can reuse; `private` for content only the current session or task can use — temporary ids, addresses or workarounds that mean nothing once shared or once the task ends. An id whose memory already came back to the resident block is queued as an ordinary resident request. This only submits it—never say it is saved, revised or removed."
+description: "Queue a long-term memory change; do not edit `memory/` files. One call covers many needs, but it targets one area: the resident block (plain language, no ids) or retired memories (ids from memory_search's `retired_memory_id`). Fill at least one side; when both need a change, make two calls. Say in plain language what should be remembered, revised or forgotten: the memory agent reads the same memory this session sees and decides which memory domain the change belongs to, so there is no domain argument to pick. An id whose memory already came back to the resident block is queued as an ordinary resident request. This only submits it—never say it is saved, revised or removed."
 tool_result_delivery_contract: runtime_managed
 source:
   type: ''
@@ -35,14 +35,6 @@ parameters:
       items:
         type: string
       description: "Ids of retired memories, copied from `retired_memory_id` in a memory_search answer. Do not invent ids and do not pass ids of resident memories."
-    scope:
-      type: string
-      enum:
-        - global
-        - private
-      description: "Memory domain this change belongs to. Use `global` for content any session or task can reuse — it is shared by default. Use `private` for content only the current session or task can use, where sharing it or keeping it after the task ends makes no sense, such as a temporary id, an address, or a workaround that only helps this task. In a session isolated from global memory this argument has no effect: the change always lands in the private domain."
-  required:
-    - scope
 exposure:
   agent: true
   main_runtime: true

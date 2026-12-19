@@ -11,15 +11,12 @@ Queue a durable long-term memory request in natural language.
 
 - `content`: the raw memory request about the resident block, for example: `以后回复先给结论` or `忘掉我喜欢简洁回答这条偏好`.
 - `retired_content` + `retired_memory_ids`: a request about memories that already left the resident block. The ids come from `retired_memory_id` in a `memory_search` answer; say in `retired_content` what to revise in them or why one of them goes.
-- `scope`: `global` or `private`. Required on every call.
 - Fill at least one side. When the resident block and retired memories both need a change, make two calls.
 
-## Choosing `scope`
+## Where the change lands
 
-- `global` — content any session or task can reuse; this is the shared default.
-- `private` — content only the current session or task can use: once shared, or once the task ends, it means nothing. Typical cases: a temporary id or address, or a workaround that only helps the current task.
-- Judge by the memory itself, not by who said it: a rule the operator wants every session to follow is `global`; a fact that only makes sense inside this conversation, this group or this task is `private`.
-- In a session that is isolated from global memory, this argument has no effect: whatever you pass, the change lands in that session's private memory. The tool result says so when it happens.
+- There is no domain argument. Say what should be remembered, revised or forgotten; the memory agent reads the same memory this session sees and picks the memory domain itself.
+- Say the scope in words when it matters: a rule the operator wants every session to follow is shared; a fact that only makes sense inside this conversation, this group or this task belongs to that conversation only. The agent decides from the request and the memory it can read.
 
 ## Important Rules
 

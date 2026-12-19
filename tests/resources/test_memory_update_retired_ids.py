@@ -161,7 +161,6 @@ def test_an_id_is_routed_to_the_domain_that_owns_it() -> None:
         tool,
         retired_content="把这条记忆里的端口改成 8799",
         retired_memory_ids=["abc"],
-        scope="private",
         __g3ku_runtime={"session_key": "cli:demo", "memory_view": _view(private, global_manager)},
     )
 
@@ -169,4 +168,3 @@ def test_an_id_is_routed_to_the_domain_that_owns_it() -> None:
     assert private.retired_calls == []
     assert len(global_manager.retired_calls) == 1
     assert global_manager.retired_calls[0]["memory_domain"] == "global"
-    assert "scope_note" in payload["retired_requests"][0]

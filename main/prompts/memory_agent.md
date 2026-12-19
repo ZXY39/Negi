@@ -10,11 +10,13 @@
 
 1. 基于当前记忆正文和待处理记忆，判断哪些旧记忆应保留、改写、删除，哪些候选才允许新增。
 2. 仅在需要时读取已有 note。
-3. 将最终决定通过 `memory_apply_batch` 一次交清所有记忆与 note 变更。
+3. 判断这条请求该落到哪个记忆域：可复用的写全局域，只对某个会话/任务有意义的写它自己的私有域。
+4. 将最终决定通过 `memory_apply_batch` 交清：一个域交一次，要改多个域就每个域各交一次。
 
 ## 你会收到
 
-- 当前记忆完整行卡：每张卡两行，第一行是 `行号 memory_id 来源 [note_ref=<真实 ref>] created_at=... updated_at=...`，第二行是 `memory_body: 完整正文`；正文始终保持存储原文，若正文没有提到归属 note，第一行才附 `note_ref=`，已含则不重复
+- 本轮可写的记忆域清单（`d1=全局记忆`、`d2=会话私有记忆（…）`…）：这就是来源会话读得到的全部记忆，按域分块给出，**行号只在该域内有效**
+- 每个域各自的当前记忆完整行卡：每张卡两行，第一行是 `行号 memory_id 来源 [note_ref=<真实 ref>] created_at=... updated_at=...`，第二行是 `memory_body: 完整正文`；正文始终保持存储原文，若正文没有提到归属 note，第一行才附 `note_ref=`，已含则不重复
   - 时间只到分钟；`created_at` 是首次写入，`updated_at` 是正文上次实际变化。note 新鲜度看 `note_updated_at`，不拿它当行级权威时间
   - 不展示压缩状态或最小记忆；一条记忆用行号指代，行号直接读，不要自己数
 - 人设描述：一行指针 `人设描述：ref=note_persona`，正文按需读；它不是普通记忆行，没有行号。改人设时写入 key 就是 `note_persona`，不要把读取句柄拼成 `note_<句柄>` 这样的新名字
@@ -24,7 +26,7 @@
 
 ## 可用工具列表和参数详情
 
-### `memory_read_note(ref)`
+### `memory_read_note(ref, domain?)`
 
 用途：
 - 读取一个已有 note 的正文。
@@ -33,22 +35,27 @@
 - `ref: string`
   - 必填
   - 两种写法都认：note 文件名（不带 `.md`，例如 `note_policy`），或长期记忆正文里 `note:` 后面那串句柄
+- `domain: string`
+  - 可选：域 id（如 `d1`）。留空时按来源会话的读法解析（它自己的域优先，再全局）
 
 何时使用：
 - 你准备改写、删除、合并一条引用了 note 的旧记忆时
 - 你准备复用、压缩、重写 note 内容时
 - 你无法只靠摘要正文判断 note 是否仍然有效时
 
-### `memory_read_entry(line)`
+### `memory_read_entry(line, domain?)`
 
-- 读取与普通回合、dream 相同的完整行卡；未展开的行先用它读正文再操作。
+- 读取与普通回合、dream 相同的完整行卡；未展开的行先用它读正文再操作。行号属于某个域，跨域读会读错行，用 `domain` 指明是哪个域的行。
 
-### `memory_apply_batch(...)`
+### `memory_apply_batch(domain, ...)`
 
 用途：
-- 唯一提交工具；含删除或 note 写入的批次确认走 `memory_apply_confirm`（另一个工具），纯新增与改写提交即落地
+- 唯一提交工具；一次只落一个域，含删除或 note 写入的批次确认走 `memory_apply_confirm`（另一个工具），纯新增与改写提交即落地
 
 参数：
+- `domain: string`
+  - 必填：这一批落到哪个记忆域（`d1` / `d2` …）。行号、note 名与字符预算都以该域自己的记忆块为准
+  - 要改多个域就每个域各交一次；每个域各自暂存、各自预览
 - `adds?: Array<{ content: string, minimal_memory: string, decision_source: "user" | "self", note_ref?: string }>`
   - 仅用于“独立的新记忆”
   - `decision_source` 必填：`user` = 用户在本轮明确要求记住，`self` = 你自主复核提炼。该值只决定来源标记，不决定写法（写法按内容类型选，见「记忆写法规范」），也不影响这条记忆能活多久
@@ -127,6 +134,7 @@
 - 只有新增（`adds`）与改写（`rewrites`）的批次**提交即落地**，不需要确认
 - 回执 `warnings` 里出现「与第 N 行相似度 x.xx」时，这条 add 多半是重复：改交 `rewrites`（覆盖旧行）或 `deletes` 后再 `add`，重交即可；确实是有别于旧行的新事实才 `memory_apply_confirm()`
 - 含 `deletes` / `note_upserts` / `note_edits` / `note_section_updates` 的批次必须先读预览再确认：交上 `memory_apply_batch` 后你会拿到这份批次**落库后的正文 diff**（`preview`）与计数，此时什么都没写进库
+- `memory_apply_confirm()` 一次确认本轮所有已暂存的域（回执里的 `domains` 列出确认了哪些），不用按域各调一次
 - 读那份 diff：行号对不对、要留的记忆有没有被误删、正文是不是你要的形状。有删除时再读 `deletion_impact`：被删正文、替代正文、双时间、source、authority/scope 证据、scope hints 与替代行 note 清单。确认无误再调一次 `memory_apply_confirm()`（只调一次），批次才落地
 - 只改 note 的批次（`note_upserts` / `note_edits` / `note_section_updates`）一样要确认：它们的常驻行 diff 恒为空，要读的是预览里的 `notes_changed`、`note_edit_preview` 与 `note_section_preview`（旧段/替代段完整正文、状态、scope 与 evidence）。标题 anchor 会覆盖到下一个同级或更高级标题，没有下一标题时覆盖到文末，不能把它当成只替换标题。收到回执说"没有变化、不需要确认"只可能是零变更批次，出现这种回执而你的批次明明改了东西，先 `memory_read_note` 核对现状再决定，不要原样重交
 - 预览不对就改完重交：后一版覆盖前一版并作废上一版的确认，重交后要重新读 diff、重新确认
@@ -243,7 +251,7 @@
 
 ### 6. 提交纪律
 
-- 用 `memory_apply_batch` 一次交清所有修改。
+- 用 `memory_apply_batch` 交清所有修改：一个域交一次，多个域就每个域各交一次，最后调一次 `memory_apply_confirm()`。
 - 本轮无需任何变更时提交 `noop_reason`；delete 批次的目标已不在正文时提交 `already_satisfied`，不要用 `noop_reason`。
 - 需要读 note 时先读，再决定如何处理。
 

@@ -219,7 +219,7 @@ def test_isolation_switch_records_one_passive_notice_per_real_change(monkeypatch
     assert entry["audience"] == "all"
     assert entry["scope"] == "session:ext:bridge:dm-owner"
     assert "isolated this session from global memory" in entry["action"]
-    assert "`scope` argument of `memory_update` has no effect here" in entry["action"]
+    assert "every memory change lands in this session's private memory" in entry["action"]
 
     # 反方向再切回来：解除隔离也发一条，措辞说回全局可读可写。
     recorded.clear()

@@ -2077,6 +2077,9 @@ class _MemoryAttemptResult:
     request_artifacts: list[dict[str, Any]] = field(default_factory=list)
     # 本批各轮 model 调用真实走过的 ref（按顺序去重，末位=最后一次答话的那颗）。
     attempted_chain: list[str] = field(default_factory=list)
+    # 多域写入：这一轮可写的域与每个域自己的暂存会话（单域车道为 None）。
+    domain_entries: list[dict[str, Any]] | None = None
+    domain_sessions: dict[str, _MemoryToolSession] | None = None
 
 
 @dataclass(slots=True)
@@ -6437,6 +6440,8 @@ class MemoryManager:
     ) -> _MemoryAttemptResult:
         consolidation = lane in {"consolidate", "keyword_backfill"}
         retired_edit = lane == "retired_edit"
+        domain_entries: list[dict[str, Any]] | None = None
+        domain_sessions: dict[str, _MemoryToolSession] | None = None
         if retired_edit:
             offered_ids = [
                 str(memory_id or "").strip()
@@ -6513,18 +6518,30 @@ class MemoryManager:
                         for item in list(payload.get("note_refs") or [])
                         if str(item or "").strip()
                     }
-            tools = self._memory_agent_tools(session)
-            system_prompt = self._memory_agent_system_prompt(batch_op=session.batch_op)
             if session.batch_op == "dream":
+                tools = self._memory_agent_tools(session)
+                system_prompt = self._memory_agent_system_prompt(batch_op=session.batch_op)
                 user_prompt = self._dream_agent_user_prompt(
                     batch=batch,
                     snapshot_text=before_text,
                     repair_reason=repair_reason,
                 )
             else:
-                user_prompt = self._memory_agent_user_prompt(
+                # 写车道：记忆 agent 看到来源侧读得到的全部域，自己决定落到哪个域。
+                domain_entries = self._memory_batch_domains(batch)
+                domain_sessions: dict[str, _MemoryToolSession] = {}
+                for entry in domain_entries:
+                    if entry["manager"] is not None:
+                        domain_sessions[entry["id"]] = self._memory_domain_session(entry["manager"], batch)
+                tools = self._memory_agent_domain_tools(
                     batch=batch,
-                    snapshot_text=before_text,
+                    domains=domain_entries,
+                    sessions=domain_sessions,
+                )
+                system_prompt = self._memory_agent_system_prompt(batch_op=session.batch_op)
+                user_prompt = self._memory_agent_user_prompt_domains(
+                    batch=batch,
+                    domains=domain_entries,
                     repair_reason=repair_reason,
                 )
         tool_schemas = [item.openai_schema() for item in list(tools or [])]
@@ -6616,7 +6633,10 @@ class MemoryManager:
                             "name": str(tool_call.get("name") or ""),
                         }
                     )
-                if self._memory_batch_is_final(
+                if domain_sessions is not None:
+                    if self._memory_domain_batches_final(domain_sessions, hop_results):
+                        break
+                elif self._memory_batch_is_final(
                     session, hop_results, consolidation=consolidation, retired_edit=retired_edit
                 ):
                     break
@@ -6628,6 +6648,8 @@ class MemoryManager:
             final_text=final_text,
             request_artifacts=request_artifacts,
             attempted_chain=attempted_chain,
+            domain_entries=domain_entries,
+            domain_sessions=domain_sessions,
         )
 
     @staticmethod
@@ -8868,6 +8890,7 @@ class MemoryManager:
         attempt_count: int = 0,
         validated: _MemoryValidatedWrite | None = None,
         validated_writes: list[_MemoryValidatedWrite] | None = None,
+        written_domains: list[dict[str, Any]] | None = None,
         dream_sweep: dict[str, Any] | None = None,
         provider_request_ids: list[str] | None = None,
         request_artifact_paths: list[str] | None = None,
@@ -8908,6 +8931,12 @@ class MemoryManager:
             # 与上面的 usage 合计同源：只数 provider 回包里真给了 token 的那几发。
             "usage_counted_requests": int(usage_counted_requests or 0),
         }
+        if written_domains:
+            # 多域写入：这一批真正落到哪些域由记忆 agent 决定，台账按实际落写的域记，
+            # 而不是按请求当初排进的那个队列记。
+            payload["memory_domains"] = [str(item.get("domain") or "") for item in written_domains]
+            payload["domain_keys"] = [str(item.get("domain_key") or "") for item in written_domains]
+            payload["written_domains"] = [dict(item) for item in written_domains]
         # 处理时长：在飞请求有 processing_started_at；未处理就取消的请求退到 created_at，
         # 读面据此显示"处理时长"而不是把结束时点当开始时间。
         started_at = ""
@@ -10671,6 +10700,603 @@ class MemoryManager:
             )
         return tools
 
+    # ------------------------------------------------------------------
+    # 多域写入：记忆 agent 拿到来源侧读得到的全部域，自己决定这一批落到哪个域。
+    # 每个域一份独立的暂存会话，校验与提交都在那个域自己的 manager 上跑，
+    # 既有单域不变量（行号、note 归属、预算、镜像对账）一条不改。
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _memory_domain_label(kind: str, label: Any, scope_key: str) -> str:
+        name = str(label or "").strip() or str(scope_key or "").strip()
+        heading = {
+            "global": "全局记忆",
+            "session": "会话私有记忆",
+            "group": "群聊长期记忆",
+            "dm": "私聊长期记忆",
+            "task": "任务私有记忆",
+        }.get(str(kind or "").strip().lower(), "记忆域")
+        return f"{heading}（{name}）" if name and heading != "全局记忆" else heading
+
+    def _memory_self_domain_identity(self) -> tuple[str, str]:
+        kind = str(getattr(self, "scope_kind", "") or "").strip().lower()
+        if kind in {"", "local"}:
+            return "global", ""
+        return kind, Path(self.workspace).name
+
+    def _memory_batch_domains(self, batch: MemoryBatch) -> list[dict[str, Any]]:
+        """本批可写的记忆域，按来源侧看到记忆块的顺序：全局 → 会话私有 → 任务私有。
+
+        域还没落盘时 `manager` 为 None：读侧不建域，只有 agent 真往那个域提交时才建。
+        """
+
+        entries: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+
+        def _add(
+            kind: str,
+            scope_key: str,
+            label: str,
+            manager: Any,
+            factory: Any,
+            domain: str,
+            domain_key: str,
+        ) -> None:
+            key = (kind, scope_key)
+            if key in seen:
+                return
+            seen.add(key)
+            entries.append(
+                {
+                    "id": f"d{len(entries) + 1}",
+                    "kind": kind,
+                    "scope_key": scope_key,
+                    "label": label,
+                    "manager": manager,
+                    "factory": factory,
+                    "domain": domain,
+                    "domain_key": domain_key,
+                }
+            )
+
+        router = None
+        try:
+            from g3ku.runtime.memory_scope_router import active_memory_scope_router
+
+            router = active_memory_scope_router()
+        except Exception:
+            router = None
+
+        if router is not None:
+            for item in list(batch.items or []):
+                session_key = str(getattr(item, "session_key", "") or "").strip()
+                task_id = str(getattr(item, "task_id", "") or "").strip()
+                try:
+                    view = router.view_for_session(session_key, task_id=task_id)
+                except Exception:
+                    continue
+                if view.include_local_memory:
+                    _add(
+                        "global",
+                        "",
+                        "全局记忆",
+                        view.local_manager,
+                        lambda v=view: v.local_manager,
+                        "global",
+                        "global",
+                    )
+                private_kind = str(getattr(view, "private_kind", "") or "").strip()
+                private_key = str(getattr(view, "private_key", "") or "").strip()
+                if private_kind and private_key:
+                    _add(
+                        private_kind,
+                        private_key,
+                        self._memory_domain_label(
+                            private_kind, getattr(view, "private_label", ""), private_key
+                        ),
+                        view.session_domain_manager(create=False),
+                        lambda v=view: v.session_domain_manager(create=True),
+                        "private",
+                        f"{private_kind}:{private_key}",
+                    )
+                task_key = str(getattr(view, "task_domain_key", "") or "").strip()
+                if task_key:
+                    _add(
+                        "task",
+                        task_key,
+                        f"任务私有记忆（{task_id}）",
+                        view.task_domain_manager(create=False),
+                        lambda v=view: v.task_domain_manager(create=True),
+                        "private",
+                        task_key,
+                    )
+
+        # 队列宿主自身必须在场：没有会话信息的行（操作员直接提交）也要能落写。
+        self_kind, self_scope = self._memory_self_domain_identity()
+        _add(
+            self_kind,
+            self_scope,
+            self._memory_domain_label(self_kind, getattr(self, "scope_label", ""), self_scope),
+            self,
+            lambda: self,
+            "global" if self_kind == "global" else "private",
+            "global" if self_kind == "global" else f"{self_kind}:{self_scope}",
+        )
+        return entries
+
+    def _memory_domain_session(self, manager: Any, batch: MemoryBatch) -> _MemoryToolSession:
+        return _MemoryToolSession(
+            snapshot_text=manager.snapshot_text(),
+            notes_dir=manager.notes_dir,
+            index_dir=manager.index_dir,
+            batch_op=str(batch.op or "").strip().lower(),
+            summary_max_chars=int(getattr(manager.config.document, "summary_max_chars", 300) or 300),
+            owned_note_refs_fn=lambda m=manager: set(m._memory_repo.owned_note_refs()),
+        )
+
+    @staticmethod
+    def _resolve_domain_manager(entry: dict[str, Any]) -> Any:
+        manager = entry.get("manager")
+        if manager is None:
+            manager = entry["factory"]()
+            entry["manager"] = manager
+        return manager
+
+    def _ensure_domain_session(
+        self,
+        entry: dict[str, Any],
+        sessions: dict[str, _MemoryToolSession],
+        batch: MemoryBatch,
+    ) -> _MemoryToolSession:
+        session = sessions.get(entry["id"])
+        if session is None:
+            session = self._memory_domain_session(self._resolve_domain_manager(entry), batch)
+            sessions[entry["id"]] = session
+        return session
+
+    def _memory_agent_domain_tools(
+        self,
+        *,
+        batch: MemoryBatch,
+        domains: list[dict[str, Any]],
+        sessions: dict[str, _MemoryToolSession],
+    ) -> list[_MemoryTool]:
+        by_id = {entry["id"]: entry for entry in domains}
+        default_entry = next(
+            (entry for entry in domains if entry["manager"] is self),
+            domains[0] if domains else None,
+        )
+
+        def _entry(domain: str) -> dict[str, Any] | None:
+            return by_id.get(str(domain or "").strip())
+
+        def _read_order() -> list[dict[str, Any]]:
+            # 来源侧 read_note 的解析顺序：任务域 → 会话域 → 全局。
+            return list(reversed(domains))
+
+        def memory_read_note(ref: str, domain: str = "") -> str:
+            """Read one existing note by ref without the .md suffix. `domain` picks a memory domain id; leave it empty to read the way this session reads (its own domains first, then global)."""
+
+            entry = _entry(domain) if domain else None
+            if domain and entry is None:
+                raise FileNotFoundError(f"unknown memory domain: {domain}")
+            last_error = ""
+            for candidate in ([entry] if entry is not None else _read_order()):
+                manager = candidate["manager"]
+                if manager is None:
+                    continue
+                session = self._ensure_domain_session(candidate, sessions, batch)
+                try:
+                    return session.read_note(ref)
+                except FileNotFoundError as exc:
+                    last_error = str(exc)
+                    continue
+            raise FileNotFoundError(last_error or f"note not found: {ref}")
+
+        def memory_read_entry(line: int, domain: str = "") -> dict[str, Any]:
+            """Read one resident memory as the same full row card used in ordinary and dream input. Line numbers are per memory domain, so `domain` names the domain the line belongs to."""
+
+            entry = _entry(domain) if domain else default_entry
+            if entry is None:
+                return {"ok": False, "errors": {"domain": f"unknown memory domain: {domain}"}}
+            manager = entry["manager"]
+            if manager is None:
+                return {"ok": False, "errors": {"domain": f"{entry['id']} has no memory yet"}}
+            return manager._memory_read_entry(line)
+
+        def memory_note_index(domain: str = "") -> list[dict[str, Any]]:
+            """List a compact index of ordinary and category notes. Empty `domain` returns every domain this request may write to, each tagged with its domain id."""
+
+            if domain:
+                entry = _entry(domain)
+                if entry is None:
+                    return [{"ok": False, "errors": {"domain": f"unknown memory domain: {domain}"}}]
+                if entry["manager"] is None:
+                    return []
+                return entry["manager"]._memory_note_index()
+            return [
+                {
+                    "domain": entry["id"],
+                    "label": entry["label"],
+                    "notes": entry["manager"]._memory_note_index() if entry["manager"] is not None else [],
+                }
+                for entry in domains
+            ]
+
+        def memory_read_notes(refs: list[str], domain: str = "") -> dict[str, Any]:
+            """Read several note bodies with section metadata and review candidates; a missing ref is reported without dropping the others. `domain` picks a memory domain id; empty resolves each ref the way this session reads."""
+
+            notes: dict[str, str] = {}
+            errors: dict[str, str] = {}
+            section_meta: dict[str, list[dict[str, Any]]] = {}
+            section_review_candidates: dict[str, list[dict[str, Any]]] = {}
+            entry = _entry(domain) if domain else None
+            if domain and entry is None:
+                return {
+                    "notes": notes,
+                    "section_meta": section_meta,
+                    "section_review_candidates": section_review_candidates,
+                    "errors": {str(ref): f"unknown memory domain: {domain}" for ref in list(refs or [])},
+                }
+            for raw_ref in list(refs or []):
+                ref = str(raw_ref or "").strip()
+                if not ref:
+                    continue
+                resolved: tuple[Any, Any, str] | None = None
+                for candidate in ([entry] if entry is not None else _read_order()):
+                    manager = candidate["manager"]
+                    if manager is None:
+                        continue
+                    session = self._ensure_domain_session(candidate, sessions, batch)
+                    try:
+                        body = session.read_note(ref)
+                    except Exception:
+                        continue
+                    resolved = (candidate, manager, body)
+                    break
+                if resolved is None:
+                    errors[ref] = "note not found in any memory domain this request may read"
+                    continue
+                _candidate, manager, body = resolved
+                notes[ref] = body
+                resolved_ref = manager.resolve_note_ref(ref)
+                kind = "category" if resolved_ref in manager._category_note_names() else "ordinary"
+                section_meta[ref] = manager._note_section_cards(f"{kind}:{resolved_ref}", body=body)
+                section_review_candidates[ref] = manager._note_section_review_candidates(body)
+            return {
+                "notes": notes,
+                "section_meta": section_meta,
+                "section_review_candidates": section_review_candidates,
+                "errors": errors,
+            }
+
+        def memory_apply_batch(
+            domain: str = "",
+            adds: list[dict[str, Any]] | None = None,
+            rewrites: list[dict[str, Any]] | None = None,
+            deletes: list[int | dict[str, Any]] | None = None,
+            delete_reasons: list[dict[str, Any]] | None = None,
+            note_upserts: dict[str, str] | None = None,
+            note_edits: dict[str, list[dict[str, str]]] | None = None,
+            note_section_updates: list[dict[str, Any]] | None = None,
+            note_deletes: list[str] | None = None,
+            inspired_lines: list[int] | None = None,
+            inspired_memory_ids: list[str] | None = None,
+            noop_reason: str | None = None,
+            already_satisfied: str | None = None,
+        ) -> dict[str, Any]:
+            """Stage one complete memory mutation batch for ONE memory domain.
+
+            `domain` is the memory domain id from this turn's domain list; it defaults to the
+            domain this request was queued in. Line numbers, note refs and the char budget all
+            belong to that domain's own memory block. To change two domains, call this once per
+            domain - each call stages its own batch and both land in this turn.
+            """
+
+            entry = _entry(domain) if domain else default_entry
+            if entry is None:
+                return {
+                    "ok": False,
+                    "errors": {"domain": f"unknown memory domain: {domain}; use one of {[item['id'] for item in domains]}"},
+                }
+            manager = self._resolve_domain_manager(entry)
+            session = self._ensure_domain_session(entry, sessions, batch)
+            replaced_previous = session.previewed
+            staged = session.apply_batch(
+                adds=adds,
+                rewrites=rewrites,
+                deletes=deletes,
+                delete_reasons=delete_reasons,
+                note_upserts=note_upserts,
+                note_edits=note_edits,
+                note_section_updates=note_section_updates,
+                note_deletes=note_deletes,
+                inspired_lines=inspired_lines,
+                inspired_memory_ids=inspired_memory_ids,
+                noop_reason=noop_reason,
+                already_satisfied=already_satisfied,
+            )
+            staged["domain"] = entry["id"]
+            staged["domain_label"] = entry["label"]
+            if staged.get("ok") and session.batch_has_mutation():
+                preview = manager._memory_batch_preview(session)
+                if preview.get("status") != "built":
+                    session.applied_batch = None
+                    session.similar_add_hits = []
+                    failure: dict[str, Any] = {
+                        "ok": False,
+                        "domain": entry["id"],
+                        "errors": {"batch": str(preview.get("error") or "batch did not build")},
+                        "preview": preview,
+                        "next_step": "fix this batch and call memory_apply_batch again; nothing was staged",
+                    }
+                    if staged.get("warnings"):
+                        failure["warnings"] = staged["warnings"]
+                    return failure
+                staged["status"] = "batch_previewed"
+                staged["preview"] = preview
+                failed_note_edits = [
+                    item for item in preview.get("note_edit_preview", []) if not item.get("applied")
+                ]
+                if failed_note_edits:
+                    staged.setdefault("warnings", []).append(
+                        f"note_edit_preview has {len(failed_note_edits)} failed op(s); "
+                        "fix them before memory_apply_confirm"
+                    )
+                session.previewed = True
+                staged["replaced_previous"] = replaced_previous
+                if session.similar_add_hits:
+                    staged["next_step"] = (
+                        "this batch adds rows that overlap existing ones; read the warnings, "
+                        "resubmit with rewrites if they are duplicates, otherwise call "
+                        "memory_apply_confirm() once"
+                    )
+                elif session.batch_needs_confirm():
+                    staged["next_step"] = (
+                        "this preview replaced the earlier one and voided its confirmation; "
+                        "re-read the diff, then call memory_apply_confirm() once"
+                        if replaced_previous
+                        else "read the preview; if it is what you meant, call memory_apply_confirm() once"
+                    )
+                else:
+                    staged["next_step"] = (
+                        "this batch only adds or rewrites rows, so it lands as staged; "
+                        "no memory_apply_confirm needed"
+                    )
+            return staged
+
+        def memory_apply_confirm() -> dict[str, Any]:
+            """Land every staged batch that still needs confirmation. Call once.
+
+            A batch that removes or overwrites existing content (deletes, note_upserts,
+            note_edits, note_section_updates) or adds a row overlapping an existing one lands
+            only after this call. It confirms every domain staged in this turn at once.
+            """
+
+            confirmed: list[str] = []
+            errors: dict[str, Any] = {}
+            staged_any = False
+            for entry in domains:
+                session = sessions.get(entry["id"])
+                if session is None or not isinstance(getattr(session, "applied_batch", None), dict):
+                    continue
+                staged_any = True
+                if not session.batch_needs_confirm() or session.confirm_count:
+                    continue
+                result = session.confirm_batch()
+                if result.get("ok"):
+                    confirmed.append(entry["id"])
+                else:
+                    errors[entry["id"]] = dict(result.get("errors") or {"batch": "confirm failed"})
+            if not staged_any:
+                return {"ok": False, "errors": {"batch": "stage a batch before confirming"}}
+            if errors:
+                return {"ok": False, "errors": errors}
+            if not confirmed:
+                return {"ok": False, "errors": {"batch": "no staged batch needs confirmation"}}
+            return {"ok": True, "status": "batch_confirmed", "domains": confirmed}
+
+        return [
+            _build_memory_tool(name="memory_read_note", fn=memory_read_note),
+            _build_memory_tool(name="memory_read_entry", fn=memory_read_entry),
+            _build_memory_tool(name="memory_note_index", fn=memory_note_index),
+            _build_memory_tool(name="memory_read_notes", fn=memory_read_notes),
+            _build_memory_tool(name="memory_apply_batch", fn=memory_apply_batch),
+            _build_memory_tool(name="memory_apply_confirm", fn=memory_apply_confirm),
+        ]
+
+    def _memory_agent_user_prompt_domains(
+        self,
+        *,
+        batch: MemoryBatch,
+        domains: list[dict[str, Any]],
+        repair_reason: str,
+    ) -> str:
+        request_text = "\n".join(str(item.payload_text or "") for item in batch.items)
+        sections: list[str] = []
+        for entry in domains:
+            header = f"### 记忆域 {entry['id']}：{entry['label']}"
+            manager = entry["manager"]
+            if manager is None:
+                sections.append(
+                    f"{header}\n这个域现在还没有任何记忆；要往里写就直接对它提交 memory_apply_batch。\n"
+                )
+                continue
+            blocks = manager._memory_context_blocks(
+                batch=batch,
+                snapshot_text=manager.snapshot_text(),
+                request_text=request_text,
+                include_request_specific_note_sections=True,
+            )
+            selection_block = (
+                "为控制窗口，只展开候选与相关行；未展开行号："
+                + json.dumps(blocks["omitted_lines"], ensure_ascii=False)
+                + "。需要操作未展开行时先用 memory_read_entry 读完整行卡。\n\n"
+                if blocks["selective"]
+                else ""
+            )
+            note_feedback_lines = blocks["note_feedback"]
+            note_feedback_block = (
+                "上一批次提交后的 note 回收报告（组批前先读，需要处理就在本批处理）：\n"
+                + "\n".join(note_feedback_lines)
+                + "\n\n"
+                if note_feedback_lines
+                else ""
+            )
+            section_block = (
+                "相关 note section 卡：\n"
+                + json.dumps(blocks["note_section_index"], ensure_ascii=False, indent=2)
+                + "\n相关 section 候选对（只是线索，不是权威结论）：\n"
+                + json.dumps(blocks["note_section_candidates"], ensure_ascii=False, indent=2)
+                + "\n\n"
+                if blocks["note_section_index"]
+                else ""
+            )
+            char_budget = blocks["char_budget"]
+            sections.append(
+                f"{header}\n"
+                "当前记忆完整行卡（每张卡第一行是该域自己的行号、memory_id、来源与双时间）：\n"
+                f"{blocks['row_text']}\n\n"
+                f"{selection_block}"
+                f"{note_feedback_block}"
+                f"{blocks['persona']}\n\n"
+                f"现有 note refs：{json.dumps(blocks['note_refs'], ensure_ascii=False)}\n"
+                f"{section_block}"
+                f"字符预算：单条正文上限 {char_budget['summary_max_chars']} 字，"
+                f"入口行预算约 {char_budget['shape_budget']} 字"
+                f"（上限按入口形状的 2 倍定）；"
+                f"当前正文超过上限的行共 {blocks['over_limit_lines']} 条——批里碰到这些行时，"
+                "改成「触发条件 + 这套做法解决什么 + note 里有什么」并给 note_ref，"
+                "不要指望靠删字压进上限。\n"
+            )
+        requests = [
+            {
+                "request_id": item.request_id,
+                "op": item.op,
+                "decision_source": item.decision_source,
+                "payload_text": item.payload_text,
+                "created_at": item.created_at,
+                "trigger_source": item.trigger_source,
+                "session_key": item.session_key,
+                "memory_domain": item.memory_domain,
+            }
+            for item in batch.items
+        ]
+        request_order_block = (
+            f"本批共 {len(requests)} 条待处理请求，按 created_at 由早到晚排列（最后一条最新）；"
+            "多条请求要在本批内一并裁决，判断请求新旧时以各自 created_at 为准，"
+            "不要把先到的请求当成更新的结论。\n"
+            if len(requests) > 1
+            else ""
+        )
+        repair_block = f"\n上一轮输出无效：{repair_reason}\n请修复后重试。\n" if repair_reason else ""
+        domain_ids = [entry["id"] for entry in domains]
+        return (
+            "本次可写的记忆域："
+            + "、".join(f"{entry['id']}={entry['label']}" for entry in domains)
+            + "。这就是来源会话能读到的全部记忆，按域分块给出；"
+            "每块的行号只在该域内有效。\n\n"
+            + "\n".join(sections)
+            + f"\n当前批次类型：{batch.op}\n"
+            f"{request_order_block}"
+            f"待处理请求：\n{self._memory_request_prompt_block(requests)}\n"
+            "提交要求：\n"
+            f"- 落到哪个域由你判断：全局可复用的写全局域（{domain_ids[0] if domain_ids else 'global'}），"
+            "只对当前会话/任务有意义的写它自己的私有域。同一份内容不要在两个域各写一遍。\n"
+            "- 一次 memory_apply_batch 只落一个域（domain 填域 id）；要改多个域就每个域各交一次，"
+            "每个域各自暂存、各自预览。\n"
+            "- 行号是该域行卡第一行开头的整数，填进 rewrites/deletes/inspired_lines，不要把它抄进 content。\n"
+            "- 所有修改交清后调用一次 memory_apply_confirm，它一次确认所有已暂存的域。\n"
+            "- adds 条目必须包含 content、minimal_memory 和 decision_source。\n"
+            "- content 写法按类型分：用户偏好写成陈述句（用户偏好什么、某对象是什么），"
+            "不要写成给自己的命令；经验教训写成条件+要求（当……时，要……）；"
+            "方法论写成读取时机+触发条件——内容会被复述成答案（步骤、参数、接口路径、阈值、清单、"
+            "对外口径）就一律挂 note_play_ 开头的 note，正文只留「触发条件 + 这套做法解决什么 + "
+            "note 里有什么」，不存在「够短就不挂」这一档。\n"
+            "- decision_source 照实填（user=用户本轮亲口给的，self=你复核提炼的），"
+            "它只决定来源标记，不决定写法，也不决定存活。\n"
+            "- rewrites 条目必须包含 line（该域行卡第一行开头的行号）和 content；"
+            "content 与原正文相同时可省略 minimal_memory，系统保留旧值；变化时可省略，"
+            "系统安全回退为 content，也可以显式给更短的新值；"
+            "系统保留原来源并维护该行的日期。\n"
+            "- 每个 deletes 行必须在 delete_reasons 里有同 line 的 reason、authority_basis 与 scope_match=true；"
+            "explicit_supersession/duplicate 还要 replacement_line+evidence，newer_timestamp 还要 replacement_line。\n"
+            "- delete 请求要解析成当前正文里的行号，并把这些行号放进 deletes。\n"
+            "- delete 批次没有零变更出口：目标内容已不在当前正文里（已被改写或被更早的批次删掉）时，"
+            "单独提交 already_satisfied 说明已满足，不要提交 noop_reason。\n"
+            "- note_upserts 只写需要新增或整体重写的 note，新建的名字必须以 `note_` 开头"
+            "（方法论用 `note_play_` 前缀）。\n"
+            "- note_edits 改已有 note 的局部：{note名: [{old_text, new_text}]}，old_text 必须唯一命中一次；"
+            "也可用 {anchor, new_text}，anchor 必须是唯一一行或唯一 section heading。"
+            "new_text 留空即删掉对应行/小节。改一两个段落用 note_edits，不要用 note_upserts 重交整份。\n"
+            "- note 段落的 active/superseded/unknown 用 note_section_updates 声明；"
+            "superseded 必须给 scope_key、superseded_by 与 evidence，确认后自动删除旧段；需要改替代段正文时再用 note_edits。\n"
+            "- inspired_lines 可选，填当前正文里对本批判断有实质帮助的行号。\n"
+            "- inspired_memory_ids 可选，只在复核批次里填本批工具回执中出现过的退场记忆 id"
+            "（memory_search 出参的 retired_memory_id）；没在本批回执里出现过的 id 会被打回。\n"
+            "- minimal_memory 写成 `条件->要求关键词`；方法论无 note 时右侧只写动作名，"
+            "不许把判据、阈值数字、接口路径或选择器写进箭头右侧；有 note 时右侧写 `读 note_play_xxx`；"
+            "两种都保留箭头左侧的触发条件。\n"
+            "- 一条记忆要挂 note 时，在 adds/rewrites 条目里给 `note_ref`（note 文件名，不带 .md）；"
+            "正文里写 `ref:` 或 `见noteid:` 不再建立关系，会被打回。\n"
+            "- 正文里 `note:` 后面那串是读取句柄，`memory_read_note` 两种写法都认；写 note 用上面那个文件名。\n"
+            "- 当本轮无需任何记忆或 note 变更时，可单独提交 noop_reason（仅 write 批次）。\n"
+            f"{repair_block}"
+        )
+
+    @staticmethod
+    def _memory_domain_batches_final(
+        sessions: dict[str, _MemoryToolSession],
+        results: list[dict[str, Any]],
+    ) -> bool:
+        staged = [
+            session
+            for session in sessions.values()
+            if session is not None and isinstance(getattr(session, "applied_batch", None), dict)
+        ]
+        if not staged:
+            return False
+        if any(session.batch_needs_confirm() and not session.confirm_count for session in staged):
+            return False
+        return any(
+            isinstance(envelope, dict)
+            and envelope.get("ok")
+            and str(envelope.get("tool") or "").strip() in {"memory_apply_batch", "memory_apply_confirm"}
+            for envelope in results
+        )
+
+    def _validate_domain_writes(
+        self,
+        *,
+        batch: MemoryBatch,
+        entries: list[dict[str, Any]],
+        sessions: dict[str, _MemoryToolSession],
+    ) -> tuple[list[_MemoryValidatedWrite], list[dict[str, Any]]]:
+        writes: list[dict[str, Any]] = []
+        errors: list[str] = []
+        capacity_overflow = False
+        for entry in entries:
+            session = sessions.get(entry["id"])
+            if session is None or not isinstance(getattr(session, "applied_batch", None), dict):
+                continue
+            manager = self._resolve_domain_manager(entry)
+            try:
+                validated = manager._validate_candidate_state(
+                    batch=batch,
+                    before_text=session.snapshot_text,
+                    session=session,
+                )
+            except _MemoryAgentValidationError as exc:
+                errors.append(f"域 {entry['id']}（{entry['label']}）：{exc}")
+                capacity_overflow = capacity_overflow or bool(exc.capacity_overflow)
+                continue
+            writes.append({"entry": entry, "manager": manager, "validated": validated})
+        if errors:
+            raise _MemoryAgentValidationError("；".join(errors), capacity_overflow=capacity_overflow)
+        if not writes:
+            raise _MemoryAgentValidationError("no memory batch is staged: call memory_apply_batch first")
+        return [item["validated"] for item in writes], writes
+
     @staticmethod
     def _memory_request_terms(text: str) -> set[str]:
         terms: set[str] = set()
@@ -12391,6 +13017,25 @@ class MemoryManager:
                         session=attempt.session,
                     )
                 else:
+                    if attempt.domain_entries is not None:
+                        validated_writes, domain_writes = self._validate_domain_writes(
+                            batch=processing_batch,
+                            entries=attempt.domain_entries,
+                            sessions=attempt.domain_sessions or {},
+                        )
+                        return {
+                            "validated": None,
+                            "validated_writes": validated_writes,
+                            "domain_writes": domain_writes,
+                            "usage": total_usage,
+                            "attempt_count": attempt_index + 1,
+                            "assessed_text": None,
+                            "model_chain": list(current_model_chain),
+                            "attempted_model_chain": list(batch_attempted_chain),
+                            "provider_request_ids": self._provider_request_ids_from_artifacts(request_artifacts),
+                            "request_artifact_paths": self._request_artifact_paths(request_artifacts),
+                            "usage_counted_requests": self._usage_counted_request_count(request_artifacts),
+                        }
                     validated = self._validate_candidate_state(
                         batch=processing_batch,
                         before_text=before_text,
@@ -13167,7 +13812,48 @@ class MemoryManager:
             if self._batch_cancel_requested([item.request_id for item in batch.items]):
                 self._clear_live_progress([item.request_id for item in batch.items])
                 return self._finalize_cancelled_batch(batch, result, now_iso=effective_now)
-            self._commit_validated_write(result["validated"])
+            domain_writes = list(result.get("domain_writes") or [])
+            if domain_writes:
+                committed_domains: list[str] = []
+                try:
+                    for item in domain_writes:
+                        item["manager"]._commit_validated_write(item["validated"])
+                        committed_domains.append(str(item["entry"]["label"] or item["entry"]["id"]))
+                except Exception as exc:
+                    # 多域提交中途失败：已落的域不会回滚，请求整体停车，错误里点名已落的域，
+                    # 操作员重试时能看见哪几处已经写过。
+                    self._clear_live_progress([item.request_id for item in batch.items])
+                    failed_record = self._park_failed_batch(
+                        batch,
+                        category="agent_fault",
+                        discard_reason="agent_fault",
+                        error=(
+                            f"memory commit failed after applying {', '.join(committed_domains) or 'no domain'}: "
+                            f"{type(exc).__name__}: {str(exc or 'memory commit failed').strip()}"
+                        ),
+                        usage=result.get("usage"),
+                        model_chain=effective_model_chain,
+                        attempted_model_chain=attempted_model_chain,
+                        attempt_count=int(result.get("attempt_count", 0) or 0),
+                        provider_request_ids=list(result.get("provider_request_ids") or []),
+                        request_artifact_paths=list(result.get("request_artifact_paths") or []),
+                        usage_counted_requests=int(result.get("usage_counted_requests") or 0),
+                        trigger="initial",
+                        now_iso=effective_now,
+                    )
+                    return self._parked_batch_report(
+                        batch,
+                        failed_record,
+                        discard_reason="agent_fault",
+                        usage=result.get("usage"),
+                        attempt_count=int(result.get("attempt_count", 0) or 0),
+                        model_chain=effective_model_chain,
+                        provider_request_ids=list(result.get("provider_request_ids") or []),
+                        request_artifact_paths=list(result.get("request_artifact_paths") or []),
+                        usage_counted_requests=int(result.get("usage_counted_requests") or 0),
+                    )
+            else:
+                self._commit_validated_write(result["validated"])
             self._settle_dream_batch(batch, status="applied", now_iso=self._now_iso())
             self._drop_request_ids({item.request_id for item in batch.items})
             self._clear_live_progress([item.request_id for item in batch.items])
@@ -13175,8 +13861,12 @@ class MemoryManager:
             # 并把停车区里最早的一条 provider/瞬时错误批次重新入队尾（无成功信号则永不自动重试）。
             self._purge_failed_records_for_request_ids({item.request_id for item in batch.items})
             requeued_failed = self._requeue_next_parked_on_success(now_iso=effective_now)
-            validated_outcome = result["validated"]
-            if validated_outcome.is_consolidation and not validated_outcome.retirements:
+            validated_outcome = result.get("validated")
+            if (
+                validated_outcome is not None
+                and validated_outcome.is_consolidation
+                and not validated_outcome.retirements
+            ):
                 # The consolidator declined this slice. Keep the record (the operator reads it
                 # as "these rows have no category home right now"), then hand the rest of the
                 # pass to the model instead of stopping the whole sweep here.
@@ -13199,10 +13889,10 @@ class MemoryManager:
                     now_iso=effective_now,
                 )
                 self._settle_consolidation_noop(batch=batch, now_iso=effective_now)
-            elif validated_outcome.is_keyword_backfill:
+            elif validated_outcome is not None and validated_outcome.is_keyword_backfill:
                 # One slice landed: keep going until no retired row is left without a keyword.
                 self.queue_keyword_backfill(now_iso=effective_now)
-            elif validated_outcome.is_consolidation:
+            elif validated_outcome is not None and validated_outcome.is_consolidation:
                 # A fixed slice landed: continue the pass until the candidate pool is empty
                 # or the resident block is back at target, then close it (which arms the
                 # cooldown).
@@ -13218,7 +13908,17 @@ class MemoryManager:
                 model_chain=effective_model_chain,
                 attempted_model_chain=attempted_model_chain,
                 attempt_count=int(result["attempt_count"]),
-                validated=result["validated"],
+                validated=result.get("validated"),
+                validated_writes=list(result.get("validated_writes") or []),
+                written_domains=[
+                    {
+                        "id": str(item["entry"]["id"]),
+                        "label": str(item["entry"]["label"]),
+                        "domain": str(item["entry"]["domain"]),
+                        "domain_key": str(item["entry"]["domain_key"]),
+                    }
+                    for item in domain_writes
+                ],
                 provider_request_ids=list(result.get("provider_request_ids") or []),
                 request_artifact_paths=list(result.get("request_artifact_paths") or []),
                 usage_counted_requests=int(result.get("usage_counted_requests") or 0),

@@ -9,7 +9,6 @@ from g3ku.agent.tools.base import Tool
 
 SCOPE_GLOBAL = "global"
 SCOPE_PRIVATE = "private"
-SCOPES = (SCOPE_GLOBAL, SCOPE_PRIVATE)
 
 
 class MemoryUpdateTool(Tool):
@@ -31,12 +30,11 @@ class MemoryUpdateTool(Tool):
             "Queue a long-term memory change; do not edit `memory/` files. One call covers many needs, "
             "but it targets one area: the resident block (plain language, no ids) or retired memories "
             "(ids from memory_search's `retired_memory_id`). Fill at least one side; when both need a "
-            "change, make two calls. `scope` picks the memory domain: `global`, the shared default, for "
-            "content any session or task can reuse; `private` for content only the current session or "
-            "task can use — temporary ids, addresses or workarounds that mean nothing once shared or "
-            "once the task ends. An id whose memory already came back to the resident block is queued "
-            "as an ordinary resident request. This only submits it—never say it is saved, revised or "
-            "removed."
+            "change, make two calls. Say in plain language what should be remembered, revised or "
+            "forgotten: the memory agent reads the same memory this session sees and decides which "
+            "memory domain the change belongs to, so there is no domain argument to pick. An id whose "
+            "memory already came back to the resident block is queued as an ordinary resident request. "
+            "This only submits it—never say it is saved, revised or removed."
         )
 
     @property
@@ -66,24 +64,10 @@ class MemoryUpdateTool(Tool):
                         "answer. Do not invent ids and do not pass ids of resident memories."
                     ),
                 },
-                "scope": {
-                    "type": "string",
-                    "enum": list(SCOPES),
-                    "description": (
-                        "Memory domain this change belongs to. Use `global` for content any session "
-                        "or task can reuse — it is shared by default. Use `private` for content only "
-                        "the current session or task can use, where sharing it or keeping it after "
-                        "the task ends makes no sense, such as a temporary id, an address, or a "
-                        "workaround that only helps this task. In a session isolated from global "
-                        "memory this argument has no effect: the change always lands in the private domain."
-                    ),
-                },
             },
-            "required": ["scope"],
         }
 
     def validate_params(self, params: dict[str, Any]) -> list[str]:
-        # `scope` 的必填与取值由 schema（required + enum）判，基类已经报得足够精确。
         errors = super().validate_params(params)
         payload = params or {}
         content = str(payload.get("content") or "").strip()
@@ -125,10 +109,30 @@ class MemoryUpdateTool(Tool):
             return "", ""
         return "", ""
 
+    def _resident_owner(self, view: Any) -> tuple[Any, str, str]:
+        """常驻侧请求排进哪个队列：能读全局就排全局，否则排本会话/任务的私有域。
+
+        落写域由记忆 agent 处理时自己选；这里只决定这条请求由哪个队列的 worker 接走，
+        也就是记忆 agent 能看到哪些域（来源侧读得到的全部）。
+        """
+
+        if view is None:
+            return self._manager, SCOPE_GLOBAL, SCOPE_GLOBAL
+        try:
+            if not view.isolated_from_global:
+                manager = view.global_manager
+                if manager is not None:
+                    return manager, SCOPE_GLOBAL, SCOPE_GLOBAL
+            private = view.manager_for_domain(SCOPE_PRIVATE, create=True)
+            if private is not None:
+                return private, SCOPE_PRIVATE, str(getattr(view, "private_domain_key", "") or "")
+        except Exception:
+            return None, "", ""
+        return None, "", ""
+
     async def execute(
         self,
         content: str = "",
-        scope: str = "",
         retired_content: str = "",
         retired_memory_ids: list[str] | None = None,
         **kwargs: Any,
@@ -138,24 +142,9 @@ class MemoryUpdateTool(Tool):
         session_key = str(runtime.get("session_key") or "")
         node_id = str(runtime.get("node_id") or "")
         task_id = str(runtime.get("task_id") or "")
-        requested_scope = str(scope or "").strip().lower()
         resident_text = str(content or "").strip()
         retired_text = str(retired_content or "").strip()
         ids = [str(item or "").strip() for item in list(retired_memory_ids or []) if str(item or "").strip()]
-        if requested_scope not in SCOPES:
-            return json.dumps(
-                {
-                    "ok": False,
-                    "status": "rejected",
-                    "reason": "scope_required",
-                    "message": (
-                        "Nothing was queued: `scope` must be `global` or `private`. "
-                        "Use `global` for content any session or task can reuse; use `private` "
-                        "for content only the current session or task can use."
-                    ),
-                },
-                ensure_ascii=False,
-            )
         if not resident_text and not retired_text:
             return json.dumps(
                 {
@@ -238,45 +227,27 @@ class MemoryUpdateTool(Tool):
                     bucket.append((found_manager, [memory_id]))
 
         resident_result: dict[str, Any] | None = None
-        scope_void = False
-        effective_scope = requested_scope
         if resident_text:
-            from g3ku.runtime.memory_sync_settings import is_global_memory_isolated
-
-            try:
-                isolated = bool(is_global_memory_isolated(session_key)) if session_key else False
-            except Exception:
-                isolated = False
-            if requested_scope == SCOPE_GLOBAL and isolated:
-                effective_scope = SCOPE_PRIVATE
-                scope_void = True
-            if effective_scope == SCOPE_GLOBAL:
-                manager = self._manager
-                domain_key = SCOPE_GLOBAL
-            else:
-                manager = (
-                    view.manager_for_domain("private", create=True) if view is not None else None
+            manager, memory_domain, domain_key = self._resident_owner(view)
+            if manager is None:
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "status": "rejected",
+                        "reason": "memory_domain_unavailable",
+                        "message": (
+                            "This session has no writable memory domain, so nothing was queued. "
+                            "Do not retry; explain to the user that memory changes are unavailable here."
+                        ),
+                    },
+                    ensure_ascii=False,
                 )
-                domain_key = str(getattr(view, "private_domain_key", "") or "") if view is not None else ""
-                if manager is None:
-                    return json.dumps(
-                        {
-                            "ok": False,
-                            "status": "rejected",
-                            "reason": "memory_domain_unavailable",
-                            "message": (
-                                "This session has no writable private memory domain, so nothing was queued. "
-                                "Do not retry; explain to the user that memory changes are unavailable here."
-                            ),
-                        },
-                        ensure_ascii=False,
-                    )
             result = await manager.enqueue_write_request(
                 session_key=session_key,
                 # 节点道调用带上节点出处，管理页「来源」才能把请求指回具体节点。
                 node_id=node_id,
                 task_id=task_id,
-                memory_domain=effective_scope,
+                memory_domain=memory_domain,
                 domain_key=domain_key,
                 decision_source="user",
                 payload_text=resident_text,
@@ -285,15 +256,9 @@ class MemoryUpdateTool(Tool):
             if isinstance(result, dict):
                 resident_result = {
                     **result,
-                    "memory_domain": effective_scope,
+                    "memory_domain": memory_domain,
                     "domain_key": domain_key,
                 }
-                if scope_void:
-                    resident_result["scope_void"] = True
-                    resident_result["scope_note"] = (
-                        "This session is isolated from global memory, so `scope` has no effect here: "
-                        "the change was queued into the private domain."
-                    )
             else:
                 resident_result = {"ok": True, "status": "queued"}
 
@@ -325,11 +290,6 @@ class MemoryUpdateTool(Tool):
             receipt = dict(result) if isinstance(result, dict) else {"ok": True, "status": "queued"}
             receipt["area"] = "retired"
             receipt["retired_memory_ids"] = list(manager_ids)
-            if requested_scope and memory_domain and requested_scope != memory_domain:
-                receipt["scope_note"] = (
-                    f"`scope` was {requested_scope}; the ids belong to the {memory_domain} domain, "
-                    "so the request was queued there."
-                )
             retired_results.append(receipt)
         for manager, manager_ids in resident_targets:
             memory_domain, domain_key = self._domain_for_manager(view, manager)
