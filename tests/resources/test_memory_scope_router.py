@@ -24,9 +24,13 @@ from g3ku.runtime import memory_sync_settings
 from g3ku.runtime.memory_scope_router import (
     DM_MEMORY_DIRNAME,
     GROUP_MEMORY_DIRNAME,
+    SESSION_MEMORY_DIRNAME,
+    TASK_MEMORY_DIRNAME,
     MemoryScopeRouter,
     _dm_key_for_entry,
     _group_key_for_entry,
+    _session_domain_key,
+    _task_domain_key,
 )
 from g3ku.runtime.skill_roster_notice import (
     GROUP_MEMORY_NOTICE_HEADING,
@@ -802,3 +806,55 @@ def test_memory_bundle_import_keeps_target_only_group_scopes(tmp_path) -> None:
     )
     # 导入只覆盖包内同名的群作用域；包外群目录保留（与本地记忆面同一语义）。
     assert (extra / "MEMORY.md").read_text(encoding="utf-8").strip() == "目标机独有群记忆"
+
+
+def test_disk_discovered_session_and_task_domain_keys_resolve_to_their_own_directory(tmp_path, monkeypatch) -> None:
+    """磁盘发现的域键带目录名本身；读道不得把它当会话键/任务 id 再派生一次。"""
+    session_key = "ext:qq-official-1:dm-a"
+    session_scope = _session_domain_key(session_key)
+    task_id = "task-abc123"
+    task_scope = _task_domain_key(task_id)
+    session_root = tmp_path / "memory" / SESSION_MEMORY_DIRNAME / session_scope
+    task_root = tmp_path / "memory" / TASK_MEMORY_DIRNAME / task_scope
+    for root in (session_root, task_root):
+        (root / "memory").mkdir(parents=True)
+
+    router, local = _router(tmp_path, monkeypatch, entries=[])
+    opened: list[object] = []
+    try:
+        domain_keys = {item["domain_key"] for item in router.list_domains()}
+        assert f"session:{session_scope}" in domain_keys
+        assert f"task:{task_scope}" in domain_keys
+
+        for kind, scope, root in (
+            ("session", session_scope, session_root),
+            ("task", task_scope, task_root),
+        ):
+            manager = router.manager_for_domain(f"{kind}:{scope}", read_only=True)
+            assert manager is not None, f"{kind}:{scope} 必须解析到磁盘上已有的域"
+            opened.append(manager)
+            assert Path(manager.workspace) == root
+            assert manager.scope_kind == kind
+
+        # 会话键 / 任务 id 写法仍解析到同一个目录，不受目录名写法影响。
+        for domain_key, root in (
+            (f"session:{session_key}", session_root),
+            (f"task:{task_id}", task_root),
+        ):
+            manager = router.manager_for_domain(domain_key, read_only=True)
+            assert manager is not None
+            opened.append(manager)
+            assert Path(manager.workspace) == root
+
+        # 读侧不建域：没落盘的会话键依旧拿不到 manager。
+        assert router.manager_for_domain("session:web:ceo-unknown", read_only=True) is None
+        assert sorted(path.name for path in (tmp_path / "memory" / SESSION_MEMORY_DIRNAME).iterdir()) == [
+            session_scope
+        ]
+    finally:
+        for manager in opened:
+            close = getattr(manager, "close", None)
+            if callable(close):
+                close()
+        router.close()
+        local.close()

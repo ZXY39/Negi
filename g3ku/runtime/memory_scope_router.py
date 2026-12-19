@@ -605,6 +605,13 @@ class MemoryScopeRouter:
             scope_key = raw
         else:
             return None
+        if kind in {"session", "task"} and raw != scope_key:
+            # 域目录的磁盘发现产出的域键带的是目录名本身（`session:<scope_key>` /
+            # `task:<scope_key>`），而这里按会话键/任务 id 重新派生一次目录名。派生名
+            # 没落盘、raw 自己就是已存在的域目录时按目录名解析，否则这一域在聚合读面
+            # 会被整列丢掉（读侧拿不到 manager 就跳过），写侧还会凭空建一个双重编码的空域。
+            if not self._disk_scope_exists(kind, scope_key) and self._disk_scope_exists(kind, raw):
+                scope_key = raw
         if not scope_key or not group_scope_name_ok(scope_key):
             return None
         if read_only:
