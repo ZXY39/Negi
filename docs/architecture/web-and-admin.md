@@ -764,8 +764,8 @@ This is intentional. The composer button means "pause only when the user has not
 ### New Session Overview Contract
 
 - 会话没有可渲染消息、也没有在飞/保留回合时右栏不留白：`renderCeoSnapshot` 在早退守卫之后调用 `syncCeoOverview({sessionId, empty})`，概览面板 `#ceo-overview` 作为 `.chat-wrapper` 的绝对定位兄弟层盖在空 feed 之上、垫在输入区之下（底边取 `--ceo-composer-inset`），面板自身内部滚动。冷启动 loading 态（`renderCeoSessionLoadingState`）与切会话（`resetCeoSessionState`）先隐藏概览，快照到达后由同一条判据决定显隐；任一侧出现消息或在飞回合，概览立刻收起，不与回合并排。本端刚发出去的那一轮还在路上时（`S.ceoTurnActive` / `S.ceoPendingTurns`）空快照不算空态，发送本身也会立刻让概览让位。
-- 数据只来自 `GET /api/ceo/overview`，前端不自己汇总：三条用量车道、合计与占比、近 7 日趋势、消耗最高的会话（带会话键与标题，可点击切会话）。
-- 面板左上角是统计范围开关：默认「7 日」，可切「至今」；四张卡的读数、规模行、按模型/按 op 分项与「消耗最高的会话」都跟着开关走，趋势图固定是近 7 日。接口按窗口给数：每条车道带 `all_time` / `last_7d` / `today` 三份用量，规模计数（会话数、回合数、记忆请求数）同样按窗口给；分项账按日累计（保留 30 天），7 日窗口按日求和、至今窗口读全量累计。面板不画任何解释性文案，也不画运行态计数——接口仍随请求回状态计数（会话/任务/暂停/告警/订阅/后台作业/worker/记忆队列），读面留着给别的消费者。轮询 15s 且仅在面板可见时进行，并对 `ceo.sessions.snapshot` / `ceo.sessions.patch` / `ceo.tool_jobs` / `ceo.state` 四类帧做 1.5s 防抖重拉；请求失败保留上一份读数，不弹 toast。面板全部走 `textContent` 构建，会话标题这类用户可控文本不进 `innerHTML`。
+- 数据只来自 `GET /api/ceo/overview`，前端不自己汇总：三条用量车道、合计与占比、近 7 日趋势。每张车道卡底部三行分项与邻卡同构——会话卡是消耗最高的三个会话（标题 + 用量，纯读数），任务卡按模型，记忆卡按批次类型且写中文含义（写入 / 全量整理 / 归并 / 删除 / 关键词回填 / 退场改写），不露 `batch_op` 内部代号。
+- 面板左上角是统计范围开关：默认「7 日」，可切「至今」；四张卡的读数、规模行与三行分项（含会话卡里的前三个会话）都跟着开关走，趋势图固定是近 7 日。接口按窗口给数：每条车道带 `all_time` / `last_7d` / `today` 三份用量，规模计数（会话数、回合数、记忆请求数）同样按窗口给；分项账按日累计（保留 30 天），7 日窗口按日求和、至今窗口读全量累计。面板不画任何解释性文案，也不画运行态计数——接口仍随请求回状态计数（会话/任务/暂停/告警/订阅/后台作业/worker/记忆队列），读面留着给别的消费者。轮询 15s 且仅在面板可见时进行，并对 `ceo.sessions.snapshot` / `ceo.sessions.patch` / `ceo.tool_jobs` / `ceo.state` 四类帧做 1.5s 防抖重拉；请求失败保留上一份读数，不弹 toast。面板全部走 `textContent` 构建，会话标题这类用户可控文本不进 `innerHTML`。
 - 三条 token 车道互不重叠，来源与游标各不相同（`g3ku/runtime/ceo_overview.py`）：
   - 会话车道读 `sessions/*.jsonl` 里 assistant 行的 `usage`（键 `cache_hit_tokens`），按文件 `(size, mtime)` 增量重扫，文件删除即摘除；
   - 任务车道读 `task_model_calls` 的 `delta_usage` 与 `delta_usage_by_model`，按 `seq` 游标（`list_task_model_call_usage`）——任务行上的 `token_usage` 汇总没有消耗时间，按日分桶只能靠调用行；

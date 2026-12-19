@@ -23194,62 +23194,6 @@ a.artifact-item-link:focus-visible {
     font-variant-numeric: tabular-nums;
 }
 
-.ceo-ov-top-list {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-}
-
-.ceo-ov-top-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1.4fr) minmax(60px, 1fr) auto;
-    align-items: center;
-    gap: var(--ui-space-3);
-    padding: 4px 6px;
-    border-radius: var(--ui-radius-control);
-}
-
-.ceo-ov-top-row.is-clickable {
-    cursor: pointer;
-}
-
-.ceo-ov-top-row.is-clickable:hover {
-    background: var(--ui-bg-subtle);
-}
-
-.ceo-ov-top-row.is-clickable:focus-visible {
-    outline: 2px solid var(--ui-brand);
-    outline-offset: 2px;
-}
-
-.ceo-ov-top-title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 0.8rem;
-    color: var(--ui-text);
-}
-
-.ceo-ov-top-bar {
-    height: 6px;
-    border-radius: var(--ui-radius-pill);
-    background: var(--ui-bg-subtle);
-    overflow: hidden;
-}
-
-.ceo-ov-top-fill {
-    display: block;
-    height: 100%;
-    border-radius: inherit;
-    background: var(--ui-brand);
-}
-
-.ceo-ov-top-value {
-    font-size: 0.78rem;
-    color: var(--ui-text-secondary);
-    font-variant-numeric: tabular-nums;
-}
-
 @media (max-width: 1080px) {
     .ceo-ov-lanes {
         grid-template-columns: repeat(2, minmax(0, 1fr));

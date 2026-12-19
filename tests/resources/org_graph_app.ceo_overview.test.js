@@ -167,17 +167,6 @@ test("会话标题按纯文本渲染，不走 innerHTML", async () => {
     assert.equal(titleNode[0].innerHTML, undefined);
 });
 
-test("消耗排行可点击的会话行会切到该会话", async () => {
-    const { root, activated, api } = loadOverview({ payload: PAYLOAD });
-    api.syncCeoOverview({ sessionId: "web:a", empty: true });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const rows = root.find((node) => node.className.includes("ceo-ov-top-row"));
-    const clickable = rows.filter((row) => row.className.includes("is-clickable"));
-    assert.equal(clickable.length, 1);
-    clickable[0].listeners.click[0]();
-    assert.deepEqual(activated, ["web:b"]);
-});
-
 test("token 文案按万/亿收敛", () => {
     const { api } = loadOverview();
     assert.equal(api.ceoOverviewTokenText(25_519_139_090), "255.2 亿");
@@ -194,13 +183,17 @@ test("统计范围默认 7 日，可切到至今", async () => {
     const buttons = root.find((node) => node.className.includes("ceo-ov-range-button"));
     assert.deepEqual(buttons.map((node) => node.textContent), ["7 日", "至今"]);
     assert.equal(buttons[0].className.includes("is-active"), true, "默认停在 7 日");
-    assert.ok(root.texts().includes("消耗最高的会话 · 7 日"));
     assert.ok(root.texts().includes("3 个会话 · 30 回合"), "默认读 7 日口径");
+    // 会话卡的分项就是消耗最高的三个会话，不再另起一块。
+    assert.ok(root.texts().includes("近七日会话"));
+    assert.ok(!root.texts().includes("消耗最高的会话"));
+    // 记忆分项写人话，不露内部代号。
+    assert.ok(root.texts().includes("写入"));
+    assert.ok(!root.texts().includes("write"));
 
     buttons[1].listeners.click[0]();
 
     const after = root.find((node) => node.className.includes("ceo-ov-range-button"));
     assert.equal(after[1].className.includes("is-active"), true);
-    assert.ok(root.texts().includes("消耗最高的会话 · 至今"));
     assert.ok(root.texts().includes("9 个会话 · 90 回合"), "切到至今后读全量口径");
 });

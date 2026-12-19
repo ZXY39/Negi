@@ -66,6 +66,22 @@ function ceoOverviewCacheRatio(usage) {
     return prompt > 0 ? Math.round((cache / prompt) * 100) : 0;
 }
 
+// 记忆车道的 batch_op 是内部代号：面板上写人话。
+const CEO_OVERVIEW_OP_LABELS = {
+    write: "写入",
+    dream: "全量整理",
+    consolidate: "归并",
+    delete: "删除",
+    keyword_backfill: "关键词回填",
+    retired_edit: "退场改写",
+    unknown: "其他",
+};
+
+function ceoOverviewOpLabel(name) {
+    const key = String(name || "").trim();
+    return CEO_OVERVIEW_OP_LABELS[key] || key;
+}
+
 function ceoOverviewRangeLabel(range) {
     return (CEO_OVERVIEW_RANGES.find((item) => item.key === range) || CEO_OVERVIEW_RANGES[0]).label;
 }
@@ -120,7 +136,7 @@ function ceoOverviewSumToday(usage) {
     return sum;
 }
 
-function ceoOverviewLaneCard(lane, usage, allUsage, range) {
+function ceoOverviewLaneCard(lane, usage, allUsage, range, topSessions = []) {
     const scoped = usage?.[range] || {};
     const card = ceoOverviewNode("article", "ceo-ov-lane");
     card.dataset.lane = lane.key;
@@ -157,19 +173,31 @@ function ceoOverviewLaneCard(lane, usage, allUsage, range) {
     if (meta) card.appendChild(ceoOverviewNode("div", "ceo-ov-lane-meta", meta));
     if (lane.key === "total") card.appendChild(ceoOverviewShareBar(allUsage, range));
 
-    if (lane.key === "task" || lane.key === "memory") {
-        const breakdown = lane.key === "task" ? usage?.by_model?.[range] : usage?.by_op?.[range];
-        const rows = Object.entries(breakdown || {}).slice(0, 3);
-        if (rows.length) {
-            const list = ceoOverviewNode("div", "ceo-ov-breakdown");
-            for (const [name, item] of rows) {
-                const row = ceoOverviewNode("div", "ceo-ov-breakdown-row");
-                row.appendChild(ceoOverviewNode("span", "ceo-ov-breakdown-name", name));
-                row.appendChild(ceoOverviewNode("span", "ceo-ov-breakdown-value", ceoOverviewTokenText(item?.total_tokens)));
-                list.appendChild(row);
-            }
-            card.appendChild(list);
+    // 分项三行与邻卡同构：任务按模型、记忆按批次类型、会话按消耗最高的三个会话。
+    let rows = [];
+    if (lane.key === "session") {
+        rows = (Array.isArray(topSessions) ? topSessions : [])
+            .filter((item) => (Number(item?.total_tokens) || 0) > 0)
+            .slice(0, 3)
+            .map((item) => [String(item?.title || item?.file || ""), item]);
+    } else if (lane.key === "task") {
+        rows = Object.entries(usage?.by_model?.[range] || {}).slice(0, 3);
+    } else if (lane.key === "memory") {
+        rows = Object.entries(usage?.by_op?.[range] || {})
+            .slice(0, 3)
+            .map(([name, item]) => [ceoOverviewOpLabel(name), item]);
+    }
+    if (rows.length) {
+        const list = ceoOverviewNode("div", "ceo-ov-breakdown");
+        for (const [name, item] of rows) {
+            const row = ceoOverviewNode("div", "ceo-ov-breakdown-row");
+            row.appendChild(ceoOverviewNode("span", "ceo-ov-breakdown-name", name));
+            const value = ceoOverviewNode("span", "ceo-ov-breakdown-value", ceoOverviewTokenText(item?.total_tokens));
+            value.title = ceoOverviewTokenTitle(item);
+            row.appendChild(value);
+            list.appendChild(row);
         }
+        card.appendChild(list);
     }
     return card;
 }
@@ -220,49 +248,6 @@ function ceoOverviewTrendSection(trend) {
     return section;
 }
 
-function ceoOverviewTopSessionsSection(rows, range) {
-    const section = ceoOverviewNode("section", "ceo-ov-panel ceo-ov-top");
-    const head = ceoOverviewNode("div", "ceo-ov-panel-head");
-    head.appendChild(ceoOverviewIcon("flame"));
-    head.appendChild(ceoOverviewNode("h3", "ceo-ov-panel-title", `消耗最高的会话 · ${ceoOverviewRangeLabel(range)}`));
-    section.appendChild(head);
-
-    const list = ceoOverviewNode("div", "ceo-ov-top-list");
-    const peak = rows.reduce((max, row) => Math.max(max, Number(row?.total_tokens) || 0), 0);
-    for (const row of rows) {
-        const item = ceoOverviewNode("div", "ceo-ov-top-row");
-        const sessionId = String(row?.session_id || "").trim();
-        if (sessionId) {
-            item.classList.add("is-clickable");
-            item.setAttribute("role", "button");
-            item.tabIndex = 0;
-            const activate = () => {
-                if (typeof activateCeoSession === "function") void activateCeoSession(sessionId);
-            };
-            item.addEventListener("click", activate);
-            item.addEventListener("keydown", (event) => {
-                if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    activate();
-                }
-            });
-        }
-        const title = ceoOverviewNode("span", "ceo-ov-top-title", String(row?.title || row?.file || ""));
-        item.appendChild(title);
-        const bar = ceoOverviewNode("span", "ceo-ov-top-bar");
-        const fill = ceoOverviewNode("span", "ceo-ov-top-fill");
-        fill.style.width = `${peak > 0 ? Math.max(2, Math.round(((Number(row?.total_tokens) || 0) / peak) * 100)) : 0}%`;
-        bar.appendChild(fill);
-        item.appendChild(bar);
-        const value = ceoOverviewNode("span", "ceo-ov-top-value", ceoOverviewTokenText(row?.total_tokens));
-        value.title = ceoOverviewTokenTitle(row);
-        item.appendChild(value);
-        list.appendChild(item);
-    }
-    section.appendChild(list);
-    return section;
-}
-
 function renderCeoOverview() {
     const root = ceoOverviewRoot();
     if (!root) return;
@@ -304,19 +289,16 @@ function renderCeoOverview() {
 
     const usage = data?.usage || {};
     const range = CeoOverviewState.range;
+    const topRows = Array.isArray(data?.top_sessions?.[range]) ? data.top_sessions[range] : [];
     const lanes = ceoOverviewNode("section", "ceo-ov-lanes");
     for (const lane of CEO_OVERVIEW_LANES) {
-        lanes.appendChild(ceoOverviewLaneCard(lane, usage[lane.key] || {}, usage, range));
+        lanes.appendChild(ceoOverviewLaneCard(lane, usage[lane.key] || {}, usage, range, topRows));
     }
     inner.appendChild(lanes);
 
     if (Array.isArray(data?.trend) && data.trend.length) {
         inner.appendChild(ceoOverviewTrendSection(data.trend));
     }
-
-    const topRows = Array.isArray(data?.top_sessions?.[range]) ? data.top_sessions[range] : [];
-    const topSessions = topRows.filter((row) => (Number(row?.total_tokens) || 0) > 0);
-    if (topSessions.length) inner.appendChild(ceoOverviewTopSessionsSection(topSessions.slice(0, 5), range));
 
     root.replaceChildren(inner);
     if (typeof icons === "function") icons();
