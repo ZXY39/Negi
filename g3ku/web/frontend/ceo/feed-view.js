@@ -275,7 +275,12 @@ function scheduleCeoFeedStableAnchorRefresh() {
 function ceoFeedViewportTargetFromSnapshot(snapshot = null) {
     if (!snapshot) return null;
     if (snapshot.atBottom) return { kind: "bottom" };
-    return { kind: "anchor", anchor: snapshot.anchor || null, prevTop: Number(snapshot.prevTop || 0) };
+    return {
+        kind: "anchor",
+        anchor: snapshot.anchor || null,
+        prevTop: Number(snapshot.prevTop || 0),
+        height: Number(snapshot.scrollHeight || 0),
+    };
 }
 
 // 落位：目标可达才写。不可达（重建中途内容塌陷、异步输出块还没 hydrate）时返回 false，
@@ -324,6 +329,12 @@ function applyCeoFeedViewportTarget(target = null) {
 
 const CEO_FEED_VIEWPORT_HOLD_MAX_FRAMES = 60;
 const CEO_FEED_VIEWPORT_HOLD_STABLE_FRAMES = 3;
+// 目标够不着、内容却已经停稳：再等也等不来，夹到可达最远落位。
+const CEO_FEED_VIEWPORT_HOLD_UNREACHABLE_STABLE_FRAMES = 6;
+// 内容「基本回来了」的判据：比捕获时矮不超过这个量，才允许把够不着的目标夹到可达最远。
+// 真塌陷（整页清空、输出块没水合）丢的是几千像素，夹取值不能落成新基准。
+const CEO_FEED_HOLD_CLAMP_MAX_LOSS = 240;
+const CEO_FEED_HOLD_CLAMP_MAX_LOSS_RATIO = 0.02;
 // 回合轨道占位的上限：hydrate 一般一两帧就回来，给到 1 秒足够兜住慢网络；
 // 超时或内容连续几帧不再长高就撤占位，免得分页/内容合法变矮时页面留一块空白。
 const CEO_TOOL_FLOW_HEIGHT_HOLD_MAX_FRAMES = 60;
@@ -404,6 +415,35 @@ function releaseCeoToolFlowHeight(turn = null) {
     raf(tick);
 }
 
+// 整页清空（resetCeoFeed）那一刻内容高度归零，重建途中任何一次强制布局都会让浏览器
+// 把 scrollTop 夹到接近 0；那个读数与阅读位置无关，却会被当成新基准。脱离跟随的重建
+// 先用占位把内容高度撑住，夹取根本不发生；占位在还原前撤掉。
+let ceoFeedResetSpacer = null;
+
+function releaseCeoFeedResetSpacer() {
+    const spacer = ceoFeedResetSpacer;
+    ceoFeedResetSpacer = null;
+    if (!spacer) return;
+    if (typeof spacer.remove === "function") spacer.remove();
+    else if (spacer.parentNode) spacer.parentNode.removeChild(spacer);
+}
+
+function holdCeoFeedResetHeight(feed = null) {
+    if (!feed || S.ceoFeedFollowLatest !== false) return false;
+    if (typeof document === "undefined" || typeof document.createElement !== "function") return false;
+    const held = Number(feed.scrollHeight || 0);
+    if (!(held > 0)) return false;
+    const spacer = document.createElement("div");
+    if (typeof spacer.setAttribute === "function") spacer.setAttribute("data-ceo-reset-spacer", "1");
+    if (spacer.style) {
+        spacer.style.height = `${held}px`;
+        spacer.style.flex = "0 0 auto";
+    }
+    ceoFeedResetSpacer = spacer;
+    feed.replaceChildren(spacer);
+    return true;
+}
+
 function stopCeoFeedViewportHold() {
     ceoFeedViewportHoldSeq += 1;
     ceoFeedViewportTarget = null;
@@ -421,6 +461,8 @@ function holdCeoFeedViewportTarget(target = null) {
     let stableFrames = 0;
     let lastAppliedTop = null;
     let lastAppliedHeight = 0;
+    let unreachableStableFrames = 0;
+    let lastSeenTop = null;
     const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
     const tick = () => {
         if (seq !== ceoFeedViewportHoldSeq || !ceoFeedViewportTarget) return;
@@ -444,11 +486,43 @@ function holdCeoFeedViewportTarget(target = null) {
             lastAppliedHeight = Number(feed.scrollHeight || 0);
         }
         const height = Number(feed.scrollHeight || 0);
-        stableFrames = applied && height === lastHeight ? stableFrames + 1 : 0;
+        const heightStable = height === lastHeight;
+        stableFrames = applied && heightStable ? stableFrames + 1 : 0;
+        unreachableStableFrames = (!applied && heightStable) ? unreachableStableFrames + 1 : 0;
+        const topNow = Math.max(0, Number(feed.scrollTop || 0));
+        // 没人写、读数却自己变了：用户把位置滚走了（或浏览器又夹了一次），不能把 maxTop 压回去。
+        const movedByOthers = !applied && lastSeenTop !== null && Math.abs(topNow - lastSeenTop) > 2;
+        lastSeenTop = topNow;
         lastHeight = height;
         frames += 1;
         if (stableFrames >= CEO_FEED_VIEWPORT_HOLD_STABLE_FRAMES) {
             ceoFeedTraceNote("hold-settled", { frames, lastAppliedTop });
+            stopCeoFeedViewportHold();
+            return;
+        }
+        if (movedByOthers) {
+            ceoFeedTraceNote("hold-aborted-by-drift", { top: topNow });
+            noteCeoFeedStablePosition(null);
+            stopCeoFeedViewportHold();
+            return;
+        }
+        if (unreachableStableFrames >= CEO_FEED_VIEWPORT_HOLD_UNREACHABLE_STABLE_FRAMES) {
+            // 内容停稳、目标仍够不着：maxTop 就是这个目标在当前内容下能达到的最近位置。
+            // 不写只会让视口停在整页清空那一刻浏览器夹出来的、与阅读位置无关的读数上。
+            const capturedHeight = Number(target.height || 0);
+            const lostHeight = capturedHeight > 0 ? capturedHeight - height : Infinity;
+            const allowedLoss = Math.max(
+                CEO_FEED_HOLD_CLAMP_MAX_LOSS,
+                capturedHeight * CEO_FEED_HOLD_CLAMP_MAX_LOSS_RATIO,
+            );
+            if (Date.now() - ceoFeedUserScrollIntentAt >= 1500 && lostHeight <= allowedLoss) {
+                const maxTop = ceoFeedMaxScrollTop(feed);
+                markCeoFeedProgrammaticScroll();
+                writeCeoFeedScrollTop(feed, maxTop);
+                noteCeoFeedStablePosition(null);
+                updateCeoScrollToLatestButton();
+                ceoFeedTraceNote("hold-clamped", { frames, top: Math.max(0, Number(feed.scrollTop || 0)), maxTop });
+            }
             stopCeoFeedViewportHold();
             return;
         }
@@ -602,6 +676,7 @@ function updateCeoScrollToLatestButton() {
 
 function scrollCeoFeedToBottom() {
     if (!U.ceoFeed) return;
+    releaseCeoFeedResetSpacer();
     stopCeoFeedViewportHold();
     S.ceoFeedFollowLatest = true;
     ceoFeedLastMutationAt = Date.now();
@@ -684,6 +759,7 @@ function captureCeoFeedScrollSnapshot({ anchor = true } = {}) {
 
 function restoreCeoFeedScrollSnapshot(snapshot = null) {
     if (!U || !U.ceoFeed) return;
+    releaseCeoFeedResetSpacer();
     ceoFeedLastMutationAt = Date.now();
     if (!snapshot) {
         updateCeoScrollToLatestButton();
@@ -893,6 +969,7 @@ function captureCeoFeedViewState(sessionId = "") {
         sessionId: key,
         atBottom: S.ceoFeedFollowLatest !== false,
         prevTop: trustedTop,
+        height: Number(feed.scrollHeight || 0),
         turnFlows: {},
         steps: {},
         roundTools: {},
@@ -1006,6 +1083,7 @@ function restoreCeoFeedScroll(viewState = null) {
         kind: "anchor",
         anchor: viewState.anchor || null,
         prevTop: Number(viewState.prevTop || 0),
+        height: Number(viewState.height || 0),
     };
     applyCeoFeedViewportTarget(target);
     holdCeoFeedViewportTarget(target);

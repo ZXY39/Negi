@@ -3,11 +3,10 @@ const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const { readFrontendSources } = require("./support/frontend_sources.js");
 
-// 阅读探针与滚动不变量（只读观测层）。
-// 这一层不改任何位置真值：它只在观测开启时采样「视口上缘处那个元素是谁、它在视口里
-// 哪个屏幕偏移」，并把一帧 mutation 前后的采样比成违规列表。
-// 核心断言是第 4 条：同一个「上方内容长高」的突变，anchor:true 守得住阅读位置，
-// anchor:false（收尾帧用的设置）守不住——这就是跳位的可执行根因。
+// 阅读探针、滚动不变量（只读观测层）与两条落位修复的回归。
+// 观测层不改任何位置真值；两条修复是：
+//   修 1  内容停稳而目标仍够不着时，夹到可达最远落位（原来只停止重试、不写位置）
+//   修 2  脱离跟随的整页清空先用占位撑住内容高度，重建途中不再被浏览器夹到接近 0
 
 const APP_CODE = readFrontendSources(["app"]).join("\n");
 const TASK_VIEW_CODE = readFrontendSources(["task_view"]).join("\n");
@@ -18,10 +17,12 @@ class TestNode {
         this.attributes = {};
         this.className = "";
         this.hidden = false;
+        this.style = {};
         this._height = height;
         this._parent = null;
         this.classList = { add() {}, remove() {}, contains() { return false; }, toggle() {} };
     }
+    get parentNode() { return this._parent; }
     setAttribute(name, value) {
         this.attributes[name] = String(value);
         if (name === "data-ceo-key") this.dataset.ceoKey = String(value);
@@ -32,6 +33,13 @@ class TestNode {
     addEventListener() {}
     querySelector() { return new TestNode(); }
     querySelectorAll() { return []; }
+    remove() {
+        const parent = this._parent;
+        if (!parent || !parent.children) return;
+        const index = parent.children.indexOf(this);
+        if (index >= 0) parent.children.splice(index, 1);
+        this._parent = null;
+    }
     getBoundingClientRect() {
         if (this._height === 0) return { top: 0, height: 0 };
         const feed = this._parent;
@@ -87,8 +95,10 @@ class TestFeed extends TestNode {
 
 let rafQueue = [];
 
-function flushRaf() {
+// eachRound 在每一轮 rAF 之前跑一次，用来模拟「内容还在动」「用户把位置滚走」。
+function flushRaf(eachRound = null) {
     for (let round = 0; round < 200 && rafQueue.length; round += 1) {
+        if (typeof eachRound === "function") eachRound(round);
         const batch = rafQueue.splice(0, rafQueue.length);
         batch.forEach((callback) => callback(Date.now()));
     }
@@ -137,7 +147,9 @@ function loadApp() {
     vm.runInContext(
         `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = {`
         + ` mutateCeoFeed, ceoFeedReadingProbe, ceoFeedTraceEnable, ceoFeedTraceClear,`
-        + ` ceoFeedTraceEntries, ceoFeedTraceSample, ceoFeedScrollInvariantReport, S, U };`,
+        + ` ceoFeedTraceEntries, ceoFeedTraceNotes, ceoFeedTraceSample, ceoFeedScrollInvariantReport,`
+        + ` holdCeoFeedViewportTarget, resetCeoFeed, releaseCeoFeedResetSpacer, holdCeoFeedResetHeight,`
+        + ` restoreCeoFeedScrollSnapshot, S, U };`,
         context
     );
     const api = context.__testExports;
@@ -167,6 +179,12 @@ function seedReadingPosition(api, feed) {
 function normalize(value) {
     return JSON.parse(JSON.stringify(value));
 }
+
+function noteKinds(api) {
+    return api.ceoFeedTraceNotes().map((note) => note.kind);
+}
+
+// ---- 观测层 -----------------------------------------------------------------
 
 test("观测默认关闭：一帧 mutation 不产生任何采样", () => {
     const { api, feed } = loadApp();
@@ -205,7 +223,6 @@ test("一帧产生成对的 pre/post，settled 采样取代 post", () => {
 });
 
 test("同一个上方长高的突变：anchor:true 守住阅读位置，anchor:false 守不住", () => {
-    // anchor:true —— 元素锚把视口按 k:2 的屏幕偏移放回去。
     const kept = loadApp();
     seedReadingPosition(kept.api, kept.feed);
     kept.api.ceoFeedTraceEnable(true);
@@ -219,7 +236,6 @@ test("同一个上方长高的突变：anchor:true 守住阅读位置，anchor:f
     );
     assert.equal(kept.feed.scrollTop, 2000, "视口按锚点下移了一个增长量");
 
-    // anchor:false —— 收尾帧（finalizeCeoTurn / freezeScroll）用的就是这一档。
     const lost = loadApp();
     seedReadingPosition(lost.api, lost.feed);
     lost.api.ceoFeedTraceEnable(true);
@@ -275,11 +291,7 @@ test("深层探针的路径找不回来判 probe-lost", () => {
             phase: "pre",
             probe: { follow: false, gestureRecent: false, deep: { path: ["div[turn:t1]", "div:k:9"], screenTop: -12 } },
         },
-        {
-            frame: 1,
-            phase: "post",
-            probe: { follow: false, gestureRecent: false, deep: null },
-        },
+        { frame: 1, phase: "post", probe: { follow: false, gestureRecent: false, deep: null } },
     ];
     const report = normalize(api.ceoFeedScrollInvariantReport(entries));
     assert.equal(report.length, 1);
@@ -301,4 +313,103 @@ test("用户手势窗口内的帧不判违规", () => {
         },
     ];
     assert.deepEqual(normalize(api.ceoFeedScrollInvariantReport(entries)), []);
+});
+
+// ---- 修 1：内容停稳后必须落位 -------------------------------------------------
+
+test("目标够不着但内容已停稳：夹到可达最远落位", () => {
+    const { api, feed } = loadApp();
+    seedReadingPosition(api, feed);
+    api.ceoFeedTraceEnable(true);
+    // 整页清空把读数夹到 0 之后重建回来，内容高度没丢，目标仍停在清空前的位置。
+    feed._scrollTop = 0;
+    api.holdCeoFeedViewportTarget({ kind: "anchor", anchor: null, prevTop: 2600, height: 3000 });
+    flushRaf();
+    assert.equal(feed.scrollTop, 2500, "内容停稳后按可达最远落位，而不是停在夹取值上");
+    assert.ok(noteKinds(api).includes("hold-clamped"), "必须留下 hold-clamped 注记");
+});
+
+test("内容真塌陷（丢了几千像素）不得把夹取值落成新基准", () => {
+    const { api, feed } = loadApp();
+    seedReadingPosition(api, feed);
+    api.ceoFeedTraceEnable(true);
+    feed._scrollTop = 0;
+    // 捕获时 3000，现在只剩 900：这是真塌陷，等它长回来。
+    feed.replaceChildren(new TestNode("k:1", 300), new TestNode("k:2", 300), new TestNode("k:3", 300));
+    api.holdCeoFeedViewportTarget({ kind: "anchor", anchor: null, prevTop: 2600, height: 3000 });
+    flushRaf();
+    assert.equal(feed.scrollTop, 0, "真塌陷不得写位置");
+    assert.ok(!noteKinds(api).includes("hold-clamped"), "真塌陷不该夹取");
+});
+
+test("目标没带捕获高度时保守不夹取", () => {
+    const { api, feed } = loadApp();
+    seedReadingPosition(api, feed);
+    api.ceoFeedTraceEnable(true);
+    feed._scrollTop = 0;
+    api.holdCeoFeedViewportTarget({ kind: "anchor", anchor: null, prevTop: 2600 });
+    flushRaf();
+    assert.equal(feed.scrollTop, 0, "拿不到捕获高度就无法判内容是否回来，不写");
+    assert.ok(!noteKinds(api).includes("hold-clamped"));
+});
+
+test("目标够不着且内容还在动：不落位，等它长回来", () => {
+    const { api, feed } = loadApp();
+    seedReadingPosition(api, feed);
+    api.ceoFeedTraceEnable(true);
+    feed._scrollTop = 0;
+    api.holdCeoFeedViewportTarget({ kind: "anchor", anchor: null, prevTop: 2600 });
+    // 每一轮都把内容改矮一点：高度一直在动，不该被判成「停稳」。
+    flushRaf((round) => {
+        if (round < 70 && feed.children[0]) feed.children[0]._height = Math.max(50, 1000 - round * 10);
+    });
+    assert.equal(feed.scrollTop, 0, "内容还在动时不得写位置");
+    assert.ok(!noteKinds(api).includes("hold-clamped"), "内容还在动时不该夹取");
+});
+
+test("hold 期间读数被别人改走：不得把位置压回去", () => {
+    const { api, feed } = loadApp();
+    seedReadingPosition(api, feed);
+    api.ceoFeedTraceEnable(true);
+    feed._scrollTop = 0;
+    api.holdCeoFeedViewportTarget({ kind: "anchor", anchor: null, prevTop: 2600 });
+    flushRaf((round) => {
+        if (round === 1) feed._scrollTop = 420;
+    });
+    assert.equal(feed.scrollTop, 420, "用户把位置滚走后，hold 必须让路");
+    assert.ok(noteKinds(api).includes("hold-aborted-by-drift"));
+    assert.ok(!noteKinds(api).includes("hold-clamped"));
+});
+
+// ---- 修 2：整页清空用占位撑住内容高度 -----------------------------------------
+
+test("脱离跟随的整页清空先撑住内容高度，还原前撤掉占位", () => {
+    const { api, feed } = loadApp();
+    seedReadingPosition(api, feed);
+    const before = feed.scrollHeight;
+    api.resetCeoFeed();
+    assert.equal(feed.children.length, 1, "清空后只剩一个占位");
+    const spacer = feed.children[0];
+    assert.equal(spacer.getAttribute("data-ceo-reset-spacer"), "1");
+    assert.equal(spacer.style.height, `${before}px`, "占位撑住清空前的内容高度");
+    api.restoreCeoFeedScrollSnapshot(null);
+    assert.equal(feed.children.length, 0, "还原入口必须撤掉占位");
+});
+
+test("跟随态的整页清空不需要占位", () => {
+    const { api, feed } = loadApp();
+    api.S.ceoFeedRenderSessionId = "s1";
+    api.S.ceoFeedFollowLatest = true;
+    seedFeed(feed);
+    api.resetCeoFeed();
+    assert.equal(feed.children.length, 0, "跟随态直接清空：钉底不需要保高度");
+});
+
+test("重复清空不会叠占位", () => {
+    const { api, feed } = loadApp();
+    seedReadingPosition(api, feed);
+    api.resetCeoFeed();
+    api.resetCeoFeed();
+    const spacers = feed.children.filter((child) => child.getAttribute("data-ceo-reset-spacer") === "1");
+    assert.ok(spacers.length <= 1, "旧占位必须先撤，不能叠第二块");
 });

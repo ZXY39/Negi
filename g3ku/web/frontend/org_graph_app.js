@@ -5992,7 +5992,11 @@ function placeCeoUserBubbleByTimestamp(el, timestamp = "") {
 
 function resetCeoFeed() {
     if (!U.ceoFeed) return;
-    U.ceoFeed.replaceChildren();
+    if (typeof releaseCeoFeedResetSpacer === "function") releaseCeoFeedResetSpacer();
+    // 脱离跟随时先撑住内容高度再清空：重建途中的强制布局否则会把 scrollTop 夹到接近 0。
+    if (!(typeof holdCeoFeedResetHeight === "function" && holdCeoFeedResetHeight(U.ceoFeed))) {
+        U.ceoFeed.replaceChildren();
+    }
     S.ceoPendingTurns = [];
     S.ceoPausedArchiveTurns = {};
     // 旧内容的确认位置与高度跟着清掉：留着会让下一次 capture 拿一个属于旧内容的位置
