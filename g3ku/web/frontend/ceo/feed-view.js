@@ -696,6 +696,7 @@ function withCeoFeedBatch(mutator, { scrollMode = "preserve", anchor = true } = 
     const snapshot = ceoFeedBatchDepth === 0 && scrollMode !== "bottom"
         ? captureCeoFeedScrollSnapshot({ anchor })
         : null;
+    const traceFrame = ceoFeedBatchDepth === 0 ? ceoFeedTraceBegin() : 0;
     ceoFeedBatchDepth += 1;
     try {
         return mutator();
@@ -723,6 +724,7 @@ function withCeoFeedBatch(mutator, { scrollMode = "preserve", anchor = true } = 
                 void error;
             }
         }
+        if (traceFrame) ceoFeedTraceEnd(traceFrame);
     }
 }
 
@@ -736,6 +738,7 @@ function mutateCeoFeed(mutator, { scrollMode = "preserve", anchor = true } = {})
     if (ceoFeedMutationDepth > 0) return mutator();
     ceoFeedMutationDepth += 1;
     const snapshot = scrollMode === "bottom" ? null : captureCeoFeedScrollSnapshot({ anchor });
+    const traceFrame = ceoFeedTraceBegin();
     try {
         return mutator();
     } finally {
@@ -752,6 +755,7 @@ function mutateCeoFeed(mutator, { scrollMode = "preserve", anchor = true } = {})
         } catch (error) {
             void error;
         }
+        if (traceFrame) ceoFeedTraceEnd(traceFrame);
     }
 }
 
@@ -976,4 +980,226 @@ function restoreCeoFeedScroll(viewState = null) {
     };
     applyCeoFeedViewportTarget(target);
     holdCeoFeedViewportTarget(target);
+}
+// ---- 阅读探针与不变量观测（只读）---------------------------------------------
+// 「用户正在看的东西」在这里变成可读、可断言的量：视口上缘处那个元素的稳定路径，加它
+// 在视口里的屏幕偏移。位置真值仍由上面那套车道决定；这里只在观测开启时采样，任何分支
+// 都不写 scrollTop、不改跟随位、不挂还原目标——关掉观测时行为与现在逐字节一致。
+const CEO_FEED_TRACE_MAX_ENTRIES = 400;
+const ceoFeedScrollTraceState = { enabled: false, seq: 0, frame: 0, entries: [] };
+
+function ceoFeedTraceEnable(on = true) {
+    ceoFeedScrollTraceState.enabled = !!on;
+    if (!ceoFeedScrollTraceState.enabled) {
+        ceoFeedScrollTraceState.entries = [];
+        ceoFeedScrollTraceState.frame = 0;
+    }
+    return ceoFeedScrollTraceState.enabled;
+}
+
+function ceoFeedTraceClear() {
+    ceoFeedScrollTraceState.entries = [];
+    ceoFeedScrollTraceState.frame = 0;
+    ceoFeedScrollTraceState.seq = 0;
+}
+
+function ceoFeedTraceEntries() {
+    return ceoFeedScrollTraceState.entries.slice();
+}
+
+function ceoFeedProbeNodeIdentity(el = null) {
+    if (!el) return "";
+    const dataset = el.dataset || {};
+    const key = String(
+        dataset.ceoKey || dataset.traceKey || dataset.roundKey || dataset.toolKey || dataset.toolCallId || ""
+    ).trim();
+    const tag = String(el.tagName || "").toLowerCase();
+    if (key) return `${tag}[${key}]`;
+    const parent = el.parentElement || null;
+    const siblings = parent && parent.children ? Array.from(parent.children) : [];
+    const index = siblings.indexOf(el);
+    return `${tag}:${index < 0 ? "?" : index}`;
+}
+
+function ceoFeedProbePath(el = null, feed = null) {
+    if (!el || !feed) return null;
+    const path = [];
+    let node = el;
+    while (node && node !== feed) {
+        path.unshift(ceoFeedProbeNodeIdentity(node));
+        node = node.parentElement || null;
+    }
+    return node === feed ? path : null;
+}
+
+function ceoFeedProbeResolvePath(feed = null, path = []) {
+    if (!feed || !Array.isArray(path) || !path.length) return null;
+    let node = feed;
+    for (const identity of path) {
+        const children = node && node.children ? Array.from(node.children) : [];
+        const next = children.find((child) => ceoFeedProbeNodeIdentity(child) === identity) || null;
+        if (!next) return null;
+        node = next;
+    }
+    return node === feed ? null : node;
+}
+
+function ceoFeedProbeScreenTop(el = null, feed = null) {
+    if (!el || !feed
+        || typeof el.getBoundingClientRect !== "function"
+        || typeof feed.getBoundingClientRect !== "function") return null;
+    return Number(el.getBoundingClientRect().top || 0) - Number(feed.getBoundingClientRect().top || 0);
+}
+
+// 视口上缘下的最深元素：整页重建之后「还是不是同一个东西」只有它看得见；回合级锚点
+// 在同一回合内部长高时会判成没动。
+function ceoFeedDeepProbe(feed = null) {
+    if (!feed || typeof feed.getBoundingClientRect !== "function") return null;
+    if (typeof document === "undefined" || typeof document.elementFromPoint !== "function") return null;
+    if (typeof feed.contains !== "function") return null;
+    const feedRect = feed.getBoundingClientRect();
+    const x = Number(feedRect.left || 0) + Math.max(1, Math.min(24, Number(feedRect.width || 0) / 2));
+    const y = Number(feedRect.top || 0) + 2;
+    let el = null;
+    try {
+        el = document.elementFromPoint(x, y);
+    } catch (error) {
+        return null;
+    }
+    if (!el || !feed.contains(el)) return null;
+    const path = ceoFeedProbePath(el, feed);
+    if (!path || !path.length) return null;
+    return {
+        path,
+        screenTop: ceoFeedProbeScreenTop(el, feed),
+        height: Number(el.getBoundingClientRect().height || 0),
+        tag: String(el.tagName || "").toLowerCase(),
+    };
+}
+
+function ceoFeedReadingProbe(feed = U?.ceoFeed) {
+    if (!feed) return null;
+    const top = Math.max(0, Number(feed.scrollTop || 0));
+    const anchor = ceoFeedNearScrollTop(feed, top);
+    let anchorEl = null;
+    if (anchor && anchor.key) {
+        anchorEl = Array.from(feed.children || []).find((child) => ceoFeedElementDataKey(child) === anchor.key) || null;
+    }
+    return {
+        top,
+        height: Number(feed.scrollHeight || 0),
+        clientHeight: Number(feed.clientHeight || 0),
+        maxTop: ceoFeedMaxScrollTop(feed),
+        follow: S.ceoFeedFollowLatest !== false,
+        gestureRecent: Date.now() - ceoFeedUserScrollIntentAt < 1500,
+        anchor: anchor
+            ? {
+                key: String(anchor.key || ""),
+                offsetInElement: Number(anchor.offsetInElement || 0),
+                screenTop: ceoFeedProbeScreenTop(anchorEl, feed),
+            }
+            : null,
+        deep: ceoFeedDeepProbe(feed),
+    };
+}
+
+function ceoFeedTraceCallSite() {
+    if (!ceoFeedScrollTraceState.enabled) return "";
+    try {
+        const frames = String(new Error().stack || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+        return frames.find((line) => line.includes(".js:") && !line.includes("feed-view.js")) || "";
+    } catch (error) {
+        return "";
+    }
+}
+
+function ceoFeedTraceRecord(frame = 0, phase = "") {
+    if (!ceoFeedScrollTraceState.enabled || !frame) return;
+    ceoFeedScrollTraceState.seq += 1;
+    ceoFeedScrollTraceState.entries.push({
+        seq: ceoFeedScrollTraceState.seq,
+        frame,
+        phase: String(phase || ""),
+        at: Date.now(),
+        callSite: ceoFeedTraceCallSite(),
+        probe: ceoFeedReadingProbe(),
+    });
+    if (ceoFeedScrollTraceState.entries.length > CEO_FEED_TRACE_MAX_ENTRIES) {
+        ceoFeedScrollTraceState.entries.splice(0, ceoFeedScrollTraceState.entries.length - CEO_FEED_TRACE_MAX_ENTRIES);
+    }
+}
+
+function ceoFeedTraceBegin() {
+    if (!ceoFeedScrollTraceState.enabled) return 0;
+    ceoFeedScrollTraceState.frame += 1;
+    const frame = ceoFeedScrollTraceState.frame;
+    ceoFeedTraceRecord(frame, "pre");
+    return frame;
+}
+
+function ceoFeedTraceEnd(frame = 0) {
+    if (!ceoFeedScrollTraceState.enabled || !frame) return;
+    ceoFeedTraceRecord(frame, "post");
+}
+
+// 挂起落位（rAF）收工之后再采一次：不变量要判的是「这一帧最终停在哪」，不是 finally
+// 那一刻的中间态。
+function ceoFeedTraceSample(phase = "settled", frame = ceoFeedScrollTraceState.frame) {
+    if (!ceoFeedScrollTraceState.enabled || !frame) return;
+    ceoFeedTraceRecord(frame, phase);
+}
+
+// 不变量：没有用户手势时，一帧 mutation 不得移动用户正在看的那个元素；跟随态的对应
+// 不变量是「仍然贴底」。返回违规列表，空数组 = 这一帧守住了。
+function ceoFeedScrollInvariantReport(entries = ceoFeedTraceEntries(), { tolerance = 2 } = {}) {
+    const violations = [];
+    const frames = new Map();
+    (Array.isArray(entries) ? entries : []).forEach((entry) => {
+        if (!entry || !entry.frame) return;
+        const pair = frames.get(entry.frame) || { pre: null, last: null };
+        if (entry.phase === "pre") pair.pre = entry;
+        pair.last = entry;
+        frames.set(entry.frame, pair);
+    });
+    const feed = U?.ceoFeed;
+    frames.forEach((pair, frame) => {
+        const pre = pair.pre;
+        const post = pair.last;
+        if (!pre || !post || post === pre || !pre.probe || !post.probe) return;
+        if (pre.probe.gestureRecent || post.probe.gestureRecent) return;
+        const callSite = String(post.callSite || pre.callSite || "");
+        if (pre.probe.follow) {
+            const gap = Number(post.probe.maxTop || 0) - Number(post.probe.top || 0);
+            if (gap > tolerance) {
+                violations.push({ frame, kind: "follow-unpinned", callSite, gap, pre: pre.probe, post: post.probe });
+            }
+            return;
+        }
+        const deep = pre.probe.deep;
+        if (deep && Array.isArray(deep.path) && deep.path.length) {
+            const after = ceoFeedProbeResolvePath(feed, deep.path);
+            if (!after) {
+                violations.push({ frame, kind: "probe-lost", callSite, path: deep.path, pre: pre.probe, post: post.probe });
+                return;
+            }
+            const screenTop = ceoFeedProbeScreenTop(after, feed);
+            const moved = screenTop === null ? null : screenTop - Number(deep.screenTop || 0);
+            if (moved !== null && Math.abs(moved) > tolerance) {
+                violations.push({ frame, kind: "probe-moved", callSite, moved, path: deep.path, pre: pre.probe, post: post.probe });
+            }
+            return;
+        }
+        const anchorBefore = pre.probe.anchor;
+        if (!anchorBefore || !anchorBefore.key) return;
+        const anchorAfter = post.probe.anchor;
+        if (!anchorAfter || anchorAfter.key !== anchorBefore.key) {
+            violations.push({ frame, kind: "anchor-lost", callSite, key: anchorBefore.key, pre: pre.probe, post: post.probe });
+            return;
+        }
+        const moved = Number(anchorAfter.screenTop ?? 0) - Number(anchorBefore.screenTop ?? 0);
+        if (Math.abs(moved) > tolerance) {
+            violations.push({ frame, kind: "anchor-moved", callSite, moved, key: anchorBefore.key, pre: pre.probe, post: post.probe });
+        }
+    });
+    return violations;
 }
