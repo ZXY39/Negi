@@ -306,7 +306,7 @@ def test_a_batch_that_does_not_build_is_not_staged(tmp_path: Path) -> None:
         manager.close()
 
 
-def test_prompt_numbers_resident_lines_and_leaves_navigation_unnumbered(tmp_path: Path) -> None:
+def test_prompt_numbers_resident_lines_and_leaves_the_keyword_block_out(tmp_path: Path) -> None:
     markdown = importlib.import_module("g3ku.agent.markdown_memory")
     manager = _manager(tmp_path)
     try:
@@ -314,7 +314,7 @@ def test_prompt_numbers_resident_lines_and_leaves_navigation_unnumbered(tmp_path
         _add(manager, body="第二条", minimal="二->条")
         _paint(manager)
         snapshot = manager.snapshot_text() + "\n" + markdown.render_consolidation_block(
-            [("分类说明", "note_cat")]
+            [("261018", "归并关键词样例")]
         )
         prompt = manager._memory_agent_user_prompt(
             batch=_batch(manager),
@@ -324,9 +324,10 @@ def test_prompt_numbers_resident_lines_and_leaves_navigation_unnumbered(tmp_path
 
         assert "1 " in prompt and "memory_body: 第一条" in prompt
         assert "2 " in prompt and "memory_body: 第二条" in prompt
-        assert "以下归并区没有行号" in prompt
-        assert "## 归并记忆" in prompt
-        assert not re.search(r"^\d+\s+分类说明", prompt, re.MULTILINE), "归并区的行没有行号可指，不能编号"
+        # 行卡只列常驻行：派生关键词表不是这份提示的编号面，也不该混进行卡里被当成可改的行。
+        assert "## 归并记忆" not in prompt
+        assert "归并关键词样例" not in prompt
+        assert not re.search(r"^\d+\s+归并关键词样例", prompt, re.MULTILINE)
     finally:
         manager.close()
 

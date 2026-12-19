@@ -185,13 +185,37 @@ def test_all_manifest_parameters_have_descriptions():
             assert str(payload.get('description') or '').strip(), f'{manifest_path.parent.name}.{param_name} is missing description'
 
 
+def _locally_ignored_tool_names() -> set[str]:
+    """Tool dirs .gitignore keeps out of the repo (operator-local installs).
+
+    The governance contract covers repo-managed tools; a directory the repo ignores can
+    never ship a manifest, so it is not part of the completeness check.
+    """
+
+    ignore_file = REPO_ROOT / '.gitignore'
+    ignored: set[str] = set()
+    if not ignore_file.exists():
+        return ignored
+    for raw in ignore_file.read_text(encoding='utf-8').splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#') or line.startswith('!'):
+            continue
+        entry = line.lstrip('/')
+        if entry.startswith('tools/') and entry.endswith('/'):
+            name = entry[len('tools/'):-1]
+            if name and '/' not in name:
+                ignored.add(name)
+    return ignored
+
+
 def test_every_tool_manifest_satisfies_the_tool_level_governance_contract():
     """治理面改成一层后，每个 tools/ 目录都要么带合法的工具级 governance 单条，
     要么能在默认治理表里按工具名找到；两种都不满足就是漏进管理面的工具。"""
     manifest_paths = sorted(TOOLS_ROOT.glob('*/resource.yaml'))
+    ignored = _locally_ignored_tool_names()
     tool_dirs = sorted(
         path.name for path in TOOLS_ROOT.iterdir()
-        if path.is_dir() and not path.name.startswith(('__', '.'))
+        if path.is_dir() and not path.name.startswith(('__', '.')) and path.name not in ignored
     )
     # 完整性：不允许某个工具目录没有 resource.yaml 而悄悄绕开这条合同。
     assert sorted(path.parent.name for path in manifest_paths) == tool_dirs

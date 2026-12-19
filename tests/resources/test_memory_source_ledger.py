@@ -1,9 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta
 
 from g3ku.agent import memory_agent_runtime as module
 from g3ku.config import schema
+
+
+def _recent_iso(minutes_ago: int = 0) -> str:
+    """A timestamp inside the ledger's rolling retention window, so the fixture never rots."""
+
+    return (datetime.now().astimezone() - timedelta(minutes=minutes_ago)).isoformat()
 
 
 def _manager(tmp_path):
@@ -46,7 +53,7 @@ def test_terminal_rows_carry_source_arrays_aligned_with_request_ids(tmp_path) ->
                     op="write",
                     decision_source="user",
                     payload_text="甲",
-                    created_at="2026-12-07T10:00:00+08:00",
+                    created_at=_recent_iso(5),
                     request_id="r1",
                     session_key="web:s1",
                 ),
@@ -54,7 +61,7 @@ def test_terminal_rows_carry_source_arrays_aligned_with_request_ids(tmp_path) ->
                     op="write",
                     decision_source="user",
                     payload_text="乙",
-                    created_at="2026-12-07T10:00:01+08:00",
+                    created_at=_recent_iso(4),
                     request_id="r2",
                     session_key="web:s2",
                     node_id="node123",
@@ -66,7 +73,7 @@ def test_terminal_rows_carry_source_arrays_aligned_with_request_ids(tmp_path) ->
             batch=batch,
             status="discarded",
             op="write",
-            processed_at="2026-12-07T10:05:00+08:00",
+            processed_at=_recent_iso(0),
             discard_reason="operator_discarded",
         )
         # 三个数组与 request_ids 同下标对齐：管理页「来源」逐条取值。
@@ -94,7 +101,7 @@ def test_terminal_rows_without_node_origin_omit_the_node_arrays(tmp_path) -> Non
                     op="write",
                     decision_source="user",
                     payload_text="甲",
-                    created_at="2026-12-07T10:00:00+08:00",
+                    created_at=_recent_iso(5),
                     request_id="r1",
                     session_key="web:s1",
                 )
@@ -104,7 +111,7 @@ def test_terminal_rows_without_node_origin_omit_the_node_arrays(tmp_path) -> Non
             batch=batch,
             status="discarded",
             op="write",
-            processed_at="2026-12-07T10:05:00+08:00",
+            processed_at=_recent_iso(0),
             discard_reason="operator_discarded",
         )
         assert payload["session_keys"] == ["web:s1"]

@@ -63,7 +63,7 @@ def test_memory_page_renders_note_ref_trigger() -> None:
     assert "z-index: 105;" in css
     # 卡片精简为 minimal-row 后，note 引用渲染收敛到详情抽屉（正文 + 补充信息区），
     # 且轮询刷新必须保留滚动位置（变更内容滚动条被重置是回归 bug）
-    assert "setInnerHtmlPreservingScroll(U.memoryDetailPrimary, renderMemoryTextWithNoteRefs(primaryText));" in app_js
+    assert "setInnerHtmlPreservingScroll(U.memoryDetailPrimary, renderMemoryTextWithNoteRefs(fallbackText));" in app_js
     assert "setInnerHtmlPreservingScroll(U.memoryDetailSecondary, reconstructedHint + changeListHtml);" in app_js
     assert "const wantsSecondaryFirst = preview.kind === \"processed\" || preview.kind === \"failed\";" in app_js
     # 查看记忆表格：正文里历史遗留的 ` ref:` 仍渲染成按钮，而当前行的归属来自
