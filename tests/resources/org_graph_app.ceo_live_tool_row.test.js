@@ -578,6 +578,84 @@ test("同批 chip 在账本带来新组后仍留在开启批次时那一组，�
     assert.equal(ceoLiveToolPanelsHost(turn).parentElement.parentElement, turn.liveToolStepsEl);
 });
 
+test("在飞调用有账本孪生轮次时，容器跟到孪生轮次之后", () => {
+    const { applyCeoToolEventToTurn } = loadApp();
+    const turn = makeTurn();
+
+    // 账本已经画出两组：前一组是这次在飞调用的孪生，后一组是之后才发生的调用。
+    const body0 = new StubHTMLElement("div");
+    body0.className = "task-trace-body";
+    const round0 = new StubHTMLElement("div");
+    round0.className = "task-trace-round-group";
+    const twinChip = new StubHTMLElement("button");
+    twinChip.className = "task-trace-round-chip";
+    twinChip.setAttribute("data-tool-call-id", "call_twin");
+    round0.appendChild(twinChip);
+    body0.appendChild(round0);
+    const step0 = new StubHTMLElement("details");
+    step0.className = "task-trace-step";
+    step0.appendChild(body0);
+
+    const body1 = new StubHTMLElement("div");
+    body1.className = "task-trace-body";
+    const round1 = new StubHTMLElement("div");
+    round1.className = "task-trace-round-group";
+    const laterChip = new StubHTMLElement("button");
+    laterChip.className = "task-trace-round-chip";
+    laterChip.setAttribute("data-tool-call-id", "call_later");
+    round1.appendChild(laterChip);
+    body1.appendChild(round1);
+    const step1 = new StubHTMLElement("details");
+    step1.className = "task-trace-step";
+    step1.appendChild(body1);
+
+    turn.listEl.appendChild(step0);
+    turn.listEl.appendChild(step1);
+
+    applyCeoToolEventToTurn(turn, {
+        tool_name: "exec",
+        status: "running",
+        kind: "tool_start",
+        tool_call_id: "call_twin",
+        timestamp: new Date().toISOString(),
+    });
+
+    assert.equal(turn.liveToolStepsEl.parentElement, body0, "在飞容器必须回到孪生轮次所在的那一组");
+    assert.deepEqual(
+        body0.children.map((child) => child.className),
+        ["task-trace-round-group", "task-trace-live-steps"],
+        "容器紧跟孪生轮次之后；后来的账本行排在它下面，不能把先发生的调用压到底"
+    );
+});
+
+test("在飞调用还没有账本孪生时，容器落在最后一组", () => {
+    const { applyCeoToolEventToTurn } = loadApp();
+    const turn = makeTurn();
+
+    const body0 = new StubHTMLElement("div");
+    body0.className = "task-trace-body";
+    const step0 = new StubHTMLElement("details");
+    step0.className = "task-trace-step";
+    step0.appendChild(body0);
+    const body1 = new StubHTMLElement("div");
+    body1.className = "task-trace-body";
+    const step1 = new StubHTMLElement("details");
+    step1.className = "task-trace-step";
+    step1.appendChild(body1);
+    turn.listEl.appendChild(step0);
+    turn.listEl.appendChild(step1);
+
+    applyCeoToolEventToTurn(turn, {
+        tool_name: "exec",
+        status: "running",
+        kind: "tool_start",
+        tool_call_id: "call_brand_new",
+        timestamp: new Date().toISOString(),
+    });
+
+    assert.equal(turn.liveToolStepsEl.parentElement, body1, "没有孪生时它就是最新的，落在最后一组");
+});
+
 test("批次关闭后新一批 chip 挂到当前最后一组", () => {
     const { ceoLiveToolStepHost } = loadApp();
     const turn = makeTurn();

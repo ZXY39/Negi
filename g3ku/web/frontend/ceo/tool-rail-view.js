@@ -432,7 +432,10 @@ function ceoToolRailOrder(parent, desired, className) {
         const modelChildren = ceoToolRailDirectChildren(parent, className);
         if (modelChildren[index] === node) return;
         const reference = modelChildren[index]
-            || Array.from(parent.children || []).find((child) => !child.classList?.contains?.(className))
+            || Array.from(parent.children || []).find((child) => (
+                !child.classList?.contains?.(className)
+                && !child.classList?.contains?.("task-trace-live-steps")
+            ))
             || null;
         parent.insertBefore(node, reference);
         changed = true;
@@ -454,9 +457,13 @@ function ceoToolRailOrderRounds(parent, desired) {
             return;
         }
         const modelNodes = new Set(current);
+        // 在飞车道不当作「插到它前面」的参照：容器自己按孪生轮次落位，拿它当参照会把
+        // 后来的账本轮次顶到在飞调用上面（先发生的调用反而显示在下面）。
         const reference = currentAtIndex
             || Array.from(parent.children || []).find((child) => (
-                !modelNodes.has(child) && !ceoToolRailDirectChildren(child, "task-trace-round-group").length
+                !modelNodes.has(child)
+                && !child?.classList?.contains?.("task-trace-live-steps")
+                && !ceoToolRailDirectChildren(child, "task-trace-round-group").length
             ))
             || null;
         parent.insertBefore(node, reference);

@@ -4489,7 +4489,7 @@ function finalizePausedCeoTurn(text = "已暂停", { source = null, landTranscri
             if (pausedRailTurns.length) {
                 // 暂停收尾与正常 finalize 同一条交接顺序：账本就位、收养同一节点、清残留。
                 turn.liveToolBatchOpen = false;
-                turn.liveToolBatchGroupIndex = null;
+                turn.liveToolBatchStepEl = null;
                 renderCeoTurnsIntoTurn(turn, pausedRailTurns, { mode: "keyed" });
                 clearCeoLiveToolSteps(turn);
                 turn.flowEl.hidden = false;
@@ -6628,7 +6628,7 @@ function flushCeoReplyDeltaBuffers() {
                     turn.liveStreamText = text;
                     // 新的一段正文开始 = 上一批工具已经说完，下一批工具另起宿主。
                     turn.liveToolBatchOpen = false;
-                    turn.liveToolBatchGroupIndex = null;
+                    turn.liveToolBatchStepEl = null;
                     // 全文档 lucide 扫描只在真要新建气泡（带未实例化图标）的这一帧付；
                     // 每帧都扫一遍会把这一车道压到出帧节奏以下，表现为整页卡住不能滚。
                     if (isNewTurnBubble) icons();
@@ -9982,9 +9982,33 @@ function ceoLiveToolPanelsHost(turn, roundEl = null) {
     return container;
 }
 
+// 在飞容器自己的账本孪生轮次：账本上那些因为同一批调用还在飞而被影子藏起来的 chip 所在的
+// 轮次。取最后一个——在飞调用在时间上就落在它后面。
+function ceoLiveToolTwinRound(turn) {
+    if (!turn?.listEl || !turn.liveToolBatchOpen) return null;
+    if (typeof turn.listEl.querySelectorAll !== "function") return null;
+    const liveKeys = new Set();
+    ceoLiveToolChips(turn).forEach((chip) => {
+        if (chip?.hidden) return;
+        const key = ceoToolCallKey(chip?.dataset?.toolCallId);
+        if (key) liveKeys.add(key);
+    });
+    if (!liveKeys.size) return null;
+    let last = null;
+    Array.from(turn.listEl.querySelectorAll(".task-trace-round-group") || []).forEach((roundEl) => {
+        const chips = Array.from(roundEl.querySelectorAll?.(".task-trace-round-chip") || []);
+        const hit = chips.some((chip) => liveKeys.has(ceoToolCallKey(chip?.dataset?.toolCallId || "")));
+        if (hit) last = roundEl;
+    });
+    return last;
+}
+
 // 在飞工具容器的家：同一批工具共用一条容器，容器里按模型轮次分成若干条带。
-// 批次开跑时锁定当时那一组，账本帧重建出更多组也不搬家——否则「同一条 assistant
-// 消息里的第二个工具」会被挂到下一组去，界面上就是一上一下（a8effddd）。
+// 位置跟着**它自己的账本孪生轮次**走——账本上那些被影子藏起来的 chip 就是这些在飞调用，
+// 容器紧跟最后一个孪生轮次之后才是时间上的正确位置；否则后来的账本行会被排到在飞车道
+// 前面，先发生的调用反而显示在下面。批次开跑时另锁住那一组的元素本身（不是位置下标：
+// 账本帧在前面插进新组时下标会指向另一组），孪生还没进账本时用锁定的组；两者都
+// 没有才落在最后一组（那时在飞调用确实是最新的）。
 // 卡片开合是用户的选择：这里只挂 chip，不替他展开（收起时 chip 随卡一起藏起来）。
 function ceoLiveToolHostAttach(turn) {
     if (!turn?.listEl) return null;
@@ -9997,18 +10021,18 @@ function ceoLiveToolHostAttach(turn) {
     const steps = typeof turn.listEl.querySelectorAll === "function"
         ? Array.from(turn.listEl.querySelectorAll(".task-trace-step") || [])
         : [];
+    const twinRound = ceoLiveToolTwinRound(turn);
     let stepEl = null;
-    if (turn.liveToolBatchOpen) {
-        if (Number.isInteger(turn.liveToolBatchGroupIndex) && steps[turn.liveToolBatchGroupIndex]) {
-            stepEl = steps[turn.liveToolBatchGroupIndex];
-        } else {
-            stepEl = steps.length ? steps[steps.length - 1] : null;
-            turn.liveToolBatchGroupIndex = steps.length ? steps.length - 1 : -1;
-        }
-    } else {
-        stepEl = steps.length ? steps[steps.length - 1] : null;
-        turn.liveToolBatchGroupIndex = null;
+    if (twinRound && typeof twinRound.closest === "function") {
+        stepEl = twinRound.closest(".task-trace-step") || null;
     }
+    if (!stepEl && turn.liveToolBatchOpen) {
+        // 锁的是那个组元素本身：位置下标会被前面插进来的新组顶歪，traceKey 在部分路径上不存在。
+        const locked = turn.liveToolBatchStepEl;
+        if (locked && steps.includes(locked)) stepEl = locked;
+    }
+    if (!stepEl) stepEl = steps.length ? steps[steps.length - 1] : null;
+    turn.liveToolBatchStepEl = turn.liveToolBatchOpen ? stepEl : null;
     const body = stepEl instanceof HTMLElement && typeof stepEl.querySelector === "function"
         ? stepEl.querySelector(".task-trace-body")
         : null;
@@ -10018,6 +10042,15 @@ function ceoLiveToolHostAttach(turn) {
         ? body
         : (stepEl instanceof HTMLElement ? stepEl : turn.listEl);
     if (host === target) return host;
+    // 组内位置：紧跟孪生轮次；没有孪生就在末尾。
+    const anchor = twinRound && twinRound.parentElement === target ? twinRound : null;
+    if (anchor) {
+        const siblings = Array.from(target.children || []);
+        const index = siblings.indexOf(anchor);
+        const after = index >= 0 ? (siblings[index + 1] || null) : null;
+        if (after !== host) target.insertBefore(host, after);
+        return host;
+    }
     if (host.parentElement !== target) target.appendChild(host);
     return host;
 }
@@ -10229,7 +10262,7 @@ function pruneCeoLiveToolSteps(turn, summary = null) {
 
 function clearCeoLiveToolSteps(turn) {
     turn.liveToolBatchOpen = false;
-    turn.liveToolBatchGroupIndex = null;
+    turn.liveToolBatchStepEl = null;
     const host = turn?.liveToolStepsEl;
     ceoLiveToolRounds(turn).forEach((roundEl) => roundEl.remove?.());
     if (host instanceof HTMLElement) {
@@ -10354,7 +10387,7 @@ function applyCeoToolEventToTurn(turn, event = {}) {
     // 打开批次并锁定当时那一组，后续 tool_start 不再跟着「最后一组」换位置。
     if (eventKind === "tool_start" && !turn.liveToolBatchOpen) {
         turn.liveToolBatchOpen = true;
-        turn.liveToolBatchGroupIndex = null;
+        turn.liveToolBatchStepEl = null;
     }
     const detail = status === "running" && eventKind === "tool_start"
         ? ""
@@ -10380,6 +10413,7 @@ function applyCeoToolEventToTurn(turn, event = {}) {
     if (item?.dataset?.ceoOwner !== "ledger") ceoLiveToolHostAttach(turn);
     let stripEl = item instanceof HTMLElement ? ceoLiveToolStripOf(ceoLiveToolRoundOfChip(item)) : null;
     const stage = ceoToolStage(toolName, rawText, status);
+    let createdLiveChip = false;
     if (!(item instanceof HTMLElement)) {
         // 与账本工具卡同款：button.task-trace-round-chip，append-only。
         // 同一轮的所有调用排在同一条横排条带里，新调用只往右加一颗；换轮就换条带。
@@ -10397,6 +10431,7 @@ function applyCeoToolEventToTurn(turn, event = {}) {
         buildCeoLiveToolChip(item);
         if (stripEl && typeof stripEl.appendChild === "function") stripEl.appendChild(item);
         createCeoLiveToolPanel(turn, item);
+        createdLiveChip = true;
     }
     const eventTimestamp = String(event.timestamp || "").trim();
     const eventElapsed = Number.parseFloat(String(event.elapsed_seconds ?? ""));
@@ -10444,6 +10479,9 @@ function applyCeoToolEventToTurn(turn, event = {}) {
         kind: eventKind,
         allowEmptyOutput: status === "running" && eventKind === "tool_start",
     });
+    // 新 chip 拿到 tool_call_id 之后才认得出它的账本孪生轮次：这时再校一次容器位置，
+    // 否则开跑那一刻还看不到孪生，只能先落在「最后一组」。
+    if (createdLiveChip) ceoLiveToolHostAttach(turn);
     if (outputRef) item.dataset.outputRef = outputRef;
     else delete item.dataset.outputRef;
     item.dataset.outputHydrated = "false";
@@ -10604,7 +10642,7 @@ function finalizeCeoTurn(text, meta = {}) {
             if (finalTurns.length) {
                 // 先让账本轨道就位并收养同一 live chip/panel，再清掉没有账本接手的残留。
                 turn.liveToolBatchOpen = false;
-                turn.liveToolBatchGroupIndex = null;
+                turn.liveToolBatchStepEl = null;
                 renderCeoTurnsIntoTurn(turn, finalTurns, { mode: "keyed" });
                 clearCeoLiveToolSteps(turn);
             }
@@ -10693,7 +10731,7 @@ function finalizeCeoTurn(text, meta = {}) {
             if (finalTurns.length) {
                 // 先让账本轨道就位并收养同一 live chip/panel，再清掉没有账本接手的残留。
                 turn.liveToolBatchOpen = false;
-                turn.liveToolBatchGroupIndex = null;
+                turn.liveToolBatchStepEl = null;
                 renderCeoTurnsIntoTurn(turn, finalTurns, { mode: "keyed" });
                 clearCeoLiveToolSteps(turn);
             }
