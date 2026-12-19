@@ -118,11 +118,19 @@ test("空会话显示概览并拉取数据，非空会话收起", async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.ok(root.children.length === 1, "概览内容已挂载");
     const texts = root.texts();
-    assert.ok(texts.includes("概览"));
     assert.ok(texts.includes("会话消耗"));
     assert.ok(texts.includes("任务消耗"));
     assert.ok(texts.includes("记忆消耗"));
     assert.ok(texts.includes("合计"));
+    assert.ok(texts.includes("近 7 日消耗"));
+    // 不留解释性文案，也不画运行态两栏。
+    assert.ok(!texts.includes("概览"));
+    assert.ok(!texts.includes("新会话 · 发送内容后开始对话"));
+    assert.ok(!texts.includes("三条车道互不重叠"));
+    assert.ok(!texts.includes("运行中"));
+    assert.ok(!texts.includes("需要你处理"));
+    // 四张卡的今日读数都在。
+    assert.equal(texts.filter((text) => text.startsWith("今日 +")).length, 4);
 
     api.syncCeoOverview({ sessionId: "web:a", empty: false });
     assert.equal(root.hidden, true);

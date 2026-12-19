@@ -309,6 +309,16 @@ function loadAppForSessionActions(sessionPayload = {}) {
         setCeoComposerDraft = () => {};
         restoreCeoComposerDraftForSession = () => {};
         normalizeUploadList = (list) => (Array.isArray(list) ? list : []);
+        hideCeoSessionLoadingToast = () => {};
+        resetCeoComposerForSessionChange = () => {};
+        resetCeoFollowUpLiveState = () => {};
+        refreshCeoBackgroundJobs = async () => {};
+        renderCeoSessions = () => {};
+        syncCeoComposerReadonlyState = () => {};
+        syncCeoSessionActions = () => {};
+        syncCeoPrimaryButton = () => {};
+        rememberCeoTabSession = () => {};
+        syncCeoOverview = () => {};
         ApiClient = {
             setActiveSessionId: () => {},
             getActiveSessionId: () => "",
@@ -322,7 +332,7 @@ function loadAppForSessionActions(sessionPayload = {}) {
     return loaded;
 }
 
-test("S14 新建会话：旧会话仍在 items 时也要切到服务端返回的新会话", async () => {
+test("S14 新建会话：只回到草稿空态，不落会话", async () => {
     const { api } = loadAppForSessionActions({
         items: [
             { session_id: "web:old", reply_seq: 3 },
@@ -340,7 +350,8 @@ test("S14 新建会话：旧会话仍在 items 时也要切到服务端返回的
 
     await api.createNewCeoSession();
 
-    assert.equal(api.S.activeSessionId, "web:new", "点了新建就该停在新建出来的会话上");
+    assert.equal(api.S.activeSessionId, "", "新建只回到草稿空态，左栏不落行");
+    assert.equal(api.S.ceoDraftSession, true);
 });
 
 test("S14 Fork：源会话仍在 items 时也要切到新会话", async () => {

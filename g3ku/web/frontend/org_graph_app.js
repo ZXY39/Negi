@@ -88,6 +88,9 @@ const cloneRoleConcurrency = (concurrency = DEFAULT_ROLE_CONCURRENCY()) => {
 const S = {
     view: "ceo",
     updateStatus: null,
+    // 草稿会话：页面冷启动（或点「新建」）停在"还没有会话"的空态，左栏不落行，
+    // 发出第一条内容时才建真会话。
+    ceoDraftSession: false,
     // 存储写不进去（隐私模式）时，本次会话内记住用户关过 Star 引导，别让下一拍重绘把它翻回来。
     starGuideDismissed: false,
     ceoWs: null,
@@ -4371,7 +4374,7 @@ function syncCeoPrimaryButton() {
         || !!S.ceoPauseBusy
         || !!S.ceoSessionBusy
         || !!S.ceoSessionCatalogBusy
-        || !activeSessionId()
+        || (!activeSessionId() && !S.ceoDraftSession)
         || (!pauseAvailable && !hasComposerPayload)
         || editLocked
     );
@@ -4754,6 +4757,8 @@ function sendImmediateCeoMessage({ text = "", uploads = [], scrollMode = "bottom
     const normalizedText = String(text || "");
     const normalizedUploads = normalizeUploadList(uploads);
     if (!normalizedText.trim() && !normalizedUploads.length) return false;
+    // 会话从这一条起就不再是空态：概览立刻让位，不等快照帧。
+    if (typeof syncCeoOverview === "function") syncCeoOverview({ sessionId: activeSessionId(), empty: false });
     if (!S.ceoWs || S.ceoWs.readyState !== WebSocket.OPEN) {
         addMsg("Connection is not ready yet. Please try again in a moment.", "system");
         initCeoWs();
@@ -4916,7 +4921,10 @@ async function uploadCeoComposerFiles(files = []) {
 
 function ceoComposerUploadBlockedReason() {
     if (S.ceoUploadBusy) return "";
-    if (!activeSessionId()) return "先在左侧选择一个会话。";
+    if (!activeSessionId()) {
+        // 草稿态的附件没有会话目录可落（上传读道按会话目录校验），只能等会话建好。
+        return S.ceoDraftSession ? "先发一条消息，新会话建好后才能添加附件。" : "先在左侧选择一个会话。";
+    }
     if (!activeSessionCanMessage()) return "当前只能查看渠道历史消息，不能往这个会话添加附件。";
     return "";
 }
@@ -8152,14 +8160,17 @@ function renderCeoSnapshot(messages = [], inflightTurn = null, { sessionId = "",
         S.ceoScrollToLatestOnSnapshot = false;
         return;
     }
-    // 空会话右栏不留白：改画概览（会话/任务/记忆消耗 + 运行态）。放在早退之后，
-    // 重复快照不会让概览反复重拉。
+    // 空会话右栏不留白：改画概览（会话/任务/记忆消耗 + 趋势）。放在早退之后，
+    // 重复快照不会让概览反复重拉；本端刚发出去的那一轮还在路上时，空快照不算空态。
     if (typeof syncCeoOverview === "function") {
+        const hasLocalTurn = !!S.ceoTurnActive
+            || (Array.isArray(S.ceoPendingTurns) && S.ceoPendingTurns.length > 0);
         syncCeoOverview({
             sessionId: targetSessionId,
             empty: (Array.isArray(messages) ? messages.length : 0) === 0
                 && !normalizedInflightTurn
-                && !normalizedPreservedTurn,
+                && !normalizedPreservedTurn
+                && !hasLocalTurn,
         });
     }
     // 重建前捕获用户视觉状态(展开项/锚点);跨会话时内部自动跳过。
@@ -12643,18 +12654,119 @@ function closeCeoWs() {
 // ---- 会话卡片拖动排序（照 CEO 模型链那一套：容器代理 + 垂直中点位次）------
 // 落点计算与拖动状态机在 ceo/sessions-panel.js（本地重排、置顶归属、渠道组内重排共用一套）。
 
-function applyCeoSessionsPayload(payload = {}, { preferLocalActive = true } = {}) {
+// ---- 草稿会话：冷启动与「新建」都停在"还没有会话"的空态 ----
+// 左栏不落行、右栏画概览；发出第一条内容时才建真会话并把这条消息发出去。
+const CEO_TAB_SESSION_STORAGE_KEY = "g3ku.ceo.tab-session.v1";
+
+// 标签页内记住当前会话：刷新回到原会话；新开的页面没有这条记录，进草稿。
+function rememberCeoTabSession(sessionId) {
+    try {
+        const id = String(sessionId || "").trim();
+        if (id) window.sessionStorage.setItem(CEO_TAB_SESSION_STORAGE_KEY, id);
+        else window.sessionStorage.removeItem(CEO_TAB_SESSION_STORAGE_KEY);
+    } catch (e) {
+        // 隐私模式写不进去：这一页按草稿处理，刷新后不会替用户恢复会话。
+    }
+}
+
+function readRememberedCeoTabSession() {
+    try {
+        return String(window.sessionStorage.getItem(CEO_TAB_SESSION_STORAGE_KEY) || "").trim();
+    } catch (e) {
+        return "";
+    }
+}
+
+function enterCeoDraftSession() {
+    const previousActiveId = activeSessionId();
+    closeCeoWs();
+    S.ceoDraftSession = true;
+    S.activeSessionId = "";
+    S.activeSessionFamily = "local";
+    ApiClient.setActiveSessionId("");
+    rememberCeoTabSession("");
+    hideCeoSessionLoadingToast(previousActiveId);
+    resetCeoComposerForSessionChange(previousActiveId, "");
+    resetCeoSessionState({ scrollToLatest: true });
+    resetCeoFollowUpLiveState();
+    void refreshCeoBackgroundJobs("");
+    renderCeoSessions();
+    syncCeoComposerReadonlyState();
+    syncCeoSessionActions();
+    syncCeoPrimaryButton();
+    if (typeof syncCeoOverview === "function") syncCeoOverview({ sessionId: "", empty: true });
+}
+
+async function bootCeoSessions() {
+    const payload = await ApiClient.listCeoSessions();
+    const remembered = readRememberedCeoTabSession();
+    const known = [
+        ...(Array.isArray(payload?.items) ? payload.items : []),
+        ...flattenChannelGroups(normalizeCeoChannelGroups(Array.isArray(payload?.channel_groups) ? payload.channel_groups : [])),
+    ];
+    const restoreId = remembered && known.some((item) => String(item?.session_id || "").trim() === remembered)
+        ? remembered
+        : "";
+    applyCeoSessionsPayload(payload, { preferLocalActive: false, draft: !restoreId });
+    if (restoreId) {
+        initCeoWs();
+        void refreshCeoBackgroundJobs(restoreId);
+        return;
+    }
+    enterCeoDraftSession();
+}
+
+async function sendCeoDraftMessage({ text = "", uploads = [] } = {}) {
+    S.ceoSessionBusy = true;
+    // 先清输入框（调用方按"清空即已发出"判成功，例如语音自动发送）；失败时把原文放回去。
+    U.ceoInput.value = "";
+    S.ceoUploads = [];
+    syncCeoInputHeight();
+    renderPendingCeoUploads();
+    renderCeoSessions();
+    syncCeoPrimaryButton();
+    try {
+        const payload = await ApiClient.createCeoSession({});
+        const nextActiveId = applyCeoSessionsPayload(payload, { preferLocalActive: false });
+        if (!nextActiveId) throw new Error("新建会话没有返回会话号");
+        S.ceoDraftSession = false;
+        setCeoSessionTab(S.activeSessionFamily, { pin: true });
+        closeCeoWs();
+        resetCeoSessionState({ scrollToLatest: true });
+        initCeoWs();
+        await whenCeoWsOpen(10000);
+        // 握手快照会整页重建一次，而新会话的转录里还没有这条消息：先等完整快照落地再发，
+        // 否则刚画的乐观气泡会被那一帧抹掉（同编辑重发那条道的时序）。
+        await whenCeoWsSnapshot(10000);
+        sendImmediateCeoMessage({ text, uploads, scrollMode: "bottom" });
+        clearCeoComposerDraft(activeSessionId());
+        renderQueuedCeoFollowUps(activeSessionId());
+    } catch (e) {
+        U.ceoInput.value = text;
+        S.ceoUploads = normalizeUploadList(uploads);
+        syncCeoInputHeight();
+        renderPendingCeoUploads();
+        showToast({ title: "发送失败", text: String(e?.message || e || "新建会话失败"), kind: "error" });
+    } finally {
+        S.ceoSessionBusy = false;
+        renderCeoSessions();
+        syncCeoPrimaryButton();
+    }
+}
+
+function applyCeoSessionsPayload(payload = {}, { preferLocalActive = true, draft = false } = {}) {
     const localSessions = sortCeoSessionsByTime(Array.isArray(payload?.items) ? payload.items : []);
     const channelGroups = normalizeCeoChannelGroups(Array.isArray(payload?.channel_groups) ? payload.channel_groups : []);
     const sessions = [...localSessions, ...flattenChannelGroups(channelGroups)];
     const previousActiveId = activeSessionId();
     const preferredActiveId = preferLocalActive ? previousActiveId : "";
     const preferredExists = !!preferredActiveId && sessions.some((item) => String(item?.session_id || "").trim() === preferredActiveId);
-    const nextActiveId =
-        (preferredExists ? preferredActiveId : "")
-        || String(payload?.active_session_id || "").trim()
-        || String(sessions.find((item) => item?.is_active)?.session_id || "").trim()
-        || activeSessionId();
+    const nextActiveId = draft
+        ? ""
+        : (preferredExists ? preferredActiveId : "")
+            || String(payload?.active_session_id || "").trim()
+            || String(sessions.find((item) => item?.is_active)?.session_id || "").trim()
+            || activeSessionId();
     syncCeoSessionUnreadState(sessions, nextActiveId);
     S.ceoLocalSessions = localSessions;
     S.ceoChannelGroups = channelGroups;
@@ -12670,6 +12782,7 @@ function applyCeoSessionsPayload(payload = {}, { preferLocalActive = true } = {}
     // 快照到得比用户操作还勤：这里只能问"页签该不该跟随"，不许直接赋值。
     syncCeoSessionTabToActiveFamily();
     if (nextActiveId) ApiClient.setActiveSessionId(nextActiveId);
+    rememberCeoTabSession(nextActiveId);
     resetCeoComposerForSessionChange(previousActiveId, nextActiveId);
     renderCeoSessions();
     if (nextActiveId) {
@@ -12736,9 +12849,12 @@ function applyCeoSessionPatch(payload = {}) {
     const localActiveId = String(activeSessionId() || "").trim();
     const localActiveExists = !!localActiveId
         && (S.ceoSessions || []).some((entry) => String(entry?.session_id || "").trim() === localActiveId);
-    const activeId = (localActiveExists ? localActiveId : "")
-        || String(payload?.active_session_id || "").trim()
-        || localActiveId;
+    // 草稿态不接服务端的全局 active：别的设备切会话不该把这一页从"新会话"拽走。
+    const activeId = S.ceoDraftSession
+        ? ""
+        : (localActiveExists ? localActiveId : "")
+            || String(payload?.active_session_id || "").trim()
+            || localActiveId;
     syncCeoSessionUnreadState(S.ceoSessions, activeId);
     S.activeSessionId = activeId;
     const activeItem = activeSessionItem();
@@ -12767,6 +12883,7 @@ function applyOptimisticCeoSessionSwitch(sessionId, session = null) {
     if (!targetId || targetId === previousActiveId) {
         return { previousActiveId, switched: false, renderedFromCache: false };
     }
+    S.ceoDraftSession = false;
     hideCeoSessionLoadingToast(previousActiveId);
     closeCeoWs();
     S.activeSessionId = targetId;
@@ -12778,6 +12895,7 @@ function applyOptimisticCeoSessionSwitch(sessionId, session = null) {
     S.ceoSessionTabPinnedByUser = true;
     S.ceoSessionTab = S.activeSessionFamily === "channel" ? "channel" : "local";
     ApiClient.setActiveSessionId(targetId);
+    rememberCeoTabSession(targetId);
     resetCeoComposerForSessionChange(previousActiveId, targetId);
     resetCeoSessionState({ scrollToLatest: true });
     // 切会话会清掉 S.ceoTurnActive；候选条上次渲染用的活跃态也随之失效，
@@ -12804,7 +12922,10 @@ async function refreshCeoSessions({ reconnect = false, background = false } = {}
     }
     try {
         const payload = await ApiClient.listCeoSessions();
-        const nextActiveId = applyCeoSessionsPayload(payload, { preferLocalActive: background });
+        const nextActiveId = applyCeoSessionsPayload(payload, {
+            preferLocalActive: background,
+            draft: S.ceoDraftSession,
+        });
         if (reconnect && nextActiveId) initCeoWs();
         return payload;
     } finally {
@@ -12860,29 +12981,8 @@ async function createNewCeoSession() {
         showToast({ title: "当前不可新建", text: "请先等待当前上传、暂停请求或会话切换操作完成后再新建会话。", kind: "warn" });
         return;
     }
-    S.ceoSessionCatalogBusy = true;
-    renderCeoSessions();
-    syncCeoPrimaryButton();
-    try {
-        const payload = await ApiClient.createCeoSession({});
-        // 新建的应答里 active_session_id 就是刚建出来的会话：本端操作不吃「本地 active 优先」，
-        // 否则左栏多一行、右栏还停在旧会话，看起来就是「点了没反应」。
-        const nextActiveId = applyCeoSessionsPayload(payload, { preferLocalActive: false });
-        // 新建出的是本地会话：把左栏切到它所在的栏，否则停在渠道页签时看不到刚建的会话。
-        setCeoSessionTab(S.activeSessionFamily, { pin: true });
-        closeCeoWs();
-        resetCeoSessionState({ scrollToLatest: true });
-        if (nextActiveId) {
-            S.ceoSessionBusy = true;
-            initCeoWs();
-        }
-    } catch (e) {
-        showToast({ title: "新建失败", text: e.message || "Unknown error", kind: "error" });
-    } finally {
-        S.ceoSessionCatalogBusy = false;
-        renderCeoSessions();
-        syncCeoPrimaryButton();
-    }
+    // 「新建」只回到草稿空态：会话要等第一条内容发出去才落行。
+    enterCeoDraftSession();
 }
 
 async function renameCeoSession(sessionId) {
@@ -13650,6 +13750,11 @@ function handleCeoWsUnparsableFrame(error) {
 }
 
 function initCeoWs() {
+    // 草稿态没有会话可连：任何路径误触到这里都不该起一条空会话的 websocket。
+    if (S.ceoDraftSession) {
+        closeCeoWs();
+        return;
+    }
     const requestedSessionId = String(S.activeSessionId || "").trim();
     if (S.ceoWs && S.ceoWs.readyState <= 1 && S.ceoWs.sessionId === requestedSessionId) return;
     closeCeoWs();
@@ -13715,7 +13820,7 @@ function initCeoWs() {
 
 function sendCeoMessage({ interject = false } = {}) {
     if (!activeSessionCanMessage()) return;
-    if (S.ceoSessionBusy || S.ceoSessionCatalogBusy || !activeSessionId()) return;
+    if (S.ceoSessionBusy || S.ceoSessionCatalogBusy) return;
     const text = String(U.ceoInput.value || "");
     const uploads = normalizeUploadList(S.ceoUploads);
     if (!text.trim() && !uploads.length) return;
@@ -13732,6 +13837,12 @@ function sendCeoMessage({ interject = false } = {}) {
         });
         return;
     }
+    // 草稿态：先把这条内容落成真会话，再连上 websocket 发出去。
+    if (S.ceoDraftSession) {
+        void sendCeoDraftMessage({ text, uploads });
+        return;
+    }
+    if (!activeSessionId()) return;
     try {
         // 用「这条会话是否还有没走完的一轮」判定，而不是逐帧布尔量：
         // 切会话会把 S.ceoTurnActive 清零、快照恢复又不置回，只看它就会把
@@ -16533,9 +16644,7 @@ function init() {
     void loadTasks();
     void restoreTaskDetailSession();
     S.ceoScrollToLatestOnSnapshot = true;
-    void refreshCeoSessions({ reconnect: true }).then(() => {
-        void refreshCeoBackgroundJobs(activeSessionId());
-    }).catch(() => {
+    void bootCeoSessions().catch(() => {
         initCeoWs();
     });
 }

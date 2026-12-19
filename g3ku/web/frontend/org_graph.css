@@ -22780,28 +22780,9 @@ a.artifact-item-link:focus-visible {
 
 .ceo-ov-header {
     display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
+    align-items: center;
+    justify-content: flex-end;
     gap: var(--ui-space-4);
-    flex-wrap: wrap;
-}
-
-.ceo-ov-title-group {
-    display: flex;
-    align-items: baseline;
-    gap: var(--ui-space-3);
-}
-
-.ceo-ov-title {
-    margin: 0;
-    font-size: 1.25rem;
-    font-weight: 600;
-    color: var(--ui-text);
-}
-
-.ceo-ov-subtitle {
-    font-size: 0.82rem;
-    color: var(--ui-text-muted);
 }
 
 .ceo-ov-meta {
@@ -22899,13 +22880,31 @@ a.artifact-item-link:focus-visible {
     font-variant-numeric: tabular-nums;
 }
 
-.ceo-ov-lane-sub {
+.ceo-ov-lane-stats {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--ui-space-2);
+}
+
+.ceo-ov-stat {
     display: flex;
-    flex-wrap: wrap;
-    gap: 4px 10px;
-    font-size: 0.74rem;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.ceo-ov-stat-label {
+    font-size: 0.68rem;
     color: var(--ui-text-muted);
+}
+
+.ceo-ov-stat-value {
+    font-size: 0.82rem;
+    color: var(--ui-text);
     font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .ceo-ov-lane-foot {
@@ -22913,7 +22912,7 @@ a.artifact-item-link:focus-visible {
     align-items: center;
     flex-wrap: wrap;
     gap: 8px;
-    margin-top: auto;
+    min-height: 22px;
 }
 
 .ceo-ov-chip {
@@ -23032,12 +23031,6 @@ a.artifact-item-link:focus-visible {
     font-variant-numeric: tabular-nums;
 }
 
-.ceo-ov-columns {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--ui-space-3);
-}
-
 .ceo-ov-panel {
     display: flex;
     flex-direction: column;
@@ -23066,33 +23059,6 @@ a.artifact-item-link:focus-visible {
     font-size: 0.9rem;
     font-weight: 600;
     color: var(--ui-text);
-}
-
-.ceo-ov-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--ui-space-3);
-    padding: 6px 0;
-    border-top: 1px solid color-mix(in srgb, var(--ui-border) 60%, transparent);
-}
-
-.ceo-ov-row:first-of-type {
-    border-top: none;
-}
-
-.ceo-ov-row-label {
-    font-size: 0.8rem;
-    color: var(--ui-text-secondary);
-    white-space: nowrap;
-}
-
-.ceo-ov-row-value {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    flex-wrap: wrap;
-    gap: 6px;
 }
 
 .ceo-ov-trend .ceo-ov-panel-head {
@@ -23254,8 +23220,7 @@ a.artifact-item-link:focus-visible {
 }
 
 @media (max-width: 760px) {
-    .ceo-ov-lanes,
-    .ceo-ov-columns {
+    .ceo-ov-lanes {
         grid-template-columns: minmax(0, 1fr);
     }
 }
