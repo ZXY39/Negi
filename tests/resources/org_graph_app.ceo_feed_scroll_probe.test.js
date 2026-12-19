@@ -17,12 +17,28 @@ class TestNode {
         this.attributes = {};
         this.className = "";
         this.hidden = false;
+        this.tagName = "DIV";
         this.style = {};
+        this.children = [];
         this._height = height;
         this._parent = null;
         this.classList = { add() {}, remove() {}, contains() { return false; }, toggle() {} };
     }
     get parentNode() { return this._parent; }
+    get parentElement() { return this._parent; }
+    appendChild(child) {
+        child._parent = this;
+        this.children.push(child);
+        return child;
+    }
+    contains(node) {
+        let current = node;
+        while (current) {
+            if (current === this) return true;
+            current = current.parentElement;
+        }
+        return false;
+    }
     setAttribute(name, value) {
         this.attributes[name] = String(value);
         if (name === "data-ceo-key") this.dataset.ceoKey = String(value);
@@ -43,8 +59,8 @@ class TestNode {
     getBoundingClientRect() {
         if (this._height === 0) return { top: 0, height: 0 };
         const feed = this._parent;
-        if (!feed) return { top: 0, height: this._height };
-        return { top: feed.contentTopOf(this) - feed.scrollTop, height: this._height };
+        if (!feed || typeof feed.contentTopOf !== "function") return { top: 0, height: this._height };
+        return { top: feed.contentTopOf(this) - Number(feed.scrollTop || 0), height: this._height };
     }
 }
 
@@ -76,7 +92,7 @@ class TestFeed extends TestNode {
         return top;
     }
     getBoundingClientRect() {
-        return { top: 0, height: this.clientHeight };
+        return { top: 0, left: 0, width: 800, height: this.clientHeight };
     }
     querySelector() { return null; }
     querySelectorAll() { return []; }
@@ -94,6 +110,7 @@ class TestFeed extends TestNode {
 }
 
 let rafQueue = [];
+let probeHit = null;
 
 // eachRound 在每一轮 rAF 之前跑一次，用来模拟「内容还在动」「用户把位置滚走」。
 function flushRaf(eachRound = null) {
@@ -106,6 +123,7 @@ function flushRaf(eachRound = null) {
 
 function loadApp() {
     rafQueue = [];
+    probeHit = null;
     const feed = new TestFeed();
     const context = {
         console,
@@ -124,6 +142,7 @@ function loadApp() {
             querySelector: () => null,
             querySelectorAll: () => [],
             createElement: () => new TestNode(),
+            elementFromPoint: () => probeHit,
             addEventListener: () => {},
         },
         Element: TestNode,
@@ -314,6 +333,87 @@ test("用户手势窗口内的帧不判违规", () => {
         },
     ];
     assert.deepEqual(normalize(api.ceoFeedScrollInvariantReport(entries)), []);
+});
+
+test("帧跨度内落过手势：首尾窗口都已过期也豁免", () => {
+    const { api } = loadApp();
+    const entries = [
+        {
+            frame: 1,
+            phase: "pre",
+            probe: {
+                follow: false, gestureRecent: false, gestureAt: 1000,
+                anchor: { key: "k:2", offsetInElement: 0, screenTop: -100 },
+            },
+        },
+        {
+            frame: 1,
+            phase: "settled",
+            probe: {
+                follow: false, gestureRecent: false, gestureAt: 5000,
+                anchor: { key: "k:2", offsetInElement: 0, screenTop: 900 },
+            },
+        },
+    ];
+    assert.deepEqual(
+        normalize(api.ceoFeedScrollInvariantReport(entries)),
+        [],
+        "跨度内手势时间戳变了，位置变化就分不清是程序还是操作员"
+    );
+});
+
+test("帧跨度内没有手势：照常判违规", () => {
+    const { api } = loadApp();
+    const entries = [
+        {
+            frame: 1,
+            phase: "pre",
+            probe: {
+                follow: false, gestureRecent: false, gestureAt: 1000,
+                anchor: { key: "k:2", offsetInElement: 0, screenTop: -100 },
+            },
+        },
+        {
+            frame: 1,
+            phase: "settled",
+            probe: {
+                follow: false, gestureRecent: false, gestureAt: 1000,
+                anchor: { key: "k:2", offsetInElement: 0, screenTop: 900 },
+            },
+        },
+    ];
+    const report = normalize(api.ceoFeedScrollInvariantReport(entries));
+    assert.equal(report.length, 1);
+    assert.equal(report[0].kind, "anchor-moved");
+});
+
+test("深层探针停在最近的稳定 key 元素上，不走进没有 key 的深层节点", () => {
+    const { api, feed } = loadApp();
+    seedReadingPosition(api, feed);
+    const turn = feed.children[1];
+    const step = new TestNode("", 400);
+    step.dataset.traceKey = "s1";
+    const inner = new TestNode("", 100);
+    step.appendChild(inner);
+    turn.appendChild(step);
+    probeHit = inner;
+
+    const probe = normalize(api.ceoFeedReadingProbe());
+    assert.equal(probe.deep.key, "s1", "认的是带 traceKey 的那一层");
+    assert.equal(probe.deep.hitTag, "div", "命中点仍然记下来，只是不参与判定");
+    assert.ok(
+        probe.deep.path[probe.deep.path.length - 1].includes("[s1]"),
+        "路径止于带 key 的元素：索引兜底只在结构容器上，重建后不会指到另一条内容"
+    );
+});
+
+test("探针命中的元素往上找不到任何稳定 key：如实缺席", () => {
+    const { api, feed } = loadApp();
+    seedReadingPosition(api, feed);
+    const orphan = new TestNode("", 100);
+    orphan._parent = feed;
+    probeHit = orphan;
+    assert.equal(api.ceoFeedReadingProbe().deep, null, "没有 key 就不判，不拿序号当身份");
 });
 
 // ---- 修 1：内容停稳后必须落位 -------------------------------------------------

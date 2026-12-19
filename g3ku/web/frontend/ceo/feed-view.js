@@ -1148,6 +1148,14 @@ function ceoFeedTraceEntries() {
     return ceoFeedScrollTraceState.entries.slice();
 }
 
+function ceoFeedProbeStableKey(el = null) {
+    if (!el) return "";
+    const dataset = el.dataset || {};
+    return String(
+        dataset.ceoKey || dataset.traceKey || dataset.roundKey || dataset.toolKey || dataset.toolCallId || ""
+    ).trim();
+}
+
 function ceoFeedProbeNodeIdentity(el = null) {
     if (!el) return "";
     const dataset = el.dataset || {};
@@ -1218,13 +1226,24 @@ function ceoFeedDeepProbe(feed = null) {
         if (el) break;
     }
     if (!el) return null;
-    const path = ceoFeedProbePath(el, feed);
+    // 探针停在最近的带稳定 key 的元素上：路径只跨结构容器，索引兜底不会在重建后指到
+    // 另一条内容上（命中点本身常常是 p / img 这类没有 key 的节点）。
+    let target = el;
+    while (target && target !== feed && !ceoFeedProbeStableKey(target)) {
+        target = target.parentElement || null;
+    }
+    if (!target || target === feed) return null;
+    const key = ceoFeedProbeStableKey(target);
+    if (!key) return null;
+    const path = ceoFeedProbePath(target, feed);
     if (!path || !path.length) return null;
     return {
         path,
-        screenTop: ceoFeedProbeScreenTop(el, feed),
-        height: Number(el.getBoundingClientRect().height || 0),
-        tag: String(el.tagName || "").toLowerCase(),
+        key,
+        screenTop: ceoFeedProbeScreenTop(target, feed),
+        height: Number(target.getBoundingClientRect().height || 0),
+        tag: String(target.tagName || "").toLowerCase(),
+        hitTag: String(el.tagName || "").toLowerCase(),
     };
 }
 
@@ -1243,6 +1262,7 @@ function ceoFeedReadingProbe(feed = U?.ceoFeed) {
         maxTop: ceoFeedMaxScrollTop(feed),
         follow: S.ceoFeedFollowLatest !== false,
         gestureRecent: Date.now() - ceoFeedUserScrollIntentAt < 1500,
+        gestureAt: ceoFeedUserScrollIntentAt,
         anchor: anchor
             ? {
                 key: String(anchor.key || ""),
@@ -1307,9 +1327,10 @@ function ceoFeedScrollInvariantReport(entries = ceoFeedTraceEntries(), { toleran
     const frames = new Map();
     (Array.isArray(entries) ? entries : []).forEach((entry) => {
         if (!entry || !entry.frame) return;
-        const pair = frames.get(entry.frame) || { pre: null, last: null };
+        const pair = frames.get(entry.frame) || { pre: null, last: null, all: [] };
         if (entry.phase === "pre") pair.pre = entry;
         pair.last = entry;
+        pair.all.push(entry);
         frames.set(entry.frame, pair);
     });
     const feed = U?.ceoFeed;
@@ -1317,7 +1338,11 @@ function ceoFeedScrollInvariantReport(entries = ceoFeedTraceEntries(), { toleran
         const pre = pair.pre;
         const post = pair.last;
         if (!pre || !post || post === pre || !pre.probe || !post.probe) return;
-        if (pre.probe.gestureRecent || post.probe.gestureRecent) return;
+        // 这一帧的跨度里只要来过手势，位置变化就分不清是程序还是操作员：不判。
+        // 手势时间戳单调递增，首尾两格不等即说明跨度内落过手势——不看窗口是否还开着。
+        const gestureInSpan = pair.all.some((entry) => entry.probe?.gestureRecent)
+            || Number(pre.probe.gestureAt || 0) !== Number(post.probe.gestureAt || 0);
+        if (gestureInSpan) return;
         const callSite = String(post.callSite || pre.callSite || "");
         if (pre.probe.follow) {
             const gap = Number(post.probe.maxTop || 0) - Number(post.probe.top || 0);
@@ -1329,8 +1354,8 @@ function ceoFeedScrollInvariantReport(entries = ceoFeedTraceEntries(), { toleran
         const deep = pre.probe.deep;
         if (deep && Array.isArray(deep.path) && deep.path.length) {
             const after = ceoFeedProbeResolvePath(feed, deep.path);
-            if (!after) {
-                violations.push({ frame, kind: "probe-lost", callSite, path: deep.path, pre: pre.probe, post: post.probe });
+            if (!after || (deep.key && ceoFeedProbeStableKey(after) !== deep.key)) {
+                violations.push({ frame, kind: "probe-lost", callSite, path: deep.path, key: deep.key || "", pre: pre.probe, post: post.probe });
                 return;
             }
             const screenTop = ceoFeedProbeScreenTop(after, feed);
