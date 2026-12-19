@@ -845,3 +845,44 @@ def test_disk_discovered_session_and_task_domain_keys_resolve_to_their_own_direc
                 close()
         router.close()
         local.close()
+
+
+def test_disk_discovered_session_domain_carries_its_session_name(tmp_path, monkeypatch) -> None:
+    """目录名读不出出处：注册表里认得这个会话时，域行要带回会话键与会话名。"""
+    session_key = "ext:qq-official-1:dm-a"
+    entry = SimpleNamespace(
+        bridge_id="qq-official-1",
+        external_key="dm-a",
+        session_key=session_key,
+        title="小N",
+        chat_type="dm",
+        trust="owner",
+    )
+    session_scope = _session_domain_key(session_key)
+    (tmp_path / "memory" / SESSION_MEMORY_DIRNAME / session_scope / "memory").mkdir(parents=True)
+
+    router, local = _router(tmp_path, monkeypatch, entries=[entry])
+    try:
+        domains = {item["domain_key"]: item for item in router.list_domains()}
+        row = domains[f"session:{session_scope}"]
+        assert row["session_key"] == session_key
+        assert row["title"] == "小N"
+        assert row["exists"] is True
+    finally:
+        router.close()
+        local.close()
+
+
+def test_disk_discovered_task_domain_is_not_listed_twice(tmp_path, monkeypatch) -> None:
+    task_id = "task-abc123"
+    task_scope = _task_domain_key(task_id)
+    (tmp_path / "memory" / TASK_MEMORY_DIRNAME / task_scope / "memory").mkdir(parents=True)
+
+    router, local = _router(tmp_path, monkeypatch, entries=[])
+    try:
+        rows = [item for item in router.list_domains(task_ids=[task_id]) if item["kind"] == "task"]
+        assert [item["domain_key"] for item in rows] == [f"task:{task_id}"]
+        assert rows[0]["task_id"] == task_id
+    finally:
+        router.close()
+        local.close()

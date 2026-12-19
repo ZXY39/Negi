@@ -735,10 +735,36 @@ class MemoryScopeRouter:
                 }
             )
         # 磁盘发现：配置包导入的域在注册表/会话目录里还没有条目，管理页仍要能查看与整理。
+        # 目录名本身读不出出处，所以按已知会话键与任务 id 反查，把会话名与任务标题接回来。
+        session_by_scope: dict[str, tuple[str, str]] = {}
+        for entry in entries:
+            known_session = str(getattr(entry, "session_key", "") or "").strip()
+            if known_session:
+                session_by_scope.setdefault(
+                    _session_domain_key(known_session),
+                    (known_session, _entry_label(entry, fallback=known_session)),
+                )
+        for raw_session in list(session_keys or []):
+            known_session = str(raw_session or "").strip()
+            if known_session:
+                session_by_scope.setdefault(_session_domain_key(known_session), (known_session, known_session))
+        task_id_by_scope = {
+            _task_domain_key(str(raw_task or "").strip()): str(raw_task or "").strip()
+            for raw_task in list(task_ids or [])
+            if str(raw_task or "").strip()
+        }
         for kind in ("group", "dm", "session", "task"):
             for scope_key in self._disk_scope_keys(kind):
                 domain_key = f"{kind}:{scope_key}"
                 if domain_key in seen:
+                    continue
+                session_key, session_title = session_by_scope.get(scope_key, ("", scope_key))
+                task_id = task_id_by_scope.get(scope_key, "") if kind == "task" else ""
+                # 同一个域可能已经按会话键 / 任务 id 那一形列过；再按目录名列一次只会在
+                # 选择器里多出一条同名的行。
+                if kind == "session" and session_key and f"session:{session_key}" in seen:
+                    continue
+                if kind == "task" and task_id and f"task:{task_id}" in seen:
                     continue
                 seen.add(domain_key)
                 domains.append(
@@ -747,9 +773,9 @@ class MemoryScopeRouter:
                         "domain_key": domain_key,
                         "kind": kind,
                         "scope": scope_key,
-                        "session_key": "",
-                        "task_id": "",
-                        "title": scope_key,
+                        "session_key": session_key if kind == "session" else "",
+                        "task_id": task_id,
+                        "title": session_title if kind == "session" else scope_key,
                         "exists": True,
                     }
                 )
