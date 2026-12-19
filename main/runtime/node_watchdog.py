@@ -38,6 +38,8 @@ REPEAT_THRESHOLD = 3
 ERROR_STREAK_THRESHOLD = 3
 _TERMINAL_TOOL_STATUSES = {'success', 'error', 'timeout', 'cancelled'}
 WATCHDOG_HISTORY_KEY = 'watchdog_history'
+WATCHDOG_TAIL_ROWS = 200
+WATCHDOG_TAIL_MAX_ROWS = 4096
 
 
 def _parse_iso(value: Any) -> datetime | None:
@@ -73,6 +75,22 @@ def _finished_at(item: Any) -> str:
     if value is None and isinstance(item, dict):
         value = item.get('finished_at')
     return str(value or '').strip()
+
+
+def _terminal_progress_items(tool_results: list[Any]) -> list[Any]:
+    """判停窗口只收终态、且不是时钟读数的调用。
+
+    时钟读数不进这条窗口：`time` 逐字相同是它的本性，不是"没有新信息"的证据。
+    不摘掉它的话，一个每轮校时的节点（报时节点正是这一类）会被判成重复调用循环并异常暂停。
+    摘掉它也不会放松看门狗：`no_new_events` 取的是这份列表最后一项的 `finished_at`，
+    所以"只在校时、没有真事件"照样按失速窗口判停——校时不算进展，这正是它应有的读法。
+    """
+    return [
+        item
+        for item in list(tool_results or [])
+        if _status(item) in _TERMINAL_TOOL_STATUSES
+        and _signature(item)[0] not in PROGRESS_NEUTRAL_TOOL_NAMES
+    ]
 
 
 def _frame_has_running_tool(frame: dict[str, Any] | None) -> bool:
@@ -126,16 +144,7 @@ def watchdog_pause_reason(
     if _frame_has_running_tool(frame):
         return ''
 
-    terminal = [
-        item
-        for item in list(tool_results or [])
-        if _status(item) in _TERMINAL_TOOL_STATUSES
-        # 时钟读数不进这条窗口：`time` 逐字相同是它的本性，不是"没有新信息"的证据。
-        # 不摘掉的话，一个每轮校时的节点（报时节点正是这一类）会被判成重复调用循环并异常暂停。
-        # 摘掉它也不会放松看门狗：`no_new_events` 取的是这份列表最后一项的 `finished_at`，
-        # 所以"只在校时、没有真事件"照样按失速窗口判停——校时不算进展，这正是它应有的读法。
-        and _signature(item)[0] not in PROGRESS_NEUTRAL_TOOL_NAMES
-    ]
+    terminal = _terminal_progress_items(tool_results)
     recent = terminal[-max(REPEAT_THRESHOLD, ERROR_STREAK_THRESHOLD):]
     if len(recent) >= REPEAT_THRESHOLD:
         signatures = {_signature(item) for item in recent}
@@ -225,7 +234,11 @@ class NodeWatchdog:
         while True:
             await asyncio.sleep(self.interval_seconds)
             try:
-                self.scan_task(task_id)
+                # 读与判定挪出事件循环：这一拍即便在读锁上排队，也不再按住循环，
+                # 状态补丁与摘要 flush 不会被看门狗拖住。
+                decisions = await asyncio.to_thread(self.collect_pause_decisions, task_id)
+                for node_id, reason in decisions:
+                    self._pause_node(task_id=task_id, node_id=node_id, reason=reason)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # 看门狗自身故障不得打死任务
@@ -233,12 +246,25 @@ class NodeWatchdog:
 
     def scan_task(self, task_id: str) -> list[str]:
         """Scan one task; return the node ids paused by this scan."""
+        paused: list[str] = []
+        for node_id, reason in self.collect_pause_decisions(task_id):
+            self._pause_node(task_id=task_id, node_id=node_id, reason=reason)
+            paused.append(node_id)
+        return paused
+
+    def collect_pause_decisions(self, task_id: str) -> list[tuple[str, str]]:
+        """读与判定，不写——暂停写入留给调用方所在线程。
+
+        三样读都走窄口：投影标量、帧正文（不水合 `messages_ref` 指向的会话历史）、
+        工具结果尾部。整节点读在长跑节点上是 839 ms 起（实盘 15,629 行 / 57.6 MB），
+        叠上帧水合与整任务投影读，一拍扫描就能把事件循环按住几秒。
+        """
         task = self._service.store.get_task(task_id)
         if task is None or str(getattr(task, 'status', '') or '').strip().lower() != 'in_progress':
             return []
         if bool(getattr(task, 'is_paused', False)) or bool(getattr(task, 'pause_requested', False)):
             return []
-        paused: list[str] = []
+        decisions: list[tuple[str, str]] = []
         for projection in list(self._service.store.list_node_scan_projections(task_id) or []):
             node_id = str(projection.get('node_id') or '').strip()
             if not node_id:
@@ -249,19 +275,36 @@ class NodeWatchdog:
                 continue
             if bool(projection.get('is_paused')) or bool(projection.get('pause_requested')):
                 continue
-            frame = self._service.log_service.read_runtime_frame(task_id, node_id) or {}
-            results = list(self._service.store.list_task_node_tool_results(task_id, node_id) or [])
+            frame = self._service.log_service.read_runtime_frame_payload(task_id, node_id) or {}
+            results = self._recent_tool_results(task_id, node_id)
             reason = watchdog_pause_reason(
                 frame=frame if isinstance(frame, dict) else {},
                 tool_results=results,
                 stall_seconds=self.stall_seconds,
                 last_event_at=str(projection.get('updated_at') or ''),
             )
-            if not reason:
-                continue
-            self._pause_node(task_id=task_id, node_id=node_id, reason=reason)
-            paused.append(node_id)
-        return paused
+            if reason:
+                decisions.append((node_id, reason))
+        return decisions
+
+    def _recent_tool_results(self, task_id: str, node_id: str) -> list[Any]:
+        """判停只看最后几条终态调用，所以只读尾部；尾部不够再翻倍重取。
+
+        尾部必须凑满判停窗口（`REPEAT_THRESHOLD` 条终态非时钟调用），否则更早的
+        同签名调用可能还在表里而读不到。凑不满才加余量，封顶 `WATCHDOG_TAIL_MAX_ROWS`。
+        """
+        store = self._service.store
+        tail_reader = getattr(store, 'list_task_node_tool_results_tail', None)
+        if not callable(tail_reader):
+            return list(store.list_task_node_tool_results(task_id, node_id) or [])
+        limit = WATCHDOG_TAIL_ROWS
+        while True:
+            results = list(tail_reader(task_id, node_id, limit=limit) or [])
+            if len(results) < limit or limit >= WATCHDOG_TAIL_MAX_ROWS:
+                return results
+            if len(_terminal_progress_items(results)) >= max(REPEAT_THRESHOLD, ERROR_STREAK_THRESHOLD):
+                return results
+            limit = min(WATCHDOG_TAIL_MAX_ROWS, limit * 4)
 
     def _pause_node(self, *, task_id: str, node_id: str, reason: str) -> None:
         remark = {

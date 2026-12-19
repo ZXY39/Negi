@@ -154,6 +154,8 @@
 
 排除项是合同的一部分：`phase ∈ {waiting_explicit, waiting_acceptance}`（以及旧的 `waiting_children`）是正常停靠，**不得判停**；工具仍在 `running` 时也不判——看门狗是协作式的，等这次同步调用结束或超时后的下一拍才生效；模型回合在飞（`await_marker` 为 `model.chat.*` / `node_turn.*`）同样不判。载荷恢复时 provider 补发 `cleared`，帧上的 `waiting_upstream` 随即消失，看门狗不会读到过期读数。判停留 `metadata.watchdog_history`（`read_child_progress` 会回传），并复用异常暂停的升级链路：节点转 `pause_reason='error'`，父节点收 high 级 `child_abnormal_pause`。任务级 `TaskStallNotifier` 仍然只发会话回调，两者并存、互不替代。
 
+**扫描读路径不占事件循环**：一拍扫描只取三样窄口——整任务投影标量（`list_node_scan_projections`）、帧正文（`read_runtime_frame_payload`，不水合 `messages_ref` 指向的会话历史）、工具结果尾部（`list_task_node_tool_results_tail`）。判停只看最后几条终态调用，所以尾部默认取 `WATCHDOG_TAIL_ROWS` 行；尾部凑不满判停窗口（`REPEAT_THRESHOLD` 条终态非时钟调用）就翻倍重取，封顶 `WATCHDOG_TAIL_MAX_ROWS`，封顶仍不够时等价于整表读。读与判定整段在 `asyncio.to_thread` 里跑，暂停写入留在事件循环线程：扫描即使在 store 读锁上排队，也只占线程不占循环，状态补丁与摘要 flush 不会被看门狗拖住。新增判据若要读更早的调用历史，先确认尾部余量够用，别把整节点读请回来。
+
 **心跳只报根节点与验收节点**：`list_new_error_pauses` 的选取谓词是「根节点，或 `node_kind=acceptance`」。非根执行节点的异常暂停不直接惊动会话 agent，只经父节点信箱升级；父节点不处理时，前端「暂停·异常」是唯一可见面。验收节点是例外：它的父节点在 `waiting_acceptance` 时不会被非裁决消息唤醒，所以验收器自身故障必须直达源会话（取舍与载荷见 `heartbeat-system.md`「Task Node Error Delivery」）。
 
 ### 节点调度读数与共享池

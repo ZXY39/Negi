@@ -5993,6 +5993,26 @@ class SQLiteTaskStore:
         )
         return [self._parse(row['payload_json'], TaskProjectionToolResultRecord) for row in rows]
 
+    def list_task_node_tool_results_tail(
+        self,
+        task_id: str,
+        node_id: str,
+        *,
+        limit: int,
+    ) -> list[TaskProjectionToolResultRecord]:
+        """整表读的最后 `limit` 行，行序与 `list_task_node_tool_results` 逐字相同。
+
+        只看尾部几条终态调用的判停车道用：`ORDER BY order_index DESC LIMIT ?` 走
+        `idx_task_node_tool_results_task_node_order`，实盘 15,629 行 / 57.6 MB 的节点
+        整表读 839 ms，取尾 200 行 10 ms。尾部不够用时由调用方加余量重取。
+        """
+        rows = self._fetchall(
+            'SELECT payload_json FROM task_node_tool_results WHERE task_id = ? AND node_id = ? '
+            'ORDER BY order_index DESC, tool_call_id DESC LIMIT ?',
+            (task_id, node_id, max(0, int(limit))),
+        )
+        return [self._parse(row['payload_json'], TaskProjectionToolResultRecord) for row in reversed(rows)]
+
     def get_task_runtime_frame(self, task_id: str, node_id: str) -> TaskProjectionRuntimeFrameRecord | None:
         row = self._fetchone(
             'SELECT payload_json FROM task_runtime_frames WHERE task_id = ? AND node_id = ?',
