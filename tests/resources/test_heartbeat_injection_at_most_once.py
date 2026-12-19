@@ -1,8 +1,8 @@
 """心跳事件经通知节注入、且只注入一次。
 
-新契约：心跳不再起内部回合。事件由前门每跳装配进 `[RUNTIME_NOTICE]` 的一节
-（`notice_bridge.pending_events` → `skill_roster_notice.deliver_for_scope`），通知消息
-真正装配出来之后才 `notice_bridge.mark_consumed` 销账；心跳自己只保留"会话空闲时起一个
+新契约：心跳不再起内部回合。事件由前门每跳装配成独立的事件束行
+（`notice_bridge.pending_events` → `skill_roster_notice.deliver_notice_and_bundle`），
+那一行真正装配出来之后才 `notice_bridge.mark_consumed` 销账；心跳自己只保留"会话空闲时起一个
 空正文普通回合"的能力。"已注入"去重键存在通知台账
 （`heartbeat_event_keys_delivered`），随连续性侧车落盘，重启不重投。
 """
@@ -166,14 +166,18 @@ class _FrontdoorTurnSession:
         if self._assemble:
             payload = notice_bridge.pending_events(KEY)
             if payload is not None:
-                message, _ = skill_roster_notice.deliver_for_scope(
-                    SCOPE,
-                    [],
-                    now=now_iso(),
-                    heartbeat_events=payload,
+                notice_message, _delivered, bundle_message = (
+                    skill_roster_notice.deliver_notice_and_bundle(
+                        SCOPE,
+                        [],
+                        now=now_iso(),
+                        heartbeat_events=payload,
+                    )
                 )
-                if message is not None:
-                    self.notice_messages.append(dict(message))
+                for message in (notice_message, bundle_message):
+                    if message is not None:
+                        self.notice_messages.append(dict(message))
+                if bundle_message is not None:
                     notice_bridge.mark_consumed(KEY, payload)
         if self._fail_after_assembly:
             raise RuntimeError("model chain failed after injection")

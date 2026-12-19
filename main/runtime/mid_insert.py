@@ -11,7 +11,9 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
 from g3ku.runtime.frontdoor.tool_contract import is_frontdoor_tool_contract_message
+from g3ku.runtime.session_keys import SESSION_EVENTS_MARKER
 from g3ku.runtime.skill_roster_notice import (
+    RUNTIME_NOTICE_MARKER,
     is_runtime_notice_message,
     strip_skill_roster_notice_echo,
 )
@@ -49,6 +51,7 @@ LEVEL_MESSAGE = "message"
 LEVEL_MARKER = "marker"
 
 KIND_RUNTIME_NOTICE = "runtime_notice"
+KIND_HEARTBEAT_EVENT_BUNDLE = "heartbeat_event_bundle"
 KIND_TURN_ONLY_NOTE = "turn_only_note"
 KIND_APPEND_NOTICE = "append_notice"
 KIND_NOTICE_INDEX = "notice_index"
@@ -153,6 +156,22 @@ def _is_hidden_internal_event(message: dict[str, Any]) -> bool:
 
 def _is_system_relay_notice_message(message: dict[str, Any]) -> bool:
     return injection_kind(message) == KIND_SYSTEM_RELAY_NOTICE
+
+
+def _is_heartbeat_event_bundle(message: dict[str, Any]) -> bool:
+    """本轮被叫醒的事件束；与头部派生通知同形，靠来源标记与正文形状分开。
+
+    durable 基线落盘时会丢掉 metadata，所以除来源标记外还要认正文：标记后面紧跟
+    `[SESSION EVENTS]` 的那一行才是事件束（头部派生通知各节都以 `###` 抬头）。
+    """
+    if injection_kind(message) == KIND_HEARTBEAT_EVENT_BUNDLE:
+        return True
+    if _message_role(message) != "user":
+        return False
+    text = _content_text(message).lstrip()
+    if not text.startswith(RUNTIME_NOTICE_MARKER):
+        return False
+    return text[len(RUNTIME_NOTICE_MARKER) :].lstrip().startswith(SESSION_EVENTS_MARKER)
 
 
 def _is_legacy_runtime_contract(message: dict[str, Any]) -> bool:
@@ -272,10 +291,24 @@ MID_INSERT_FAMILIES: tuple[MidInsertFamily, ...] = (
         singleton=True,
     ),
     MidInsertFamily(
+        kind=KIND_HEARTBEAT_EVENT_BUNDLE,
+        level=LEVEL_MESSAGE,
+        priority=35,
+        classify=_is_heartbeat_event_bundle,
+        identity=_content_identity,
+        position=POSITION_TAIL_BEFORE_TURN_OVERLAY,
+        durability="survives_compaction",
+        compaction="keep",
+        # 声明在 runtime_notice 之前（归属先命中），priority 却更大（装配排在通知之后）：
+        # 事件束必须留在压缩后的正文里，且仍然离模型最近。
+        strip_at=frozenset(),
+    ),
+    MidInsertFamily(
         kind=KIND_RUNTIME_NOTICE,
         level=LEVEL_MESSAGE,
         priority=30,
-        classify=is_runtime_notice_message,
+        classify=lambda message: is_runtime_notice_message(message)
+        and not _is_heartbeat_event_bundle(message),
         identity=_content_identity,
         position=POSITION_TAIL_BEFORE_TURN_OVERLAY,
         durability="durable_until_compaction",
@@ -652,6 +685,7 @@ def strip_turn_only_notes(messages: Iterable[Any] | None, *, lane: str) -> list[
 
 __all__ = [
     "KIND_APPEND_NOTICE",
+    "KIND_HEARTBEAT_EVENT_BUNDLE",
     "KIND_HIDDEN_INTERNAL_EVENT",
     "KIND_LEGACY_RUNTIME_CONTRACT",
     "KIND_NOTICE_INDEX",

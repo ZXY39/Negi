@@ -76,7 +76,7 @@ CEO/frontdoor 的 provider-facing request 以 `.g3ku/web-ceo-requests/<session>/
 
 识别端 `is_frontdoor_tool_contract_message` / `is_node_dynamic_contract_message` 按 assistant/system/user 三种角色认块：存量 durable baseline、continuity sidecar、续跑 seed 与 actual-request scaffold 里仍带旧角色的块既不重复也不丢，出咽喉点时统一改写为 user。取证时 `request_messages` 是改写前的装配视图，可能仍显示 `role=system` 的中段块；判断会不会被供应商拒要读 `provider_request_body`。
 
-内部规则行（`metadata.internal_prompt_kind` 为 `cron_rule`）不是本轮用户内容。判"末位是不是本轮 user 回合"的地方（`_history_has_current_user`、`_transcript_has_current_user`、继承路径的追加闸门）都先经 `web_ceo_sessions.trailing_turn_record` 跳过它——否则本轮事件束被判定"已在历史里"、永不追加，模型收不到触发这一轮的那件事。事件束行（`cron_event_bundle`）确实代表本轮内容，同回合重投仍由它挡住重复追加。心跳不产这两类行：事件正文作为 `[RUNTIME_NOTICE]` 的一节随通知装配，走的是通知家族那条剥离规则。
+内部规则行（`metadata.internal_prompt_kind` 为 `cron_rule`）不是本轮用户内容。判"末位是不是本轮 user 回合"的地方（`_history_has_current_user`、`_transcript_has_current_user`、继承路径的追加闸门）都先经 `web_ceo_sessions.trailing_turn_record` 跳过它——否则本轮事件束被判定"已在历史里"、永不追加，模型收不到触发这一轮的那件事。事件束行（`cron_event_bundle`）确实代表本轮内容，同回合重投仍由它挡住重复追加。心跳不产这两类行：事件正文作为独立的事件束行随通知装配，它自成一族、不走通知家族那条剥离规则。
 
 Responses 协议（`/responses` 路径）对角色之外的内容是**位置保持**语义：adapter（`responses_protocol_helpers._convert_messages`）只把数组开头连续的 system 并进 `input` 头部那一份 `[SYSTEM]…[END SYSTEM]` user 项（`\n\n` 分隔；顶层 `instructions` 会被代理到 Chat 后端的供应商整单拒绝，字段口径见 `config-and-models.md`「`llm_config` 子系统」），其余消息留在原位发成独立项，`openai_chat` 同样原样透传。两条车道因此共用一条不变量：运行时工具契约落回自己的位置。取证要核对的是"块在不在原位、有没有被后写覆盖丢失"，不是"块在不在 `input` 里"。
 
@@ -180,7 +180,7 @@ Disk guard 维护要点（写保护契约本体见 `runtime-overview.md`「磁�
 
 ### 3.10 heartbeat / cron 按普通 continuation shrink 规则排查
 
-Heartbeat / cron 不在主 CEO/frontdoor 路径上使用单独的短 `ceo_heartbeat` 通道：心跳唤醒回合就是普通 turn，事件正文作为 `[RUNTIME_NOTICE]` 的一节装配；cron 把隐藏 internal prompt 消息追加到普通 turn 共用的 session-owned `frontdoor_request_body_messages` / actual-request scaffold 上。
+Heartbeat / cron 不在主 CEO/frontdoor 路径上使用单独的短 `ceo_heartbeat` 通道：心跳唤醒回合就是普通 turn，事件正文作为独立的事件束行装配；cron 把隐藏 internal prompt 消息追加到普通 turn 共用的 session-owned `frontdoor_request_body_messages` / actual-request scaffold 上。
 
 - 坑：把 heartbeat/cron shrink/缓存差异解释成“现在是另一条 prompt 通道”；或把内部 artifact 直接提升为新的 durable baseline。
 - 不变量：heartbeat/cron 请求变短必须由 `token_compression` 解释；cron 的隐藏规则与 event-bundle 消息是 durable prompt history，应出现在 actual-request artifact、completed continuity sidecar 与 prompt assembly 中（UI 以 `ui_visible=false` 隐藏）——其中失败回合的内部提示词被标 `discarded` 排除、重复的按内容折叠，详见「heartbeat / cron 上下文残骸」。心跳通知节同样进这三处，寿命到下一次压缩为止。若候选 body 以内部文本为主、明显劣于现有 baseline 且无合法 shrink reason，视为被拦截的 baseline 覆盖，内部请求只作 forensics-only 证据。
@@ -199,7 +199,7 @@ Heartbeat / cron 不在主 CEO/frontdoor 路径上使用单独的短 `ceo_heartb
 
 ### 3.12 heartbeat / cron 上下文残骸
 
-- 心跳事件正文不是隐藏的内部提示词行：它作为 `[RUNTIME_NOTICE]` 的一节随每跳装配进请求体，通知家族在压缩边界 `drop`，所以事件正文不会在请求体里逐轮堆叠——同一条事件只进上下文一次，压缩后即退场（家族表见「中途插入消息的家族、位置与生命周期」）。「第几次送达」因此不靠数副本，改由服务端读数给出，见 `heartbeat-system.md`「Task Stall Detection」的 `delivery_index`。
+- 心跳事件正文不是隐藏的内部提示词行：它作为独立的 `[RUNTIME_NOTICE]` + `[SESSION EVENTS]` user 消息（`heartbeat_event_bundle` 家族）随每跳装配进请求体，紧跟头部派生通知之后。压缩跳只剥头部派生通知并由下一跳重印，事件束留在正文里——它是这一轮被叫醒的原因，注入时就已销账、不会重投；它在下一次压缩时才随摘要退场，所以同一条事件不会在请求体里逐轮堆叠（家族表见「中途插入消息的家族、位置与生命周期」）。「第几次送达」因此不靠数副本，改由服务端读数给出，见 `heartbeat-system.md`「Task Stall Detection」的 `delivery_index`。
 - 坑：cron 内部提示词（规则行 + event-bundle 行）在模型调用前就以 `completed` 落盘；回合失败时内部提示词不回收，于是每轮请求体多堆一份相同规则+bundle，占请求上下文可达四成，且其中可能含早已 success 的节点的过期暂停通知。
 - 不变量：失败回合的内部提示词在错误路径按 turn id + `internal_prompt_kind` 翻成 `_transcript_state=discarded`，`is_prompt_visible_message` 将 `discarded` 排除出 prompt assembly（jsonl 行保留供审计）。仍可见的内部提示词按 `(internal_prompt_kind, content)` 只保留最后一份。当前轮自己的 bundle 由 user_input 注入、不受折叠影响；折叠用 keep-last 保证最新事件仍落在请求体末尾。
 - 请求装配层另有一道同判据的去重：`message_builder.prepare_internal_prompt_seeds` 在把本回合 seed 并入续跑基线或冷启动历史区之前，按 `(internal_prompt_kind, content)` 处理。规则同文时丢弃当前 seed（历史里那份留在原位）；事件束同文时移除旧副本、保留当前 seed 到末尾——当前触发仍然在场且只有一份。文本变化时照常追加：规则换版、不同事件都不会被误挡。暖基线无 metadata，身份按固定首行识别：cron 的 `你接收到了之前你定时的任务，如下：`、`[CRON INTERNAL EVENT]`；`fold_internal_prompt_history` 与请求装配共用这套前缀判据。
@@ -331,7 +331,8 @@ Heartbeat / cron 不在主 CEO/frontdoor 路径上使用单独的短 `ceo_heartb
 
 | family | 载体 | 插入位置 | 寿命 | 压缩策略 | generic strip 的落点 |
 |---|---|---|---|---|---|
-| `runtime_notice` | `[RUNTIME_NOTICE]` user 消息（上一轮未发出的表情包 / 没发出去的媒体文件 / 控制台动作 / skill 名单 / 记忆增量 / 合同增量 / QQ 身份 / 会话关联名册增删） | 请求尾部；前门排在当轮 user 之后、turn-only 之前，节点排在历史末尾 | 活到下一次压缩；表情包与媒体失败挂账只投一次就清，与消息同寿命 | `drop` + 下一跳状态快照 | `post_compaction` |
+| `runtime_notice` | `[RUNTIME_NOTICE]` user 消息（上一轮未发出的表情包 / 没发出去的媒体文件 / 控制台动作 / skill 名单 / 记忆增量 / 合同增量 / QQ 身份 / 会话关联名册增删） | 请求尾部；前门排在当轮 user 之后、事件束之前、turn-only 之前，节点排在历史末尾 | 活到下一次压缩；表情包与媒体失败挂账只投一次就清，与消息同寿命 | `drop` + 下一跳状态快照 | `post_compaction` |
+| `heartbeat_event_bundle` | `[RUNTIME_NOTICE]` + `[SESSION EVENTS]` user 消息（心跳事件束：本轮被叫醒的原因） | 请求尾部，装配时排在 runtime notice 之后、turn-only 之前；压缩跳重印通知后它留在原位，重印的通知落在它之后 | 活过压缩跳；下一次压缩把它折进摘要，除非它就是当轮那一条 | `keep`；压缩车道按"最后一次出现"保护当轮那一条 | 任何 generic strip 都不许碰 |
 | `turn_only_note` | `System note for this turn only:` user 消息（记忆 note 读取提醒 / repair） | 请求尾部，每跳重建，单例；记忆 note 提醒仅在前门 `iteration=0` 且工具可调用并已声明，或记忆节点 `attempts=1` 且记忆快照供应与 provider 声明存在时生成 | 只活当前模型跳；内联压缩与短窗压缩后按首跳状态重建 | `drop` | `durable` / `prompt_tail` / `projection` |
 | `append_notice` | `[NOTICE_TAIL]` + JSON user 消息 | 节点 bootstrap user 之后（system 保持首位） | 未消费 + 最近 N 条已消费留在尾块；其余在压缩边界退场，台账保留可检索 | `carry`；深层 `raw_notice_window` 仅在 live 窗口内原样捞出 | 任何 generic strip 都不许碰 |
 | `notice_index` | `[NOTICE_INDEX]` 前缀的存量消息 | 无写入侧；只识别与剥离（读数改由压缩块元数据承载） | 无 | `drop` | `prompt_tail` / `post_compaction` |
@@ -351,7 +352,7 @@ Heartbeat / cron 不在主 CEO/frontdoor 路径上使用单独的短 `ceo_heartb
 - **hidden event 的 metadata 会丢**：`sanitize_provider_messages` 与 durable 基线只保留 `role` / `content`，重启后靠内容前缀识别；新增内部提示形态时两处都要能认出它（当前前缀判据只认 cron 的规则行与事件束）。
 - **silent 组必须整组同进同出**：只搬 assistant 行会留下无声明方的 tool 结果，只搬 tool 行会留下悬空声明；同一 assistant 行混合 silent 与非 silent 调用时，非 silent 结果不在这组里，家族测试要覆盖这种边界。摘出来之后不回插逐字行，而是折成台账行：逐字的 `reason` 是模型第一人称写的计划文本，位置又排在摘要之后，它会压过折进摘要的本轮指令（实盘一次压缩轮据此把在飞的采集任务换成了一条旧定时计划里的打招呼）。台账判寿命只认运行时写的来源键，判据落点见 `runtime-overview.md`「静默回复（`silent` 工具）」，可数读数是压缩诊断里的 `silent_trace_group_count` / `silent_trace_dropped_count` / `silent_ledger_entry_count`。
 
-改动任一家族的插入位置、寿命或压缩策略时，先跑 `tests/resources/test_mid_insert_registry.py` 的 family × stage 矩阵，再用 actual-request artifact 核对两条车道的顺序：前门是 `system → 记忆快照 → 历史 → 当轮 user → runtime notice → 动态 appendix（retrieval / overlay）→ turn-only`，节点是 `system → bootstrap user → append notice → runtime notice → turn-only`。
+改动任一家族的插入位置、寿命或压缩策略时，先跑 `tests/resources/test_mid_insert_registry.py` 的 family × stage 矩阵，再用 actual-request artifact 核对两条车道的顺序：前门是 `system → 记忆快照 → 历史 → 当轮 user → runtime notice → 事件束 → 动态 appendix（retrieval / overlay）→ turn-only`，节点是 `system → bootstrap user → append notice → runtime notice → turn-only`。
 
 ## 5. 排查流程
 

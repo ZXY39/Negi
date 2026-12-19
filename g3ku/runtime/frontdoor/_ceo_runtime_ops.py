@@ -2343,18 +2343,18 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             if deliver_runtime_notices
             else list(state_for_request.get("messages") or [])
         )
-        delivered_message = (
-            request_messages[-1]
+        delivered_messages = (
+            request_messages[len(list(state_for_request.get("messages") or [])) :]
             if len(request_messages) > len(list(state_for_request.get("messages") or []))
-            else None
+            else []
         )
         state_for_request["messages"] = list(request_messages)
-        if delivered_message is not None and state_for_request.get("frontdoor_live_request_messages"):
+        if delivered_messages and state_for_request.get("frontdoor_live_request_messages"):
             # 这条车道另有带多模态块的活历史：只能追加，不能拿纯文本历史覆盖它，
             # 否则上传图片的那一段结构就在这次赋值里被抹掉。
             state_for_request["frontdoor_live_request_messages"] = [
                 *list(state_for_request.get("frontdoor_live_request_messages") or []),
-                dict(delivered_message),
+                *[dict(item) for item in delivered_messages],
             ]
         durable_request_messages = [dict(item) for item in list(request_messages or []) if isinstance(item, dict)]
         prompt_cache_key = str(state_for_request.get("prompt_cache_key") or "")
@@ -3082,6 +3082,9 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         进保留尾时锚点本就保住，不重复保护。内部轮（cron）批次为空，按内部
         提示词种子判据（前缀识别，基线行无 metadata）每种保护最后一条。每个保护
         目标只取待压缩区间里最后一次出现的那一行——远古重复输入不会被拽出压缩区。
+
+        本轮事件束（`[SESSION EVENTS]` 那一行）同受保护：心跳/cron 唤醒轮没有用户批次，
+        事件就是这一轮被叫醒的原因，且注入时已销账、不会重投。
         """
         records = [dict(item) for item in list(older_history_messages or []) if isinstance(item, dict)]
         batch_texts: list[str] = []
@@ -3125,9 +3128,13 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                 kind = internal_prompt_kind(item)
                 if kind:
                     wanted[kind] = index
-        if not wanted:
-            return records, []
         protected_indexes = set(wanted.values())
+        for index in range(len(records) - 1, -1, -1):
+            if _mid_insert.classify_message(records[index]) == _mid_insert.KIND_HEARTBEAT_EVENT_BUNDLE:
+                protected_indexes.add(index)
+                break
+        if not protected_indexes:
+            return records, []
         remaining = [item for index, item in enumerate(records) if index not in protected_indexes]
         protected = [item for index, item in enumerate(records) if index in protected_indexes]
         return remaining, protected
@@ -4915,7 +4922,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         )
         survived_notices = self._frontdoor_survived_process_notices(normalized_session_key)
         heartbeat_events = _heartbeat_notice_bridge.pending_events(normalized_session_key)
-        message, _ = _skill_roster_notice.deliver_for_scope(
+        message, _delivered, bundle_message = _skill_roster_notice.deliver_notice_and_bundle(
             scope,
             self._frontdoor_live_visible_skills(session_key),
             now=now_iso(),
@@ -4962,16 +4969,18 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             survived_process_notices=survived_notices,
             heartbeat_events=heartbeat_events,
         )
-        if message is None:
+        if message is None and bundle_message is None:
             return base_messages
-        self._drop_survived_process_notices(survived_notices)
-        if heartbeat_events:
+        if message is not None:
+            # 存活进程凭证只随通知行渲染；这一跳没有通知行就不能销账，下一跳还要重投。
+            self._drop_survived_process_notices(survived_notices)
+        if bundle_message is not None:
             _heartbeat_notice_bridge.mark_consumed(normalized_session_key, heartbeat_events)
-        # 现有顺序是"当轮 user → 通知 → turn-only"：通知排在 live 请求尾部，
+        # 现有顺序是"当轮 user → 通知 → 事件束 → turn-only"：两条都落在 live 请求尾部，
         # 网关只做去重与位置安全，不把它前移到 user 之前。
         return _mid_insert.insert_mid_messages(
             base_messages,
-            items=[message],
+            items=[item for item in (message, bundle_message) if item is not None],
             position=_mid_insert.POSITION_TAIL,
             lane=_mid_insert.LANE_FRONTDOOR,
         )

@@ -63,14 +63,18 @@ class _FakeTurnSession:
         self.prompts.append(user_input)
         payload = notice_bridge.pending_events(KEY)
         if payload is not None:
-            message, _ = skill_roster_notice.deliver_for_scope(
-                skill_roster_notice.session_scope_key(KEY),
-                [],
-                now=now_iso(),
-                heartbeat_events=payload,
+            notice_message, _delivered, bundle_message = (
+                skill_roster_notice.deliver_notice_and_bundle(
+                    skill_roster_notice.session_scope_key(KEY),
+                    [],
+                    now=now_iso(),
+                    heartbeat_events=payload,
+                )
             )
-            if message is not None:
-                self.notice_messages.append(dict(message))
+            for message in (notice_message, bundle_message):
+                if message is not None:
+                    self.notice_messages.append(dict(message))
+            if bundle_message is not None:
                 notice_bridge.mark_consumed(KEY, payload)
         return SimpleNamespace(output="", is_silent_reply=True)
 

@@ -241,14 +241,14 @@ def test_tool_job_bundle_is_injected_as_a_notice_section_and_consumed_once(store
     entry = store.get_tool_job_outbox(dedupe_key)
     assert entry is not None and entry["delivery_state"] != "delivered"
 
-    message, _ = skill_roster_notice.deliver_for_scope(
+    _notice_message, _delivered, bundle_message = skill_roster_notice.deliver_notice_and_bundle(
         skill_roster_notice.session_scope_key(session_key),
         [],
         now=now_iso(),
         heartbeat_events=payload,
     )
-    assert message is not None
-    assert str(message.get("content") or "").startswith(skill_roster_notice.RUNTIME_NOTICE_MARKER)
+    assert bundle_message is not None
+    assert str(bundle_message.get("content") or "").startswith(skill_roster_notice.RUNTIME_NOTICE_MARKER)
     notice_bridge.mark_consumed(session_key, payload)
 
     assert service._events.peek_ready(session_key) == []

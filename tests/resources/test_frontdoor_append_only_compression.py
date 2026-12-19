@@ -12,6 +12,7 @@ import pytest
 from g3ku.runtime.chunk_compression_plan import output_headroom_tokens
 from g3ku.runtime.frontdoor import _ceo_runtime_ops as ceo_runtime_ops
 from g3ku.runtime.frontdoor._ceo_create_agent_impl import CreateAgentCeoFrontDoorRunner
+from g3ku.runtime.frontdoor._ceo_runtime_ops import CeoFrontDoorRuntimeOps
 from g3ku.runtime.frontdoor.state_models import CeoRuntimeContext
 
 
@@ -912,3 +913,31 @@ def test_frontdoor_compression_retry_policy_reads_the_binding(monkeypatch: pytes
     assert runner._frontdoor_compression_retry_policy(["ceo_never"]) == ([], 0)
     # 查不到绑定才退默认关键词表、轮数退 0；三条道都不退"硬拦 3 次"，也不退内置轮数默认。
     assert runner._frontdoor_compression_retry_policy(["ceo_missing"]) == (None, 0)
+
+
+def test_compaction_protects_the_current_turn_event_bundle_row() -> None:
+    """本轮事件束不进摘要：它在注入时就已销账，被吞掉这一轮就等于什么都没发生。"""
+    stale_bundle = {
+        "role": "user",
+        "content": "[RUNTIME_NOTICE]\n\n[SESSION EVENTS]\n## EVENT BUNDLE\n上一轮的后台事件",
+    }
+    current_bundle = {
+        "role": "user",
+        "content": "[RUNTIME_NOTICE]\n\n[SESSION EVENTS]\n## EVENT BUNDLE\n本轮的后台事件",
+    }
+    older = [
+        {"role": "user", "content": "远古提问"},
+        {"role": "assistant", "content": "远古回答"},
+        stale_bundle,
+        current_bundle,
+    ]
+
+    remaining, protected = CeoFrontDoorRuntimeOps._frontdoor_compaction_protected_user_rows(
+        older,
+        [],
+        SimpleNamespace(),
+    )
+
+    # 只保护最后一次出现的那一行：更早的事件束照常随摘要退场。
+    assert protected == [current_bundle]
+    assert remaining == older[:3]

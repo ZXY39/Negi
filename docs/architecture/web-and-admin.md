@@ -1064,7 +1064,7 @@ If an operator reports “the channel conversation was deleted but old context c
 
 ### Internal Turn Visibility Versus Prompt Inheritance
 
-- A heartbeat wake turn is an ordinary turn: its tool calls, execution trace, compression state and assistant reply render like any user turn, and its event text rides the `[RUNTIME_NOTICE]` message, which is prompt-visible and leaves the context at the next compaction boundary.
+- A heartbeat wake turn is an ordinary turn: its tool calls, execution trace, compression state and assistant reply render like any user turn, and its event text rides its own prompt-visible event-bundle row, which survives the compression hop and leaves the context when a later compression folds it into the summary.
 - A cron round is durable prompt history with a split visibility: prompt inheritance uses `prompt_visible`, while browser transcript/snapshot rendering uses `ui_visible`.
 - Maintainers should not assume "frontend cannot see the hidden cron rule/event rows" means "the model cannot see them later". Those rows are intentionally persisted for later prompt reuse while remaining absent from UI transcript surfaces.
 

@@ -11,8 +11,8 @@
 3. **skill 同理**：头部名单冻结（看得见），`load_skill_context_v2` 每次调用按治理实时
    可见集裁决（调不动 → 三态回执），不读内部轮继承下来的 `rbac_visible_skill_ids` 快照。
 4. **心跳不再是一条车道**：`heartbeat_internal` 已从 state 模型、种子行、契约继承分支与
-   回归守卫里整体删除；事件经 `g3ku/heartbeat/notice_bridge` 交给通知节，通知真正装配
-   成功后才销账。
+   回归守卫里整体删除；事件经 `g3ku/heartbeat/notice_bridge` 交给独立的事件束行（不并进
+   头部派生通知），装配成功后才销账。
 """
 
 from __future__ import annotations
@@ -39,10 +39,12 @@ from g3ku.runtime.skill_roster_notice import (
     build_notice_message,
     clear_skill_roster_notice_stores,
     deliver_for_scope,
+    deliver_notice_and_bundle,
     normalize_skill_roster_notice_context,
     notice_context_for,
     session_scope_key,
 )
+from main.runtime import mid_insert
 from main.service.runtime_service import MainRuntimeService
 
 
@@ -286,8 +288,8 @@ def _notice_ops() -> CeoFrontDoorRuntimeOps:
     return ops
 
 
-def test_pending_heartbeat_events_become_a_notice_section_and_are_then_consumed() -> None:
-    """每跳问一次桥：事件进通知最后一节，通知真正装配出来之后才销账。"""
+def test_pending_heartbeat_events_become_their_own_row_and_are_then_consumed() -> None:
+    """每跳问一次桥：事件束单独成行，装配出来之后才销账。"""
     session_key = "web:heartbeat-notice"
     consumed: list[tuple[str, dict]] = []
     payload = _heartbeat_payload()
@@ -308,10 +310,30 @@ def test_pending_heartbeat_events_become_a_notice_section_and_are_then_consumed(
     assert "[SESSION EVENTS]" in body
     assert "后台任务已完成。" in body
     assert body.endswith("后台任务已完成。")
+    # 独立家族：压缩跳剥掉头部派生通知后重印，这一行必须留在正文里。
+    assert mid_insert.classify_message(notices[0]) == mid_insert.KIND_HEARTBEAT_EVENT_BUNDLE
     assert consumed == [(session_key, payload)]
     # 去重键随连续性侧车落盘，下一跳不会再投第二次。
     delivered = notice_context_for(session_scope_key(session_key)).get("heartbeat_event_keys_delivered")
     assert list(delivered or []) == ["task:1"]
+
+
+def test_event_bundle_row_survives_the_compression_strip() -> None:
+    """压缩跳剥的是头部派生通知；事件束是本轮被叫醒的原因，必须留在正文里。"""
+    ops = _notice_ops()
+    notice_row = {"role": "user", "content": "[RUNTIME_NOTICE]\n\n### QQ 身份\n你在 QQ 的昵称是「助理」。"}
+    bundle_row = {
+        "role": "user",
+        "content": "[RUNTIME_NOTICE]\n\n[SESSION EVENTS]\n## EVENT BUNDLE\n后台任务已完成。",
+    }
+
+    stripped = ops._reset_frontdoor_runtime_notice_after_compaction(
+        [notice_row, bundle_row],
+        session_key="web:heartbeat-notice-compaction",
+        compression_stage_id="turn:t1:comp",
+    )
+
+    assert stripped == [bundle_row]
 
 
 def test_events_are_not_consumed_when_nothing_is_assembled() -> None:
@@ -329,26 +351,21 @@ def test_events_are_not_consumed_when_nothing_is_assembled() -> None:
     assert consumed == []
 
 
-def test_heartbeat_section_is_the_last_section_of_the_notice() -> None:
-    """后台事件排在通知最后：模型"以最新通知为准"落在下一次判断上。"""
-    message = build_notice_message(
-        [],
-        memory_text="### memory delta",
-        heartbeat_text="[SESSION EVENTS]\n后台任务已完成。",
-    )
+def test_event_bundle_is_not_a_section_of_the_notice() -> None:
+    """事件束不再并进通知：通知只带状态各节，事件束是紧随其后的独立一行。"""
+    message = build_notice_message([], memory_text="### memory delta")
     assert message is not None
     body = str(message["content"])
     assert body.startswith("[RUNTIME_NOTICE]")
-    assert body.endswith("[SESSION EVENTS]\n后台任务已完成。")
-    assert body.index("### memory delta") < body.index("[SESSION EVENTS]")
+    assert "[SESSION EVENTS]" not in body
 
 
-def test_heartbeat_events_alone_are_enough_to_deliver_a_notice() -> None:
-    """只有心跳事件、没有别的新增项时也必须投一条，否则事件进不了请求体。"""
+def test_heartbeat_events_alone_are_enough_to_deliver_a_bundle_row() -> None:
+    """只有心跳事件、没有别的新增项时也必须投一行，否则事件进不了请求体。"""
     clear_skill_roster_notice_stores()
     scope = "session:web:heartbeat-only"
 
-    message, delivered = deliver_for_scope(
+    message, delivered, bundle = deliver_notice_and_bundle(
         scope,
         [],
         now="2026-12-13T00:00:00+08:00",
@@ -356,8 +373,9 @@ def test_heartbeat_events_alone_are_enough_to_deliver_a_notice() -> None:
     )
 
     assert delivered == []
-    assert message is not None
-    assert "后台任务已完成。" in str(message["content"])
+    assert message is None
+    assert bundle is not None
+    assert "后台任务已完成。" in str(bundle["content"])
     assert list(notice_context_for(scope).get("heartbeat_event_keys_delivered") or []) == ["task:2"]
 
 

@@ -23,6 +23,15 @@ NOTICE = {
     "content": "[RUNTIME_NOTICE]\n\n### Skills newly readable\n- `x`",
     "metadata": {"mid_insert": {"id": "fixture", "kind": "runtime_notice"}},
 }
+EVENT_BUNDLE = {
+    "role": "user",
+    "content": "[RUNTIME_NOTICE]\n\n[SESSION EVENTS]\n## EVENT BUNDLE\n当前时间（本次唤醒时刻）：…",
+    "metadata": {"mid_insert": {"id": "fixture", "kind": "heartbeat_event_bundle"}},
+}
+EVENT_BUNDLE_WITHOUT_MARKER = {
+    "role": "user",
+    "content": "[RUNTIME_NOTICE]\n\n[SESSION EVENTS]\n## EVENT BUNDLE\n后台任务已完成。",
+}
 APPEND = {
     "role": "user",
     "content": '[NOTICE_TAIL]\n{"kind":"raw_notice_window","notice_count":1,"notices":[{"message":"keep"}]}',
@@ -47,6 +56,7 @@ TOOL = {"role": "tool", "tool_call_id": "c1", "name": "filesystem_stat", "conten
 def _family_fixtures() -> dict[str, dict[str, Any]]:
     return {
         mi.KIND_RUNTIME_NOTICE: dict(NOTICE),
+        mi.KIND_HEARTBEAT_EVENT_BUNDLE: dict(EVENT_BUNDLE),
         mi.KIND_TURN_ONLY_NOTE: dict(TURN_ONLY),
         mi.KIND_APPEND_NOTICE: dict(APPEND),
         mi.KIND_LEGACY_RUNTIME_CONTRACT: dict(CONTRACT),
@@ -66,6 +76,13 @@ def test_each_message_shape_is_claimed_by_exactly_one_family() -> None:
             and family.classify(fixture)
         ]
         assert claims == [expected_kind]
+
+
+def test_event_bundle_is_claimed_without_metadata_too() -> None:
+    """durable 基线落盘会丢 metadata：只靠正文形状也必须认得出事件束。"""
+    assert mi.classify_message(EVENT_BUNDLE_WITHOUT_MARKER) == mi.KIND_HEARTBEAT_EVENT_BUNDLE
+    # 头部派生通知带着同样的标记，但正文各节以 `###` 抬头，不得被认成事件束。
+    assert mi.classify_message(NOTICE) == mi.KIND_RUNTIME_NOTICE
 
 
 def test_legacy_contract_frontdoor_and_node_share_one_family() -> None:
@@ -149,6 +166,7 @@ def test_strip_matrix_keeps_append_notice_and_system_relay_everywhere() -> None:
         CONTRACT,
         TURN_ONLY,
         NOTICE,
+        EVENT_BUNDLE,
         APPEND,
         RELAY,
         hidden,
@@ -161,6 +179,8 @@ def test_strip_matrix_keeps_append_notice_and_system_relay_everywhere() -> None:
             assert mi.KIND_APPEND_NOTICE in kinds
             assert mi.KIND_SYSTEM_RELAY_NOTICE in kinds
             assert mi.KIND_HIDDEN_INTERNAL_EVENT in kinds
+            # 事件束在任何剥离点都不下车：它就是这一轮被叫醒的原因。
+            assert mi.KIND_HEARTBEAT_EVENT_BUNDLE in kinds
 
 
 def test_strip_matrix_family_presence_per_stage() -> None:
@@ -171,6 +191,7 @@ def test_strip_matrix_family_presence_per_stage() -> None:
         CONTRACT,
         TURN_ONLY,
         NOTICE,
+        EVENT_BUNDLE,
         APPEND,
         RELAY,
     ]
@@ -185,6 +206,7 @@ def test_strip_matrix_family_presence_per_stage() -> None:
     assert kept_kinds(mi.STAGE_DURABLE, mi.LANE_FRONTDOOR) == {
         mi.KIND_RETRIEVAL_OVERLAY,
         mi.KIND_RUNTIME_NOTICE,
+        mi.KIND_HEARTBEAT_EVENT_BUNDLE,
         mi.KIND_APPEND_NOTICE,
         mi.KIND_SYSTEM_RELAY_NOTICE,
     }
@@ -192,6 +214,7 @@ def test_strip_matrix_family_presence_per_stage() -> None:
         mi.KIND_RETRIEVAL_MEMORY_SNAPSHOT,
         mi.KIND_RETRIEVAL_OVERLAY,
         mi.KIND_RUNTIME_NOTICE,
+        mi.KIND_HEARTBEAT_EVENT_BUNDLE,
         mi.KIND_APPEND_NOTICE,
         mi.KIND_SYSTEM_RELAY_NOTICE,
     }
@@ -199,6 +222,7 @@ def test_strip_matrix_family_presence_per_stage() -> None:
         mi.KIND_RETRIEVAL_OVERLAY,
         mi.KIND_TURN_ONLY_NOTE,
         mi.KIND_RUNTIME_NOTICE,
+        mi.KIND_HEARTBEAT_EVENT_BUNDLE,
         mi.KIND_APPEND_NOTICE,
         mi.KIND_SYSTEM_RELAY_NOTICE,
     }
@@ -207,11 +231,13 @@ def test_strip_matrix_family_presence_per_stage() -> None:
         mi.KIND_RETRIEVAL_OVERLAY,
         mi.KIND_LEGACY_RUNTIME_CONTRACT,
         mi.KIND_TURN_ONLY_NOTE,
+        mi.KIND_HEARTBEAT_EVENT_BUNDLE,
         mi.KIND_APPEND_NOTICE,
         mi.KIND_SYSTEM_RELAY_NOTICE,
     }
     assert kept_kinds(mi.STAGE_PROJECTION, mi.LANE_FRONTDOOR) == {
         mi.KIND_RUNTIME_NOTICE,
+        mi.KIND_HEARTBEAT_EVENT_BUNDLE,
         mi.KIND_APPEND_NOTICE,
         mi.KIND_SYSTEM_RELAY_NOTICE,
     }
@@ -219,6 +245,7 @@ def test_strip_matrix_family_presence_per_stage() -> None:
         mi.KIND_RETRIEVAL_MEMORY_SNAPSHOT,
         mi.KIND_RETRIEVAL_OVERLAY,
         mi.KIND_RUNTIME_NOTICE,
+        mi.KIND_HEARTBEAT_EVENT_BUNDLE,
         mi.KIND_APPEND_NOTICE,
         mi.KIND_SYSTEM_RELAY_NOTICE,
     }
@@ -285,6 +312,7 @@ def test_tool_contract_marker_leaves_with_compressed_history() -> None:
 
 def test_compaction_policy_matrix() -> None:
     assert mi.compaction_policy(mi.KIND_RUNTIME_NOTICE) == "drop"
+    assert mi.compaction_policy(mi.KIND_HEARTBEAT_EVENT_BUNDLE) == "keep"
     assert mi.compaction_policy(mi.KIND_TURN_ONLY_NOTE) == "drop"
     assert mi.compaction_policy(mi.KIND_LEGACY_RUNTIME_CONTRACT) == "drop"
     assert mi.compaction_policy(mi.KIND_APPEND_NOTICE) == "carry"
@@ -301,6 +329,7 @@ def test_strip_after_compaction_is_the_unified_drop_hook() -> None:
     fixture = [
         {"role": "system", "content": "system"},
         dict(NOTICE),
+        dict(EVENT_BUNDLE),
         dict(APPEND),
         dict(RELAY),
         dict(CONTRACT),
@@ -309,6 +338,7 @@ def test_strip_after_compaction_is_the_unified_drop_hook() -> None:
     stripped = mi.strip_after_compaction(fixture, lane=mi.LANE_FRONTDOOR)
     assert stripped == [
         {"role": "system", "content": "system"},
+        EVENT_BUNDLE,
         APPEND,
         RELAY,
         CONTRACT,

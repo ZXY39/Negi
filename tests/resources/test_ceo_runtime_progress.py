@@ -323,17 +323,21 @@ class _FakeHeartbeatSession:
         self.persist_transcript_flags.append(bool(persist_transcript))
         self.prompts.append(user_message)
         if self.assemble_runtime_notice and self.session_key:
-            # 前门装配那一跳：读一次待投后台事件，正文进通知消息之后才销账。
+            # 前门装配那一跳：读一次待投后台事件，正文进事件束行之后才销账。
             payload = notice_bridge.pending_events(self.session_key)
             if isinstance(payload, dict):
-                message, _ = skill_roster_notice.deliver_for_scope(
-                    skill_roster_notice.session_scope_key(self.session_key),
-                    [],
-                    now=now_iso(),
-                    heartbeat_events=payload,
+                notice_message, _delivered, bundle_message = (
+                    skill_roster_notice.deliver_notice_and_bundle(
+                        skill_roster_notice.session_scope_key(self.session_key),
+                        [],
+                        now=now_iso(),
+                        heartbeat_events=payload,
+                    )
                 )
-                if message is not None:
-                    self.notice_messages.append(dict(message))
+                for message in (notice_message, bundle_message):
+                    if message is not None:
+                        self.notice_messages.append(dict(message))
+                if bundle_message is not None:
                     notice_bridge.mark_consumed(self.session_key, payload)
         output = self._outputs.pop(0) if self._outputs else ""
         # 真实 session_agent 无论回复内容是否为空都会发一条 message_end（静默/ACK 回合

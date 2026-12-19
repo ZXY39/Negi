@@ -33,6 +33,9 @@ SKILL_ROSTER_NOTICE_MARKERS = (RUNTIME_NOTICE_MARKER, *SKILL_ROSTER_NOTICE_MARKE
 SKILL_ROSTER_NOTICE_ROLE = 'user'
 # 注入来源标记的家族名；剥离与折叠只认它，不再认正文前缀。
 RUNTIME_NOTICE_KIND = 'runtime_notice'
+# 后台事件束单独成行、单独一族：它是"这一轮为什么被叫醒"的触发内容，与头部派生的
+# 状态快照（可压缩后重印）不同族，压缩跳不得把它一起剥掉。
+HEARTBEAT_EVENT_BUNDLE_KIND = 'heartbeat_event_bundle'
 # 模型可见文案一律英文：这条提示会长期留在可复用前缀里，措辞只写"该做什么"
 # （名字 + 一句描述 + 取正文的入口），并限定作用域在本会话，不写运行时承诺。
 SKILL_ROSTER_NOTICE_HEADING = 'Skills newly readable in this session:'
@@ -209,7 +212,9 @@ def deliver_for_scope(
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
     """每跳唯一动作：记账 + 有未宣布的就投一条。
 
-    返回（消息或 None，本次宣布的 skill 条目）；None 表示本轮不追加提示。
+    返回（通知消息或 None，本次宣布的 skill 条目）；None 表示本轮不追加提示。
+    后台事件束由 `deliver_notice_and_bundle` 单独返回，本函数只服务不投递事件束的
+    调用方（节点道）。
 
     `memory_provider(since_rev=..., base_rev=...)` 返回 `{rev, text, rebase}`：记忆增量
     与 skill 名单合成同一条消息，游标随消息一起推进（同一次投递、同一份耐久基线）。
@@ -223,6 +228,95 @@ def deliver_for_scope(
     `.notice` 行）：只并进这一条被动通知，不主动激活目标；调用方在本条消息真正
     装配出来后再删凭证。
     """
+    notice_message, delivered, _bundle_message = _deliver_for_scope(
+        scope_key,
+        live_skills,
+        now=now,
+        covered_skill_ids=covered_skill_ids,
+        memory_provider=memory_provider,
+        group_memory_provider=group_memory_provider,
+        task_memory_provider=task_memory_provider,
+        persona_provider=persona_provider,
+        mode_provider=mode_provider,
+        operator_actions_provider=operator_actions_provider,
+        qq_identity_provider=qq_identity_provider,
+        contract_sections=contract_sections,
+        covered_contract_sections=covered_contract_sections,
+        session_links_provider=session_links_provider,
+        covered_session_ids=covered_session_ids,
+        survived_process_notices=survived_process_notices,
+        heartbeat_events=heartbeat_events,
+    )
+    return notice_message, delivered
+
+
+def deliver_notice_and_bundle(
+    scope_key: str,
+    live_skills: list[Any],
+    *,
+    now: str,
+    covered_skill_ids: list[Any] | None = None,
+    memory_provider: Any = None,
+    group_memory_provider: Any = None,
+    task_memory_provider: Any = None,
+    persona_provider: Any = None,
+    mode_provider: Any = None,
+    operator_actions_provider: Any = None,
+    qq_identity_provider: Any = None,
+    contract_sections: dict[str, Any] | None = None,
+    covered_contract_sections: dict[str, Any] | None = None,
+    session_links_provider: Any = None,
+    covered_session_ids: list[Any] | None = None,
+    survived_process_notices: list[Any] | None = None,
+    heartbeat_events: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any] | None, list[dict[str, str]], dict[str, Any] | None]:
+    """会话道的入口：返回（通知消息，本次宣布的 skill 条目，事件束行）。
+
+    事件束是独立一行、独立家族（`HEARTBEAT_EVENT_BUNDLE_KIND`）：压缩跳剥掉头部派生
+    通知后由下一跳重印，事件束必须留在正文里——它就是这一轮被叫醒的原因。
+    """
+    return _deliver_for_scope(
+        scope_key,
+        live_skills,
+        now=now,
+        covered_skill_ids=covered_skill_ids,
+        memory_provider=memory_provider,
+        group_memory_provider=group_memory_provider,
+        task_memory_provider=task_memory_provider,
+        persona_provider=persona_provider,
+        mode_provider=mode_provider,
+        operator_actions_provider=operator_actions_provider,
+        qq_identity_provider=qq_identity_provider,
+        contract_sections=contract_sections,
+        covered_contract_sections=covered_contract_sections,
+        session_links_provider=session_links_provider,
+        covered_session_ids=covered_session_ids,
+        survived_process_notices=survived_process_notices,
+        heartbeat_events=heartbeat_events,
+    )
+
+
+def _deliver_for_scope(
+    scope_key: str,
+    live_skills: list[Any],
+    *,
+    now: str,
+    covered_skill_ids: list[Any] | None = None,
+    memory_provider: Any = None,
+    group_memory_provider: Any = None,
+    task_memory_provider: Any = None,
+    persona_provider: Any = None,
+    mode_provider: Any = None,
+    operator_actions_provider: Any = None,
+    qq_identity_provider: Any = None,
+    contract_sections: dict[str, Any] | None = None,
+    covered_contract_sections: dict[str, Any] | None = None,
+    session_links_provider: Any = None,
+    covered_session_ids: list[Any] | None = None,
+    survived_process_notices: list[Any] | None = None,
+    heartbeat_events: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any] | None, list[dict[str, str]], dict[str, Any] | None]:
+    """记账 + 有未宣布的就投一条；通知行与事件束行分开返回。"""
     readable_skills = readable_skill_items(list(live_skills or []))
     context, _fresh = record_live_skills(
         notice_context_for(scope_key),
@@ -486,7 +580,7 @@ def deliver_for_scope(
         and not heartbeat_text
     ):
         set_notice_context(scope_key, context)
-        return None, []
+        return None, [], None
     message = build_notice_message(
         pending,
         removed_skills=removed_skills,
@@ -505,8 +599,8 @@ def deliver_for_scope(
         session_links_added=session_links_added,
         session_links_removed=session_links_removed,
         survived_process_notices=survived_process_notices,
-        heartbeat_text=heartbeat_text,
     )
+    bundle_message = build_heartbeat_event_bundle_message(heartbeat_text)
     if message is not None:
         if pending:
             context = mark_records_delivered(
@@ -526,15 +620,15 @@ def deliver_for_scope(
         context['memory_cursor'] = cursor
         context['group_memory_cursor'] = group_cursor
         context['task_memory_cursor'] = task_cursor
-        if heartbeat_text:
-            context['heartbeat_event_keys_delivered'] = _normalize_heartbeat_event_keys(
-                [
-                    *list(context.get('heartbeat_event_keys_delivered') or []),
-                    *list((heartbeat_events or {}).get('keys') or []),
-                ]
-            )
+    if bundle_message is not None:
+        context['heartbeat_event_keys_delivered'] = _normalize_heartbeat_event_keys(
+            [
+                *list(context.get('heartbeat_event_keys_delivered') or []),
+                *list((heartbeat_events or {}).get('keys') or []),
+            ]
+        )
     set_notice_context(scope_key, context)
-    return message, (pending if message is not None else [])
+    return message, (pending if message is not None else []), bundle_message
 
 
 def session_scope_key(session_key: Any) -> str:
@@ -1464,7 +1558,6 @@ def build_notice_message(
     session_links_added: list[Any] | None = None,
     session_links_removed: list[Any] | None = None,
     survived_process_notices: list[Any] | None = None,
-    heartbeat_text: str = '',
 ) -> dict[str, Any] | None:
     """一次性投递那条消息：role=user，落在本轮历史末尾。
 
@@ -1472,8 +1565,10 @@ def build_notice_message(
     就近、最该先看到），没发出去的媒体文件紧随其后（同一类事实：引用过、用户没
     收到），控制台动作其次（先交代是谁改的），skill 名单再次（新增在
     前、删除/收回紧随），会话可达性与重启后仍存活的后台进程居中，记忆增量随后，
-    群聊专属记忆紧随其后，人设更新在其后，运行时合同变化在其后，后台事件在最后
-    （最近处，便于模型把"以最新通知为准"落在下一次判断上）；空节省略。
+    群聊专属记忆紧随其后，人设更新在其后，运行时合同变化在其后；空节省略。
+
+    后台事件束**不在**这条消息里：它由 `build_heartbeat_event_bundle_message` 单独成行，
+    压缩跳剥掉这条头部派生通知后由下一跳重印，事件束必须留在正文里。
     """
     sections: list[str] = []
     sticker_lines = render_sticker_failure_lines(sticker_failures)
@@ -1521,9 +1616,6 @@ def build_notice_message(
     contract_lines = render_contract_update_lines(contract_sections)
     if contract_lines:
         sections.append('\n'.join(contract_lines))
-    heartbeat_section = str(heartbeat_text or '').strip()
-    if heartbeat_section:
-        sections.append(heartbeat_section)
     if not sections:
         return None
     body = '\n\n'.join(sections).strip()
@@ -1540,6 +1632,25 @@ def build_notice_message(
         'role': SKILL_ROSTER_NOTICE_ROLE,
         'content': body,
         **new_injection_metadata(RUNTIME_NOTICE_KIND),
+    }
+
+
+def build_heartbeat_event_bundle_message(text: str) -> dict[str, Any] | None:
+    """后台事件束单独成行：标记沿用 `[RUNTIME_NOTICE]`，来源标记是独立家族。
+
+    与头部派生通知同形（role=user + 同一枚标记），但压缩跳不剥它：那一跳剥掉的是
+    可由下一跳重印的状态快照，事件束是本轮被叫醒的原因，丢了模型就只剩一句
+    "本轮仅为运行时通知"。
+    """
+    body = str(text or '').strip()
+    if not body:
+        return None
+    if not body.startswith(RUNTIME_NOTICE_MARKER):
+        body = f'{RUNTIME_NOTICE_MARKER}\n\n{body}'
+    return {
+        'role': SKILL_ROSTER_NOTICE_ROLE,
+        'content': body,
+        **new_injection_metadata(HEARTBEAT_EVENT_BUNDLE_KIND),
     }
 
 
@@ -1704,6 +1815,7 @@ __all__ = [
     'STICKER_FAILURE_NOTICE_HEADING',
     'STICKER_FAILURE_NOTICE_HINT',
     'build_carried_message',
+    'build_heartbeat_event_bundle_message',
     'build_notice_message',
     'carry_for_scope',
     'carry_records_for_compression',
@@ -1711,8 +1823,10 @@ __all__ = [
     'context_has_state',
     'contract_section_digest',
     'deliver_for_scope',
+    'deliver_notice_and_bundle',
     'drop_notice_scope',
     'drop_records_after',
+    'HEARTBEAT_EVENT_BUNDLE_KIND',
     'is_runtime_notice_message',
     'is_skill_roster_notice_text',
     'mark_contract_sections_delivered',
