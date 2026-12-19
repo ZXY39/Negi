@@ -304,7 +304,17 @@ function applyCeoFeedViewportTarget(target = null) {
     }
     const anchored = ceoFeedAnchoredScrollTop(feed, target.anchor);
     const wanted = Math.max(0, Number.isFinite(anchored) ? anchored : Number(target.prevTop || 0));
-    if (wanted > ceoFeedMaxScrollTop(feed) + 1) return false;
+    if (wanted > ceoFeedMaxScrollTop(feed) + 1) {
+        ceoFeedTraceNote("unreachable", {
+            wanted,
+            maxTop: ceoFeedMaxScrollTop(feed),
+            over: wanted - ceoFeedMaxScrollTop(feed),
+            hasAnchor: !!target.anchor,
+            anchored: Number.isFinite(anchored) ? anchored : null,
+            prevTop: Number(target.prevTop || 0),
+        });
+        return false;
+    }
     markCeoFeedProgrammaticScroll();
     writeCeoFeedScrollTop(feed, wanted);
     noteCeoFeedStablePosition(target);
@@ -422,6 +432,7 @@ function holdCeoFeedViewportTarget(target = null) {
             const top = Math.max(0, Number(feed.scrollTop || 0));
             const heightNow = Number(feed.scrollHeight || 0);
             if (heightNow >= lastAppliedHeight - 1 && Math.abs(top - lastAppliedTop) > 2) {
+                ceoFeedTraceNote("hold-aborted-by-drift", { top, lastAppliedTop });
                 noteCeoFeedStablePosition(null);
                 stopCeoFeedViewportHold();
                 return;
@@ -437,12 +448,19 @@ function holdCeoFeedViewportTarget(target = null) {
         lastHeight = height;
         frames += 1;
         if (stableFrames >= CEO_FEED_VIEWPORT_HOLD_STABLE_FRAMES) {
+            ceoFeedTraceNote("hold-settled", { frames, lastAppliedTop });
             stopCeoFeedViewportHold();
             return;
         }
         if (frames >= CEO_FEED_VIEWPORT_HOLD_MAX_FRAMES) {
             // 到点只停止重试，不改成「当前可达最远」：那个值通常是塌陷时的夹取结果，
             // 写下去会被下一次 capture 当成基准，把丢掉的阅读位置彻底固化。
+            ceoFeedTraceNote("hold-timeout", {
+                frames,
+                lastAppliedTop,
+                top: Math.max(0, Number(feed.scrollTop || 0)),
+                maxTop: ceoFeedMaxScrollTop(feed),
+            });
             updateCeoScrollToLatestButton();
             stopCeoFeedViewportHold();
             return;
@@ -453,6 +471,17 @@ function holdCeoFeedViewportTarget(target = null) {
 }
 
 function setCeoFeedFollowLatest(on) {
+    if (on === false && S.ceoFeedFollowLatest !== false) {
+        const feed = U?.ceoFeed;
+        ceoFeedTraceNote("follow-off", {
+            top: feed ? Math.max(0, Number(feed.scrollTop || 0)) : null,
+            height: feed ? Number(feed.scrollHeight || 0) : null,
+            lastProgrammaticTop: ceoFeedLastProgrammaticTop,
+            lastProgrammaticHeight: ceoFeedLastProgrammaticHeight,
+            collapsedSinceProgrammatic: ceoFeedCollapsedSinceProgrammatic,
+            gestureRecent: Date.now() - ceoFeedUserScrollIntentAt < 1500,
+        });
+    }
     S.ceoFeedFollowLatest = !!on;
     updateCeoScrollToLatestButton();
 }
@@ -986,12 +1015,13 @@ function restoreCeoFeedScroll(viewState = null) {
 // 在视口里的屏幕偏移。位置真值仍由上面那套车道决定；这里只在观测开启时采样，任何分支
 // 都不写 scrollTop、不改跟随位、不挂还原目标——关掉观测时行为与现在逐字节一致。
 const CEO_FEED_TRACE_MAX_ENTRIES = 400;
-const ceoFeedScrollTraceState = { enabled: false, seq: 0, frame: 0, entries: [] };
+const ceoFeedScrollTraceState = { enabled: false, seq: 0, frame: 0, entries: [], notes: [] };
 
 function ceoFeedTraceEnable(on = true) {
     ceoFeedScrollTraceState.enabled = !!on;
     if (!ceoFeedScrollTraceState.enabled) {
         ceoFeedScrollTraceState.entries = [];
+        ceoFeedScrollTraceState.notes = [];
         ceoFeedScrollTraceState.frame = 0;
     }
     return ceoFeedScrollTraceState.enabled;
@@ -999,8 +1029,28 @@ function ceoFeedTraceEnable(on = true) {
 
 function ceoFeedTraceClear() {
     ceoFeedScrollTraceState.entries = [];
+    ceoFeedScrollTraceState.notes = [];
     ceoFeedScrollTraceState.frame = 0;
     ceoFeedScrollTraceState.seq = 0;
+}
+
+function ceoFeedTraceNotes() {
+    return ceoFeedScrollTraceState.notes.slice();
+}
+
+// 机制注记：落位为什么没写。只进 notes，不参与 pre/post 配对。
+function ceoFeedTraceNote(kind = "", data = null) {
+    if (!ceoFeedScrollTraceState.enabled) return;
+    ceoFeedScrollTraceState.notes.push({
+        frame: ceoFeedScrollTraceState.frame,
+        kind: String(kind || ""),
+        at: Date.now(),
+        callSite: ceoFeedTraceCallSite(),
+        data: data && typeof data === "object" ? data : null,
+    });
+    if (ceoFeedScrollTraceState.notes.length > CEO_FEED_TRACE_MAX_ENTRIES) {
+        ceoFeedScrollTraceState.notes.splice(0, ceoFeedScrollTraceState.notes.length - CEO_FEED_TRACE_MAX_ENTRIES);
+    }
 }
 
 function ceoFeedTraceEntries() {
@@ -1058,15 +1108,25 @@ function ceoFeedDeepProbe(feed = null) {
     if (typeof document === "undefined" || typeof document.elementFromPoint !== "function") return null;
     if (typeof feed.contains !== "function") return null;
     const feedRect = feed.getBoundingClientRect();
-    const x = Number(feedRect.left || 0) + Math.max(1, Math.min(24, Number(feedRect.width || 0) / 2));
-    const y = Number(feedRect.top || 0) + 2;
+    const left = Number(feedRect.left || 0);
+    const width = Number(feedRect.width || 0);
+    const top = Number(feedRect.top || 0);
     let el = null;
-    try {
-        el = document.elementFromPoint(x, y);
-    } catch (error) {
-        return null;
+    // 视口上缘那一行先扫一遍：feed 自己的 padding 会让 elementFromPoint 落回 feed，
+    // 那样路径为空、深层探针永远缺席。
+    for (const y of [top + 4, top + 12, top + 28]) {
+        for (let x = left + 8; x < left + width - 8; x += 24) {
+            let hit = null;
+            try {
+                hit = document.elementFromPoint(x, y);
+            } catch (error) {
+                return null;
+            }
+            if (hit && hit !== feed && feed.contains(hit)) { el = hit; break; }
+        }
+        if (el) break;
     }
-    if (!el || !feed.contains(el)) return null;
+    if (!el) return null;
     const path = ceoFeedProbePath(el, feed);
     if (!path || !path.length) return null;
     return {
@@ -1107,7 +1167,7 @@ function ceoFeedTraceCallSite() {
     if (!ceoFeedScrollTraceState.enabled) return "";
     try {
         const frames = String(new Error().stack || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-        return frames.find((line) => line.includes(".js:") && !line.includes("feed-view.js")) || "";
+        return frames.filter((line) => line.includes(".js:") && !line.includes("feed-view.js")).slice(0, 3).join(" | ") || "";
     } catch (error) {
         return "";
     }
