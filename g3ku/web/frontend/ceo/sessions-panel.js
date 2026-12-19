@@ -458,6 +458,7 @@ function syncCeoSessionActions() {
 
 function resetCeoSessionState({ scrollToLatest = false } = {}) {
     resetCeoFeed();
+    if (typeof hideCeoOverview === "function") hideCeoOverview();
     S.ceoFeedRenderSessionId = "";
     S.ceoPendingTurns = [];
     S.ceoTurnActive = false;

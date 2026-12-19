@@ -426,6 +426,7 @@ function appendCeoSessionSnapshotMessage(messages = [], message = null) {
 
 function renderCeoSessionLoadingState(sessionId, session = null) {
     resetCeoFeed();
+    if (typeof hideCeoOverview === "function") hideCeoOverview();
     hideCeoContextLoadNotice();
     const title = String(session?.title || session?.channel_id || sessionId || "conversation").trim() || "conversation";
     addMsg(`Loading ${title}...`, "system", { scrollMode: "bottom" });

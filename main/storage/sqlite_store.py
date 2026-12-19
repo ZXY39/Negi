@@ -2251,6 +2251,17 @@ class SQLiteTaskStore:
             created_at=str(row['created_at'] or ''), updated_at=str(row['updated_at'] or ''),
         ) for row in rows]
 
+    def count_task_node_pauses(self, *, undelivered_only: bool = False) -> int:
+        """全库暂停台账条数（概览的"等人处置"读数）。
+
+        `list_task_node_pauses` 是按任务读的；概览只要一个全局数，走 COUNT 不建行。
+        """
+        sql = 'SELECT COUNT(*) AS total FROM task_node_pauses'
+        if undelivered_only:
+            sql += ' WHERE delivered = 0'
+        row = self._fetchone_light(sql)
+        return int(row['total']) if row is not None else 0
+
     def delete_task_node_pause(self, node_id: str) -> None:
         self._execute_write('DELETE FROM task_node_pauses WHERE node_id = ?', (str(node_id or '').strip(),))
 
@@ -4685,6 +4696,18 @@ class SQLiteTaskStore:
         )
         return [self._tool_job_row(row) for row in rows]
 
+    def count_tool_jobs(self, *, statuses: tuple[str, ...] | None = None) -> int:
+        """按状态数后台工具作业；概览只要一个数，不把整行读回来。"""
+        normalized = tuple(str(item or '').strip() for item in (statuses or ()) if str(item or '').strip())
+        if normalized:
+            row = self._fetchone_light(
+                f'SELECT COUNT(*) AS total FROM tool_jobs WHERE status IN ({", ".join("?" for _ in normalized)})',
+                normalized,
+            )
+        else:
+            row = self._fetchone_light('SELECT COUNT(*) AS total FROM tool_jobs')
+        return int(row['total']) if row is not None else 0
+
     def delete_tool_jobs_for_task(self, task_id: str) -> int:
         """任务删除时按 task_id 清掉节点后台作业行与对应 outbox 行。"""
         normalized_task_id = str(task_id or '').strip()
@@ -4920,6 +4943,14 @@ class SQLiteTaskStore:
             ('delivered', max(1, int(limit or 200))),
         )
         return [self._task_stall_outbox_row(row) for row in rows]
+
+    def count_pending_task_stall_outbox(self) -> int:
+        """还没送达的失速告警条数（`delivered` / `abandoned` 之外的都算在途）。"""
+        row = self._fetchone_light(
+            'SELECT COUNT(*) AS total FROM task_stall_outbox WHERE delivery_state NOT IN (?, ?)',
+            ('delivered', 'abandoned'),
+        )
+        return int(row['total']) if row is not None else 0
 
     def mark_task_stall_outbox_attempt(self, dedupe_key: str, *, attempted_at: str, error_text: str) -> None:
         key = str(dedupe_key or '').strip()
@@ -5521,6 +5552,22 @@ class SQLiteTaskStore:
             (str(task_id or '').strip(),),
         )
         return int(row['total']) if row is not None else 0
+
+    def list_task_model_call_usage(self, *, after_seq: int = 0, limit: int = 5000) -> list[dict[str, Any]]:
+        """按 seq 游标取模型调用用量行（跨任务增量聚合用）。
+
+        概览的"任务消耗"按日分桶只能靠 `task_model_calls.created_at`——任务行上的
+        `token_usage` 汇总没有消耗时间。整表扫 payload 实测 15 万行 1.5 s 起，所以给
+        游标：调用方记下已吃到的 seq，之后只读新增行。
+        """
+        rows = self._fetchall_light(
+            'SELECT seq, created_at, payload_json FROM task_model_calls WHERE seq > ? ORDER BY seq ASC LIMIT ?',
+            (max(0, int(after_seq or 0)), max(1, int(limit or 1))),
+        )
+        return [
+            {'seq': int(row['seq'] or 0), 'created_at': str(row['created_at'] or ''), 'payload': row['payload_json']}
+            for row in rows
+        ]
 
     def count_task_model_calls(self, task_id: str, *, max_seq: int | None = None) -> int:
         """逐次调用条数走计数口。

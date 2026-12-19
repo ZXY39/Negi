@@ -8152,6 +8152,16 @@ function renderCeoSnapshot(messages = [], inflightTurn = null, { sessionId = "",
         S.ceoScrollToLatestOnSnapshot = false;
         return;
     }
+    // 空会话右栏不留白：改画概览（会话/任务/记忆消耗 + 运行态）。放在早退之后，
+    // 重复快照不会让概览反复重拉。
+    if (typeof syncCeoOverview === "function") {
+        syncCeoOverview({
+            sessionId: targetSessionId,
+            empty: (Array.isArray(messages) ? messages.length : 0) === 0
+                && !normalizedInflightTurn
+                && !normalizedPreservedTurn,
+        });
+    }
     // 重建前捕获用户视觉状态(展开项/锚点);跨会话时内部自动跳过。
     const viewState = captureCeoFeedViewState(targetSessionId);
     // 收尾帧不重排视口：只按像素把位置放回，不拿元素锚去对齐另一条消息。

@@ -234,7 +234,18 @@ const CEO_WS_HANDLERS = {
     },
 };
 
+// 概览只在这几类帧上标脏：会话目录与后台作业变了才值得重拉，回复增量不必。
+const CEO_OVERVIEW_DIRTY_FRAMES = new Set([
+    "ceo.sessions.snapshot",
+    "ceo.sessions.patch",
+    "ceo.tool_jobs",
+    "ceo.state",
+]);
+
 function dispatchCeoWsFrame(payload, effectiveSessionId) {
     const handler = CEO_WS_HANDLERS[payload?.type];
     if (handler) handler(payload, effectiveSessionId);
+    if (CEO_OVERVIEW_DIRTY_FRAMES.has(payload?.type) && typeof notifyCeoOverviewChanged === "function") {
+        notifyCeoOverviewChanged();
+    }
 }

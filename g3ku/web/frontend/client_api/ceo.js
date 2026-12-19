@@ -206,6 +206,11 @@
             `/api/ceo/sessions/${encodeURIComponent(sessionId)}/tool-jobs/${encodeURIComponent(jobId)}/stop`,
             {}
         );
+    },
+
+    async getCeoOverview() {
+        // 概览是轮询读面：不用 requestKey（那是"取消上一个同名请求"的语义，会把轮询自己掐掉）。
+        return await this._request("GET", "/api/ceo/overview", { timeoutMs: 15000 });
     }
     };
 })();

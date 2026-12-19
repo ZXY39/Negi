@@ -319,6 +319,33 @@ def list_session_owned() -> list[dict[str, Any]]:
     return entries
 
 
+def list_all_owned(*, alive_only: bool = False) -> list[dict[str, Any]]:
+    """所有 scope（会话域与节点域）下登记的条目。
+
+    纯读面：不 prune、不删条目——死条目是"还没交代"的凭证，只有清扫道能收它们。
+    概览统计"后台还在跑的进程数"时用 `alive_only=True`。
+    """
+    root = _owned_root()
+    if not root.exists():
+        return []
+    entries: list[dict[str, Any]] = []
+    for directory in sorted(path for path in root.iterdir() if path.is_dir()):
+        for path in sorted(directory.glob(f"*{_ENTRY_SUFFIX}")):
+            entry = _load_entry(path)
+            if entry is None:
+                continue
+            try:
+                pid = int(entry.get("pid") or 0)
+            except (TypeError, ValueError):
+                continue
+            if pid <= 0:
+                continue
+            if alive_only and not is_alive(pid):
+                continue
+            entries.append(entry)
+    return entries
+
+
 def drop(scope: str, pid: int) -> None:
     directory = _scope_dir(scope, create=False)
     if not directory.exists():

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException
 from loguru import logger
 
-from g3ku.runtime import owned_processes, session_link_policy
+from g3ku.runtime import ceo_overview, owned_processes, session_link_policy
 from g3ku.runtime import skill_roster_notice as _skill_roster_notice
 from g3ku.runtime.ceo_catalog_offload import (
     build_ceo_session_catalog_async,
@@ -785,6 +785,41 @@ async def list_ceo_sessions():
         "active_session_id": active_session_id,
         "active_session_family": catalog.get("active_session_family") or "local",
     }
+
+
+@router.get("/ceo/overview")
+async def get_ceo_overview():
+    """新会话空态概览：三条互斥 token 车道 + 运行态计数。
+
+    用量走后台增量快照（首次调用即起刷新，本请求不等待），状态计数现算。
+    """
+    agent, session_manager, runtime_manager, state_store = _sessions()
+    active_session_id = resolve_active_ceo_session_id(session_manager, state_store)
+    catalog = await build_ceo_session_catalog_async(
+        session_manager,
+        active_session_id=active_session_id,
+        is_running_resolver=lambda session_id: _session_is_running(runtime_manager, session_id),
+    )
+    service = getattr(agent, "main_task_service", None) if agent is not None else None
+    if service is not None:
+        await service.startup()
+    workspace = workspace_path()
+    usage = ceo_overview.request_usage_snapshot(
+        workspace=workspace,
+        store=getattr(service, "store", None) if service is not None else None,
+    )
+    status = await asyncio.to_thread(
+        ceo_overview.build_overview_status,
+        agent=agent,
+        catalog=catalog,
+        workspace=workspace,
+    )
+    usage["top_sessions"] = ceo_overview.attach_top_session_meta(
+        usage.get("top_sessions"),
+        catalog=catalog,
+        session_manager=session_manager,
+    )
+    return {"ok": True, **usage, **status}
 
 
 @router.post("/ceo/sessions")
