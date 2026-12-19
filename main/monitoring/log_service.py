@@ -121,6 +121,9 @@ def _latest_entry_text(entries: Any, field: str) -> str:
 # 只留最近几个任务的账，超出按插入序淘汰。
 _SUMMARY_FRAME_CACHE_MAX_TASKS = 4
 
+# 树上进展文案回落结果的复用上限（按节点）。一条只存一行正文，超出按插入序淘汰。
+_PREFIX_PROGRESS_TEXT_CACHE_MAX_NODES = 512
+
 
 def _default_governance_state(*, node_count_baseline: int = 1) -> dict[str, Any]:
     return {
@@ -228,6 +231,9 @@ class TaskLogService:
         self._pending_live_patch_history: dict[str, dict[str, Any]] = {}
         self._live_patch_history_timers: dict[str, threading.Timer] = {}
         self._summary_frame_cache: dict[str, dict[str, tuple[str, dict[str, Any]]]] = {}
+        # 树上进展文案的回落结果按节点记忆，见 `_cached_prefix_progress_text`：
+        # 投影同步每拍都要算这一行，不能每拍读整份前缀。
+        self._prefix_progress_text_cache: dict[str, str] = {}
         # 磁盘治理（P0）：事件写失败计数与限流告警（计数随心跳 debug 块入库，
         # 告警每 _EVENT_WRITE_FAILURE_WARN_INTERVAL_SECONDS 至多一条，防磁盘满刷屏）。
         self._event_write_failures = 0
@@ -3803,6 +3809,9 @@ class TaskLogService:
         except Exception:
             logger.warning('node output prefix externalization failed; keeping entries inline: task={} node={}', task_id, node_id, exc_info=True)
             return ''
+        # 前缀是 (task, node) 的单例 artifact：重写不换 ref，只换内容。进展文案的回落
+        # 结果跟着前缀走，所以每次重写都要把这一格的记忆作废——ref 不能当键用。
+        self._prefix_progress_text_cache.pop(str(node_id or '').strip(), None)
         return str(getattr(envelope, 'ref', '') or '').strip() if envelope is not None else ''
 
     def _run_node_output_fold_job(self, task_id: str, node_id: str) -> None:
@@ -5675,8 +5684,25 @@ class TaskLogService:
         """
         text = _latest_entry_text(getattr(node, 'output', None), 'content')
         if not text and str(getattr(node, 'output_ref', '') or '').strip():
-            text = _latest_entry_text(self.resolve_node_output_entries(node), 'content')
+            text = self._cached_prefix_progress_text(node)
         return text or str(node.final_output or '').strip()
+
+    def _cached_prefix_progress_text(self, node: NodeRecord) -> str:
+        """折走前缀里最近一条非空正文，按节点记忆，前缀每次重写时作废。
+
+        回落要读整份前缀 artifact（实盘 1.31 MB gz / 3.7 MB / 2910 条，离线 50 ms），
+        而投影同步每拍都要算这一行。行内尾部在这条道上贡献不了正文（否则行内那一扫
+        就命中了），所以结果只由前缀决定；前缀一改就由 `_externalize_output_prefix` 作废。
+        """
+        node_id = str(getattr(node, 'node_id', '') or '').strip()
+        cached = self._prefix_progress_text_cache.get(node_id)
+        if cached is not None:
+            return cached
+        text = _latest_entry_text(self.resolve_node_output_entries(node), 'content')
+        while len(self._prefix_progress_text_cache) >= _PREFIX_PROGRESS_TEXT_CACHE_MAX_NODES:
+            self._prefix_progress_text_cache.pop(next(iter(self._prefix_progress_text_cache)), None)
+        self._prefix_progress_text_cache[node_id] = text
+        return text
 
     def node_output_text(self, node: NodeRecord) -> str:
         final_output = str(node.final_output or '').strip()

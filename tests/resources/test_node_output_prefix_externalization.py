@@ -160,6 +160,46 @@ def test_tail_scan_falls_back_to_the_prefix(tmp_path: Path) -> None:
     assert log_service.node_output_text(node) == '第60拍'
 
 
+def test_progress_text_fallback_is_reused_until_the_prefix_is_rewritten(tmp_path: Path) -> None:
+    """回落要读整份前缀 artifact，而这一行每拍投影同步都要算：前缀不变只读一次。
+
+    前缀是 (task, node) 的单例 artifact，重写不换 ref 只换内容，所以作废必须挂在
+    重写上，不能拿 ref 当键——否则重写后会一直读旧文案。
+    """
+    store, log_service, _artifacts = _services(tmp_path)
+    for index in range(1, 61):
+        _append(log_service, index, content=f'第{index}拍')
+    for index in range(61, 142):
+        _append(log_service, index, content='')
+    log_service.flush_node_output_fold()
+
+    node = store.get_node(NODE_ID)
+    assert str(node.output_ref or '').strip()
+    log_service._prefix_progress_text_cache.clear()  # noqa: SLF001
+    assert log_service._node_latest_progress_text(node) == '第60拍'  # noqa: SLF001
+
+    reads: list[str] = []
+    original = log_service.resolve_node_output_entries
+
+    def _counting(target):
+        reads.append(str(getattr(target, 'output_ref', '') or '').strip())
+        return original(target)
+
+    log_service.resolve_node_output_entries = _counting  # type: ignore[method-assign]
+    for _ in range(3):
+        assert log_service._node_latest_progress_text(node) == '第60拍'  # noqa: SLF001
+    assert reads == [], '前缀没变就不该重读整份前缀'
+
+    first_entry = log_service.resolve_node_output_entries(node)[:1]
+    assert log_service._externalize_output_prefix(TASK_ID, NODE_ID, first_entry)  # noqa: SLF001
+    reads.clear()
+    assert log_service._node_latest_progress_text(node) == '第1拍'  # noqa: SLF001
+    assert len(reads) == 1, '前缀重写过就必须重算'
+    reads.clear()
+    assert log_service._node_latest_progress_text(node) == '第1拍'  # noqa: SLF001
+    assert reads == [], '重算过之后又不该再读'
+
+
 def test_projection_trace_still_sees_every_turn(tmp_path: Path) -> None:
     store, log_service, _artifacts = _services(tmp_path)
     for index in range(1, 142):
