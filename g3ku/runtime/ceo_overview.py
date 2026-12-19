@@ -29,7 +29,7 @@ from g3ku.runtime import owned_processes
 
 USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_hit_tokens", "call_count")
 
-_STATE_VERSION = 1
+_STATE_VERSION = 2
 _STATE_FILENAME = "overview-usage.json"
 _REFRESH_TTL_SECONDS = 30.0
 _TREND_DAYS = 7
@@ -118,6 +118,47 @@ def _prune_days(by_day: dict[str, Any], *, today: date) -> dict[str, dict[str, i
     }
 
 
+def _prune_counts(by_day: dict[str, Any], *, today: date) -> dict[str, int]:
+    floor = (today - timedelta(days=_DAY_KEEP)).isoformat()
+    return {
+        str(day): _coerce_int(value)
+        for day, value in by_day.items()
+        if str(day) >= floor
+    }
+
+
+def _prune_nested(by_day: dict[str, Any], *, today: date) -> dict[str, dict[str, dict[str, int]]]:
+    floor = (today - timedelta(days=_DAY_KEEP)).isoformat()
+    return {
+        str(day): _normalize_usage_map(values)
+        for day, values in by_day.items()
+        if isinstance(values, dict) and str(day) >= floor
+    }
+
+
+def _window_days(today: date, days: int) -> list[str]:
+    return [(today - timedelta(days=offset)).isoformat() for offset in range(days - 1, -1, -1)]
+
+
+def _sum_usage_days(by_day: dict[str, Any], days: list[str]) -> dict[str, int]:
+    totals = _blank_usage()
+    for day in days:
+        _add_usage(totals, (by_day or {}).get(day) or {})
+    return totals
+
+
+def _sum_nested_days(by_key_by_day: dict[str, Any], days: list[str]) -> dict[str, dict[str, int]]:
+    out: dict[str, dict[str, int]] = {}
+    for day in days:
+        for key, usage in ((by_key_by_day or {}).get(day) or {}).items():
+            _add_usage(out.setdefault(str(key), _blank_usage()), usage or {})
+    return out
+
+
+def _sum_counts_days(by_day: dict[str, Any], days: list[str]) -> int:
+    return sum(_coerce_int((by_day or {}).get(day)) for day in days)
+
+
 def _normalize_usage_map(raw: Any) -> dict[str, dict[str, int]]:
     if not isinstance(raw, dict):
         return {}
@@ -126,6 +167,12 @@ def _normalize_usage_map(raw: Any) -> dict[str, dict[str, int]]:
         for key, values in raw.items()
         if isinstance(values, dict)
     }
+
+
+def _normalize_nested_usage_map(raw: Any) -> dict[str, dict[str, dict[str, int]]]:
+    if not isinstance(raw, dict):
+        return {}
+    return {str(day): _normalize_usage_map(values) for day, values in raw.items() if isinstance(values, dict)}
 
 
 def _state_path(workspace: Path) -> Path:
@@ -149,6 +196,7 @@ def _load_state(workspace: Path) -> dict[str, Any]:
         "task_totals": _normalize_usage_map({"total": payload.get("task_totals")}).get("total", _blank_usage()),
         "task_by_day": _normalize_usage_map(payload.get("task_by_day")),
         "task_by_model": _normalize_usage_map(payload.get("task_by_model")),
+        "task_by_model_by_day": _normalize_nested_usage_map(payload.get("task_by_model_by_day")),
         "memory_dirs": dict(memory_dirs) if isinstance(memory_dirs, dict) else {},
     }
 
@@ -164,9 +212,10 @@ def _persist_state(workspace: Path, state: dict[str, Any]) -> None:
         logger.debug("overview usage state persist skipped", exc_info=True)
 
 
-def _scan_transcript(path: Path) -> tuple[dict[str, int], dict[str, dict[str, int]], int]:
+def _scan_transcript(path: Path) -> tuple[dict[str, int], dict[str, dict[str, int]], dict[str, int], int]:
     totals = _blank_usage()
     by_day: dict[str, dict[str, int]] = {}
+    turns_by_day: dict[str, int] = {}
     turns = 0
     with path.open("r", encoding="utf-8", errors="ignore") as handle:
         for line in handle:
@@ -184,8 +233,9 @@ def _scan_transcript(path: Path) -> tuple[dict[str, int], dict[str, dict[str, in
             day = _day_key(row.get("timestamp"))
             if day:
                 _add_usage(by_day.setdefault(day, _blank_usage()), usage)
+                turns_by_day[day] = _coerce_int(turns_by_day.get(day)) + 1
             turns += 1
-    return totals, by_day, turns
+    return totals, by_day, turns_by_day, turns
 
 
 def _refresh_session_lane(workspace: Path, state: dict[str, Any], *, today: date) -> None:
@@ -210,7 +260,7 @@ def _refresh_session_lane(workspace: Path, state: dict[str, Any], *, today: date
         ):
             continue
         try:
-            totals, by_day, turns = _scan_transcript(path)
+            totals, by_day, turns_by_day, turns = _scan_transcript(path)
         except Exception:
             logger.debug("overview transcript scan skipped for {}", path.name, exc_info=True)
             continue
@@ -219,6 +269,7 @@ def _refresh_session_lane(workspace: Path, state: dict[str, Any], *, today: date
             "mtime": stat.st_mtime,
             "totals": totals,
             "by_day": _prune_days(by_day, today=today),
+            "turns_by_day": _prune_counts(turns_by_day, today=today),
             "turns": turns,
         }
     for name in list(files):
@@ -233,6 +284,7 @@ def _refresh_task_lane(store: Any, state: dict[str, Any], *, today: date) -> Non
     totals = dict(state.get("task_totals") or _blank_usage())
     by_day = dict(state.get("task_by_day") or {})
     by_model = dict(state.get("task_by_model") or {})
+    by_model_by_day = dict(state.get("task_by_model_by_day") or {})
     while True:
         try:
             rows = store.list_task_model_call_usage(after_seq=after_seq, limit=_TASK_CALL_PAGE)
@@ -258,20 +310,27 @@ def _refresh_task_lane(store: Any, state: dict[str, Any], *, today: date) -> Non
                 if day:
                     _add_usage(by_day.setdefault(day, _blank_usage()), usage)
             models = data.get("delta_usage_by_model")
+            entries: list[tuple[str, dict[str, int]]] = []
             if isinstance(models, list) and models:
                 for item in models:
                     if not isinstance(item, dict):
                         continue
                     key = str(item.get("model_key") or item.get("provider_model") or "unknown").strip() or "unknown"
-                    _add_usage(by_model.setdefault(key, _blank_usage()), _usage_from_mapping(item))
+                    entries.append((key, _usage_from_mapping(item)))
             elif usage:
-                _add_usage(by_model.setdefault("unknown", _blank_usage()), usage)
+                entries.append(("unknown", usage))
+            for key, model_usage in entries:
+                _add_usage(by_model.setdefault(key, _blank_usage()), model_usage)
+                if day:
+                    day_models = by_model_by_day.setdefault(day, {})
+                    _add_usage(day_models.setdefault(key, _blank_usage()), model_usage)
         if len(rows) < _TASK_CALL_PAGE:
             break
     state["task_seq"] = after_seq
     state["task_totals"] = totals
     state["task_by_day"] = _prune_days(by_day, today=today)
     state["task_by_model"] = by_model
+    state["task_by_model_by_day"] = _prune_nested(by_model_by_day, today=today)
 
 
 def _memory_request_dirs(workspace: Path) -> list[Path]:
@@ -342,6 +401,8 @@ def _refresh_memory_dir(directory: Path, entry: dict[str, Any], *, today: date) 
     totals = dict(entry.get("totals") or _blank_usage())
     by_day = dict(entry.get("by_day") or {})
     by_op = dict(entry.get("by_op") or {})
+    by_op_by_day = dict(entry.get("by_op_by_day") or {})
+    requests_by_day = dict(entry.get("requests_by_day") or {})
     requests = _coerce_int(entry.get("requests"))
     watermark = float(entry.get("watermark") or 0.0)
     files = _coerce_int(entry.get("files"))
@@ -367,6 +428,8 @@ def _refresh_memory_dir(directory: Path, entry: dict[str, Any], *, today: date) 
         totals = _blank_usage()
         by_day = {}
         by_op = {}
+        by_op_by_day = {}
+        requests_by_day = {}
         requests = 0
         watermark = 0.0
     started = time.time()
@@ -387,6 +450,10 @@ def _refresh_memory_dir(directory: Path, entry: dict[str, Any], *, today: date) 
         if day:
             _add_usage(by_day.setdefault(day, _blank_usage()), usage)
         _add_usage(by_op.setdefault(record["batch_op"], _blank_usage()), usage)
+        if day:
+            day_ops = by_op_by_day.setdefault(day, {})
+            _add_usage(day_ops.setdefault(record["batch_op"], _blank_usage()), usage)
+            requests_by_day[day] = _coerce_int(requests_by_day.get(day)) + 1
     return {
         # 水位取"本轮开始"与"本轮吃到的最新 mtime"里更大的那个：下一轮只扫严格更新的
         # 文件，本轮已计过的不会二次计入；漏扫由下一轮的 settled/files 对账兜住。
@@ -395,6 +462,8 @@ def _refresh_memory_dir(directory: Path, entry: dict[str, Any], *, today: date) 
         "totals": totals,
         "by_day": _prune_days(by_day, today=today),
         "by_op": by_op,
+        "by_op_by_day": _prune_nested(by_op_by_day, today=today),
+        "requests_by_day": _prune_counts(requests_by_day, today=today),
         "requests": requests,
     }
 
@@ -416,47 +485,106 @@ def _refresh_memory_lane(workspace: Path, state: dict[str, Any], *, today: date)
             dirs_state.pop(key, None)
 
 
-def _aggregate_memory_dirs(dirs_state: dict[str, Any]) -> tuple[dict[str, int], dict[str, Any], dict[str, Any], int]:
-    totals = _blank_usage()
-    by_day: dict[str, dict[str, int]] = {}
-    by_op: dict[str, dict[str, int]] = {}
-    requests = 0
+def _aggregate_memory_dirs(
+    dirs_state: dict[str, Any],
+    *,
+    days: list[str],
+    today_key: str,
+) -> dict[str, Any]:
+    all_time = _blank_usage()
+    last_window = _blank_usage()
+    today = _blank_usage()
+    by_op_all: dict[str, dict[str, int]] = {}
+    by_op_window: dict[str, dict[str, int]] = {}
+    requests_all = 0
+    requests_window = 0
     for entry in dirs_state.values():
         if not isinstance(entry, dict):
             continue
-        _add_usage(totals, entry.get("totals") or {})
-        requests += _coerce_int(entry.get("requests"))
-        for day, usage in (entry.get("by_day") or {}).items():
-            _add_usage(by_day.setdefault(str(day), _blank_usage()), usage or {})
+        _add_usage(all_time, entry.get("totals") or {})
+        by_day = entry.get("by_day") or {}
+        _add_usage(last_window, _sum_usage_days(by_day, days))
+        _add_usage(today, by_day.get(today_key) or {})
         for op, usage in (entry.get("by_op") or {}).items():
-            _add_usage(by_op.setdefault(str(op), _blank_usage()), usage or {})
-    return totals, by_day, by_op, requests
+            _add_usage(by_op_all.setdefault(str(op), _blank_usage()), usage or {})
+        for op, usage in _sum_nested_days(entry.get("by_op_by_day") or {}, days).items():
+            _add_usage(by_op_window.setdefault(op, _blank_usage()), usage)
+        requests_all += _coerce_int(entry.get("requests"))
+        requests_window += _sum_counts_days(entry.get("requests_by_day") or {}, days)
+    return {
+        "all_time": all_time,
+        "last_7d": last_window,
+        "today": today,
+        "by_op": {"all_time": by_op_all, "last_7d": by_op_window},
+        "requests": {"all_time": requests_all, "last_7d": requests_window},
+    }
+
+
+def _sorted_usage(raw: dict[str, Any]) -> list[tuple[str, dict[str, int]]]:
+    return sorted(raw.items(), key=lambda item: _total_tokens(item[1]), reverse=True)
 
 
 def _snapshot_from_state(state: dict[str, Any], *, today: date) -> dict[str, Any]:
-    session_totals = _blank_usage()
+    days = _window_days(today, _TREND_DAYS)
+    today_key = today.isoformat()
+
+    session_all = _blank_usage()
+    session_window = _blank_usage()
+    session_today = _blank_usage()
+    session_turns_all = 0
+    session_turns_window = 0
+    sessions_window = 0
+    top_all: list[dict[str, Any]] = []
+    top_window: list[dict[str, Any]] = []
     session_by_day: dict[str, dict[str, int]] = {}
-    session_turns = 0
-    top_sessions: list[dict[str, Any]] = []
+    memory_by_day: dict[str, dict[str, int]] = {}
     for name, entry in state["session_files"].items():
         if not isinstance(entry, dict):
             continue
         totals = entry.get("totals") or {}
-        _add_usage(session_totals, totals)
-        session_turns += _coerce_int(entry.get("turns"))
-        for day, usage in (entry.get("by_day") or {}).items():
+        by_day = entry.get("by_day") or {}
+        window = _sum_usage_days(by_day, days)
+        _add_usage(session_all, totals)
+        _add_usage(session_window, window)
+        _add_usage(session_today, by_day.get(today_key) or {})
+        for day, usage in by_day.items():
             _add_usage(session_by_day.setdefault(str(day), _blank_usage()), usage or {})
-        top_sessions.append({"file": str(name), **_with_total(totals)})
-    top_sessions.sort(key=lambda item: _coerce_int(item.get("total_tokens")), reverse=True)
+        session_turns_all += _coerce_int(entry.get("turns"))
+        session_turns_window += _sum_counts_days(entry.get("turns_by_day") or {}, days)
+        if _total_tokens(window) > 0:
+            sessions_window += 1
+        top_all.append({"file": str(name), **_with_total(totals)})
+        top_window.append({"file": str(name), **_with_total(window)})
+    top_all.sort(key=lambda item: _coerce_int(item.get("total_tokens")), reverse=True)
+    top_window.sort(key=lambda item: _coerce_int(item.get("total_tokens")), reverse=True)
 
-    memory_totals, memory_by_day, memory_by_op, memory_requests = _aggregate_memory_dirs(state["memory_dirs"])
-    task_totals = state.get("task_totals") or _blank_usage()
+    for entry in state["memory_dirs"].values():
+        if not isinstance(entry, dict):
+            continue
+        for day, usage in (entry.get("by_day") or {}).items():
+            _add_usage(memory_by_day.setdefault(str(day), _blank_usage()), usage or {})
+
+    task_all = state.get("task_totals") or _blank_usage()
     task_by_day = state.get("task_by_day") or {}
-    task_by_model = state.get("task_by_model") or {}
+    task_window = _sum_usage_days(task_by_day, days)
+    task_today = task_by_day.get(today_key) or _blank_usage()
+    model_all = state.get("task_by_model") or {}
+    model_window = _sum_nested_days(state.get("task_by_model_by_day") or {}, days)
+
+    memory = _aggregate_memory_dirs(state["memory_dirs"], days=days, today_key=today_key)
+
+    total_all = _blank_usage()
+    total_window = _blank_usage()
+    total_today = _blank_usage()
+    for usage in (session_all, task_all, memory["all_time"]):
+        _add_usage(total_all, usage)
+    for usage in (session_window, task_window, memory["last_7d"]):
+        _add_usage(total_window, usage)
+    for usage in (session_today, task_today, memory["today"]):
+        _add_usage(total_today, usage)
 
     trend: list[dict[str, Any]] = []
-    for offset in range(_TREND_DAYS - 1, -1, -1):
-        day = (today - timedelta(days=offset)).isoformat()
+    for day in days:
         session_usage = session_by_day.get(day) or _blank_usage()
         task_usage = task_by_day.get(day) or _blank_usage()
         memory_usage = memory_by_day.get(day) or _blank_usage()
@@ -473,54 +601,69 @@ def _snapshot_from_state(state: dict[str, Any], *, today: date) -> dict[str, Any
             }
         )
 
-    total = _blank_usage()
-    for usage in (session_totals, task_totals, memory_totals):
-        _add_usage(total, usage)
-
     return {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "usage": {
             "session": {
-                **_with_total(session_totals),
-                "today": _with_total(session_by_day.get(today.isoformat()) or _blank_usage()),
-                "sessions": len(state["session_files"]),
-                "turns": session_turns,
+                "all_time": _with_total(session_all),
+                "last_7d": _with_total(session_window),
+                "today": _with_total(session_today),
+                "sessions": {"all_time": len(state["session_files"]), "last_7d": sessions_window},
+                "turns": {"all_time": session_turns_all, "last_7d": session_turns_window},
             },
             "task": {
-                **_with_total(task_totals),
-                "today": _with_total(task_by_day.get(today.isoformat()) or _blank_usage()),
+                "all_time": _with_total(task_all),
+                "last_7d": _with_total(task_window),
+                "today": _with_total(task_today),
                 "by_model": {
-                    key: _with_total(usage) for key, usage in sorted(
-                        task_by_model.items(),
-                        key=lambda item: _total_tokens(item[1]),
-                        reverse=True,
-                    )
+                    "all_time": {key: _with_total(usage) for key, usage in _sorted_usage(model_all)},
+                    "last_7d": {key: _with_total(usage) for key, usage in _sorted_usage(model_window)},
                 },
             },
             "memory": {
-                **_with_total(memory_totals),
-                "today": _with_total(memory_by_day.get(today.isoformat()) or _blank_usage()),
-                "by_op": {key: _with_total(usage) for key, usage in memory_by_op.items()},
-                "requests": memory_requests,
+                "all_time": _with_total(memory["all_time"]),
+                "last_7d": _with_total(memory["last_7d"]),
+                "today": _with_total(memory["today"]),
+                "by_op": {
+                    "all_time": {key: _with_total(usage) for key, usage in _sorted_usage(memory["by_op"]["all_time"])},
+                    "last_7d": {key: _with_total(usage) for key, usage in _sorted_usage(memory["by_op"]["last_7d"])},
+                },
+                "requests": memory["requests"],
             },
-            "total": _with_total(total),
+            "total": {
+                "all_time": _with_total(total_all),
+                "last_7d": _with_total(total_window),
+                "today": _with_total(total_today),
+            },
         },
         "trend": trend,
-        "top_sessions": top_sessions[:8],
+        "top_sessions": {"all_time": top_all[:8], "last_7d": top_window[:8]},
     }
 
 
 def _empty_snapshot() -> dict[str, Any]:
+    blank = _with_total(_blank_usage())
+    empty_window = {"all_time": blank, "last_7d": blank}
     return {
         "generated_at": "",
         "usage": {
-            "session": {**_with_total(_blank_usage()), "today": _with_total(_blank_usage()), "sessions": 0, "turns": 0},
-            "task": {**_with_total(_blank_usage()), "today": _with_total(_blank_usage()), "by_model": {}},
-            "memory": {**_with_total(_blank_usage()), "today": _with_total(_blank_usage()), "by_op": {}, "requests": 0},
-            "total": _with_total(_blank_usage()),
+            "session": {
+                **empty_window,
+                "today": blank,
+                "sessions": {"all_time": 0, "last_7d": 0},
+                "turns": {"all_time": 0, "last_7d": 0},
+            },
+            "task": {**empty_window, "today": blank, "by_model": {"all_time": {}, "last_7d": {}}},
+            "memory": {
+                **empty_window,
+                "today": blank,
+                "by_op": {"all_time": {}, "last_7d": {}},
+                "requests": {"all_time": 0, "last_7d": 0},
+            },
+            "total": {**empty_window, "today": blank},
         },
         "trend": [],
-        "top_sessions": [],
+        "top_sessions": {"all_time": [], "last_7d": []},
     }
 
 
@@ -729,13 +872,18 @@ def attach_top_session_meta(
             except Exception:
                 continue
             index[name] = {"session_id": key, "title": str(item.get("title") or "").strip()}
-    result: list[dict[str, Any]] = []
-    for row in list(rows or []):
-        if not isinstance(row, dict):
-            continue
-        meta = index.get(str(row.get("file") or "")) or {"session_id": "", "title": ""}
-        result.append({**row, **meta})
-    return result
+    def _attach(items: Any) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        for row in list(items or []):
+            if not isinstance(row, dict):
+                continue
+            meta = index.get(str(row.get("file") or "")) or {"session_id": "", "title": ""}
+            result.append({**row, **meta})
+        return result
+
+    if isinstance(rows, dict):
+        return {str(key): _attach(value) for key, value in rows.items()}
+    return _attach(rows)
 
 
 def build_overview_status(*, agent: Any, catalog: dict[str, Any], workspace: Path) -> dict[str, Any]:

@@ -104,6 +104,7 @@ const EXPORTS = `this.__testExports = {
     sendCeoMessage,
     applyCeoSessionsPayload,
     applyCeoSessionPatch,
+    uploadCeoComposerFiles,
     CEO_TAB_SESSION_STORAGE_KEY,
 };`;
 
@@ -216,4 +217,32 @@ test("草稿态发消息：先建真会话再发，连接没起来时把原文�
     // 测试沙箱里 websocket 起不来：文本必须回到输入框，不能被吞掉。
     assert.equal(api.U.ceoInput.value, "第一条内容");
     assert.equal(calls.toasts.at(-1)?.title, "发送失败");
+});
+
+test("草稿态加附件：先把会话建出来，再按它的目录上传", async () => {
+    const { api, calls, context } = loadApp({
+        catalog: CATALOG,
+        created: {
+            items: [{ session_id: "web:new", reply_seq: 0, is_active: true }],
+            channel_groups: [],
+            active_session_id: "web:new",
+            active_session_family: "local",
+        },
+    });
+    api.enterCeoDraftSession();
+    context.__uploads = [];
+    vm.runInContext(
+        `
+        ApiClient.uploadCeoFiles = async (files, sessionId) => { __uploads.push(sessionId); return []; };
+        syncActiveCeoComposerDraft = () => {};
+        normalizeUploadList = (list) => (Array.isArray(list) ? list : []);
+        `,
+        context
+    );
+
+    await api.uploadCeoComposerFiles([{ name: "a.png" }]);
+
+    assert.equal(calls.create, 1, "加附件也要先落成真会话");
+    assert.equal(api.S.ceoDraftSession, false);
+    assert.deepEqual(context.__uploads, ["web:new"], "附件按新会话的目录上传");
 });

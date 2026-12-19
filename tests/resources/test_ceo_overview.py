@@ -84,9 +84,12 @@ def test_session_lane_sums_usage_and_buckets_days(tmp_path: Path) -> None:
     assert entry["by_day"]["2026-12-18"]["output_tokens"] == 5
 
     snapshot = ceo_overview._snapshot_from_state(state, today=TODAY)
-    assert snapshot["usage"]["session"]["total_tokens"] == 1035
-    assert snapshot["usage"]["session"]["today"]["total_tokens"] == 1020
-    assert snapshot["usage"]["session"]["sessions"] == 1
+    session = snapshot["usage"]["session"]
+    assert session["all_time"]["total_tokens"] == 1035
+    assert session["last_7d"]["total_tokens"] == 1035
+    assert session["today"]["total_tokens"] == 1020
+    assert session["sessions"] == {"all_time": 1, "last_7d": 1}
+    assert session["turns"] == {"all_time": 2, "last_7d": 2}
 
 
 def test_session_lane_rescans_changed_file_and_drops_deleted(tmp_path: Path) -> None:
@@ -136,11 +139,12 @@ def test_memory_lane_reads_head_and_tail_without_double_counting(tmp_path: Path)
     snapshot = ceo_overview._snapshot_from_state(state, today=TODAY)
     memory = snapshot["usage"]["memory"]
 
-    assert memory["requests"] == 2
-    assert memory["input_tokens"] == 13
-    assert memory["cache_hit_tokens"] == 100
-    assert memory["by_op"]["write"]["total_tokens"] == 112
-    assert memory["by_op"]["dream"]["total_tokens"] == 4
+    assert memory["requests"] == {"all_time": 2, "last_7d": 2}
+    assert memory["all_time"]["input_tokens"] == 13
+    assert memory["all_time"]["cache_hit_tokens"] == 100
+    assert memory["by_op"]["all_time"]["write"]["total_tokens"] == 112
+    assert memory["by_op"]["all_time"]["dream"]["total_tokens"] == 4
+    assert memory["by_op"]["last_7d"]["write"]["total_tokens"] == 112
     assert memory["today"]["total_tokens"] == 112
 
     ceo_overview._refresh_memory_lane(tmp_path, state, today=TODAY)
@@ -163,11 +167,11 @@ def test_memory_lane_rebuilds_domain_when_a_file_disappears(tmp_path: Path) -> N
     )
     state = ceo_overview._load_state(tmp_path)
     ceo_overview._refresh_memory_lane(tmp_path, state, today=TODAY)
-    assert ceo_overview._snapshot_from_state(state, today=TODAY)["usage"]["memory"]["input_tokens"] == 15
+    assert ceo_overview._snapshot_from_state(state, today=TODAY)["usage"]["memory"]["all_time"]["input_tokens"] == 15
 
     (directory / "memory_request_b.json").unlink()
     ceo_overview._refresh_memory_lane(tmp_path, state, today=TODAY)
-    assert ceo_overview._snapshot_from_state(state, today=TODAY)["usage"]["memory"]["input_tokens"] == 10
+    assert ceo_overview._snapshot_from_state(state, today=TODAY)["usage"]["memory"]["all_time"]["input_tokens"] == 10
 
 
 def test_task_lane_walks_seq_cursor_once(tmp_path: Path) -> None:
@@ -197,9 +201,10 @@ def test_task_lane_walks_seq_cursor_once(tmp_path: Path) -> None:
     snapshot = ceo_overview._snapshot_from_state(state, today=TODAY)
     task = snapshot["usage"]["task"]
     assert state["task_seq"] == 2
-    assert task["input_tokens"] == 14
-    assert task["by_model"]["m1"]["total_tokens"] == 112
-    assert task["by_model"]["unknown"]["input_tokens"] == 4
+    assert task["all_time"]["input_tokens"] == 14
+    assert task["by_model"]["all_time"]["m1"]["total_tokens"] == 112
+    assert task["by_model"]["all_time"]["unknown"]["input_tokens"] == 4
+    assert task["by_model"]["last_7d"]["m1"]["total_tokens"] == 112
     assert task["today"]["total_tokens"] == 112
 
     ceo_overview._refresh_task_lane(store, state, today=TODAY)
@@ -247,10 +252,10 @@ def test_status_counts_split_sessions_and_attach_titles(tmp_path: Path) -> None:
             return tmp_path / "sessions" / f"{key.replace(':', '_')}.jsonl"
 
     rows = ceo_overview.attach_top_session_meta(
-        [{"file": "web_a.jsonl", "total_tokens": 5}, {"file": "cron_x.jsonl", "total_tokens": 1}],
+        {"all_time": [{"file": "web_a.jsonl", "total_tokens": 5}], "last_7d": [{"file": "cron_x.jsonl", "total_tokens": 1}]},
         catalog=catalog,
         session_manager=_Manager(),
     )
-    assert rows[0]["session_id"] == "web:a"
-    assert rows[0]["title"] == "甲"
-    assert rows[1]["session_id"] == ""
+    assert rows["all_time"][0]["session_id"] == "web:a"
+    assert rows["all_time"][0]["title"] == "甲"
+    assert rows["last_7d"][0]["session_id"] == ""

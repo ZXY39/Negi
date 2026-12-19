@@ -764,13 +764,14 @@ This is intentional. The composer button means "pause only when the user has not
 ### New Session Overview Contract
 
 - 会话没有可渲染消息、也没有在飞/保留回合时右栏不留白：`renderCeoSnapshot` 在早退守卫之后调用 `syncCeoOverview({sessionId, empty})`，概览面板 `#ceo-overview` 作为 `.chat-wrapper` 的绝对定位兄弟层盖在空 feed 之上、垫在输入区之下（底边取 `--ceo-composer-inset`），面板自身内部滚动。冷启动 loading 态（`renderCeoSessionLoadingState`）与切会话（`resetCeoSessionState`）先隐藏概览，快照到达后由同一条判据决定显隐；任一侧出现消息或在飞回合，概览立刻收起，不与回合并排。本端刚发出去的那一轮还在路上时（`S.ceoTurnActive` / `S.ceoPendingTurns`）空快照不算空态，发送本身也会立刻让概览让位。
-- 数据只来自 `GET /api/ceo/overview`，前端不自己汇总：三条用量车道、合计与占比、近 7 日趋势、消耗最高的会话（带会话键与标题，可点击切会话）。面板不画任何解释性文案，也不画运行态计数——接口仍随请求回状态计数（会话/任务/暂停/告警/订阅/后台作业/worker/记忆队列），读面留着给别的消费者。轮询 15s 且仅在面板可见时进行，并对 `ceo.sessions.snapshot` / `ceo.sessions.patch` / `ceo.tool_jobs` / `ceo.state` 四类帧做 1.5s 防抖重拉；请求失败保留上一份读数，不弹 toast。面板全部走 `textContent` 构建，会话标题这类用户可控文本不进 `innerHTML`。
+- 数据只来自 `GET /api/ceo/overview`，前端不自己汇总：三条用量车道、合计与占比、近 7 日趋势、消耗最高的会话（带会话键与标题，可点击切会话）。
+- 面板左上角是统计范围开关：默认「7 日」，可切「至今」；四张卡的读数、规模行、按模型/按 op 分项与「消耗最高的会话」都跟着开关走，趋势图固定是近 7 日。接口按窗口给数：每条车道带 `all_time` / `last_7d` / `today` 三份用量，规模计数（会话数、回合数、记忆请求数）同样按窗口给；分项账按日累计（保留 30 天），7 日窗口按日求和、至今窗口读全量累计。面板不画任何解释性文案，也不画运行态计数——接口仍随请求回状态计数（会话/任务/暂停/告警/订阅/后台作业/worker/记忆队列），读面留着给别的消费者。轮询 15s 且仅在面板可见时进行，并对 `ceo.sessions.snapshot` / `ceo.sessions.patch` / `ceo.tool_jobs` / `ceo.state` 四类帧做 1.5s 防抖重拉；请求失败保留上一份读数，不弹 toast。面板全部走 `textContent` 构建，会话标题这类用户可控文本不进 `innerHTML`。
 - 三条 token 车道互不重叠，来源与游标各不相同（`g3ku/runtime/ceo_overview.py`）：
   - 会话车道读 `sessions/*.jsonl` 里 assistant 行的 `usage`（键 `cache_hit_tokens`），按文件 `(size, mtime)` 增量重扫，文件删除即摘除；
   - 任务车道读 `task_model_calls` 的 `delta_usage` 与 `delta_usage_by_model`，按 `seq` 游标（`list_task_model_call_usage`）——任务行上的 `token_usage` 汇总没有消耗时间，按日分桶只能靠调用行；
   - 记忆车道读全局 `.g3ku/memory-requests/*.json` 与每个记忆域 `memory/{groups,dms,sessions,tasks}/*/.g3ku/memory-requests/*.json` 的 `usage`（键是 `cache_read_tokens`，聚合时归一），按目录 mtime 水位增量；已结算文件数与记录数对不上（删除或漏扫）时整域重算。
 - 记忆 artifact 只读头尾各 8 KB：`created_at` / `batch_op` 固定写在头部，`usage` / `usage_counted` 固定写在尾部，中间是整段请求与响应（实盘 1.3 万个文件共 2.7 GB）；尾部没解析出 usage 而 `usage_counted` 在场时才退回整包解析。
-- 用量快照不在请求路径上：游标与累计值落 `<workspace>/.g3ku/overview-usage.json`，接口只回最近一份快照，快照超过 30s 就在后台线程起一次增量刷新；还没有快照时回全零骨架并置 `pending: true`。状态计数随请求现算，全部走 COUNT 或现成读面：会话目录（复用 TTL 缓存的目录构建）、`GET /api/tasks` 同一份任务列表、节点暂停与失速告警计数、事件订阅行、后台工具作业活跃计数与 `owned_processes.list_all_owned(alive_only=True)`（纯读面，不 prune）、worker 心跳与工具压力、记忆队列深度（跳过 `op=reflux` 的结算行）与 dream 待整理数。
+- 用量快照不在请求路径上：游标与累计值落 `<workspace>/.g3ku/overview-usage.json`，接口只回最近一份快照，快照超过 30s 就在后台线程起一次增量刷新；还没有快照时回全零骨架并置 `pending: true`。状态文件带版本号，结构变了就整份重算（冷算约半分钟，期间 `pending` 为真）。状态计数随请求现算，全部走 COUNT 或现成读面：会话目录（复用 TTL 缓存的目录构建）、`GET /api/tasks` 同一份任务列表、节点暂停与失速告警计数、事件订阅行、后台工具作业活跃计数与 `owned_processes.list_all_owned(alive_only=True)`（纯读面，不 prune）、worker 心跳与工具压力、记忆队列深度（跳过 `op=reflux` 的结算行）与 dream 待整理数。
 - 维护边界：三条车道必须保持互斥——会话转录、任务调用账、记忆 artifact 各记各的模型调用，任何一条开始记另一条的车道的调用，合计就会重复计。重活（转录解析、调用账扫描、artifact 读取）不能回到请求路径；新增车道时同步更新快照结构、状态文件版本号与前端卡片。
 
 ### Cold Start Draft Session Contract
@@ -779,7 +780,7 @@ This is intentional. The composer button means "pause only when the user has not
 - 标签页内用 `sessionStorage`（`g3ku.ceo.tab-session.v1`）记住当前会话：刷新回到原会话；新开的页面没有这条记录就进草稿；记住的会话已不在目录里同样回落草稿。存储写不进去（隐私模式）时这一页按草稿处理。
 - 发出第一条内容才落成真会话：`sendCeoMessage` 在草稿态走 `sendCeoDraftMessage`——先 `POST /api/ceo/sessions`，按应答切到新会话，再 `initCeoWs()`，等 `whenCeoWsOpen` 与**完整握手快照**都落地后才发：握手那一帧空快照会整页重建，先发的话刚画的乐观气泡会被它抹掉。发送失败把原文与附件放回输入框，不吞内容。
 - 「新建」按钮同样只回到草稿空态，不直接建会话。草稿态不接 websocket（`initCeoWs` 直接返回），后台作业气泡清空。
-- 草稿态不能加附件：上传读道按会话目录校验（`upload_path_outside_session_dir`），会话还没落盘就没有可落可读的目录；此时拖入、粘贴或选文件给一条明确提示，发送后再加。
+- 草稿态加附件会先把会话落出来：上传读道按会话目录校验（`upload_path_outside_session_dir`），会话没落盘就没有可落可读的目录，所以拖入、粘贴或选文件时先走 `materializeCeoDraftSession()` 建会话并切过去，再按新会话的目录上传；发消息那条道共用同一个落会话函数。
 
 ### Heartbeat Compatibility
 

@@ -22781,8 +22781,45 @@ a.artifact-item-link:focus-visible {
 .ceo-ov-header {
     display: flex;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: space-between;
     gap: var(--ui-space-4);
+}
+
+.ceo-ov-range {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--ui-border);
+    border-radius: var(--ui-radius-pill);
+    background: var(--ui-bg-subtle);
+}
+
+.ceo-ov-range-button {
+    padding: 4px 14px;
+    border: none;
+    border-radius: var(--ui-radius-pill);
+    background: transparent;
+    color: var(--ui-text-secondary);
+    font: inherit;
+    font-size: 0.78rem;
+    line-height: 1.4;
+    cursor: pointer;
+}
+
+.ceo-ov-range-button:hover {
+    color: var(--ui-text);
+}
+
+.ceo-ov-range-button.is-active {
+    background: var(--ui-bg-elevated);
+    color: var(--ui-text);
+    box-shadow: var(--ui-shadow-sm);
+}
+
+.ceo-ov-range-button:focus-visible {
+    outline: 2px solid var(--ui-brand);
+    outline-offset: 2px;
 }
 
 .ceo-ov-meta {

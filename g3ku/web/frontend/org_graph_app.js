@@ -4903,6 +4903,8 @@ async function uploadCeoComposerFiles(files = []) {
     S.ceoUploadBusy = true;
     renderPendingCeoUploads();
     try {
+        // 草稿态没有会话目录可落附件（上传读道按会话目录校验）：先把会话建出来。
+        if (S.ceoDraftSession) await materializeCeoDraftSession();
         const uploaded = await ApiClient.uploadCeoFiles(list, activeSessionId());
         S.ceoUploads = [...normalizeUploadList(S.ceoUploads), ...normalizeUploadList(uploaded)];
         syncActiveCeoComposerDraft();
@@ -4921,10 +4923,7 @@ async function uploadCeoComposerFiles(files = []) {
 
 function ceoComposerUploadBlockedReason() {
     if (S.ceoUploadBusy) return "";
-    if (!activeSessionId()) {
-        // 草稿态的附件没有会话目录可落（上传读道按会话目录校验），只能等会话建好。
-        return S.ceoDraftSession ? "先发一条消息，新会话建好后才能添加附件。" : "先在左侧选择一个会话。";
-    }
+    if (!activeSessionId() && !S.ceoDraftSession) return "先在左侧选择一个会话。";
     if (!activeSessionCanMessage()) return "当前只能查看渠道历史消息，不能往这个会话添加附件。";
     return "";
 }
@@ -12716,6 +12715,19 @@ async function bootCeoSessions() {
     enterCeoDraftSession();
 }
 
+// 草稿落成真会话：建会话 → 切过去 → 连 websocket。发送与附件两条道共用。
+async function materializeCeoDraftSession() {
+    const payload = await ApiClient.createCeoSession({});
+    const nextActiveId = applyCeoSessionsPayload(payload, { preferLocalActive: false });
+    if (!nextActiveId) throw new Error("新建会话没有返回会话号");
+    S.ceoDraftSession = false;
+    setCeoSessionTab(S.activeSessionFamily, { pin: true });
+    closeCeoWs();
+    resetCeoSessionState({ scrollToLatest: true });
+    initCeoWs();
+    return nextActiveId;
+}
+
 async function sendCeoDraftMessage({ text = "", uploads = [] } = {}) {
     S.ceoSessionBusy = true;
     // 先清输入框（调用方按"清空即已发出"判成功，例如语音自动发送）；失败时把原文放回去。
@@ -12726,14 +12738,7 @@ async function sendCeoDraftMessage({ text = "", uploads = [] } = {}) {
     renderCeoSessions();
     syncCeoPrimaryButton();
     try {
-        const payload = await ApiClient.createCeoSession({});
-        const nextActiveId = applyCeoSessionsPayload(payload, { preferLocalActive: false });
-        if (!nextActiveId) throw new Error("新建会话没有返回会话号");
-        S.ceoDraftSession = false;
-        setCeoSessionTab(S.activeSessionFamily, { pin: true });
-        closeCeoWs();
-        resetCeoSessionState({ scrollToLatest: true });
-        initCeoWs();
+        await materializeCeoDraftSession();
         await whenCeoWsOpen(10000);
         // 握手快照会整页重建一次，而新会话的转录里还没有这条消息：先等完整快照落地再发，
         // 否则刚画的乐观气泡会被那一帧抹掉（同编辑重发那条道的时序）。

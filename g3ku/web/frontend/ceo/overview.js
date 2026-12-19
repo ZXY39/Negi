@@ -8,10 +8,16 @@ const CEO_OVERVIEW_LANES = [
     { key: "memory", label: "记忆消耗", icon: "database" },
     { key: "total", label: "合计", icon: "sigma" },
 ];
+// 统计口径：默认近 7 日，可切到至今；每一处读数都跟着这个开关走。
+const CEO_OVERVIEW_RANGES = [
+    { key: "last_7d", label: "7 日" },
+    { key: "all_time", label: "至今" },
+];
 
 const CeoOverviewState = {
     visible: false,
     sessionId: "",
+    range: "last_7d",
     data: null,
     error: "",
     pollTimerId: 0,
@@ -60,20 +66,26 @@ function ceoOverviewCacheRatio(usage) {
     return prompt > 0 ? Math.round((cache / prompt) * 100) : 0;
 }
 
-function ceoOverviewLaneMeta(lane, usage) {
-    if (lane.key === "session") return `${ceoOverviewCount(usage?.sessions)} 个会话 · ${ceoOverviewCount(usage?.turns)} 回合`;
-    if (lane.key === "task") return `${ceoOverviewCount(usage?.call_count)} 次模型调用`;
-    if (lane.key === "memory") return `${ceoOverviewCount(usage?.requests)} 次记忆请求`;
+function ceoOverviewRangeLabel(range) {
+    return (CEO_OVERVIEW_RANGES.find((item) => item.key === range) || CEO_OVERVIEW_RANGES[0]).label;
+}
+
+function ceoOverviewLaneMeta(lane, usage, range) {
+    if (lane.key === "session") {
+        return `${ceoOverviewCount(usage?.sessions?.[range])} 个会话 · ${ceoOverviewCount(usage?.turns?.[range])} 回合`;
+    }
+    if (lane.key === "task") return `${ceoOverviewCount(usage?.[range]?.call_count)} 次模型调用`;
+    if (lane.key === "memory") return `${ceoOverviewCount(usage?.requests?.[range])} 次记忆请求`;
     return "";
 }
 
-function ceoOverviewShareBar(usage) {
+function ceoOverviewShareBar(usage, range) {
     const lanes = CEO_OVERVIEW_LANES.slice(0, 3);
-    const total = lanes.reduce((sum, lane) => sum + (Number(usage?.[lane.key]?.total_tokens) || 0), 0);
+    const total = lanes.reduce((sum, lane) => sum + (Number(usage?.[lane.key]?.[range]?.total_tokens) || 0), 0);
     const wrap = ceoOverviewNode("div", "ceo-ov-share");
     const bar = ceoOverviewNode("div", "ceo-ov-share-bar");
     for (const lane of lanes) {
-        const value = Number(usage?.[lane.key]?.total_tokens) || 0;
+        const value = Number(usage?.[lane.key]?.[range]?.total_tokens) || 0;
         const share = total > 0 ? value / total : 0;
         const segment = ceoOverviewNode("span", "ceo-ov-share-segment");
         segment.dataset.lane = lane.key;
@@ -84,7 +96,7 @@ function ceoOverviewShareBar(usage) {
     wrap.appendChild(bar);
     const legend = ceoOverviewNode("div", "ceo-ov-share-legend");
     for (const lane of lanes) {
-        const value = Number(usage?.[lane.key]?.total_tokens) || 0;
+        const value = Number(usage?.[lane.key]?.[range]?.total_tokens) || 0;
         const percent = total > 0 ? Math.round((value / total) * 100) : 0;
         const item = ceoOverviewNode("span", "ceo-ov-share-item");
         const dot = ceoOverviewNode("span", "ceo-ov-legend-dot");
@@ -108,7 +120,8 @@ function ceoOverviewSumToday(usage) {
     return sum;
 }
 
-function ceoOverviewLaneCard(lane, usage, allUsage) {
+function ceoOverviewLaneCard(lane, usage, allUsage, range) {
+    const scoped = usage?.[range] || {};
     const card = ceoOverviewNode("article", "ceo-ov-lane");
     card.dataset.lane = lane.key;
 
@@ -117,16 +130,16 @@ function ceoOverviewLaneCard(lane, usage, allUsage) {
     head.appendChild(ceoOverviewNode("span", "ceo-ov-lane-label", lane.label));
     card.appendChild(head);
 
-    const value = ceoOverviewNode("div", "ceo-ov-lane-value", ceoOverviewTokenText(usage?.total_tokens));
-    value.title = ceoOverviewTokenTitle(usage);
+    const value = ceoOverviewNode("div", "ceo-ov-lane-value", ceoOverviewTokenText(scoped.total_tokens));
+    value.title = ceoOverviewTokenTitle(scoped);
     card.appendChild(value);
 
     const stats = ceoOverviewNode("div", "ceo-ov-lane-stats");
     for (const [label, field] of [["输入", "input_tokens"], ["输出", "output_tokens"], ["缓存", "cache_hit_tokens"]]) {
         const stat = ceoOverviewNode("div", "ceo-ov-stat");
         stat.appendChild(ceoOverviewNode("span", "ceo-ov-stat-label", label));
-        const statValue = ceoOverviewNode("span", "ceo-ov-stat-value", ceoOverviewTokenText(usage?.[field]));
-        statValue.title = ceoOverviewCount(usage?.[field]);
+        const statValue = ceoOverviewNode("span", "ceo-ov-stat-value", ceoOverviewTokenText(scoped[field]));
+        statValue.title = ceoOverviewCount(scoped[field]);
         stat.appendChild(statValue);
         stats.appendChild(stat);
     }
@@ -137,15 +150,15 @@ function ceoOverviewLaneCard(lane, usage, allUsage) {
     const chip = ceoOverviewNode("span", "ceo-ov-chip", `今日 +${ceoOverviewTokenText(today.total_tokens)}`);
     chip.title = ceoOverviewTokenTitle(today);
     foot.appendChild(chip);
-    foot.appendChild(ceoOverviewNode("span", "ceo-ov-muted", `缓存命中 ${ceoOverviewCacheRatio(usage)}%`));
+    foot.appendChild(ceoOverviewNode("span", "ceo-ov-muted", `缓存命中 ${ceoOverviewCacheRatio(scoped)}%`));
     card.appendChild(foot);
 
-    const meta = ceoOverviewLaneMeta(lane, usage);
+    const meta = ceoOverviewLaneMeta(lane, usage, range);
     if (meta) card.appendChild(ceoOverviewNode("div", "ceo-ov-lane-meta", meta));
-    if (lane.key === "total") card.appendChild(ceoOverviewShareBar(allUsage));
+    if (lane.key === "total") card.appendChild(ceoOverviewShareBar(allUsage, range));
 
     if (lane.key === "task" || lane.key === "memory") {
-        const breakdown = lane.key === "task" ? usage?.by_model : usage?.by_op;
+        const breakdown = lane.key === "task" ? usage?.by_model?.[range] : usage?.by_op?.[range];
         const rows = Object.entries(breakdown || {}).slice(0, 3);
         if (rows.length) {
             const list = ceoOverviewNode("div", "ceo-ov-breakdown");
@@ -207,11 +220,11 @@ function ceoOverviewTrendSection(trend) {
     return section;
 }
 
-function ceoOverviewTopSessionsSection(rows) {
+function ceoOverviewTopSessionsSection(rows, range) {
     const section = ceoOverviewNode("section", "ceo-ov-panel ceo-ov-top");
     const head = ceoOverviewNode("div", "ceo-ov-panel-head");
     head.appendChild(ceoOverviewIcon("flame"));
-    head.appendChild(ceoOverviewNode("h3", "ceo-ov-panel-title", "消耗最高的会话"));
+    head.appendChild(ceoOverviewNode("h3", "ceo-ov-panel-title", `消耗最高的会话 · ${ceoOverviewRangeLabel(range)}`));
     section.appendChild(head);
 
     const list = ceoOverviewNode("div", "ceo-ov-top-list");
@@ -257,6 +270,23 @@ function renderCeoOverview() {
     const inner = ceoOverviewNode("div", "ceo-ov-inner");
 
     const header = ceoOverviewNode("header", "ceo-ov-header");
+    const rangeToggle = ceoOverviewNode("div", "ceo-ov-range");
+    rangeToggle.setAttribute("role", "group");
+    rangeToggle.setAttribute("aria-label", "统计范围");
+    for (const option of CEO_OVERVIEW_RANGES) {
+        const button = ceoOverviewNode("button", "ceo-ov-range-button", option.label);
+        button.type = "button";
+        const active = CeoOverviewState.range === option.key;
+        if (active) button.classList.add("is-active");
+        button.setAttribute("aria-pressed", String(active));
+        button.addEventListener("click", () => {
+            if (CeoOverviewState.range === option.key) return;
+            CeoOverviewState.range = option.key;
+            renderCeoOverview();
+        });
+        rangeToggle.appendChild(button);
+    }
+    header.appendChild(rangeToggle);
     const meta = ceoOverviewNode("div", "ceo-ov-meta");
     const generated = String(data?.generated_at || "").trim();
     const stamp = generated
@@ -273,9 +303,10 @@ function renderCeoOverview() {
     inner.appendChild(header);
 
     const usage = data?.usage || {};
+    const range = CeoOverviewState.range;
     const lanes = ceoOverviewNode("section", "ceo-ov-lanes");
     for (const lane of CEO_OVERVIEW_LANES) {
-        lanes.appendChild(ceoOverviewLaneCard(lane, usage[lane.key] || {}, usage));
+        lanes.appendChild(ceoOverviewLaneCard(lane, usage[lane.key] || {}, usage, range));
     }
     inner.appendChild(lanes);
 
@@ -283,10 +314,9 @@ function renderCeoOverview() {
         inner.appendChild(ceoOverviewTrendSection(data.trend));
     }
 
-    const topSessions = (Array.isArray(data?.top_sessions) ? data.top_sessions : []).filter(
-        (row) => (Number(row?.total_tokens) || 0) > 0
-    );
-    if (topSessions.length) inner.appendChild(ceoOverviewTopSessionsSection(topSessions.slice(0, 5)));
+    const topRows = Array.isArray(data?.top_sessions?.[range]) ? data.top_sessions[range] : [];
+    const topSessions = topRows.filter((row) => (Number(row?.total_tokens) || 0) > 0);
+    if (topSessions.length) inner.appendChild(ceoOverviewTopSessionsSection(topSessions.slice(0, 5), range));
 
     root.replaceChildren(inner);
     if (typeof icons === "function") icons();
