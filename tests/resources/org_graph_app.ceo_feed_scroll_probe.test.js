@@ -148,7 +148,8 @@ function loadApp() {
         `${TASK_VIEW_CODE}\n${APP_CODE}\nthis.__testExports = {`
         + ` mutateCeoFeed, ceoFeedReadingProbe, ceoFeedTraceEnable, ceoFeedTraceClear,`
         + ` ceoFeedTraceEntries, ceoFeedTraceNotes, ceoFeedTraceSample, ceoFeedScrollInvariantReport,`
-        + ` holdCeoFeedViewportTarget, resetCeoFeed, releaseCeoFeedResetSpacer, holdCeoFeedResetHeight,`
+        + ` holdCeoFeedViewportTarget, applyCeoFeedViewportTarget, resetCeoFeed,`
+        + ` releaseCeoFeedResetSpacer, holdCeoFeedResetHeight,`
         + ` restoreCeoFeedScrollSnapshot, S, U };`,
         context
     );
@@ -379,6 +380,43 @@ test("hold 期间读数被别人改走：不得把位置压回去", () => {
     assert.equal(feed.scrollTop, 420, "用户把位置滚走后，hold 必须让路");
     assert.ok(noteKinds(api).includes("hold-aborted-by-drift"));
     assert.ok(!noteKinds(api).includes("hold-clamped"));
+});
+
+// ---- 修 3：mutator 期间的夹取不得摘掉跟随 -------------------------------------
+
+test("mutator 内部塌陷再长回来：不得被判成用户上翻", () => {
+    const { api, feed } = loadApp();
+    api.S.ceoFeedRenderSessionId = "s1";
+    api.S.ceoFeedFollowLatest = true;
+    seedFeed(feed);
+    api.applyCeoFeedViewportTarget({ kind: "bottom" });
+    assert.equal(feed.scrollTop, 2500, "先钉底并留下程序基线");
+
+    // mutator 里内容塌一下再原样长回来：浏览器把读数夹小，mutator 结束时高度已恢复。
+    api.mutateCeoFeed(() => {
+        feed.replaceChildren();
+        feed.replaceChildren(new TestNode("k:1", 1000), new TestNode("k:2", 1000), new TestNode("k:3", 1000));
+    }, { scrollMode: "preserve" });
+    flushRaf();
+
+    assert.equal(api.S.ceoFeedFollowLatest, true, "mutator 期间的夹取不是用户上翻");
+    assert.equal(feed.scrollTop, 2500, "跟随态重新钉底");
+});
+
+test("两帧之间被拖走的读数仍然摘掉跟随", () => {
+    const { api, feed } = loadApp();
+    api.S.ceoFeedRenderSessionId = "s1";
+    api.S.ceoFeedFollowLatest = true;
+    seedFeed(feed);
+    api.applyCeoFeedViewportTarget({ kind: "bottom" });
+    assert.equal(feed.scrollTop, 2500);
+
+    // 操作员在两帧之间把位置拖走：这不是 mutator 内部的变化，读数车道照旧生效。
+    feed._scrollTop = 2000;
+    api.mutateCeoFeed(() => {}, { scrollMode: "preserve" });
+    flushRaf();
+
+    assert.equal(api.S.ceoFeedFollowLatest, false, "mutator 之外的拖动必须摘掉跟随");
 });
 
 // ---- 修 2：整页清空用占位撑住内容高度 -----------------------------------------

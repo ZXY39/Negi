@@ -36,6 +36,15 @@ let ceoFeedMutationDepth = 0;
 let ceoFeedLastProgrammaticTop = -1;
 let ceoFeedLastProgrammaticHeight = 0;
 let ceoFeedLastProgrammaticSessionId = "";
+// mutator 期间主线程被占，操作员不可能滚动：这一段里读数变小只能是内容塌陷被浏览器夹取。
+// 塌陷标记因此在每个 mutation 边界按读数补记一次，不再依赖谁恰好在塌陷那一刻读了 scrollHeight。
+function noteCeoFeedMutationTopDrop(preTop = -1, feed = U?.ceoFeed) {
+    if (preTop < 0 || !feed) return;
+    if (Math.max(0, Number(feed.scrollTop || 0)) < preTop - 2) {
+        ceoFeedCollapsedSinceProgrammatic = true;
+    }
+}
+
 // 自上次程序落位以来内容是否塌陷过。塌陷会把读数夹小，内容回涨后「上次落定值」重新
 // 生效，那一下读数偏离不是用户上翻——没有这道标记，回涨后的第一格读数必被判成用户离开。
 let ceoFeedCollapsedSinceProgrammatic = false;
@@ -803,9 +812,11 @@ function withCeoFeedBatch(mutator, { scrollMode = "preserve", anchor = true } = 
         : null;
     const traceFrame = ceoFeedBatchDepth === 0 ? ceoFeedTraceBegin() : 0;
     ceoFeedBatchDepth += 1;
+    const preMutationTop = Math.max(0, Number(U.ceoFeed.scrollTop || 0));
     try {
         return mutator();
     } finally {
+        noteCeoFeedMutationTopDrop(preMutationTop, U.ceoFeed);
         ceoFeedBatchDepth = Math.max(0, ceoFeedBatchDepth - 1);
         // 批次收尾放在 finally：mutator 中途抛错时 feed 已经重建到一半，
         // 不还原就是「整页被清空还停在顶部」，比异常本身更难查。
@@ -844,9 +855,11 @@ function mutateCeoFeed(mutator, { scrollMode = "preserve", anchor = true } = {})
     ceoFeedMutationDepth += 1;
     const snapshot = scrollMode === "bottom" ? null : captureCeoFeedScrollSnapshot({ anchor });
     const traceFrame = ceoFeedTraceBegin();
+    const preMutationTop = Math.max(0, Number(U.ceoFeed.scrollTop || 0));
     try {
         return mutator();
     } finally {
+        noteCeoFeedMutationTopDrop(preMutationTop, U.ceoFeed);
         ceoFeedMutationDepth = Math.max(0, ceoFeedMutationDepth - 1);
         // 同 withCeoFeedBatch：异常路径也必须把位置放回去。
         try {
