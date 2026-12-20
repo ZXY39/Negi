@@ -20569,9 +20569,27 @@ a.artifact-item-link:focus-visible {
     gap: var(--ui-space-2) var(--ui-space-5);
 }
 
+/* 标签与计数按基线对齐：计数字号小一号，按中线对齐会整体下沉半个字高，
+   读起来像另起了一行。勾选框不参与基线，仍在行内居中。整颗勾选行不参与挤压，
+   放不下时由外层整颗换行，计数不会掉到标签下面。 */
+.config-bundle-scope-row > .ui-checkbox-row {
+    align-items: baseline;
+    flex: 0 0 auto;
+    max-width: 100%;
+}
+
+.config-bundle-scope-row > .ui-checkbox-row > .ui-checkbox-box {
+    align-self: center;
+}
+
 .config-bundle-scope-count {
     color: var(--ui-text-secondary);
     font-size: 12px;
+    /* 计数永远与标签同行：宽度实在不够时截断，不折行。 */
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 /* 导出面板底部：解锁口令勾选靠左、导出按钮靠右；导入面板只把按钮推到右边。 */
