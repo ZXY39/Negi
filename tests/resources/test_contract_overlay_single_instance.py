@@ -387,6 +387,90 @@ def test_adopt_seed_refreshes_head_and_keeps_compacted_tail() -> None:
     assert derived_delta == [{"role": "user", "content": "notice-after-restart"}]
 
 
+def test_adopt_seed_after_restart_keeps_the_request_small_at_realistic_scale() -> None:
+    # U7：实盘边界条件的形状——投影是全量账本（3800+ 条），system 首条在重启后重渲，
+    # 身份记录不变，种子尾在投影末段窗口内命中，投影只多出几条新记录。
+    # 期望：头取当刻投影、尾取种子，请求停在种子量级；整条回退会把全量账本重新压一遍。
+    identity = {"role": "user", "content": '{"task_id":"task:1","node_id":"node:1","node_kind":"execution"}'}
+    seed_tail = [
+        {"role": "assistant", "content": f"assistant-{index}"} for index in range(96)
+    ] + [
+        {"role": "assistant", "content": "assistant-last"},
+        {"role": "tool", "tool_call_id": "call-last", "name": "exec", "content": "latest-result"},
+    ]
+    seed_records = [
+        {"role": "system", "content": "sys-with-old-memory-base"},
+        identity,
+        *seed_tail,
+    ]
+    new_rows = [
+        {"role": "user", "content": "notice-after-restart"},
+        {"role": "assistant", "content": "assistant-after-restart"},
+        {"role": "user", "content": "current-user-turn"},
+    ]
+    stable_records = [
+        {"role": "system", "content": "sys-with-fresh-memory-base"},
+        identity,
+        *[{"role": "user", "content": f"old-row-{index}"} for index in range(3800)],
+        *seed_tail,
+        *new_rows,
+    ]
+
+    adopted, derived_delta, source = _adopt(
+        seed_request_messages=seed_records,
+        stable_messages=stable_records,
+    )
+
+    assert source == "scaffold_seed_head_refreshed_with_delta"
+    assert adopted is not None
+    assert adopted[0] == {"role": "system", "content": "sys-with-fresh-memory-base"}
+    assert adopted[1] == identity
+    assert adopted[2:] == seed_tail
+    assert derived_delta == new_rows
+    assembled = [*adopted, *derived_delta]
+    assert len(assembled) == len(seed_records) + len(new_rows)
+    assert sum(1 for item in assembled if item.get("role") == "system") == 1
+    assert sum(1 for item in assembled if item.get("content") == identity["content"]) == 1
+
+
+def test_adopt_seed_after_restart_falls_back_when_new_rows_exceed_the_delta_limit() -> None:
+    # U8：同一边界的另一侧——投影在种子覆盖点之后堆了超过 max_derived_delta 条，
+    # 采纳按 misaligned 显式回退，不静默拼一条对不上的链。
+    identity = {"role": "user", "content": '{"task_id":"task:1","node_id":"node:1"}'}
+    seed_tail = [{"role": "assistant", "content": f"assistant-{index}"} for index in range(40)]
+    seed_records = [
+        {"role": "system", "content": "sys-old"},
+        identity,
+        *seed_tail,
+    ]
+    stable_records = [
+        {"role": "system", "content": "sys-new"},
+        identity,
+        *seed_tail,
+        *[{"role": "user", "content": f"new-row-{index}"} for index in range(300)],
+    ]
+
+    adopted, derived_delta, source = _adopt(
+        seed_request_messages=seed_records,
+        stable_messages=stable_records,
+    )
+
+    assert adopted is None and derived_delta == [] and source == "fallback_seed_misaligned"
+
+
+def test_adopt_seed_head_refresh_needs_an_identity_record_on_both_sides() -> None:
+    # U9：头刷新只在两侧都带身份记录时成立；种子只有一条 system 时不许凭空补头。
+    adopted, derived_delta, source = _adopt(
+        seed_request_messages=[{"role": "system", "content": "sys-old"}],
+        stable_messages=[
+            {"role": "system", "content": "sys-new"},
+            {"role": "user", "content": "bootstrap"},
+        ],
+    )
+
+    assert adopted is None and derived_delta == [] and source == "fallback_seed_prefix_drift"
+
+
 def test_adopt_seed_strips_trailing_image_overlay_record() -> None:
     # U4：上一 run 末轮带 content_open 图像 overlay（末条被改写为多模态块）——
     # adoption 先剥掉 overlay 尾迹再以真实末条对齐。
