@@ -11922,9 +11922,14 @@ function renderRecentConfigBundles(items) {
         const contents = item?.recorded
             ? `共 ${Number(item?.entry_count || 0)} 个文件（${faces.join("、")}）`
             : "内容无记录（这份包导出时还没有记账）";
+        const filename = String(item?.filename || "");
         return `
             <div class="config-bundle-recent-item">
-                <div class="config-bundle-recent-name">${esc(String(item?.filename || ""))}</div>
+                <div class="config-bundle-recent-head">
+                    <span class="config-bundle-recent-name">${esc(filename)}</span>
+                    <button class="toolbar-btn ghost config-bundle-recent-download" type="button"
+                        data-bundle-download="${esc(filename)}">下载</button>
+                </div>
                 <div class="config-bundle-recent-meta">${esc([time, size].filter(Boolean).join(" · "))}</div>
                 <div class="config-bundle-recent-contents">${esc(contents)}</div>
             </div>`;
@@ -11938,6 +11943,12 @@ async function loadRecentConfigBundles() {
     } catch (error) {
         U.configBundleRecentList.innerHTML = `<p class="config-bundle-file-name">读取最近生成的包失败。</p>`;
     }
+}
+
+// 行内下载键走的是真点击：补发回执里那次自动下载没有用户手势，才会被浏览器或窗口壳拦掉。
+function onRecentBundleDownloadClick(event) {
+    const filename = String(event?.target?.closest?.("[data-bundle-download]")?.dataset?.bundleDownload || "").trim();
+    if (filename) downloadConfigBundleFile(filename);
 }
 
 // 配置包长任务的进度：服务端单飞账本（收集/压缩/解压/落盘逐段上报），页面每秒轮询，
@@ -15796,6 +15807,8 @@ function bindProjectSettings() {
     U.configBundleBack?.addEventListener("click", () => setConfigBundleView("menu"));
     U.configBundleMenuExport?.addEventListener("click", () => setConfigBundleView("export"));
     U.configBundleMenuImport?.addEventListener("click", () => setConfigBundleView("import"));
+    // 列表是渲染出来的：整栏挂一次委托，按钮上只带文件名。
+    U.configBundleRecentList?.addEventListener("click", onRecentBundleDownloadClick);
     U.configBundleBackdrop?.addEventListener("click", (e) => {
         if (e.target === U.configBundleBackdrop) closeConfigBundleDialog();
     });

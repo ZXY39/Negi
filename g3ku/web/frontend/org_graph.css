@@ -20608,6 +20608,19 @@ a.artifact-item-link:focus-visible {
     gap: 2px;
 }
 
+/* 文件名与下载键同行：名字再长也不许把键挤扁，按钮不参与收缩。 */
+.config-bundle-recent-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--ui-space-2);
+}
+
+.config-bundle-recent-download {
+    flex-shrink: 0;
+    font-size: 12px;
+}
+
 .config-bundle-recent-name {
     font-size: 13px;
     word-break: break-all;

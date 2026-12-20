@@ -166,6 +166,7 @@ function loadApp(apiClientOverrides = {}) {
             setAllBundleSessions,
             confirmBundleSessionPicker,
             resumeBundleJobOnLoad,
+            onRecentBundleDownloadClick,
         };`,
         context
     );
@@ -1114,4 +1115,31 @@ test("导出面板列出最近生成的包及其内容面", async () => {
     assert.match(html, /共 6 个文件（配置 4、记忆 2）/);
     assert.match(html, /8\.0 MB/);
     assert.match(html, /内容无记录/);
+});
+
+test("最近生成的包里点下载会真的发起一次下载", async () => {
+    const app = loadApp({
+        getRecentConfigBundles: async () => [
+            { filename: "g3ku-config-bundle-20260924-010203.g3kucb", finished_at: 1797779430.31, bytes: 1024, recorded: false },
+        ],
+    });
+    app.U.configBundleRecentList = { innerHTML: "" };
+
+    app.setConfigBundleView("export");
+    await flush();
+
+    assert.match(
+        app.U.configBundleRecentList.innerHTML,
+        /data-bundle-download="g3ku-config-bundle-20260924-010203\.g3kucb"/,
+    );
+    // 渲染本身不发起下载：只有真点了那颗键才走一次。
+    assert.equal(app.anchors.length, 0);
+
+    const button = { dataset: { bundleDownload: "g3ku-config-bundle-20260924-010203.g3kucb" } };
+    app.onRecentBundleDownloadClick({ target: { closest: (selector) => (selector === "[data-bundle-download]" ? button : null) } });
+
+    assert.equal(app.anchors.length, 1);
+    assert.deepEqual(app.anchors[0].clicks, [
+        "http://localhost/api/bootstrap/config-bundle/download?filename=g3ku-config-bundle-20260924-010203.g3kucb",
+    ]);
 });
