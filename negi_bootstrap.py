@@ -35,6 +35,9 @@ READY_WAIT_SECONDS = 180
 SUPERVISE_MAX_RESPAWNS = 5
 SUPERVISE_WINDOW_SECONDS = 600.0
 SUPERVISE_BACKOFF_SECONDS = (1.0, 2.0, 5.0, 10.0, 30.0)
+# 起不来时重拉的退避：旧进程"服务已关、进程未退"的那几秒里，工作区租约还在它手上，
+# 新进程只会被判"已在运行"并以 exit code 2 结束。
+START_RETRY_BACKOFF_SECONDS = (2.0, 5.0, 10.0)
 RUNTIME_IMPORT_PROBES = REQUIRED_IMPORTS
 
 
@@ -432,6 +435,20 @@ def _wait_port_quiet(port: int, *, timeout: float = 10.0, poll: float = 0.5) -> 
         time.sleep(max(0.05, float(poll)))
 
 
+def _runtime_processes_gone(*, timeout: float, poll: float = 0.5) -> bool:
+    """等本 checkout 的旧运行时进程退干净。
+
+    重拉前必须等：租约攥在还没退完的旧进程手里时，新进程只会再撞一次"已在运行"。
+    """
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while True:
+        if not _managed_runtime_processes():
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(max(0.05, float(poll)))
+
+
 def _run_capture(argv: list[str]) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(
@@ -667,6 +684,33 @@ def reap_existing_runtime_processes(
     return {"found": found, "graceful": graceful, "forced": forced, "remaining": _managed_runtime_processes()}
 
 
+def _reap_until_clear(port: int) -> bool:
+    """回收旧实例直到没有残留、端口不再应答；每轮之间退避。
+
+    单轮回收判"还有残留"就放弃，会把实例留在没人接管的状态：旧进程可能只是退得慢，
+    再给几轮（每轮重新快照、重新请求退出）它就走了。
+    """
+    total = len(START_RETRY_BACKOFF_SECONDS) + 1
+    for attempt in range(total):
+        reap_lines: list[str] = []
+        report = reap_existing_runtime_processes(port, print_lines=reap_lines)
+        _print_reap_lines(reap_lines)
+        leftovers = [int(pid) for pid in list(report.get("remaining") or [])]
+        if not leftovers and _wait_port_quiet(port):
+            return True
+        if attempt + 1 >= total:
+            break
+        delay = START_RETRY_BACKOFF_SECONDS[min(attempt, len(START_RETRY_BACKOFF_SECONDS) - 1)]
+        reason = (
+            f"process(es) {', '.join(str(pid) for pid in leftovers)} still running"
+            if leftovers
+            else f"port {port} still answers"
+        )
+        print(f"[negi] {reason}; retrying the reaper in {delay:.0f}s", flush=True)
+        time.sleep(delay)
+    return False
+
+
 
 def _web_url(port: int) -> str:
     # The bind host in config is routinely 0.0.0.0, which is not a clickable
@@ -853,12 +897,28 @@ def _launch_web(web_args: list[str], *, port: int, open_browser: bool, hidden: b
         print(f"[negi] web runtime stdout/stderr appending to {RUNTIME_CONSOLE_LOG_FILE}", flush=True)
     elif hidden:
         print(f"[negi] {RUNTIME_CONSOLE_LOG_FILE} is not writable; a hidden server keeps no log")
-    child = _spawn_web_runtime(web_args, hidden=hidden, console_log_stream=console_log_stream)
-    try:
-        if not _wait_for_web_ready(child, port):
-            returncode = int(getattr(child, "returncode", None) or 1)
+    child = None
+    for attempt in range(len(START_RETRY_BACKOFF_SECONDS) + 1):
+        child = _spawn_web_runtime(web_args, hidden=hidden, console_log_stream=console_log_stream)
+        if _wait_for_web_ready(child, port):
+            break
+        raw_code = getattr(child, "returncode", None)
+        returncode = int(raw_code) if raw_code is not None else 1
+        if returncode == 0 or attempt >= len(START_RETRY_BACKOFF_SECONDS):
             _print_web_start_failure(returncode)
             return returncode
+        delay = START_RETRY_BACKOFF_SECONDS[attempt]
+        print(
+            f"[negi] web UI did not come up (exit code {returncode}); "
+            f"reaping the old runtime and retrying in {delay:.0f}s",
+            flush=True,
+        )
+        reap_lines: list[str] = []
+        reap_existing_runtime_processes(port, print_lines=reap_lines)
+        _print_reap_lines(reap_lines)
+        _runtime_processes_gone(timeout=delay)
+        time.sleep(delay)
+    try:
         _print_web_ready_banner(port)
         if open_window:
             _open_desktop_window(port)
@@ -1068,20 +1128,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(WEB_ENTRY_USAGE, flush=True)
                 return 0
             port = _web_bind_port(_port_override(web_args))
-            reap_lines: list[str] = []
-            report = reap_existing_runtime_processes(port, print_lines=reap_lines)
-            _print_reap_lines(reap_lines)
-            leftovers = [int(pid) for pid in list(report.get("remaining") or [])]
-            if leftovers:
+            if not _reap_until_clear(port):
                 print(
-                    "[negi] existing Negi process(es) refused to stop: "
-                    f"{', '.join(str(pid) for pid in leftovers)}; not starting a second instance",
-                    flush=True,
-                )
-                return 1
-            if not _wait_port_quiet(port):
-                print(
-                    f"[negi] port {port} still answers after the reaper finished; another server holds it",
+                    "[negi] an existing Negi process or the port refused to clear after retries; "
+                    "not starting a second instance",
                     flush=True,
                 )
                 return 1
