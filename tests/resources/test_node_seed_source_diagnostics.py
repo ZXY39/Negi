@@ -73,3 +73,37 @@ def test_pre_compaction_seed_source_defaults_to_empty() -> None:
     )
 
     assert payload["request_seed_source_before_compaction"] == ""
+
+
+def test_unservable_failure_names_the_pre_compaction_seed_source() -> None:
+    from main.runtime.react_loop import ReActToolLoop
+
+    exc = SimpleNamespace(
+        reason="no_candidate",
+        required_window_tokens=1930434,
+        largest_candidate_window_tokens=800000,
+    )
+
+    result = ReActToolLoop._node_turn_unservable_failure(
+        exc=exc,
+        diagnostics={
+            "estimated_total_tokens": 1930434,
+            "request_seed_source_before_compaction": "fallback_seed_misaligned",
+        },
+    )
+
+    assert "采纳来源=fallback_seed_misaligned" in str(result.blocking_reason)
+
+
+def test_unservable_failure_stays_quiet_without_a_seed_source() -> None:
+    from main.runtime.react_loop import ReActToolLoop
+
+    exc = SimpleNamespace(
+        reason="no_candidate",
+        required_window_tokens=10,
+        largest_candidate_window_tokens=5,
+    )
+
+    result = ReActToolLoop._node_turn_unservable_failure(exc=exc, diagnostics={})
+
+    assert "采纳来源=" not in str(result.blocking_reason)

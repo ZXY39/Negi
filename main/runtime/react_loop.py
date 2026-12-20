@@ -976,6 +976,14 @@ class ReActToolLoop:
                 parallel_tool_calls=(self._parallel_tool_calls_enabled if tool_schemas else None),
                 hop_ruler=hop_ruler,
             )
+            # 采纳结论跟着预检诊断走：帧只保留这份诊断字典，起不来（无模型调用）的那一跳
+            # 也因此留得下"被哪道门拒"，不会被压缩跳的 `same_turn_token_compacted` 盖掉。
+            token_preflight_diagnostics = {
+                **dict(token_preflight_diagnostics or {}),
+                'request_seed_source_before_compaction': str(
+                    request_seed_source_before_compaction or ''
+                ),
+            }
             adopted_compacted_baseline = self._node_send_baseline_after_compaction(
                 request_messages,
                 token_preflight_diagnostics,
@@ -7020,6 +7028,14 @@ class ReActToolLoop:
         return [f"压缩失败成员={'; '.join(parts)}"] if parts else []
 
     @staticmethod
+    def _seed_source_observations(info: dict[str, Any]) -> list[str]:
+        """终态正文里的采纳来源：压缩跳会把 `request_seed_source` 覆盖掉，读覆盖前那一格。"""
+        seed_source = str((info or {}).get("request_seed_source_before_compaction") or "").strip()
+        if not seed_source:
+            return []
+        return [f"采纳来源={seed_source}"]
+
+    @staticmethod
     def _token_preflight_failure(*, reason: str, diagnostics: dict[str, Any] | None = None) -> NodeFinalResult:
         """发送前预检拒发：运行时机械拒绝，不是模型的自愿阻塞声明。
 
@@ -7034,6 +7050,7 @@ class ReActToolLoop:
             f'预估={int(info.get("estimated_total_tokens") or info.get("final_estimate_tokens") or 0)}',
             f'本轮发送窗口={int(info.get("context_window_tokens") or 0)}',
             *ReActToolLoop._compression_skip_observations(info),
+            *ReActToolLoop._seed_source_observations(info),
         ]
         # 标记与观测值都写进 blocking_reason：错误行正文取 failure_text
         # （= blocking_reason 优先），心跳归类读的就是这一份。
@@ -7066,6 +7083,7 @@ class ReActToolLoop:
             f'请求要求窗口={int(getattr(exc, "required_window_tokens", 0) or 0)}',
             f'链上候选最大窗口={int(getattr(exc, "largest_candidate_window_tokens", 0) or 0)}',
             *ReActToolLoop._compression_skip_observations(info),
+            *ReActToolLoop._seed_source_observations(info),
         ]
         return NodeFinalResult(
             status='failed',
