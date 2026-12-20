@@ -879,10 +879,11 @@ class ReActToolLoop:
                 request_seed_message_count = 0
                 request_messages = list(assembled_request_messages)
                 seed_state_for_source = str(request_seed_state or '').strip()
-                if seed_state_for_source in {'', 'no_artifact'}:
+                seed_state_base = seed_state_for_source.partition(':')[0]
+                if seed_state_base in {'', 'no_artifact'}:
                     # 冷启动首轮：从未有过 actual-request artifact，合法链起点。
                     request_seed_source = 'chain_start_no_previous'
-                elif seed_state_for_source in {'ok', 'legacy_provider_shape'}:
+                elif seed_state_base in {'ok', 'legacy_provider_shape'}:
                     request_seed_source = 'fallback_seed_empty'
                 else:
                     request_seed_source = self._fallback_source_from_state(seed_state_for_source)
@@ -983,6 +984,7 @@ class ReActToolLoop:
                 'request_seed_source_before_compaction': str(
                     request_seed_source_before_compaction or ''
                 ),
+                'request_seed_state': str(request_seed_state or ''),
             }
             adopted_compacted_baseline = self._node_send_baseline_after_compaction(
                 request_messages,
@@ -11283,13 +11285,17 @@ class ReActToolLoop:
 
     @classmethod
     def _fallback_source_from_state(cls, seed_state: str) -> str:
-        return {
+        base, _, detail = str(seed_state or '').strip().partition(':')
+        label = {
             'no_artifact': 'fallback_no_artifact',
             'unreadable': 'fallback_seed_unreadable',
             'parse_fail': 'fallback_seed_parse_fail',
             'degraded': 'fallback_seed_degraded',
             'empty': 'fallback_seed_empty',
-        }.get(str(seed_state or '').strip(), 'fallback_no_artifact')
+        }.get(base, 'fallback_no_artifact')
+        # 详情（direct / row_missing / file_missing / read_error:…）跟着标签走：
+        # "读不出来"是哪种读不出来，排障时不必再猜。
+        return f'{label}:{detail}' if detail else label
 
     @classmethod
     def _adopt_fresh_turn_seed_scaffold(

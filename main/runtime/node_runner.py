@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import gzip
 import json
 import os
 import platform
@@ -1443,8 +1444,38 @@ class NodeRunner:
                     return [dict(item) for item in value if isinstance(item, dict)]
         return []
 
+    def _read_seed_artifact_directly(self, ref: str) -> tuple[str, str]:
+        """内容导航读不出来时按 artifact 行直读文件；返回（正文, 详情）。
+
+        种子是"上一份真实发出去的请求"，它能不能用不该由导航层的读限、包装层或
+        display 替换决定：这里只按 DB 行里的 path 读原始字节（gzip 按 content_encoding 解）。
+        """
+        artifact_id = str(ref or '').strip()
+        if not artifact_id.startswith('artifact:'):
+            return '', 'ref_not_artifact'
+        getter = getattr(self._store, 'get_artifact', None)
+        record = getter(artifact_id) if callable(getter) else None
+        if record is None:
+            return '', 'row_missing'
+        raw_path = str(getattr(record, 'path', '') or '').strip()
+        if not raw_path:
+            return '', 'row_without_path'
+        path = Path(raw_path)
+        if not path.is_file():
+            return '', 'file_missing'
+        try:
+            blob = path.read_bytes()
+            encoding = str(getattr(record, 'content_encoding', '') or '').strip().lower()
+            if encoding == 'gzip' or path.suffix == '.gz':
+                blob = gzip.decompress(blob)
+            return blob.decode('utf-8'), 'direct'
+        except Exception as exc:  # noqa: BLE001
+            return '', f'read_error:{type(exc).__name__}'
+
     # seed 状态随种子一起返回，供 react_loop 第一跳 adoption 落 request_seed_source 诊断；
     # ok / legacy_provider_shape 之外的状态都会映射为 fallback_* 的投影重组装轮。
+    # 导航读不出来时才带 `:<详情>`（direct / row_missing / file_missing / read_error:…）：
+    # 导航这条路的状态字面量保持原样，只有新增的直读兜底才把"哪种读不出来"带出去。
     def _latest_actual_request_seed_messages(
         self,
         *,
@@ -1461,21 +1492,25 @@ class NodeRunner:
             if not ref:
                 continue
             resolved = str(self._log_service.resolve_content_ref(ref) or '').strip()
+            suffix = ''
             if not resolved:
-                state = 'unreadable'
-                continue
+                resolved, detail = self._read_seed_artifact_directly(ref)
+                if not resolved:
+                    state = f'unreadable:{detail}'
+                    continue
+                suffix = f':{detail}'
             try:
                 parsed = json.loads(resolved)
             except Exception:
                 parsed = None
             if not isinstance(parsed, dict):
-                state = 'parse_fail'
+                state = f'parse_fail{suffix}'
                 continue
             persistence_mode = str(parsed.get('artifact_persistence_mode') or '').strip()
             if persistence_mode and persistence_mode != 'full':
                 # memory/disk guard 降级 artifact 不携带可回灌的请求体；
                 # 显式标记降级而不是静默返回空种子。
-                state = 'degraded'
+                state = f'degraded{suffix}'
                 continue
             # 内部形态 request_messages 优先：/responses wire 项（function_call 等）
             # 无 role，会被 adapter _convert_messages 静默丢弃，不能回灌；
@@ -1489,11 +1524,11 @@ class NodeRunner:
                         f'node seed resolved to token-compacted projection: {node.node_id} '
                         f'messages={len(message_list)} ref={ref}'
                     )
-                return message_list, 'ok'
+                return message_list, f'ok{suffix}'
             message_list = self._provider_input_messages_from_payload(parsed)
             if message_list:
-                return message_list, 'legacy_provider_shape'
-            state = 'empty'
+                return message_list, f'legacy_provider_shape{suffix}'
+            state = f'empty{suffix}'
         return [], state
 
     async def _notice_resume_messages(self, *, task, node: NodeRecord) -> list[dict[str, Any]]:
