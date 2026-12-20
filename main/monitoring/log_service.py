@@ -3637,6 +3637,10 @@ class TaskLogService:
             # 唤醒的 start_task 据此把静默锚点重算到唤醒时刻（消费后清空）。
             if 'stall_standby_disarmed_at' in payload:
                 current['stall_standby_disarmed_at'] = str(payload.get('stall_standby_disarmed_at') or '').strip()
+            # 暂停集合指纹：失速通知侧据此判断"这一档还要不要再提醒一次"。漏搬这一行
+            # 会让指纹永远写不进库，抑制整条失效（通知按每档重复发）。
+            if 'last_stall_pause_fingerprint' in payload:
+                current['last_stall_pause_fingerprint'] = str(payload.get('last_stall_pause_fingerprint') or '').strip()
             if 'task_temp_dir' in payload:
                 current['task_temp_dir'] = self._normalize_task_temp_dir(payload.get('task_temp_dir'))
             if 'dispatch_limits' in payload:

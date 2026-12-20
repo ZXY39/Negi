@@ -212,6 +212,25 @@ def test_intentional_pauses_are_not_actionable_stalls(tmp_path: Path) -> None:
         service.store.close()
 
 
+def test_pause_fingerprint_survives_runtime_meta_round_trip(tmp_path: Path) -> None:
+    """指纹必须真的落进运行元数据。
+
+    通知侧的抑制读的是 `read_task_runtime_meta`；写口按枚举键搬运，漏一行就会让
+    指纹永远写不进库，抑制整条失效（每档照发）。假 service 的通知用例拦不住这一层。
+    """
+    service = _service(tmp_path)
+    try:
+        _seed(service)
+        service.log_service.update_task_runtime_meta(TASK, last_stall_pause_fingerprint='abc123')
+        meta = service.log_service.read_task_runtime_meta(TASK) or {}
+        assert meta.get('last_stall_pause_fingerprint') == 'abc123'
+        service.log_service.update_task_runtime_meta(TASK, last_stall_notice_bucket_minutes=20)
+        meta = service.log_service.read_task_runtime_meta(TASK) or {}
+        assert meta.get('last_stall_pause_fingerprint') == 'abc123'
+    finally:
+        service.store.close()
+
+
 class _FakeLogService:
     def __init__(self, *, anchor: str) -> None:
         self._runtime_state = {'last_visible_output_at': anchor}
