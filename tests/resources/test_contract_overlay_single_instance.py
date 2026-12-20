@@ -268,11 +268,37 @@ def test_adopt_seed_fallback_sources() -> None:
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "prompt"},
     ]
-    # 头探针失败：跨 run 系统模板漂移
+    # system 首条每轮重渲（记忆基座/名册/日期）：头取当刻投影、尾取种子，不再整条回退。
     adopted, delta, source = _adopt(
         seed_request_messages=[
             {"role": "system", "content": "sys-v2"},
             {"role": "user", "content": "prompt"},
+            {"role": "assistant", "content": "a"},
+        ],
+        stable_messages=stable_records,
+    )
+    assert source == "scaffold_seed_head_refreshed"
+    assert adopted == [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "prompt"},
+        {"role": "assistant", "content": "a"},
+    ]
+    assert delta == []
+    # 身份记录漂移：不是同一个节点同一条链，整条回退。
+    adopted, delta, source = _adopt(
+        seed_request_messages=[
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "other-node-bootstrap"},
+            {"role": "assistant", "content": "a"},
+        ],
+        stable_messages=stable_records,
+    )
+    assert adopted is None and delta == [] and source == "fallback_seed_prefix_drift"
+    # legacy wire 形态（/responses 项无 role）：回灌会被 adapter 丢弃，整条回退。
+    adopted, delta, source = _adopt(
+        seed_request_messages=[
+            {"content": "sys"},
+            {"content": "prompt"},
             {"role": "assistant", "content": "a"},
         ],
         stable_messages=stable_records,
@@ -326,6 +352,39 @@ def test_adopt_seed_fallback_sources() -> None:
         max_derived_delta=4,
     )
     assert adopted is None and delta == [] and source == "fallback_seed_misaligned"
+
+
+def test_adopt_seed_refreshes_head_and_keeps_compacted_tail() -> None:
+    # U6：重启后 system 首条重渲（记忆基座/名册/日期），种子尾仍是压缩投影基线——
+    # 头取当刻投影、尾取种子，delta 只收投影超出覆盖点的新记录；整条回退会把全量账本
+    # 重新压一遍（实盘：3839 条 / 652 万字符 → 预估 1,908,132 token → 分片压缩）。
+    seed_records = [
+        {"role": "system", "content": "sys-old"},
+        {"role": "user", "content": "bootstrap-json"},
+        {"role": "assistant", "content": "summary-block"},
+        {"role": "assistant", "content": "assistant-last"},
+        {"role": "tool", "tool_call_id": "call-1", "name": "exec", "content": "latest-result"},
+    ]
+    stable_records = [
+        {"role": "system", "content": "sys-new"},
+        {"role": "user", "content": "bootstrap-json"},
+        *[{"role": "user", "content": f"old-row-{index}"} for index in range(600)],
+        {"role": "assistant", "content": "assistant-last"},
+        {"role": "tool", "tool_call_id": "call-1", "name": "exec", "content": "latest-result"},
+        {"role": "user", "content": "notice-after-restart"},
+    ]
+
+    adopted, derived_delta, source = _adopt(
+        seed_request_messages=seed_records,
+        stable_messages=stable_records,
+    )
+
+    assert source == "scaffold_seed_head_refreshed_with_delta"
+    assert adopted is not None
+    assert adopted[0] == {"role": "system", "content": "sys-new"}
+    assert adopted[1] == {"role": "user", "content": "bootstrap-json"}
+    assert adopted[2:] == seed_records[2:]
+    assert derived_delta == [{"role": "user", "content": "notice-after-restart"}]
 
 
 def test_adopt_seed_strips_trailing_image_overlay_record() -> None:

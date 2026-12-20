@@ -11219,6 +11219,31 @@ class ReActToolLoop:
             for left, right in zip(first_records, second_records)
         )
 
+    @classmethod
+    def _fresh_turn_seed_identity_matches(
+        cls,
+        seed_records: list[dict[str, Any]] | None,
+        stable_records: list[dict[str, Any]] | None,
+    ) -> bool:
+        """头漂移时唯一还要守的判据：这颗种子是不是同一个节点同一条链。
+
+        身份由首条 user 记录承担（bootstrap JSON 钉住 task_id / node_id / node_kind
+        与节点输入）；system 首条每轮重渲，不参与身份。前两条的角色必须对齐且非空，
+        legacy wire 形态（/responses 项无 role）在这里被拒。
+        """
+        seed = cls._prompt_message_records(seed_records)
+        stable = cls._prompt_message_records(stable_records)
+        if len(seed) < 2 or len(stable) < 2:
+            return False
+        for left, right in zip(seed[:2], stable[:2]):
+            left_role = str(left.get('role') or '').strip()
+            right_role = str(right.get('role') or '').strip()
+            if not left_role or left_role != right_role:
+                return False
+        return cls._fresh_turn_seed_normalized_value(
+            seed[1]
+        ) == cls._fresh_turn_seed_normalized_value(stable[1])
+
     @staticmethod
     def _is_content_open_image_overlay_record(record: dict[str, Any]) -> bool:
         content = record.get('content')
@@ -11258,8 +11283,11 @@ class ReActToolLoop:
 
         要求投影整体与 seed 结构等价会带来永久降级：投影（压缩块、工具正文外部化、
         归档 notice tail 重渲染）与发送侧形态必然在中段分叉。只校验两点：
-        - 头探针：前两条（system + 首条 user）归一化相等，拦截跨 run 模板漂移
-          与 legacy wire 形态 seed（/responses 项无 role，回灌 adapter 会被丢弃）；
+        - 头：前两条（system + 首条 user）归一化相等时整条沿用 seed；system 首条是
+          每轮重渲的活体（记忆基座、skill 名册、日期），漂移时头取当刻投影、尾仍取
+          seed——压缩投影基线因此跨重启可续。身份记录（首条 user，钉住 task/node/
+          kind 与输入）不一致、或 seed 是 legacy wire 形态（/responses 项无 role）才
+          拒，source 落 `fallback_seed_prefix_drift`。
         - 尾对齐（多锚点）：依次以 seed 尾部记录（剥契约/note/图像 overlay 尾迹后，
           不含 system 头）为锚，在投影末段窗口内自尾向前找覆盖点；投影超出覆盖点
           的记录（notice、恢复重放、当前 user 回合）即显式 delta。frame 投影滞后于
@@ -11276,8 +11304,12 @@ class ReActToolLoop:
         stable_records = cls._prompt_message_records(stable_messages)
         if not seed_records or not stable_records:
             return None, [], cls._fallback_source_from_state(seed_state)
+        head_source = ''
         if not cls._fresh_turn_seed_records_match(seed_records[:2], stable_records[:2]):
-            return None, [], 'fallback_seed_prefix_drift'
+            if not cls._fresh_turn_seed_identity_matches(seed_records, stable_records):
+                return None, [], 'fallback_seed_prefix_drift'
+            seed_records = [dict(stable_records[0]), dict(stable_records[1]), *seed_records[2:]]
+            head_source = '_head_refreshed'
         window_start = max(0, len(stable_records) - max_alignment_window)
         normalized_window = [
             cls._fresh_turn_seed_normalized_value(item)
@@ -11309,7 +11341,9 @@ class ReActToolLoop:
             ):
                 # delta 与 seed 尾段疑似重叠（锚点撞在重复记录上），换更早锚点。
                 continue
-            source = 'scaffold_seed_with_delta' if derived_delta else 'scaffold_seed'
+            source = ('scaffold_seed' + head_source) if not derived_delta else (
+                'scaffold_seed' + head_source + '_with_delta'
+            )
             return seed_records, derived_delta, source
         return None, [], 'fallback_seed_misaligned'
 

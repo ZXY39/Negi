@@ -230,7 +230,7 @@ Heartbeat / cron 不在主 CEO/frontdoor 路径上使用单独的短 `ceo_heartb
 
 ### 3.16 验收 bootstrap 定稿与回合尾块
 
-- 坑：验收节点的 bootstrap（`node.prompt`/`node.input`）若随每次交付刷新，就等于每轮搬走头探针的比对基准——头探针取投影首两条记录与 seed 前缀对齐（`_adopt_fresh_turn_seed_scaffold`），第二条正是 `_build_messages` 用 `node.prompt` 装成的 bootstrap user。基准一动，跨轮/跨重启的第一跳只能报 `fallback_seed_prefix_drift`，退回整段重建。
+- 坑：验收节点的 bootstrap（`node.prompt`/`node.input`）若随每次交付刷新，就等于每轮搬走身份记录——adoption 的头只认首条 user（`_build_messages` 用 `node.prompt` 装成的 bootstrap user，钉住 task/node/kind 与节点输入）；system 首条每轮重渲（记忆基座、名册、日期），漂移时头取当刻投影、尾仍取种子（`request_seed_source=scaffold_seed_head_refreshed*`）。身份记录一动，跨轮/跨重启的第一跳只能报 `fallback_seed_prefix_drift`，退回整段重建。
 - 不变量：验收 bootstrap 在 `create_acceptance_node` 一次定稿，之后没有任何写路径回写它（`_refresh_acceptance_node_metadata` 只维护 metadata）。每轮的变化量全部落在**只进本轮的尾块**里：交接通知（`_acceptance_handoff_message`）与重建尾块（`_acceptance_turn_tail`）都只给 `result_payload_ref` / `final_output_ref` + 按内联额度（`_NODE_MESSAGE_INLINE_CHAR_LIMIT`）交付的摘要——额度内整篇、超限才给头段并指回同一个 ref，正文的完整副本住在 ref 指向的 artifact 里，上下文里不堆历次全文；尾块是每轮重付的未缓存段，因此它的实际尺寸就是这套额度的成本（实盘提交摘要与打回反馈都落在额度内）；恢复指纹同样只认验收标准模板 + 提交载荷 ref。派发侧合同见 `main-task-runtime.md`「验收节点：提前创建、激活与握手重派发」。
 - 症状：验收节点上下文里堆着历次交付全文、或对已被取代的提交下结论 → 先确认 `node.prompt` 跨轮逐字节未变（变了就是刷新路径回写了 bootstrap），再看 `request_seed_source` 是否仍在 `scaffold_seed*`。
 
@@ -470,8 +470,8 @@ preflight 在节点端发送模型前就失败时：先看是否 `context_window
 schema churn 停止后命中仍低时，先比较相邻节点 actual-request artifact：
 
 - `actual_tool_schema_hash` 稳定但命中仍低 → 查 `provider_request_body.input` 是否停止 append-only；早期 `function_call` / `function_call_output` 记录被替换而非追加 → 按节点 request-scaffold 回归排查，而不是纯 tool-schema 问题。
-- `prompt_cache_key_hash` 不变但 restart/resume 后第一条节点请求 `actual_request_message_count` 骤降 → 先看该轮 `request_seed_source`：`fallback_*` / `same_turn_reassembled` 即回退已现形（种子缺失、guard 降级、头漂移或尾对齐失败），按对应原因排查；`scaffold_seed*` 仍骤降才是新回归，再比 `runtime_frame.messages` 与最新节点 `actual_request_ref.request_messages`。
-- 消费 append-notice 的第一条节点请求命中下降 → 预期行为是 adoption：请求以上一 artifact 的 `request_messages`（剥契约/note 后）为精确前缀、notice 作为派生 delta 追加在尾部（`request_seed_source=scaffold_seed_with_delta`）；前缀不成立时按 `request_seed_source` 的 fallback 原因排查。
+- `prompt_cache_key_hash` 不变但 restart/resume 后第一条节点请求 `actual_request_message_count` 骤降 → 先看该轮 `request_seed_source`：`fallback_*` / `same_turn_reassembled` 即回退已现形（种子缺失、guard 降级、身份记录漂移或尾对齐失败），按对应原因排查；`scaffold_seed*` 仍骤降才是新回归，再比 `runtime_frame.messages` 与最新节点 `actual_request_ref.request_messages`。
+- 消费 append-notice 的第一条节点请求命中下降 → 预期行为是 adoption：请求以上一 artifact 的 `request_messages`（剥契约/note 后）为精确前缀、notice 作为派生 delta 追加在尾部（`request_seed_source=scaffold_seed_with_delta`）；system 首条重渲时头取当刻投影、尾仍取种子（`scaffold_seed_head_refreshed*`）；前缀不成立时按 `request_seed_source` 的 fallback 原因排查。
 - append-notice 延迟拾取分两条通道排查：`_resume_react_state(...)` 里的 resume 初始拾取（恢复后的 `run_node(...)` 第一次普通 send 之前）；`react_loop.run(...)` 里的同 run 刷新（长 turn 在较早一次模型响应后收到新 notice 时的下一个普通 `before_model` 边界）。notice 在 run 中途送达且节点继续迭代时，先查第二条通道，再假设 resume 逻辑丢了消息。
 - 两条恢复通道职责分离：权威历史（`runtime_frame.messages` / `latest_runtime_messages_ref` / durable rebuild）负责 prompt 组装与 frame/展示；发送侧种子（最新 actual request 的内部形态 `request_messages`）只负责第一跳 adoption 前缀。若把 provider wire 形态的种子当权威节点历史喂回普通 prompt 组装，压缩块、运行时契约尾部与 tool-call 记录可能被重排——语义看似正确，但缓存命中大跌且没有 `token_compression`。同 run 迟到的 notice 无条件镜像进 delta 并追加到当前发送侧 scaffold（pending delta 为空时同样产出——工具轮之间到达的 notice 若只烤进投影历史，下一次 send 会因 delta 缺失退回投影重组装小请求）：不要仅从剥离的消息历史整体重建请求，也不要把 notice 插回已恢复的 `spawn_child_nodes` 或 tool-result 轮之前。
 - 权威历史通道本身不得被帧重写缩减：帧正文外置在 `messages_ref` 指向的 artifact，解析失败时 hydrate 出来的帧仍带着 `phase` / `tool_calls` 等元数据、只有 messages 为空。写帧的 `_runtime_frame_record` 因此只在携带正文时才换指针，空写入保留既有 `messages_ref` / `messages_count` 并落 WARN（保留规则归 `runtime-overview.md`「任务侧」）。看到 `request_seed_source=fallback_seed_*` 且当轮 `actual_request_message_count` 骤降时，先在 worker 日志 grep `keeping existing messages_ref` / `resolved to no messages`，判定是"指针读不出来"还是"投影本身变短"——下一步完全不同。
