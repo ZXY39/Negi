@@ -4557,7 +4557,7 @@ async def test_admin_skill_delete_endpoint_removes_files_and_syncs_catalog(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_admin_skill_delete_endpoint_rejects_running_task_usage(tmp_path: Path):
+async def test_admin_skill_delete_endpoint_allows_running_task_usage(tmp_path: Path):
     workspace = tmp_path / 'workspace'
     (workspace / 'skills').mkdir(parents=True, exist_ok=True)
     (workspace / 'tools').mkdir(parents=True, exist_ok=True)
@@ -4594,14 +4594,10 @@ async def test_admin_skill_delete_endpoint_rejects_running_task_usage(tmp_path: 
 
         response = client.delete('/api/resources/skills/demo_skill', params={'session_id': 'web:shared'})
 
-        assert response.status_code == 409
-        payload = response.json()['detail']
-        assert payload['code'] == 'skill_in_use'
-        assert payload['resource_id'] == 'demo_skill'
-        assert payload['usage']['tasks'][0]['task_id'] == 'task:busy-skill'
-        assert not payload['usage']['ceo_sessions']
-        assert (workspace / 'skills' / 'demo_skill').exists()
-        assert service.get_skill_resource('demo_skill') is not None
+        assert response.status_code == 200
+        assert response.json()['item']['skill_id'] == 'demo_skill'
+        assert not (workspace / 'skills' / 'demo_skill').exists()
+        assert service.get_skill_resource('demo_skill') is None
     finally:
         await service.close()
         manager.close()

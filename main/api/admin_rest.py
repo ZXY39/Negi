@@ -459,18 +459,6 @@ class _StandaloneResourceService:
     def _running_ceo_session_ids(self) -> list[str]:
         return []
 
-    def _skill_visible_roles_for_task(self, task: Any, skill_id: str) -> list[str]:
-        roles: list[str] = []
-        session_id = str(getattr(task, 'session_id', '') or 'web:shared').strip() or 'web:shared'
-        for actor_role in ('execution', 'inspection'):
-            visible_ids = {
-                str(getattr(item, 'skill_id', '') or '').strip()
-                for item in self.list_visible_skill_resources(actor_role=actor_role, session_id=session_id)
-            }
-            if skill_id in visible_ids:
-                roles.append(actor_role)
-        return roles
-
     def _tool_visible_roles_for_task(self, task: Any, tool_id: str) -> list[str]:
         roles: list[str] = []
         session_id = str(getattr(task, 'session_id', '') or 'web:shared').strip() or 'web:shared'
@@ -514,22 +502,6 @@ class _StandaloneResourceService:
             previews.append(f'任务：{task_text}')
         return f"{message} {' '.join(previews)}".strip()
 
-    def _skill_usage_summary(self, skill_id: str) -> dict[str, list[dict[str, Any]]]:
-        usage: dict[str, list[dict[str, Any]]] = {'tasks': [], 'ceo_sessions': []}
-        for task in self._running_task_records():
-            actor_roles = self._skill_visible_roles_for_task(task, skill_id)
-            if not actor_roles:
-                continue
-            usage['tasks'].append(
-                {
-                    'task_id': str(getattr(task, 'task_id', '') or '').strip(),
-                    'title': str(getattr(task, 'title', '') or '').strip(),
-                    'session_id': str(getattr(task, 'session_id', '') or '').strip(),
-                    'actor_roles': actor_roles,
-                }
-            )
-        return usage
-
     def _tool_usage_summary(self, tool_id: str) -> dict[str, list[dict[str, Any]]]:
         usage: dict[str, list[dict[str, Any]]] = {'tasks': [], 'ceo_sessions': []}
         for task in self._running_task_records():
@@ -545,20 +517,6 @@ class _StandaloneResourceService:
                 }
             )
         return usage
-
-    def _raise_if_skill_in_use(self, skill) -> None:
-        target_skill_id = str(getattr(skill, 'skill_id', '') or '').strip()
-        display_name = str(getattr(skill, 'display_name', '') or target_skill_id).strip() or target_skill_id
-        usage = self._skill_usage_summary(target_skill_id)
-        if not usage['tasks']:
-            return
-        raise _ResourceDeleteBlockedError(
-            code='skill_in_use',
-            message=self._format_usage_message(resource_label='Skill', display_name=display_name, usage=usage),
-            resource_kind='skill',
-            resource_id=target_skill_id,
-            usage=usage,
-        )
 
     def _raise_if_tool_in_use(self, record) -> None:
         target_tool_id = str(getattr(record, 'tool_id', '') or '').strip()
@@ -613,7 +571,6 @@ class _StandaloneResourceService:
         if skill is None:
             raise ValueError('skill_not_found')
         target_skill_id = str(skill.skill_id or '').strip()
-        self._raise_if_skill_in_use(skill)
         if self._resource_is_busy(ResourceKind.SKILL, target_skill_id):
             raise ValueError('skill_busy')
         before_state = self.capture_resource_tree_state()
@@ -822,7 +779,6 @@ def _resource_delete_http_error(exc: ValueError) -> HTTPException:
         elif code in {
             'skill_busy',
             'tool_busy',
-            'skill_in_use',
             'tool_in_use',
             'core_tool_disable_forbidden',
             'core_tool_delete_forbidden',

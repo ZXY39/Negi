@@ -1264,7 +1264,8 @@ Do not assume the browser has a second hidden RBAC source. For surfaced tools, t
 
 - **服务端把目录删除放进工作线程**（`MainRuntimeService._delete_ordered_paths` 经 `asyncio.to_thread` 调用），资源树刷新与治理收尾仍留在事件循环线程上。反过来的代价是整个 web 服务（含 websocket 推送与其它管理请求）在一次删除期间全部停摆。
 - **客户端不给删除请求设超时**（`ApiClient.deleteTool` / `deleteSkill` 传 `timeoutMs: 0`）。默认 10s 超时会把已经删成功的请求报成 `Request timeout`——实盘症状是"点删除弹 timeout，刷新后工具已经没了"。删除期间详情抽屉的按钮显示 `删除中...`，toast 是常驻的 spinner 并逐秒累计已用时间，没有关闭键：它是唯一的进度信号。这条预算管住所有时长由磁盘决定的删除车道，任务侧（`delete` / `clear_temp`，见「Task Hall Action Contract」）与渠道会话侧（见「CEO Session List Interaction Contract」的批量删除条目）同样传 `timeoutMs: 0`。
-- **失败判据是资源还在不在，不是请求顺不顺**。请求报错（断连、服务重启、用户切页）后前端回读一次列表复核，只有资源仍在才提示删除失败；请求成功返回才清选择并提示已删除。真正的业务拒绝（`tool_in_use` / `tool_busy` / `core_tool_delete_forbidden`，均 409）资源仍在，按失败提示。
+- **失败判据是资源还在不在，不是请求顺不顺**。请求报错（断连、服务重启、用户切页）后前端回读一次列表复核，只有资源仍在才提示删除失败；请求成功返回才清选择并提示已删除。真正的业务拒绝（工具侧 `tool_in_use` / `tool_busy` / `core_tool_delete_forbidden`，skill 侧 `skill_busy`，均 409）资源仍在，按失败提示。
+- **两类资源的删除闸门不对称**。工具删除会被在飞任务与在跑前门会话拦住（任一角色看得见它就抛 `tool_in_use`，判据与验证口径见 `tool-and-skill-system.md`「Provider Tool Surface」）；skill 删除不受在飞任务与会话影响，只剩 `_resource_is_busy` 那道文件系统闸（正文正被读时抛 `skill_busy`）。被删的 skill 名字离开可见集后，由下一跳的 `[RUNTIME_NOTICE]` 告知会话与节点，合同见 `tool-and-skill-system.md`「Pinned Static Declarations」。
 
 排查"删了但列表还在"：先看 `DELETE` 的响应体 `deleted_paths`，再看 `resources.tools` 计数是否下降，最后确认 `_resource_is_busy` 没有把这次删除挡在 409 上。删除对会话/节点 `tools[]` 的影响见 `tool-and-skill-system.md`「Provider Tool Surface」：删除流程在 `rmtree` 之前把该工具的 provider schema 抄进快照（`g3ku/resources/retired_schemas.py`），所以下一跳的 `tools[]` 与上一跳逐字节相同、可复用前缀不断，尾块用 `denied_tools` 点名它"这一跳调不动"。名字真正离开清单仍只在压缩/空闲这类重印点——删一次工具不该把身后整段正文的缓存重付一遍。
 
