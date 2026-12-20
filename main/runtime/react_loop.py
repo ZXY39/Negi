@@ -559,6 +559,9 @@ class ReActToolLoop:
         previous_actual_request_messages: list[dict[str, Any]] = []
         pending_request_delta_messages: list[dict[str, Any]] = []
         request_seed_source = ''
+        # 采纳结论在压缩那一跳会被 `same_turn_token_compacted` 覆盖；这一份留的是覆盖之前的
+        # 来源，"重启后第一跳被哪道门拒"才查得出来。
+        request_seed_source_before_compaction = ''
         request_seed_message_count = 0
         pending_content_open_image_payloads: list[dict[str, Any]] = []
         node_image_compaction_applied = False
@@ -883,6 +886,7 @@ class ReActToolLoop:
                     request_seed_source = 'fallback_seed_empty'
                 else:
                     request_seed_source = self._fallback_source_from_state(seed_state_for_source)
+            request_seed_source_before_compaction = str(request_seed_source or '')
             # 内容审查词替换的定稿点：只改模型面正文（工具结果与发起方消息），放在 token
             # 预检之前，压缩 helper 与实际发送读同一份正文。
             request_messages = apply_content_policy(request_messages)
@@ -1302,6 +1306,9 @@ class ReActToolLoop:
                     'actual_request_message_count': int(actual_request_diagnostics.get('actual_request_message_count') or 0),
                     'actual_tool_schema_hash': str(actual_request_diagnostics.get('actual_tool_schema_hash') or ''),
                     'request_seed_source': str(request_seed_source or ''),
+                    'request_seed_source_before_compaction': str(
+                        request_seed_source_before_compaction or ''
+                    ),
                     'request_seed_message_count': int(request_seed_message_count or 0),
                     'token_preflight_diagnostics': dict(token_preflight_diagnostics or {}),
                     'history_shrink_reason': str(history_shrink_reason or '').strip(),
@@ -1737,6 +1744,7 @@ class ReActToolLoop:
                     if str(item or '').strip()
                 ),
                 request_seed_source=str(request_seed_source or ''),
+                request_seed_source_before_compaction=str(request_seed_source_before_compaction or ''),
                 request_seed_message_count=int(request_seed_message_count or 0),
                 provider_request_meta=getattr(response, 'provider_request_meta', None),
                 provider_request_body=getattr(response, 'provider_request_body', None),
