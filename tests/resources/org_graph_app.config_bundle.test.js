@@ -161,6 +161,10 @@ function loadApp(apiClientOverrides = {}) {
             closeProjectSettingsDialog,
             openProjectSettingsDialog,
             confirmConfigBundleStickerExport,
+            openBundleSessionPicker,
+            closeBundleSessionPicker,
+            setAllBundleSessions,
+            confirmBundleSessionPicker,
         };`,
         context
     );
@@ -341,7 +345,7 @@ test("勾选态下不填任何口令就能导出，提交空口令", async () =>
     await app.submitConfigBundleExport();
 
     assert.deepEqual(plain(app.calls), [
-        ["export", { password: "", useProjectPassword: true, includeConfig: true, includeMemory: false, includePersona: false, includeStickers: false, includeResources: false, includeOutput: false, resourceSelection: null }],
+        ["export", { password: "", useProjectPassword: true, includeConfig: true, includeMemory: false, includePersona: false, includeStickers: false, includeResources: false, includeOutput: false, includeSessions: false, resourceSelection: null, sessionSelection: null }],
     ]);
     assert.equal(app.anchors.length, 1);
     assert.equal(app.toasts.at(-1).title, "配置包已生成");
@@ -369,7 +373,7 @@ test("自定义口令导出成功后按服务端返回的文件名触发下载�
     await app.submitConfigBundleExport();
 
     assert.deepEqual(plain(app.calls), [
-        ["export", { password: "secret-pass-123", useProjectPassword: false, includeConfig: true, includeMemory: false, includePersona: false, includeStickers: false, includeResources: false, includeOutput: false, resourceSelection: null }],
+        ["export", { password: "secret-pass-123", useProjectPassword: false, includeConfig: true, includeMemory: false, includePersona: false, includeStickers: false, includeResources: false, includeOutput: false, includeSessions: false, resourceSelection: null, sessionSelection: null }],
     ]);
     assert.equal(app.anchors.length, 1);
     assert.deepEqual(app.anchors[0].clicks, [
@@ -467,6 +471,7 @@ test("无在跑工作时确认后按原样导入并刷新页面", async () => {
             includeStickers: false,
             includeResources: false,
             includeOutput: false,
+            includeSessions: false,
             resourceSelection: null,
         }],
         ["reload"],
@@ -540,7 +545,7 @@ test("有在跑工作时必须勾选暂停才提交", async () => {
         "import",
         "bundle.g3kucb",
         "secret-pass-123",
-        { confirmRunningWork: true, currentPassword: "local-pass-1", includeConfig: true, includeMemory: false, includePersona: false, includeStickers: false, includeResources: false, includeOutput: false, resourceSelection: null },
+        { confirmRunningWork: true, currentPassword: "local-pass-1", includeConfig: true, includeMemory: false, includePersona: false, includeStickers: false, includeResources: false, includeOutput: false, includeSessions: false, resourceSelection: null },
     ]);
 });
 
@@ -570,9 +575,11 @@ test("勾上记忆才提交 includeMemory，提示按面报数", async () => {
         includeStickers: false,
         includeResources: false,
         includeOutput: false,
+        includeSessions: false,
         resourceSelection: null,
+        sessionSelection: null,
     }]);
-    assert.equal(app.toasts.at(-1).text, "共 9 个文件（配置 4、记忆 5、人设 0、表情包 0、技能与工具 0、产出 0）。下载已发起，取消保存则不会落盘；导入时输项目解锁密码。");
+    assert.equal(app.toasts.at(-1).text, "共 9 个文件（配置 4、记忆 5、人设 0、表情包 0、技能与工具 0、产出 0、会话 0）。下载已发起，取消保存则不会落盘；导入时输项目解锁密码。");
 });
 
 test("范围四颗都不勾时导出与导入都不提交", async () => {
@@ -607,7 +614,7 @@ test("只勾记忆时确认文案与载荷都按记忆面走", async () => {
         "import",
         "bundle.g3kucb",
         "secret-pass-123",
-        { confirmRunningWork: false, currentPassword: "local-pass-1", includeConfig: false, includeMemory: true, includePersona: false, includeStickers: false, includeResources: false, includeOutput: false, resourceSelection: null },
+        { confirmRunningWork: false, currentPassword: "local-pass-1", includeConfig: false, includeMemory: true, includePersona: false, includeStickers: false, includeResources: false, includeOutput: false, includeSessions: false, resourceSelection: null },
     ]);
 });
 
@@ -638,9 +645,11 @@ test("勾上人设才提交 includePersona，提示按六面报数", async () =>
         includeStickers: false,
         includeResources: false,
         includeOutput: false,
+        includeSessions: false,
         resourceSelection: null,
+        sessionSelection: null,
     }]);
-    assert.equal(app.toasts.at(-1).text, "共 8 个文件（配置 4、记忆 0、人设 4、表情包 0、技能与工具 0、产出 0）。下载已发起，取消保存则不会落盘；导入时输项目解锁密码。");
+    assert.equal(app.toasts.at(-1).text, "共 8 个文件（配置 4、记忆 0、人设 4、表情包 0、技能与工具 0、产出 0、会话 0）。下载已发起，取消保存则不会落盘；导入时输项目解锁密码。");
 });
 
 test("只勾人设时确认文案与载荷都按人设面走", async () => {
@@ -660,7 +669,7 @@ test("只勾人设时确认文案与载荷都按人设面走", async () => {
         "import",
         "bundle.g3kucb",
         "secret-pass-123",
-        { confirmRunningWork: false, currentPassword: "local-pass-1", includeConfig: false, includeMemory: false, includePersona: true, includeStickers: false, includeResources: false, includeOutput: false, resourceSelection: null },
+        { confirmRunningWork: false, currentPassword: "local-pass-1", includeConfig: false, includeMemory: false, includePersona: true, includeStickers: false, includeResources: false, includeOutput: false, includeSessions: false, resourceSelection: null },
     ]);
 });
 
@@ -807,9 +816,11 @@ test("勾上表情包才提交 includeStickers，提示按六面报数", async (
         includeStickers: true,
         includeResources: false,
         includeOutput: false,
+        includeSessions: false,
         resourceSelection: null,
+        sessionSelection: null,
     }]);
-    assert.equal(app.toasts.at(-1).text, "共 12 个文件（配置 4、记忆 0、人设 0、表情包 8、技能与工具 0、产出 0）。下载已发起，取消保存则不会落盘；导入时输项目解锁密码。");
+    assert.equal(app.toasts.at(-1).text, "共 12 个文件（配置 4、记忆 0、人设 0、表情包 8、技能与工具 0、产出 0、会话 0）。下载已发起，取消保存则不会落盘；导入时输项目解锁密码。");
 });
 
 test("只勾表情包不勾配置时不给任务暂停提示，直接导出", async () => {
@@ -908,7 +919,7 @@ test("只勾表情包时确认文案与载荷都按表情包面走", async () =>
         "import",
         "bundle.g3kucb",
         "secret-pass-123",
-        { confirmRunningWork: false, currentPassword: "local-pass-1", includeConfig: false, includeMemory: false, includePersona: false, includeStickers: true, includeResources: false, includeOutput: false, resourceSelection: null },
+        { confirmRunningWork: false, currentPassword: "local-pass-1", includeConfig: false, includeMemory: false, includePersona: false, includeStickers: true, includeResources: false, includeOutput: false, includeSessions: false, resourceSelection: null },
     ]);
 });
 
@@ -921,4 +932,69 @@ test("关窗回到入口菜单", () => {
     assert.equal(app.U.configBundleMenu.hidden, false);
     assert.equal(app.U.configBundleExportPanel.hidden, true);
     assert.equal(app.U.configBundleBack.hidden, true);
+});
+
+test("勾选会话后实时统计增量体积，并随导出一起提交", async () => {
+    const inputs = [];
+    const app = loadApp({
+        getConfigBundleSessions: async () => [
+            { session_key: "web:ceo-a", title: "本地会话", family: "local", has_transcript: true, files: 3, bytes: 2048 },
+            { session_key: "ext:qq-official-1:abc", title: "群会话", family: "channel", has_transcript: true, files: 5, bytes: 1048576 },
+        ],
+    });
+    app.U.configBundleExportSessions = new StubHTMLElement();
+    app.U.configBundleExportSessions.checked = true;
+    app.U.configBundleExportSessionsCount = new StubHTMLElement();
+    app.U.bundleSessionPickerBackdrop = new StubHTMLElement();
+    app.U.bundleSessionPickerDialog = new StubHTMLElement();
+    app.U.bundleSessionPickerCount = new StubHTMLElement();
+    app.U.bundleSessionPickerStatus = new StubHTMLElement();
+    app.U.bundleSessionPickerConfirm = new StubHTMLElement();
+    app.U.bundleSessionPickerList = { innerHTML: "", querySelectorAll: () => inputs };
+
+    await app.openBundleSessionPicker();
+    assert.equal(app.U.bundleSessionPickerBackdrop.hidden, false);
+
+    // 默认一颗不勾：全选之前计数是 0。
+    assert.equal(app.U.bundleSessionPickerCount.textContent, "已选 0 个会话 · 增加 0 B");
+
+    app.setAllBundleSessions(true);
+    assert.equal(app.U.bundleSessionPickerCount.textContent, "已选 2 个会话 · 增加 1.0 MB");
+
+    inputs.length = 0;
+    inputs.push(
+        { checked: true, dataset: { bundleSessionKey: "web:ceo-a" } },
+        { checked: true, dataset: { bundleSessionKey: "ext:qq-official-1:abc" } },
+    );
+    app.confirmBundleSessionPicker();
+    assert.equal(app.U.bundleSessionPickerBackdrop.hidden, true);
+    assert.equal(app.U.configBundleExportSessionsCount.textContent, "已选 2 个 · +1.0 MB");
+
+    await app.submitConfigBundleExport();
+    const exportCall = app.calls.find((call) => call[0] === "export");
+    assert.equal(exportCall[1].includeSessions, true);
+    assert.deepEqual(plain(exportCall[1].sessionSelection), ["web:ceo-a", "ext:qq-official-1:abc"]);
+});
+
+test("一个会话都不勾时不允许导出会话面", async () => {
+    const app = loadApp({ getConfigBundleSessions: async () => [] });
+    app.U.configBundleExportSessions = new StubHTMLElement();
+    app.U.configBundleExportSessions.checked = true;
+    app.U.configBundleExportSessionsCount = new StubHTMLElement();
+    app.U.bundleSessionPickerBackdrop = new StubHTMLElement();
+    app.U.bundleSessionPickerDialog = new StubHTMLElement();
+    app.U.bundleSessionPickerCount = new StubHTMLElement();
+    app.U.bundleSessionPickerStatus = new StubHTMLElement();
+    app.U.bundleSessionPickerConfirm = new StubHTMLElement();
+    app.U.bundleSessionPickerList = { innerHTML: "", querySelectorAll: () => [] };
+
+    await app.openBundleSessionPicker();
+    app.confirmBundleSessionPicker();
+
+    assert.equal(app.toasts.at(-1).title, "请至少勾选一个会话");
+    assert.equal(app.U.bundleSessionPickerBackdrop.hidden, false);
+
+    await app.submitConfigBundleExport();
+    assert.equal(app.toasts.at(-1).title, "请先选择要导出的会话");
+    assert.equal(app.calls.find((call) => call[0] === "export"), undefined);
 });

@@ -155,7 +155,7 @@
         return data.item || null;
     },
 
-    async exportConfigBundle({ password = "", useProjectPassword = true, includeConfig = true, includeMemory = false, includePersona = false, includeStickers = false, includeResources = false, includeOutput = false, resourceSelection = null } = {}) {
+    async exportConfigBundle({ password = "", useProjectPassword = true, includeConfig = true, includeMemory = false, includePersona = false, includeStickers = false, includeResources = false, includeOutput = false, includeSessions = false, resourceSelection = null, sessionSelection = null } = {}) {
         const body = {
             password,
             use_project_password: !!useProjectPassword,
@@ -165,12 +165,16 @@
             include_stickers: !!includeStickers,
             include_resources: !!includeResources,
             include_output: !!includeOutput,
+            include_sessions: !!includeSessions,
         };
         if (resourceSelection && typeof resourceSelection === "object") {
             body.resource_selection = {
                 skills: Array.isArray(resourceSelection.skills) ? resourceSelection.skills : [],
                 tools: Array.isArray(resourceSelection.tools) ? resourceSelection.tools : [],
             };
+        }
+        if (Array.isArray(sessionSelection)) {
+            body.session_selection = sessionSelection.map((item) => String(item || "")).filter(Boolean);
         }
         const data = await this._request("POST", "/api/bootstrap/config-bundle/export", {
             body,
@@ -202,6 +206,11 @@
         return data.item || null;
     },
 
+    async getConfigBundleSessions() {
+        const data = await this._request("GET", "/api/bootstrap/config-bundle/sessions", { timeoutMs: 20000 });
+        return Array.isArray(data.items) ? data.items : [];
+    },
+
     async cancelConfigBundle() {
         const data = await this.post("/api/bootstrap/config-bundle/cancel", {});
         return data.item || null;
@@ -210,7 +219,7 @@
     async importConfigBundle(
         file,
         password,
-        { confirmRunningWork = false, currentPassword = "", includeConfig = true, includeMemory = false, includePersona = false, includeStickers = false, includeResources = false, includeOutput = false, resourceSelection = null } = {},
+        { confirmRunningWork = false, currentPassword = "", includeConfig = true, includeMemory = false, includePersona = false, includeStickers = false, includeResources = false, includeOutput = false, includeSessions = false, resourceSelection = null } = {},
     ) {
         const formData = new FormData();
         formData.append("file", file);
@@ -223,6 +232,7 @@
         formData.append("include_stickers", includeStickers ? "true" : "false");
         formData.append("include_resources", includeResources ? "true" : "false");
         formData.append("include_output", includeOutput ? "true" : "false");
+        formData.append("include_sessions", includeSessions ? "true" : "false");
         if (resourceSelection && typeof resourceSelection === "object") {
             formData.append("resource_selection", JSON.stringify({
                 skills: Array.isArray(resourceSelection.skills) ? resourceSelection.skills : [],

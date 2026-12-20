@@ -913,6 +913,19 @@ const U = {
     configBundleImportResources: document.getElementById("config-bundle-import-resources"),
     configBundleImportOutput: document.getElementById("config-bundle-import-output"),
     configBundleExportResourcesCount: document.getElementById("config-bundle-export-resources-count"),
+    configBundleExportSessions: document.getElementById("config-bundle-export-sessions"),
+    configBundleImportSessions: document.getElementById("config-bundle-import-sessions"),
+    configBundleExportSessionsCount: document.getElementById("config-bundle-export-sessions-count"),
+    bundleSessionPickerBackdrop: document.getElementById("bundle-session-picker-backdrop"),
+    bundleSessionPickerDialog: document.getElementById("bundle-session-picker-dialog"),
+    bundleSessionPickerClose: document.getElementById("bundle-session-picker-close-btn"),
+    bundleSessionPickerCancel: document.getElementById("bundle-session-picker-cancel-btn"),
+    bundleSessionPickerConfirm: document.getElementById("bundle-session-picker-confirm-btn"),
+    bundleSessionPickerAll: document.getElementById("bundle-session-picker-all-btn"),
+    bundleSessionPickerInvert: document.getElementById("bundle-session-picker-invert-btn"),
+    bundleSessionPickerList: document.getElementById("bundle-session-picker-list"),
+    bundleSessionPickerCount: document.getElementById("bundle-session-picker-count"),
+    bundleSessionPickerStatus: document.getElementById("bundle-session-picker-status"),
     bundleResourcePickerBackdrop: document.getElementById("bundle-resource-picker-backdrop"),
     bundleResourcePickerDialog: document.getElementById("bundle-resource-picker-dialog"),
     bundleResourcePickerClose: document.getElementById("bundle-resource-picker-close-btn"),
@@ -11755,14 +11768,15 @@ function usesProjectBundlePassword() {
 }
 
 // 缺元素（未渲染/被裁掉）一律回默认值：配置在、其余面不在，与 HTML 的 checked 初始态一致。
-function bundleScopeState(configElement, memoryElement, personaElement, stickersElement, resourcesElement, outputElement) {
+function bundleScopeState(configElement, memoryElement, personaElement, stickersElement, resourcesElement, outputElement, sessionsElement) {
     const includeConfig = configElement ? configElement.checked !== false : true;
     const includeMemory = memoryElement ? memoryElement.checked === true : false;
     const includePersona = personaElement ? personaElement.checked === true : false;
     const includeStickers = stickersElement ? stickersElement.checked === true : false;
     const includeResources = resourcesElement ? resourcesElement.checked === true : false;
     const includeOutput = outputElement ? outputElement.checked === true : false;
-    return { includeConfig, includeMemory, includePersona, includeStickers, includeResources, includeOutput };
+    const includeSessions = sessionsElement ? sessionsElement.checked === true : false;
+    return { includeConfig, includeMemory, includePersona, includeStickers, includeResources, includeOutput, includeSessions };
 }
 
 function configBundleExportScopes() {
@@ -11773,6 +11787,7 @@ function configBundleExportScopes() {
         U.configBundleExportStickers,
         U.configBundleExportResources,
         U.configBundleExportOutput,
+        U.configBundleExportSessions,
     );
 }
 
@@ -11784,6 +11799,7 @@ function configBundleImportScopes() {
         U.configBundleImportStickers,
         U.configBundleImportResources,
         U.configBundleImportOutput,
+        U.configBundleImportSessions,
     );
 }
 
@@ -11795,6 +11811,7 @@ function bundleScopeLabels(scopes) {
         scopes.includeStickers ? "表情包" : "",
         scopes.includeResources ? "技能与工具" : "",
         scopes.includeOutput ? "产出" : "",
+        scopes.includeSessions ? "会话" : "",
     ].filter(Boolean).join("、");
 }
 
@@ -11804,8 +11821,9 @@ function bundleScopeSummary(item) {
     const stickers = Number(item?.sticker_entry_count || 0);
     const resources = Number(item?.resource_entry_count || 0);
     const output = Number(item?.output_entry_count || 0);
-    if (!memory && !persona && !stickers && !resources && !output) return "";
-    return `（配置 ${Number(item?.config_entry_count || 0)}、记忆 ${memory}、人设 ${persona}、表情包 ${stickers}、技能与工具 ${resources}、产出 ${output}）`;
+    const sessions = Number(item?.session_entry_count || 0);
+    if (!memory && !persona && !stickers && !resources && !output && !sessions) return "";
+    return `（配置 ${Number(item?.config_entry_count || 0)}、记忆 ${memory}、人设 ${persona}、表情包 ${stickers}、技能与工具 ${resources}、产出 ${output}、会话 ${sessions}）`;
 }
 
 function resetBundleScopeCheckboxes() {
@@ -11823,11 +11841,15 @@ function resetBundleScopeCheckboxes() {
         U.configBundleImportResources,
         U.configBundleExportOutput,
         U.configBundleImportOutput,
+        U.configBundleExportSessions,
+        U.configBundleImportSessions,
     ].forEach((element) => {
         if (element) element.checked = false;
     });
     bundleResourceSelection = { skills: [], tools: [] };
     syncBundleResourceCount();
+    bundleSessionSelection = [];
+    syncBundleSessionCount();
 }
 
 function syncConfigBundlePasswordField() {
@@ -12219,6 +12241,128 @@ function confirmBundleResourcePicker() {
     closeBundleResourcePicker();
 }
 
+// ---- 会话选择窗口（导出侧）-------------------------------------------------
+// 默认一颗不勾；勾选变化时实时统计这一面会让包变大多少。
+let bundleSessionSelection = [];
+let bundleSessionPickerItemsCache = [];
+
+function bundleSessionPickerItems() {
+    return (Array.isArray(bundleSessionPickerItemsCache) ? bundleSessionPickerItemsCache : []).map((item) => ({
+        key: String(item?.session_key || "").trim(),
+        title: String(item?.title || "").trim(),
+        family: String(item?.family || "").trim(),
+        hasTranscript: !!item?.has_transcript,
+        hasRegistry: !!item?.has_registry,
+        domainKey: String(item?.domain_key || "").trim(),
+        files: Number(item?.files || 0),
+        bytes: Number(item?.bytes || 0),
+    })).filter((item) => item.key);
+}
+
+function bundleSessionSelectionBytes() {
+    const bytesByKey = new Map(bundleSessionPickerItems().map((item) => [item.key, item.bytes]));
+    return bundleSessionSelection.reduce((total, key) => total + Number(bytesByKey.get(key) || 0), 0);
+}
+
+function syncBundleSessionCount() {
+    if (!U.configBundleExportSessionsCount) return;
+    const count = bundleSessionSelection.length;
+    U.configBundleExportSessionsCount.textContent = count
+        ? `已选 ${count} 个 · +${formatFileSize(bundleSessionSelectionBytes()) || "0 B"}`
+        : "";
+}
+
+function syncBundleSessionPickerSummary() {
+    if (U.bundleSessionPickerCount) {
+        const bytes = formatFileSize(bundleSessionSelectionBytes()) || "0 B";
+        U.bundleSessionPickerCount.textContent = `已选 ${bundleSessionSelection.length} 个会话 · 增加 ${bytes}`;
+    }
+    if (U.bundleSessionPickerConfirm) U.bundleSessionPickerConfirm.disabled = false;
+}
+
+function renderBundleSessionPicker() {
+    if (!U.bundleSessionPickerList) return;
+    const selected = new Set(bundleSessionSelection);
+    U.bundleSessionPickerList.innerHTML = bundleSessionPickerItems().map((item) => `
+        <label class="ui-checkbox-row bundle-resource-picker-item">
+            <input class="ui-checkbox-input" type="checkbox" data-bundle-session-key="${esc(item.key)}"${selected.has(item.key) ? " checked" : ""}>
+            <span class="ui-checkbox-box" aria-hidden="true"></span>
+            <span class="bundle-resource-picker-item-name">${esc(item.title || item.key)}</span>
+            <span class="bundle-resource-picker-item-id">${esc(item.family === "channel" ? "渠道" : "本地")}${item.hasTranscript ? "" : " · 无历史"}</span>
+            <span class="bundle-resource-picker-item-id">${esc(formatFileSize(item.bytes) || "0 B")}</span>
+        </label>`).join("");
+    syncBundleSessionPickerSummary();
+}
+
+function readBundleSessionPickerDom() {
+    const next = [];
+    U.bundleSessionPickerList?.querySelectorAll("input[data-bundle-session-key]").forEach((input) => {
+        if (!input.checked) return;
+        const key = String(input.dataset.bundleSessionKey || "").trim();
+        if (key && !next.includes(key)) next.push(key);
+    });
+    return next;
+}
+
+function setAllBundleSessions(checked) {
+    bundleSessionSelection = checked ? bundleSessionPickerItems().map((item) => item.key) : [];
+    renderBundleSessionPicker();
+}
+
+function invertBundleSessions() {
+    const selected = new Set(readBundleSessionPickerDom());
+    bundleSessionSelection = bundleSessionPickerItems().map((item) => item.key).filter((key) => !selected.has(key));
+    renderBundleSessionPicker();
+}
+
+function isBundleSessionPickerOpen() {
+    return !!U.bundleSessionPickerBackdrop && !U.bundleSessionPickerBackdrop.hidden;
+}
+
+function closeBundleSessionPicker({ revert = false } = {}) {
+    if (!U.bundleSessionPickerBackdrop) return;
+    U.bundleSessionPickerBackdrop.hidden = true;
+    U.bundleSessionPickerBackdrop.classList.remove("is-open");
+    if (revert && U.configBundleExportSessions) U.configBundleExportSessions.checked = false;
+    syncBundleSessionCount();
+}
+
+async function openBundleSessionPicker() {
+    if (!U.bundleSessionPickerBackdrop) {
+        if (U.configBundleExportSessions) U.configBundleExportSessions.checked = false;
+        return;
+    }
+    U.bundleSessionPickerBackdrop.hidden = false;
+    U.bundleSessionPickerBackdrop.classList.add("is-open");
+    if (U.bundleSessionPickerStatus) {
+        U.bundleSessionPickerStatus.hidden = false;
+        U.bundleSessionPickerStatus.textContent = "正在读取会话清单与体积…";
+    }
+    if (U.bundleSessionPickerConfirm) U.bundleSessionPickerConfirm.disabled = true;
+    if (U.bundleSessionPickerList) U.bundleSessionPickerList.innerHTML = "";
+    window.requestAnimationFrame(() => U.bundleSessionPickerDialog?.focus?.());
+    try {
+        const items = await ApiClient.getConfigBundleSessions();
+        if (!isBundleSessionPickerOpen()) return;
+        bundleSessionPickerItemsCache = Array.isArray(items) ? items : [];
+        if (U.bundleSessionPickerStatus) U.bundleSessionPickerStatus.hidden = true;
+        renderBundleSessionPicker();
+    } catch (error) {
+        closeBundleSessionPicker({ revert: true });
+        showToast({ title: "读取会话失败", text: projectSettingsErrorText(error), kind: "error" });
+    }
+}
+
+function confirmBundleSessionPicker() {
+    const next = readBundleSessionPickerDom();
+    if (!next.length) {
+        showToast({ title: "请至少勾选一个会话", text: "一颗都不勾时请取消，而不是导出一个空的会话面。", kind: "error" });
+        return;
+    }
+    bundleSessionSelection = next;
+    closeBundleSessionPicker();
+}
+
 function confirmConfigBundleStickerExport() {
     if (!U.configBundleExportStickers?.checked) return;
     openConfirm({
@@ -12260,6 +12404,10 @@ async function submitConfigBundleExport() {
     }
     if (scopes.includeResources && bundleResourceSelectionCount() === 0) {
         showToast({ title: "请先选择要导出的技能与工具", kind: "error" });
+        return;
+    }
+    if (scopes.includeSessions && bundleSessionSelection.length === 0) {
+        showToast({ title: "请先选择要导出的会话", kind: "error" });
         return;
     }
     const password = useProject ? "" : String(U.configBundleExportPassword?.value || "");
@@ -12314,7 +12462,9 @@ async function runConfigBundleExport({ useProject, scopes, scopeLabels, password
             includeStickers: scopes.includeStickers,
             includeResources: scopes.includeResources,
             includeOutput: scopes.includeOutput,
+            includeSessions: scopes.includeSessions,
             resourceSelection: scopes.includeResources ? bundleResourceSelection : null,
+            sessionSelection: scopes.includeSessions ? bundleSessionSelection : null,
         });
         downloadConfigBundleFile(item?.filename);
         clearConfigBundleInputs();
@@ -12568,6 +12718,7 @@ async function openConfigBundleImportConfirm({ file, password, scopes, scopeLabe
                         includeStickers: scopes.includeStickers,
                         includeResources: scopes.includeResources,
                         includeOutput: scopes.includeOutput,
+                        includeSessions: scopes.includeSessions,
                         resourceSelection: scopes.includeResources ? resourceSelection : null,
                     });
                 } catch (error) {
@@ -15556,6 +15707,26 @@ function bindProjectSettings() {
     U.bundleResourcePickerInvert?.addEventListener("click", () => invertBundleResources());
     U.bundleResourcePickerBackdrop?.addEventListener("click", (e) => {
         if (e.target === U.bundleResourcePickerBackdrop) closeBundleResourcePicker({ revert: true });
+    });
+    U.configBundleExportSessions?.addEventListener("change", () => {
+        if (U.configBundleExportSessions?.checked) {
+            void openBundleSessionPicker();
+        } else {
+            bundleSessionSelection = [];
+            syncBundleSessionCount();
+        }
+    });
+    U.bundleSessionPickerClose?.addEventListener("click", () => closeBundleSessionPicker({ revert: true }));
+    U.bundleSessionPickerCancel?.addEventListener("click", () => closeBundleSessionPicker({ revert: true }));
+    U.bundleSessionPickerConfirm?.addEventListener("click", () => confirmBundleSessionPicker());
+    U.bundleSessionPickerAll?.addEventListener("click", () => setAllBundleSessions(true));
+    U.bundleSessionPickerInvert?.addEventListener("click", () => invertBundleSessions());
+    U.bundleSessionPickerList?.addEventListener("change", () => {
+        bundleSessionSelection = readBundleSessionPickerDom();
+        syncBundleSessionPickerSummary();
+    });
+    U.bundleSessionPickerBackdrop?.addEventListener("click", (e) => {
+        if (e.target === U.bundleSessionPickerBackdrop) closeBundleSessionPicker({ revert: true });
     });
     U.bundleImportPreviewClose?.addEventListener("click", () => closeBundleImportPreviewDialog());
     U.bundleImportPreviewCancel?.addEventListener("click", () => closeBundleImportPreviewDialog());
