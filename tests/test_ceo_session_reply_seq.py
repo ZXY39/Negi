@@ -424,3 +424,32 @@ def test_empty_text_message_end_publishes_catalog_patch(tmp_path, monkeypatch) -
     assert patches, "空正文 message_end 之后也必须刷新会话目录（is_running=false）"
 
 
+# -- S8：被补充消息接管收尾的那一轮不推进序号 --------------------------------
+
+
+@pytest.mark.asyncio
+async def test_follow_up_interrupt_turn_does_not_bump_reply_seq(tmp_path) -> None:
+    key = "web:reply-seq-s8"
+    session = _runtime_session(tmp_path, key)
+
+    # 操作者自己的补充消息在工具批次边界接管了这一轮：落下来的是同一轮的半截正文。
+    session._last_follow_up_interrupt = True
+    await _persist_turn(
+        session,
+        UserInputMessage(content="被打断的那一轮", metadata={"_transcript_turn_id": "turn-s8-a"}),
+        "半截正文",
+    )
+    reloaded = _reload(tmp_path, key)
+    assert [row["role"] for row in reloaded.messages].count("assistant") == 1
+    assert ceo_session_reply_seq(reloaded) == 0
+
+    # 补充消息起的下一轮是真回复，照常 +1。
+    session._last_follow_up_interrupt = False
+    await _persist_turn(
+        session,
+        UserInputMessage(content="插话", metadata={"_transcript_turn_id": "turn-s8-b"}),
+        "对插话的回答",
+    )
+    assert ceo_session_reply_seq(_reload(tmp_path, key)) == 1
+
+

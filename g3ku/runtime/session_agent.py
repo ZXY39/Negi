@@ -4001,9 +4001,11 @@ class RuntimeAgentSession:
                 if turn_id
                 else None
             )
-            if self._state.session_key.startswith("web:"):
+            if self._state.session_key.startswith("web:") and not self._resolve_follow_up_interrupt():
                 # 一条可见回复落盘 = 未读序号 +1；覆盖暂停归档行也算（正文确实变了）。
                 # 必须与这条 assistant 行同一次 save：失败只记日志，不能打断回合。
+                # 在工具批次边界被操作者自己的补充消息接管收尾的这一轮不推进：落下来的
+                # 是同一轮的半截正文，不是别人发来的新消息。
                 from g3ku.runtime.web_ceo_sessions import bump_ceo_session_reply_seq
 
                 try:
