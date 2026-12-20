@@ -204,8 +204,19 @@ def _task_stall_lines(event: dict[str, Any], retrieval_parts: list[str]) -> list
             f"- Task {title} ({task_id}) is waiting for the worker to come back",
             "  Reason: worker_unavailable",
         ]
+    paused_nodes = [item for item in list(event.get("paused_nodes") or []) if isinstance(item, dict)]
+    rendered_paused = [
+        f"{_non_empty_text(item.get('node_id'))} ({_non_empty_text(item.get('pause_reason')) or 'manual'})"
+        for item in paused_nodes
+        if _non_empty_text(item.get('node_id'))
+    ]
     lines = [
-        f"- Task {title} ({task_id}) may be stalled",
+        # 有暂停节点时点名原因：这一档的出口是评估暂停原因，不是去查进度或工具卡住。
+        (
+            f"- Task {title} ({task_id}) is not progressing: {len(rendered_paused)} node(s) are paused"
+            if rendered_paused
+            else f"- Task {title} ({task_id}) may be stalled"
+        ),
         f"  Reason: {stall_reason}",
         f"  Silent for: {stalled_minutes} min",
         f"  Trigger bucket: {bucket_minutes} min",
@@ -219,15 +230,8 @@ def _task_stall_lines(event: dict[str, Any], retrieval_parts: list[str]) -> list
     perf_summary = _non_empty_text(event.get("perf_window_summary"))
     if perf_summary:
         lines.append(f"  Perf in stall window: {perf_summary}")
-    paused_nodes = [item for item in list(event.get("paused_nodes") or []) if isinstance(item, dict)]
-    if paused_nodes:
-        rendered = [
-            f"{_non_empty_text(item.get('node_id'))} ({_non_empty_text(item.get('pause_reason')) or 'manual'})"
-            for item in paused_nodes
-            if _non_empty_text(item.get('node_id'))
-        ]
-        if rendered:
-            lines.append(f"  Paused nodes: {', '.join(rendered)}")
+    if rendered_paused:
+        lines.append(f"  Paused nodes: {', '.join(rendered_paused)}")
     lines.extend(_task_stall_detail_lines(event.get("stall_detail")))
     return lines
 

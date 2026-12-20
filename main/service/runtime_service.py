@@ -248,6 +248,7 @@ from main.service.task_stall_callback import (
     TASK_STALL_REASON_CANCEL_REQUESTED,
     TASK_STALL_REASON_DESIGNED_IDLE,
     TASK_STALL_REASON_MISSING_TASK,
+    TASK_STALL_REASON_NODES_PAUSED,
     TASK_STALL_REASON_NOT_IN_PROGRESS,
     TASK_STALL_REASON_SUSPECTED_STALL,
     TASK_STALL_REASON_USER_PAUSED,
@@ -3122,6 +3123,33 @@ class MainRuntimeService:
     # 树会把父节点标成「已暂停·子树 N 在跑」，回执也会带 descendants_still_running。
     _CASCADE_DEFAULT_ACTIONS = frozenset({'pause'})
 
+    # 有意暂停：会话自己停的与操作员手动停的。失速判定里它们不算卡住，回执里也只陈述事实。
+    _INTENTIONAL_PAUSE_REASONS = frozenset({'agent', 'manual'})
+
+    def list_paused_nodes(self, task_id: str) -> list[dict[str, Any]]:
+        """任务里仍非终态、且带暂停位的节点（暂停请求与已落地都算）。
+
+        节点行是暂停位的唯一事实源，台账行只补 remark。终态节点不算：已被
+        fail/success 收掉的暂停位不会挡住任何东西，把它算进来就是虚报。
+        """
+        normalized = self.normalize_task_id(task_id)
+        rows: list[dict[str, Any]] = []
+        for node in self.list_nodes(normalized):
+            if str(node.status or '').strip().lower() in {'success', 'failed'}:
+                continue
+            if not (bool(node.is_paused) or bool(node.pause_requested)):
+                continue
+            pause_row = self.store.get_task_node_pause(node.node_id)
+            rows.append({
+                'node_id': str(node.node_id or '').strip(),
+                'node_kind': str(node.node_kind or 'execution').strip().lower(),
+                'status': str(node.status or '').strip(),
+                'pause_reason': str(node.pause_reason or '').strip().lower() or 'manual',
+                'remark': str(getattr(pause_row, 'remark', '') or '').strip(),
+            })
+        rows.sort(key=lambda item: item['node_id'])
+        return rows
+
     @classmethod
     def _resolve_control_cascade(cls, action: str, cascade: bool | None) -> bool:
         """把三态 cascade（未声明 / true / false）收敛成布尔。
@@ -3936,6 +3964,94 @@ class MainRuntimeService:
             )
         return self.get_node(normalized_node_id)
 
+    # 回执里的暂停清单按原因分组、每组限量：总量与节点数脱钩，50 颗暂停节点
+    # 也不会把回执撑成几千字（每次调用都要重读一遍）。
+    _PAUSED_NODES_RECEIPT_ID_LIMIT = 5
+    _PAUSED_NODES_RECEIPT_REMARK_LIMIT = 60
+    _PAUSED_NODES_RECEIPT_REMARK_COUNT = 3
+    # 刚停下的那一次不回执"还有节点暂停"：自己停的立刻被告知卡住是自相矛盾的噪声。
+    _PAUSED_NODES_RECEIPT_SILENT_ACTIONS = frozenset({'pause', 'keep_paused'})
+    # 备注只对 error / manual 两档给：这两档的恢复决策要看备注，其余档位的备注
+    # 是会话自己写的说明，回执里重复一遍只会撑大每次调用的读数。
+    _PAUSED_NODES_RECEIPT_REMARK_REASONS = frozenset({'error', 'manual'})
+    _PAUSE_REASON_RECEIPT_HINTS = {
+        'agent': '会话自己停的，通常在等用户答复：先确认答复是否已到，再决定是否恢复。',
+        'manual': '操作员手动停的：未经用户明确同意不要恢复。',
+        'error': '异常暂停：恢复前先读该节点的错误，确认不会重撞同一故障。',
+        'task': '任务级暂停留下的标记：节点级 resume 会被 task_paused 拒绝，要恢复请只给 task_id + action=resume 恢复任务本身。',
+    }
+    _PAUSE_REASON_RECEIPT_FALLBACK_HINT = '暂停原因不在已知档位：先读该节点详情再决定。'
+
+    def _annotate_paused_nodes_receipt(
+        self,
+        task_id: str,
+        payload: Any,
+        *,
+        actions: set[str],
+    ) -> Any:
+        """回执附加「本任务还有哪些非终态节点挂着暂停位」。
+
+        只陈述事实与各档出口，不下"任务卡住了"的结论：有意暂停是常态，断言卡住
+        会把模型推向擅自恢复操作员的暂停（见 main-task-runtime.md「Node-Level Pause
+        and Recovery」）。
+        """
+        if not isinstance(payload, dict) or not bool(payload.get('ok')):
+            return payload
+        if actions and actions <= self._PAUSED_NODES_RECEIPT_SILENT_ACTIONS:
+            return payload
+        normalized = self.normalize_task_id(task_id)
+        task = self.get_task(normalized)
+        if task is None or str(task.status or '').strip().lower() != 'in_progress':
+            return payload
+        paused = self.list_paused_nodes(normalized)
+        if not paused:
+            return payload
+        by_reason: dict[str, dict[str, Any]] = {}
+        for item in paused:
+            reason = str(item.get('pause_reason') or 'manual')
+            group = by_reason.setdefault(
+                reason,
+                {'count': 0, 'node_ids': [], 'acceptance': 0, 'remarks': []},
+            )
+            group['count'] = int(group['count']) + 1
+            if len(group['node_ids']) < self._PAUSED_NODES_RECEIPT_ID_LIMIT:
+                group['node_ids'].append(str(item.get('node_id') or ''))
+            if str(item.get('node_kind') or '') == 'acceptance':
+                group['acceptance'] = int(group['acceptance']) + 1
+            remark = str(item.get('remark') or '').strip()
+            if (
+                remark
+                and reason in self._PAUSED_NODES_RECEIPT_REMARK_REASONS
+                and len(group['remarks']) < self._PAUSED_NODES_RECEIPT_REMARK_COUNT
+            ):
+                clipped = remark[: self._PAUSED_NODES_RECEIPT_REMARK_LIMIT]
+                if clipped not in group['remarks']:
+                    group['remarks'].append(clipped)
+        acceptance_total = sum(int(group['acceptance']) for group in by_reason.values())
+        lines = [
+            f'本任务仍有 {len(paused)} 颗非终态节点处于暂停状态，不会自行恢复'
+            '（通知复派、等待图唤醒与验收握手派发都会跳过暂停节点）。'
+        ]
+        for reason in sorted(by_reason):
+            group = by_reason[reason]
+            listed = ', '.join(group['node_ids'])
+            hidden = int(group['count']) - len(group['node_ids'])
+            if hidden > 0:
+                listed = f'{listed} …（另有 {hidden} 颗未列出）'
+            hint = self._PAUSE_REASON_RECEIPT_HINTS.get(reason, self._PAUSE_REASON_RECEIPT_FALLBACK_HINT)
+            line = f"{reason} {group['count']} 颗（{hint}）：{listed}"
+            if group['remarks']:
+                line = f"{line}；备注：{' / '.join(group['remarks'])}"
+            lines.append(line)
+        if acceptance_total:
+            lines.append(f'其中 {acceptance_total} 颗是验收节点：最终验收握手会一直等它，任务无法收口。')
+        payload['paused_nodes'] = {
+            'count': len(paused),
+            'by_reason': by_reason,
+            'notice': '\n'.join(lines),
+        }
+        return payload
+
     async def control_nodes(
         self,
         task_id: str,
@@ -3946,7 +4062,36 @@ class MainRuntimeService:
         cascade: bool | None = None,
         targets: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """节点控制入口。`cascade=None` 表示调用方没表态：`pause` 按级联处理。
+        """节点控制入口，回执按 `_annotate_paused_nodes_receipt` 附加暂停清单。"""
+        result = await self._control_nodes_dispatch(
+            task_id,
+            node_ids,
+            action,
+            remark=remark,
+            cascade=cascade,
+            targets=targets,
+        )
+        requested = {
+            str(item.get('action') or '').strip().lower()
+            for item in list(targets or [])
+            if isinstance(item, dict)
+        } if isinstance(targets, list) and list(targets) else set()
+        if not requested:
+            single = str(action or '').strip().lower()
+            requested = {single} if single else set()
+        return self._annotate_paused_nodes_receipt(task_id, result, actions=requested)
+
+    async def _control_nodes_dispatch(
+        self,
+        task_id: str,
+        node_ids: list[str],
+        action: str,
+        *,
+        remark: str = '',
+        cascade: bool | None = None,
+        targets: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """节点控制实现。`cascade=None` 表示调用方没表态：`pause` 按级联处理。
 
         暂停的默认作用域是整棵子树（"停掉这条分支"）；显式 `cascade=False`
         只停该节点本身，回执会列出仍在执行的存活后代。
@@ -9095,6 +9240,15 @@ class MainRuntimeService:
         if self.execution_mode == 'web':
             if not self.is_worker_online():
                 return TASK_STALL_REASON_WORKER_UNAVAILABLE
+        paused_nodes = self.list_paused_nodes(task.task_id)
+        if paused_nodes and all(
+            str(item.get('pause_reason') or '') in self._INTENTIONAL_PAUSE_REASONS
+            for item in paused_nodes
+        ):
+            # 整棵树的暂停都是有意为之（会话自己停的 / 操作员手动停的）：这不是失速，
+            # 反复提醒只会把模型推向擅自恢复操作员的暂停。含 error 等其他档位时仍按
+            # 失速走，由通知侧的暂停集合指纹控制重复次数。
+            return TASK_STALL_REASON_NODES_PAUSED
         if self._task_is_designed_idle(task.task_id, runtime_state=current_runtime_state):
             return TASK_STALL_REASON_DESIGNED_IDLE
         return TASK_STALL_REASON_SUSPECTED_STALL
@@ -9303,14 +9457,15 @@ class MainRuntimeService:
         # 「最后可见输出＝此刻」＋「已静默 30 分钟」（实盘 task:edf015cc47dc，03:08:33 同秒两档）。
         stalled_minutes = stalled_minutes_since(baseline_iso, minute_seconds=minute_seconds)
         detail = self.get_task_detail_payload(task.task_id, mark_read=False) or {}
+        # 与失速分类同一份读口：只列非终态暂停节点，终态节点的暂停位不挡任何东西。
         paused_nodes = [
             {
-                'node_id': str(item.node_id or '').strip(),
-                'pause_reason': str(item.pause_reason or '').strip(),
-                'remark': str(item.remark or '').strip(),
+                'node_id': str(item.get('node_id') or '').strip(),
+                'pause_reason': str(item.get('pause_reason') or '').strip(),
+                'remark': str(item.get('remark') or '').strip(),
             }
-            for item in list(self.log_service.list_node_pauses(task.task_id) or [])
-            if str(item.node_id or '').strip()
+            for item in self.list_paused_nodes(task.task_id)
+            if str(item.get('node_id') or '').strip()
         ]
         return normalize_task_stall_payload(
             {

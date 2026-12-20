@@ -14,6 +14,9 @@ from main.service.task_terminal_callback import (
 TASK_STALL_CALLBACK_PATH = "/api/internal/task-stall"
 TASK_STALL_REASON_SUSPECTED_STALL = "suspected_stall"
 TASK_STALL_REASON_USER_PAUSED = "user_paused"
+# 非终态暂停节点全是会话自己停的 / 操作员手动停的：有意为之，不算失速。
+# 归到这一档即不可行动（不投递、不重新计时），避免每 10 分钟戳一次"卡住了"。
+TASK_STALL_REASON_NODES_PAUSED = "nodes_paused"
 TASK_STALL_REASON_WORKER_UNAVAILABLE = "worker_unavailable"
 TASK_STALL_REASON_CANCEL_REQUESTED = "cancel_requested"
 TASK_STALL_REASON_NOT_IN_PROGRESS = "not_in_progress"
@@ -40,6 +43,7 @@ def task_notice_audience_ok(session_id: Any) -> bool:
 _TASK_STALL_REASONS = {
     TASK_STALL_REASON_SUSPECTED_STALL,
     TASK_STALL_REASON_USER_PAUSED,
+    TASK_STALL_REASON_NODES_PAUSED,
     TASK_STALL_REASON_WORKER_UNAVAILABLE,
     TASK_STALL_REASON_CANCEL_REQUESTED,
     TASK_STALL_REASON_NOT_IN_PROGRESS,

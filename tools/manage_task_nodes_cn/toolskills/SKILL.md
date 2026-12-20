@@ -67,6 +67,23 @@ summary when the node has no output), the registration remark for `keep_paused`
 (required there), the annotation for `pause`. Per-entry remarks are not
 supported — split into separate calls if different reasons matter.
 
+## Paused-node reminder in the receipt
+
+Every successful receipt carries a `paused_nodes` block while the task is still
+`in_progress` and at least one non-terminal node is paused — except right after a
+`pause` / `keep_paused` call. It groups the paused nodes by `pause_reason` (at
+most 5 ids per group, remarks only for `error` / `manual`, clipped) plus a
+`notice` string.
+
+Paused nodes never resume themselves: notice re-dispatch, wait-graph wakes and the
+acceptance handshake all skip them, so a paused verifier means the task cannot
+settle. The block states facts and the exit for each reason — it is not an
+instruction to resume. `manual` pauses belong to the operator and `error` pauses
+may re-hit the same failure: confirm with the user before resuming those. `task`
+means the task itself is paused — node-level resume is refused with `task_paused`,
+resume the task instead. When the block lists nodes you did not expect, read
+`task_progress` before acting.
+
 ## Call shapes (mutually exclusive)
 
 1. Single-action batch: `node_ids` + one `action` for all of them, optional

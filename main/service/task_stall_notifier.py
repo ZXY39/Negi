@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -17,6 +18,29 @@ _STALL_BLOCKED_POLL_SECONDS = 60.0
 # designed_idle 的"无可注入未读"判据被它自己这次的唤醒通知击败——长待命之后的
 # 每一次设计内唤醒都会立即误发一条停滞提醒（2026-11-07 task:c0430f2b6027 实盘）。
 STALL_STANDBY_DISARMED_META_KEY = "stall_standby_disarmed_at"
+
+# 暂停集合指纹（runtime meta）：同一次静默窗口里暂停集合没变就不再重复提醒，
+# 只在集合变化或静默跨到长档时再发一次。dedupe key 含 bucket，每档都是新 key，
+# outbox 去重拦不住重复提醒，抑制必须在这里显式做。
+STALL_PAUSE_FINGERPRINT_META_KEY = "last_stall_pause_fingerprint"
+_PAUSE_REPEAT_BUCKET_MINUTES = 60
+
+
+def pause_set_fingerprint(paused_nodes: Any, anchor: str = "") -> str:
+    """暂停集合指纹；锚点一起进指纹。
+
+    换了一次静默窗口（重新有可见输出后又静默）即使暂停集合相同也要重新提醒一次，
+    否则"停过又停"会被上一条指纹压掉。
+    """
+    items = [
+        f"{str(item.get('node_id') or '').strip()}:{str(item.get('pause_reason') or '').strip().lower()}"
+        for item in list(paused_nodes or [])
+        if isinstance(item, dict) and str(item.get('node_id') or '').strip()
+    ]
+    if not items:
+        return ""
+    raw = "|".join(sorted(items)) + "|" + str(anchor or "").strip()
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
 def _parse_iso(value: Any) -> datetime | None:
@@ -407,6 +431,24 @@ class TaskStallNotifier:
         if current_bucket_minutes <= last_bucket_minutes:
             self._schedule(task_id)
             return
+        paused_nodes = []
+        lister = getattr(self._service, "list_paused_nodes", None)
+        if callable(lister):
+            try:
+                paused_nodes = list(lister(task_id) or [])
+            except Exception:
+                paused_nodes = []
+        fingerprint = pause_set_fingerprint(paused_nodes, last_visible_output_at)
+        if fingerprint:
+            meta = self._service.log_service.read_task_runtime_meta(task_id) or {}
+            if (
+                str(meta.get(STALL_PAUSE_FINGERPRINT_META_KEY) or "").strip() == fingerprint
+                and current_bucket_minutes < _PAUSE_REPEAT_BUCKET_MINUTES
+            ):
+                # 暂停集合与上一次送达相同：这一档不再重复提醒，保留定时器等集合
+                # 变化或静默跨到长档（每 60 分钟兜底一次）。
+                self._schedule(task_id)
+                return
         payload = self._service.build_task_stall_payload(
             task_id,
             bucket_minutes=current_bucket_minutes,
@@ -415,9 +457,9 @@ class TaskStallNotifier:
         if not payload:
             self._schedule(task_id)
             return
-        self._service.log_service.update_task_runtime_meta(
-            task_id,
-            last_stall_notice_bucket_minutes=current_bucket_minutes,
-        )
+        meta_update: dict[str, Any] = {"last_stall_notice_bucket_minutes": current_bucket_minutes}
+        # 暂停集合清空时把指纹一并清掉：留着会让"清空后又停在同一批节点"被旧指纹压住。
+        meta_update[STALL_PAUSE_FINGERPRINT_META_KEY] = fingerprint
+        self._service.log_service.update_task_runtime_meta(task_id, **meta_update)
         self._service.emit_task_stall(payload)
         self._schedule(task_id)
