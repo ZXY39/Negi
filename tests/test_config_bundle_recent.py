@@ -82,3 +82,53 @@ def test_recent_is_empty_without_an_output_dir(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
     assert _client().get("/bootstrap/config-bundle/recent").json()["items"] == []
+
+
+def test_delete_removes_the_bundle_and_its_sidecar(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    output_dir = tmp_path / ".g3ku" / "config-bundles"
+    path = _bundle(output_dir, "g3ku-config-bundle-20260101-000000.g3kucb")
+    bootstrap_rest._write_bundle_sidecar(output_dir, {"filename": path.name, "entry_count": 3}, 1700000000)
+
+    response = _client().post("/bootstrap/config-bundle/delete", json={"filename": path.name})
+
+    assert response.status_code == 200
+    assert not path.exists()
+    assert not bootstrap_rest._bundle_sidecar_path(output_dir, path.name).exists()
+    assert _client().get("/bootstrap/config-bundle/recent").json()["items"] == []
+
+
+def test_delete_rejects_a_filename_outside_the_whitelist(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    outside = tmp_path / "config.json"
+    outside.write_text("{}", encoding="utf-8")
+
+    response = _client().post("/bootstrap/config-bundle/delete", json={"filename": "../config.json"})
+
+    assert response.status_code == 400
+    assert outside.exists()
+
+
+def test_delete_answers_404_for_a_missing_bundle(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".g3ku" / "config-bundles").mkdir(parents=True)
+
+    response = _client().post(
+        "/bootstrap/config-bundle/delete", json={"filename": "g3ku-config-bundle-20260101-000000.g3kucb"}
+    )
+
+    assert response.status_code == 404
+
+
+def test_delete_refuses_while_a_bundle_job_runs(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    output_dir = tmp_path / ".g3ku" / "config-bundles"
+    path = _bundle(output_dir, "g3ku-config-bundle-20260101-000000.g3kucb")
+    bootstrap_rest._begin_bundle_job("export")
+    try:
+        response = _client().post("/bootstrap/config-bundle/delete", json={"filename": path.name})
+    finally:
+        bootstrap_rest._end_bundle_job()
+
+    assert response.status_code == 409
+    assert path.exists()

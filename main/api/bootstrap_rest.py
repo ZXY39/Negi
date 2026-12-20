@@ -840,6 +840,29 @@ async def bootstrap_config_bundle_recent():
     return {"ok": True, "items": _recent_bundles(Path.cwd() / BUNDLE_OUTPUT_DIR)}
 
 
+@router.post("/bootstrap/config-bundle/delete")
+async def bootstrap_config_bundle_delete(payload: dict = Body(...)):
+    """删掉一个已经生成好的包连同它的侧车，把磁盘腾出来。文件名走与下载同一条白名单。"""
+    filename = str(payload.get("filename") or "").strip()
+    if not _BUNDLE_FILENAME_RE.match(filename):
+        raise HTTPException(status_code=400, detail="bundle_filename_rejected")
+    output_dir = Path.cwd() / BUNDLE_OUTPUT_DIR
+    path = output_dir / filename
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="bundle_not_found")
+    with _BUNDLE_STATE_LOCK:
+        # 在跑的包任务正在写自己的文件：这时删掉它等于把一次成功的导出变成"文件没了"。
+        if _bundle_job_busy:
+            raise HTTPException(status_code=409, detail="bundle_busy")
+    try:
+        path.unlink()
+        _bundle_sidecar_path(output_dir, filename).unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("config bundle delete failed: {}", exc)
+        raise HTTPException(status_code=500, detail="bundle_delete_failed") from exc
+    return {"ok": True, "item": {"filename": filename}}
+
+
 @router.post("/bootstrap/config-bundle/cancel")
 async def bootstrap_config_bundle_cancel():
     """请求取消当前包任务：安全点见 `BundleCancelledError`（导出落盘前、导入动目标前）。"""

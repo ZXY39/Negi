@@ -202,6 +202,11 @@
         return Array.isArray(data.items) ? data.items : [];
     },
 
+    async deleteConfigBundle(filename) {
+        const data = await this.post("/api/bootstrap/config-bundle/delete", { filename: String(filename || "") });
+        return data.item || null;
+    },
+
     // 预览只解密不落盘；大包解密同样可能几十秒，客户端不掐表。
     async previewConfigBundle(file, password) {
         const formData = new FormData();

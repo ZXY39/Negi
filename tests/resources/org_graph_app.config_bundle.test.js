@@ -167,6 +167,7 @@ function loadApp(apiClientOverrides = {}) {
             confirmBundleSessionPicker,
             resumeBundleJobOnLoad,
             onRecentBundleDownloadClick,
+            onRecentBundleDeleteClick,
         };`,
         context
     );
@@ -1142,4 +1143,42 @@ test("最近生成的包里点下载会真的发起一次下载", async () => {
     assert.deepEqual(app.anchors[0].clicks, [
         "http://localhost/api/bootstrap/config-bundle/download?filename=g3ku-config-bundle-20260924-010203.g3kucb",
     ]);
+});
+
+test("删除键先过确认，确认后才删并重读列表", async () => {
+    const deleted = [];
+    let reads = 0;
+    const app = loadApp({
+        getRecentConfigBundles: async () => {
+            reads += 1;
+            return [{ filename: "g3ku-config-bundle-20260924-010203.g3kucb", finished_at: 1797779430.31, bytes: 1024, recorded: false }];
+        },
+        deleteConfigBundle: async (filename) => {
+            deleted.push(filename);
+            return { filename };
+        },
+    });
+    app.U.configBundleRecentList = { innerHTML: "" };
+
+    app.setConfigBundleView("export");
+    await flush();
+    assert.match(
+        app.U.configBundleRecentList.innerHTML,
+        /data-bundle-delete="g3ku-config-bundle-20260924-010203\.g3kucb"/,
+    );
+    assert.equal(app.confirmCalls.length, 0);
+
+    const button = { dataset: { bundleDelete: "g3ku-config-bundle-20260924-010203.g3kucb" } };
+    app.onRecentBundleDeleteClick({ target: { closest: (selector) => (selector === "[data-bundle-delete]" ? button : null) } });
+
+    // 删除不可逆：点一下只弹确认，什么都还没删。
+    assert.equal(deleted.length, 0);
+    const confirm = app.confirmCalls.at(-1);
+    assert.equal(confirm.title, "删除这个配置包？");
+
+    await confirm.onConfirm();
+
+    assert.deepEqual(deleted, ["g3ku-config-bundle-20260924-010203.g3kucb"]);
+    assert.equal(reads, 2);
+    assert.equal(app.toasts.at(-1).title, "已删除配置包");
 });

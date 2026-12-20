@@ -20608,7 +20608,7 @@ a.artifact-item-link:focus-visible {
     gap: 2px;
 }
 
-/* 文件名与下载键同行：名字再长也不许把键挤扁，按钮不参与收缩。 */
+/* 文件名与动作键同行：名字再长也不许把键挤扁，按钮不参与收缩。 */
 .config-bundle-recent-head {
     display: flex;
     align-items: baseline;
@@ -20616,8 +20616,14 @@ a.artifact-item-link:focus-visible {
     gap: var(--ui-space-2);
 }
 
-.config-bundle-recent-download {
+.config-bundle-recent-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--ui-space-2);
     flex-shrink: 0;
+}
+
+.config-bundle-recent-actions > .toolbar-btn {
     font-size: 12px;
 }
 

@@ -11927,8 +11927,12 @@ function renderRecentConfigBundles(items) {
             <div class="config-bundle-recent-item">
                 <div class="config-bundle-recent-head">
                     <span class="config-bundle-recent-name">${esc(filename)}</span>
-                    <button class="toolbar-btn ghost config-bundle-recent-download" type="button"
-                        data-bundle-download="${esc(filename)}">下载</button>
+                    <span class="config-bundle-recent-actions">
+                        <button class="toolbar-btn ghost" type="button"
+                            data-bundle-download="${esc(filename)}">下载</button>
+                        <button class="toolbar-btn ghost" type="button"
+                            data-bundle-delete="${esc(filename)}">删除</button>
+                    </span>
                 </div>
                 <div class="config-bundle-recent-meta">${esc([time, size].filter(Boolean).join(" · "))}</div>
                 <div class="config-bundle-recent-contents">${esc(contents)}</div>
@@ -11949,6 +11953,29 @@ async function loadRecentConfigBundles() {
 function onRecentBundleDownloadClick(event) {
     const filename = String(event?.target?.closest?.("[data-bundle-download]")?.dataset?.bundleDownload || "").trim();
     if (filename) downloadConfigBundleFile(filename);
+}
+
+// 删除不可逆：包没了就只能重新导出一次，所以先过确认，再让服务端连侧车一起删。
+function onRecentBundleDeleteClick(event) {
+    const filename = String(event?.target?.closest?.("[data-bundle-delete]")?.dataset?.bundleDelete || "").trim();
+    if (!filename) return;
+    openConfirm({
+        title: "删除这个配置包？",
+        text: `${filename} 会连同它的记账文件一起从这台机器上移除，删掉之后只能重新导出。`,
+        confirmLabel: "删除",
+        confirmKind: "danger",
+        onConfirm: async () => {
+            try {
+                await ApiClient.deleteConfigBundle(filename);
+            } catch (error) {
+                throw new Error(String(error?.message || "") === "bundle_busy"
+                    ? "正在导出或导入配置包，等它结束后再删除。"
+                    : "删除失败，请刷新列表后重试。");
+            }
+            await loadRecentConfigBundles();
+            showToast({ title: "已删除配置包", text: `${filename} 已从磁盘移除。`, kind: "success" });
+        },
+    });
 }
 
 // 配置包长任务的进度：服务端单飞账本（收集/压缩/解压/落盘逐段上报），页面每秒轮询，
@@ -15809,6 +15836,7 @@ function bindProjectSettings() {
     U.configBundleMenuImport?.addEventListener("click", () => setConfigBundleView("import"));
     // 列表是渲染出来的：整栏挂一次委托，按钮上只带文件名。
     U.configBundleRecentList?.addEventListener("click", onRecentBundleDownloadClick);
+    U.configBundleRecentList?.addEventListener("click", onRecentBundleDeleteClick);
     U.configBundleBackdrop?.addEventListener("click", (e) => {
         if (e.target === U.configBundleBackdrop) closeConfigBundleDialog();
     });
