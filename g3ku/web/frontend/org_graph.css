@@ -20705,7 +20705,7 @@ a.artifact-item-link:focus-visible {
 
 /* 会话选择窗：按「渠道 · 桥」与「本地会话」分组，行是固定列的网格——标题与键各自
    单行省略、大小右对齐等宽数字，工作目录是行内独立勾选，不混进基础体积那一列；
-   导出勾选放最右一列，与工作目录那列各管各的。 */
+   工作目录那列把增量读数放左、勾选钉在最右，勾选因此逐行上下对齐。 */
 .bundle-session-picker-list {
     display: flex;
     flex-direction: column;
@@ -20720,7 +20720,7 @@ a.artifact-item-link:focus-visible {
 .bundle-session-picker-head,
 .bundle-session-row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 52px 88px 136px 28px;
+    grid-template-columns: 22px minmax(0, 1fr) 52px 88px 136px;
     align-items: center;
     gap: 10px;
 }
@@ -20731,7 +20731,7 @@ a.artifact-item-link:focus-visible {
     font-size: 12px;
 }
 
-.bundle-session-picker-head > span:nth-child(n + 2) {
+.bundle-session-picker-head > span:nth-child(n + 3) {
     text-align: right;
 }
 
@@ -20796,10 +20796,8 @@ a.artifact-item-link:focus-visible {
     font-weight: 400;
 }
 
-.bundle-session-row-export {
-    display: inline-flex;
-    justify-content: flex-end;
-    width: 100%;
+.bundle-session-row-workspace-bytes {
+    font-variant-numeric: tabular-nums;
 }
 
 /* 官方 QQ 机器人账号卡里的沙箱勾选项并入输入档（38px 高、控制圆角、同一表面色）。

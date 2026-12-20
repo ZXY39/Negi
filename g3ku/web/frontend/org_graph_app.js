@@ -12319,6 +12319,10 @@ function renderBundleSessionPicker() {
             <div class="bundle-session-group-title">${esc(label)}</div>
             ${items.map((item) => `
             <div class="bundle-session-row">
+                <label class="ui-checkbox-row">
+                    <input class="ui-checkbox-input" type="checkbox" data-bundle-session-key="${esc(item.key)}"${selected.has(item.key) ? " checked" : ""}>
+                    <span class="ui-checkbox-box" aria-hidden="true"></span>
+                </label>
                 <div class="bundle-session-row-main">
                     <span class="bundle-session-row-name" title="${esc(item.title || item.key)}">${esc(item.title || item.key)}</span>
                     <span class="bundle-session-row-key" title="${esc(item.key)}">${esc(item.key)}${item.hasTranscript ? "" : " · 无历史"}</span>
@@ -12326,12 +12330,8 @@ function renderBundleSessionPicker() {
                 <span class="bundle-session-row-kind">${esc(item.family === "channel" ? "渠道" : "本地")}</span>
                 <span class="bundle-session-row-bytes">${esc(formatFileSize(item.bytes) || "0 B")}</span>
                 <label class="ui-checkbox-row bundle-session-row-workspace">
+                    <span class="bundle-session-row-workspace-bytes">${item.workspaceFiles ? `+${esc(formatFileSize(item.workspaceBytes) || "0 B")}` : "无"}</span>
                     <input class="ui-checkbox-input" type="checkbox" data-bundle-session-workspace="${esc(item.key)}"${workspaces.has(item.key) ? " checked" : ""}${item.workspaceFiles ? "" : " disabled"}>
-                    <span class="ui-checkbox-box" aria-hidden="true"></span>
-                    <span>${item.workspaceFiles ? `+${esc(formatFileSize(item.workspaceBytes) || "0 B")}` : "无"}</span>
-                </label>
-                <label class="ui-checkbox-row bundle-session-row-export">
-                    <input class="ui-checkbox-input" type="checkbox" data-bundle-session-key="${esc(item.key)}"${selected.has(item.key) ? " checked" : ""}>
                     <span class="ui-checkbox-box" aria-hidden="true"></span>
                 </label>
             </div>`).join("")}
