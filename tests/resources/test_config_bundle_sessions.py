@@ -495,3 +495,108 @@ def test_same_data_root_import_leaves_no_ledger(tmp_path: Path) -> None:
 
     assert restored["session_migrations"] == []
     assert not session_migration.marker_path(GROUP_SESSION, root=source).exists()
+
+
+def _seed_continuity(workspace: Path, session_key: str, marker: str) -> Path:
+    path = config_bundle._session_continuity_path(workspace, session_key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "frontdoor_request_body_messages": [
+                    {
+                        "role": "system",
+                        "content": (
+                            f"base prompt {marker}\n\n"
+                            "## Runtime Contract (pinned)\n"
+                            "kind: frontdoor_runtime_pinned_contract\n"
+                            "session_temp_dir: C:\\old\\temp"
+                        ),
+                    },
+                    {"role": "user", "content": f"{marker} question"},
+                    {"role": "assistant", "content": f"{marker} answer"},
+                ],
+                "frontdoor_history_shrink_reason": "token_compression",
+                "frontdoor_turns": [
+                    {
+                        "seq": 1,
+                        "turn_id": "t1",
+                        "text": "",
+                        "text_ref": "",
+                        "created_at": "2026-12-01T00:00:00",
+                        "status": "completed",
+                        "tools": [],
+                    }
+                ],
+                "compression_state": {"status": "", "text": "", "source": "", "needs_recheck": False},
+                "frontdoor_actual_request_path": "C:\\old\\.g3ku\\web-ceo-requests\\x\\y.json",
+                "frontdoor_actual_request_history": [{"role": "user", "content": "old"}],
+                "pinned_contract_text": "## Runtime Contract (pinned)\nkind: frontdoor_runtime_pinned_contract",
+                "pinned_contract_skill_ids": ["alpha"],
+                "pinned_tool_bundle_path": "C:\\old\\.g3ku\\web-ceo-tool-bundle\\x.json",
+                "skill_roster_notice_context": {"records": []},
+                "frontdoor_image_ledger": [{"path": "C:\\old\\temp\\a.png"}],
+                "visible_skill_ids": ["alpha"],
+                "session_id": session_key,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_export_carries_the_continuity_sidecar(tmp_path: Path) -> None:
+    source = _write_workspace(tmp_path / "source")
+    get_bootstrap_security_service(source).setup_initial_realm(password=OWNER_PASSWORD)
+    _seed_registry(source, {GROUP_SESSION: GROUP_ENTRY})
+    _seed_transcript(source, GROUP_SESSION, "SRC-A")
+    _seed_continuity(source, GROUP_SESSION, "SRC-A")
+
+    item = _export(source, [GROUP_SESSION])
+
+    assert any(rel.endswith("/continuity.json") for rel in item["entries"])
+
+
+def test_import_lands_a_scrubbed_continuity_sidecar(tmp_path: Path) -> None:
+    source = _write_workspace(tmp_path / "source")
+    get_bootstrap_security_service(source).setup_initial_realm(password=OWNER_PASSWORD)
+    _seed_registry(source, {GROUP_SESSION: GROUP_ENTRY})
+    _seed_transcript(source, GROUP_SESSION, "SRC-A")
+    _seed_continuity(source, GROUP_SESSION, "SRC-A")
+    archive = Path(_export(source, [GROUP_SESSION])["path"])
+
+    target = _write_workspace(tmp_path / "target")
+    restored = config_bundle.import_bundle(
+        target, archive_path=archive, password=BUNDLE_PASSWORD, scopes=(config_bundle.SCOPE_SESSIONS,)
+    )
+
+    assert restored["session_continuity_applied"] == [GROUP_SESSION]
+    payload = json.loads(
+        config_bundle._session_continuity_path(target, GROUP_SESSION).read_text(encoding="utf-8")
+    )
+    # 只留续跑必需的四样；源机的头部、可见集、请求工件路径与通知台账一律不带。
+    assert set(payload) == {
+        "frontdoor_request_body_messages",
+        "frontdoor_history_shrink_reason",
+        "frontdoor_turns",
+        "compression_state",
+    }
+    system = payload["frontdoor_request_body_messages"][0]
+    assert system["role"] == "system"
+    assert "base prompt SRC-A" in system["content"]
+    assert "Runtime Contract (pinned)" not in system["content"]
+    assert payload["frontdoor_history_shrink_reason"] == "token_compression"
+    assert len(payload["frontdoor_turns"]) == 1
+
+
+def test_inventory_counts_the_continuity_sidecar(tmp_path: Path) -> None:
+    source = _write_workspace(tmp_path / "source")
+    get_bootstrap_security_service(source).setup_initial_realm(password=OWNER_PASSWORD)
+    transcript = _seed_transcript(source, GROUP_SESSION, "SRC-A")
+    continuity = _seed_continuity(source, GROUP_SESSION, "SRC-A")
+
+    inventory = config_bundle.session_inventory(source, [GROUP_SESSION])[0]
+
+    assert inventory["files"] == 2
+    assert inventory["bytes"] == transcript.stat().st_size + continuity.stat().st_size

@@ -29,6 +29,7 @@ _FACE_LABELS = {
     "uploads": "附件",
     "workspace": "会话工作目录",
     "node_messages": "节点投递记录",
+    "continuity": "续跑基线",
 }
 
 
@@ -141,6 +142,11 @@ def render_notice(session_key: Any, marker: dict[str, Any]) -> str:
     ]
     if faces:
         lines.append(f"- 本次随包搬来的内容：{faces}。")
+    if "continuity" in {str(item or "").strip() for item in list(marker.get("faces") or [])}:
+        lines.append(
+            "- 续跑基线里外置成 `artifact:` 的工具结果属于源机产物，没有随包搬来；"
+            "需要时按新地址重新取或重新生成。"
+        )
     lines.append(
         f"- 旧项目数据根：{source_root}" if source_root else "- 旧项目数据根：未记录（包由旧版本导出）。"
     )

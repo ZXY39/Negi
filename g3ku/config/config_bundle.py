@@ -454,10 +454,11 @@ EXTERNAL_SESSION_REGISTRY_REL = ".g3ku/external-sessions/registry.json"
 EXTERNAL_MEMBERS_DIR = "external-sessions/members"
 SESSION_WORKSPACE_DIR = "session-workspaces"
 SESSION_UPLOAD_DIR = ".g3ku/web-ceo-uploads"
+SESSION_CONTINUITY_DIR = ".g3ku/web-ceo-continuity"
 RUNTIME_STORE_DEFAULT_REL = ".g3ku/main-runtime/runtime.sqlite3"
 SESSION_DOMAIN_DIRS = {"group": "groups", "dm": "dms", "session": "sessions", "task": "tasks"}
 SESSION_DOMAIN_FILES = ("MEMORY.md", "memory_state.sqlite3", "dream_state.json")
-SESSION_SPECIAL_NAMES = ("session.json", "registry.json", "node_messages.jsonl")
+SESSION_SPECIAL_NAMES = ("session.json", "registry.json", "node_messages.jsonl", "continuity.json")
 _NODE_MESSAGE_COLUMNS = (
     "message_id",
     "session_id",
@@ -504,6 +505,15 @@ def _session_members_path(root: Path, session_key: Any) -> Path:
         resolve_data_root_for(root)
         / EXTERNAL_MEMBERS_DIR
         / f"{_safe_session(str(session_key or ''))}.json"
+    )
+
+
+def _session_continuity_path(root: Path, session_key: Any) -> Path:
+    """前门续跑基线的侧车落点（数据根下 `.g3ku/web-ceo-continuity/<stem>.json`）。"""
+    return (
+        resolve_data_root_for(root)
+        / SESSION_CONTINUITY_DIR
+        / f"{_session_safe_stem(session_key)}.json"
     )
 
 
@@ -635,6 +645,10 @@ def _collect_session_entries(
         members = _session_members_path(root, session_key)
         if members.is_file():
             _encode_or_skip(members, f"{prefix}/members.json", entries, skipped)
+        # 续跑基线：没有它，目标机首跳只能拿整份转录当历史，长会话会直接把上下文顶爆。
+        continuity = _session_continuity_path(root, session_key)
+        if continuity.is_file():
+            _encode_or_skip(continuity, f"{prefix}/continuity.json", entries, skipped)
         sources: list[tuple[Path, str]] = [(_session_upload_dir(root, session_key), "uploads")]
         if session_key in wanted_workspaces:
             sources.append((_session_workspace_dir(root, session_key), "workspace"))
@@ -697,6 +711,10 @@ def session_inventory(root: Path, session_keys: Sequence[str]) -> list[dict[str,
         if members.is_file():
             files += 1
             total += members.stat().st_size
+        continuity = _session_continuity_path(root, session_key)
+        if continuity.is_file():
+            files += 1
+            total += continuity.stat().st_size
         for directory, is_workspace in (
             (_session_workspace_dir(root, session_key), True),
             (_session_upload_dir(root, session_key), False),
@@ -864,8 +882,10 @@ def _apply_session_specials(
         "node_messages_applied": 0,
         "node_messages_skipped": "",
         "session_bridge_missing": [],
+        "session_continuity_applied": [],
     }
     registry_updates: dict[str, dict[str, Any]] = {}
+    continuity_updates: dict[str, dict[str, Any]] = {}
     node_rows: list[dict[str, Any]] = []
     session_keys: set[str] = set()
     for rel in rels:
@@ -883,6 +903,13 @@ def _apply_session_specials(
             entry = payload.get("entry") if isinstance(payload, dict) else None
             if isinstance(entry, dict):
                 registry_updates[session_key] = entry
+        elif parts[2] == "continuity.json" and session_key:
+            try:
+                payload = json.loads(base64.b64decode(str(entries.get(rel) or "")).decode("utf-8"))
+            except (ValueError, TypeError):
+                continue
+            if isinstance(payload, dict):
+                continuity_updates[session_key] = payload
         elif parts[2] == "node_messages.jsonl":
             try:
                 blob = base64.b64decode(str(entries.get(rel) or "")).decode("utf-8")
@@ -907,8 +934,54 @@ def _apply_session_specials(
         applied, reason = _upsert_frontdoor_node_messages(root, node_rows)
         result["node_messages_applied"] = applied
         result["node_messages_skipped"] = reason
+    for session_key, payload in continuity_updates.items():
+        _write_session_continuity(root, session_key, payload)
+    result["session_continuity_applied"] = sorted(continuity_updates)
     result["sessions_imported"] = sorted(session_keys)
     return result
+
+
+_CONTINUITY_CARRIED_KEYS = (
+    "frontdoor_request_body_messages",
+    "frontdoor_history_shrink_reason",
+    "frontdoor_turns",
+    "compression_state",
+)
+
+
+def _scrub_session_continuity(payload: dict[str, Any]) -> dict[str, Any]:
+    """只留续跑真正要的四样：压缩后的基线、收缩理由、回合台账与压缩态。
+
+    钉住头部、技能/工具可见集、请求工件路径、图片台账与通知台账都是**源机**的运行时
+    事实——头部里写着源机的临时目录、路径锚、在跑进程与可交流会话，搬过来就是一份假合同。
+    全部丢掉，并从基线首条 system 里摘掉钉住块，让目标机第一跳按自己的可见集重渲头部。
+    """
+    from g3ku.runtime.frontdoor.tool_contract import split_pinned_contract_from_system_text
+
+    scrubbed = {key: payload[key] for key in _CONTINUITY_CARRIED_KEYS if key in payload}
+    messages: list[dict[str, Any]] = []
+    for index, item in enumerate(list(scrubbed.get("frontdoor_request_body_messages") or [])):
+        if not isinstance(item, dict):
+            continue
+        record = dict(item)
+        if index == 0 and str(record.get("role") or "").strip().lower() == "system":
+            base, _pinned = split_pinned_contract_from_system_text(record.get("content"))
+            record["content"] = base
+        messages.append(record)
+    scrubbed["frontdoor_request_body_messages"] = messages
+    return scrubbed
+
+
+def _write_session_continuity(root: Path, session_key: str, payload: dict[str, Any]) -> Path:
+    path = _session_continuity_path(root, session_key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.with_suffix(path.suffix + ".tmp")
+    temp_path.write_text(
+        json.dumps(_scrub_session_continuity(payload), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    temp_path.replace(path)
+    return path
 
 
 def _same_path(left: str, right: Path) -> bool:
@@ -950,6 +1023,8 @@ def _record_session_migrations(
             faces.add("node_messages")
         elif sub == "members.json":
             faces.add("members")
+        elif sub == "continuity.json":
+            faces.add("continuity")
         elif sub in {"domain", "uploads", "workspace"}:
             faces.add(sub)
 
