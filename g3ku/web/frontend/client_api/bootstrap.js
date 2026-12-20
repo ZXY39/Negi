@@ -197,6 +197,11 @@
         return data.item || null;
     },
 
+    async getRecentConfigBundles() {
+        const data = await this._request("GET", "/api/bootstrap/config-bundle/recent", { timeoutMs: 10000 });
+        return Array.isArray(data.items) ? data.items : [];
+    },
+
     // 预览只解密不落盘；大包解密同样可能几十秒，客户端不掐表。
     async previewConfigBundle(file, password) {
         const formData = new FormData();

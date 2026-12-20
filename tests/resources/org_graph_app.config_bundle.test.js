@@ -1083,3 +1083,35 @@ test("刷新后补发的导出回执留一颗真点击的下载入口", async ()
         "http://localhost/api/bootstrap/config-bundle/download?filename=g3ku-config-bundle-20260924-010203.g3kucb",
     ]);
 });
+
+test("导出面板列出最近生成的包及其内容面", async () => {
+    const app = loadApp({
+        getRecentConfigBundles: async () => [
+            {
+                filename: "g3ku-config-bundle-20260924-010203.g3kucb",
+                finished_at: 1797779430.31,
+                bytes: 8388608,
+                recorded: true,
+                entry_count: 6,
+                config_entry_count: 4,
+                memory_entry_count: 2,
+            },
+            {
+                filename: "g3ku-config-bundle-20260101-000000.g3kucb",
+                finished_at: 1767225600,
+                bytes: 1024,
+                recorded: false,
+            },
+        ],
+    });
+    app.U.configBundleRecentList = { innerHTML: "" };
+
+    app.setConfigBundleView("export");
+    await flush();
+
+    const html = app.U.configBundleRecentList.innerHTML;
+    assert.match(html, /g3ku-config-bundle-20260924-010203\.g3kucb/);
+    assert.match(html, /共 6 个文件（配置 4、记忆 2）/);
+    assert.match(html, /8\.0 MB/);
+    assert.match(html, /内容无记录/);
+});

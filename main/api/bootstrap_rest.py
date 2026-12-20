@@ -757,6 +757,89 @@ def _record_bundle_result(op: str, **result: Any) -> float:
     return finished_at
 
 
+# 包本身要口令才读得开，所以"这个包里有什么"只有导出那一刻记得：落一份侧车在包旁边，
+# 「最近生成的包」才答得出内容面，而不是只报文件名与体积。
+def _bundle_sidecar_path(output_dir: Path, filename: str) -> Path:
+    return output_dir / f"{filename}.json"
+
+
+def _write_bundle_sidecar(output_dir: Path, item: dict[str, Any], finished_at: float) -> None:
+    payload = {
+        "filename": str(item.get("filename") or ""),
+        "finished_at": float(finished_at),
+        "entry_count": int(item.get("entry_count") or 0),
+        "config_entry_count": int(item.get("config_entry_count") or 0),
+        "memory_entry_count": int(item.get("memory_entry_count") or 0),
+        "persona_entry_count": int(item.get("persona_entry_count") or 0),
+        "sticker_entry_count": int(item.get("sticker_entry_count") or 0),
+        "resource_entry_count": int(item.get("resource_entry_count") or 0),
+        "output_entry_count": int(item.get("output_entry_count") or 0),
+        "session_entry_count": int(item.get("session_entry_count") or 0),
+        "skipped_entry_count": int(item.get("skipped_entry_count") or 0),
+    }
+    try:
+        _bundle_sidecar_path(output_dir, payload["filename"]).write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+    except OSError as exc:
+        # 侧车只是回执的补充：写不进去也不能把一次已经落盘的导出变成失败。
+        logger.warning("config bundle export: sidecar write failed: {}", exc)
+
+
+def _sidecar_count(meta: dict[str, Any], key: str) -> int:
+    try:
+        return int(meta.get(key) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _read_bundle_sidecar(path: Path) -> dict[str, Any]:
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _recent_bundles(output_dir: Path, limit: int = 20) -> list[dict[str, Any]]:
+    if not output_dir.is_dir():
+        return []
+    rows: list[dict[str, Any]] = []
+    for path in output_dir.glob(f"*{BUNDLE_EXTENSION}"):
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        meta = _read_bundle_sidecar(_bundle_sidecar_path(output_dir, path.name))
+        stamp = meta.get("finished_at")
+        rows.append(
+            {
+                "filename": path.name,
+                "bytes": int(stat.st_size),
+                # 没有侧车的存量包：时间退回文件自己的落盘时间，内容面无记录。
+                "finished_at": float(stamp) if isinstance(stamp, (int, float)) and stamp > 0 else float(stat.st_mtime),
+                "recorded": bool(meta),
+                "entry_count": _sidecar_count(meta, "entry_count"),
+                "config_entry_count": _sidecar_count(meta, "config_entry_count"),
+                "memory_entry_count": _sidecar_count(meta, "memory_entry_count"),
+                "persona_entry_count": _sidecar_count(meta, "persona_entry_count"),
+                "sticker_entry_count": _sidecar_count(meta, "sticker_entry_count"),
+                "resource_entry_count": _sidecar_count(meta, "resource_entry_count"),
+                "output_entry_count": _sidecar_count(meta, "output_entry_count"),
+                "session_entry_count": _sidecar_count(meta, "session_entry_count"),
+                "skipped_entry_count": _sidecar_count(meta, "skipped_entry_count"),
+            }
+        )
+    rows.sort(key=lambda row: row["finished_at"], reverse=True)
+    return rows[:limit]
+
+
+@router.get("/bootstrap/config-bundle/recent")
+async def bootstrap_config_bundle_recent():
+    """导出面板的「最近生成的包」：文件、时间与各面文件数；内容面来自导出时落下的侧车。"""
+    return {"ok": True, "items": _recent_bundles(Path.cwd() / BUNDLE_OUTPUT_DIR)}
+
+
 @router.post("/bootstrap/config-bundle/cancel")
 async def bootstrap_config_bundle_cancel():
     """请求取消当前包任务：安全点见 `BundleCancelledError`（导出落盘前、导入动目标前）。"""
@@ -929,6 +1012,7 @@ async def bootstrap_config_bundle_export(payload: dict = Body(...)):
         skipped_entry_count=int(item.get("skipped_entry_count") or 0),
     )
     item["finished_at"] = finished_at
+    _write_bundle_sidecar(Path.cwd() / BUNDLE_OUTPUT_DIR, item, finished_at)
     return {"ok": True, "item": item}
 
 

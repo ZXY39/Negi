@@ -20592,6 +20592,33 @@ a.artifact-item-link:focus-visible {
     text-overflow: ellipsis;
 }
 
+/* 最近生成的包：只读回执，一条三行（文件名 / 时间与体积 / 各面文件数）。
+   包可以很大，条数只取最近二十条，长列表在框内滚动，不把导出面板撑高。 */
+.config-bundle-recent-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-3);
+    max-height: 220px;
+    overflow-y: auto;
+}
+
+.config-bundle-recent-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.config-bundle-recent-name {
+    font-size: 13px;
+    word-break: break-all;
+}
+
+.config-bundle-recent-meta,
+.config-bundle-recent-contents {
+    color: var(--ui-text-secondary);
+    font-size: 12px;
+}
+
 /* 导出面板底部：解锁口令勾选靠左、导出按钮靠右；导入面板只把按钮推到右边。 */
 .config-bundle-footer {
     display: flex;

@@ -916,6 +916,7 @@ const U = {
     configBundleExportSessions: document.getElementById("config-bundle-export-sessions"),
     configBundleImportSessions: document.getElementById("config-bundle-import-sessions"),
     configBundleExportSessionsCount: document.getElementById("config-bundle-export-sessions-count"),
+    configBundleRecentList: document.getElementById("config-bundle-recent-list"),
     bundleSessionPickerBackdrop: document.getElementById("bundle-session-picker-backdrop"),
     bundleSessionPickerDialog: document.getElementById("bundle-session-picker-dialog"),
     bundleSessionPickerClose: document.getElementById("bundle-session-picker-close-btn"),
@@ -11738,6 +11739,7 @@ function setConfigBundleView(view) {
     if (U.configBundleExportPanel) U.configBundleExportPanel.hidden = next !== "export";
     if (U.configBundleImportPanel) U.configBundleImportPanel.hidden = next !== "import";
     if (U.configBundleBack) U.configBundleBack.hidden = next === "menu";
+    if (next === "export") void loadRecentConfigBundles();
     syncConfigBundleImportRest();
 }
 
@@ -11891,6 +11893,51 @@ function closeConfigBundleDialog() {
 
 function downloadConfigBundleFile(filename) {
     triggerMediaDownload(ApiClient.getConfigBundleDownloadUrl(filename), filename);
+}
+
+// 「最近生成的包」：包本身要口令才读得开，内容面只有导出时落下的侧车记得，所以这一栏
+// 只答三件事——文件名、导出时间与体积、这个包里各面各有多少文件。
+function renderRecentConfigBundles(items) {
+    if (!U.configBundleRecentList) return;
+    const rows = Array.isArray(items) ? items : [];
+    if (!rows.length) {
+        U.configBundleRecentList.innerHTML = `<p class="config-bundle-file-name">这台机器还没有生成过配置包。</p>`;
+        return;
+    }
+    U.configBundleRecentList.innerHTML = rows.map((item) => {
+        const stamp = Number(item?.finished_at || 0) * 1000;
+        const time = stamp > 0 ? formatClock(new Date(stamp).toISOString(), { withDate: true, withYear: true }) : "";
+        const size = formatFileSize(item?.bytes);
+        const faces = [
+            ["配置", item?.config_entry_count],
+            ["记忆", item?.memory_entry_count],
+            ["人设", item?.persona_entry_count],
+            ["表情包", item?.sticker_entry_count],
+            ["技能与工具", item?.resource_entry_count],
+            ["产出", item?.output_entry_count],
+            ["会话", item?.session_entry_count],
+        ]
+            .filter(([, count]) => Number(count) > 0)
+            .map(([label, count]) => `${label} ${Number(count)}`);
+        const contents = item?.recorded
+            ? `共 ${Number(item?.entry_count || 0)} 个文件（${faces.join("、")}）`
+            : "内容无记录（这份包导出时还没有记账）";
+        return `
+            <div class="config-bundle-recent-item">
+                <div class="config-bundle-recent-name">${esc(String(item?.filename || ""))}</div>
+                <div class="config-bundle-recent-meta">${esc([time, size].filter(Boolean).join(" · "))}</div>
+                <div class="config-bundle-recent-contents">${esc(contents)}</div>
+            </div>`;
+    }).join("");
+}
+
+async function loadRecentConfigBundles() {
+    if (!U.configBundleRecentList) return;
+    try {
+        renderRecentConfigBundles(await ApiClient.getRecentConfigBundles());
+    } catch (error) {
+        U.configBundleRecentList.innerHTML = `<p class="config-bundle-file-name">读取最近生成的包失败。</p>`;
+    }
 }
 
 // 配置包长任务的进度：服务端单飞账本（收集/压缩/解压/落盘逐段上报），页面每秒轮询，
@@ -12529,6 +12576,7 @@ async function runConfigBundleExport({ useProject, scopes, scopeLabels, password
             sessionWorkspaces: scopes.includeSessions ? bundleSessionWorkspaces : null,
         });
         downloadConfigBundleFile(item?.filename);
+        void loadRecentConfigBundles();
         clearConfigBundleInputs();
         markBundleResultSeen(item?.finished_at);
         const counts = `共 ${item?.entry_count || 0} 个文件${bundleScopeSummary(item)}`;
