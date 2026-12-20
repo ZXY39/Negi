@@ -1,10 +1,15 @@
 """口令加密的配置包：把一台部署的配置面、记忆面、人设面、表情包面、资源面与产出面导出成单文件，在另一台上还原。
 
-配置面（结构配置、provider 记录、密钥覆盖层、资源开关、治理库）、记忆面（记忆库、
+配置面（结构配置、provider 记录、密钥覆盖层，以及一条权限策略条目）、记忆面（记忆库、
 笔记正文、常驻镜像）、人设面（人设 note 与 `my_image/` 照片）、表情包面（`stickers/`
 下的包目录、manifest 与注册表）、资源面（勾选的技能/工具目录，含内置）与产出面
 （数据根下 `output/` 整棵树）是六颗独立勾选：没勾的一面既不进包也不落盘，勾上的面
 整体替换、不做合并（资源面按勾选的资源目录逐个替换）。记忆面不夹带人设 note，人设只随人设面走。不含任务、会话与取证数据。
+
+权限策略不走整库覆盖：全局治理开关随配置面走，每个技能/工具的策略字段只跟被勾选的
+资源走，导入时合并进目标机的活治理库（勾选即覆盖，没勾的一律不动）。治理库与资源状态
+本身不进包、导入也不写——它们是目标机按自己装了什么资源重算出来的派生状态，数据根因此
+完全不受导入影响。
 导出要求进程已解锁，因为带配置面时包里必须有主密钥本身。
 """
 
@@ -102,10 +107,22 @@ V4_BUNDLE_SCOPES = (SCOPE_CONFIG, SCOPE_MEMORY, SCOPE_PERSONA)
 V3_BUNDLE_SCOPES = (SCOPE_CONFIG, SCOPE_MEMORY)
 
 CONFIG_FILENAME = ".g3ku/config.json"
-RESOURCES_STATE_PATH = ".g3ku/resources.state.json"
-GOVERNANCE_STORE_PATH = ".g3ku/main-runtime/governance.sqlite3"
 SECRET_REALMS_DIR = ".g3ku/secret-realms"
 LLM_CONFIG_DIR = ".g3ku/llm-config"
+
+# 治理库与资源状态是目标机按「自己装了什么资源」重算出来的派生状态：进包只会带来指向
+# 不存在资源的行，导入也不许写它们——数据根因此完全不受导入影响。旧包里的这两类条目
+# 导入时直接丢弃并记账，不复活工作区里那份没人读的副本。
+_RETIRED_CONFIG_KEYS = frozenset({".g3ku/resources.state.json"})
+_RETIRED_CONFIG_PREFIXES = (".g3ku/main-runtime/",)
+# 权限策略走一条合并条目，不走整库覆盖：全局治理开关随配置面走，每个资源的策略字段
+# 只跟被勾选的技能/工具走。
+GOVERNANCE_POLICY_KEY = ".g3ku/governance-policy.json"
+POLICY_META_KEYS = (
+    "ceo_frontdoor_regulatory_mode_enabled",
+    "ceo_frontdoor_tool_review_whitelist",
+)
+GOVERNANCE_STORE_DEFAULT_REL = ".g3ku/main-runtime/governance.sqlite3"
 
 # 记忆面锚在运行时自己的 workspace 上，落点按 memory_runtime 清单跟随配置改写；
 # 包内只用下面这套逻辑名，导入时再映射回目标机自己算出来的路径。
@@ -221,21 +238,197 @@ def _path_field(section: dict[str, Any], *names: str, default: str) -> str:
 
 
 def bundle_paths(workspace: Path) -> list[str]:
-    """配置面包裹哪些相对路径：默认值取自 schema，配置改写后跟随配置。"""
-    raw = _raw_config(workspace)
-    candidates = [
-        CONFIG_FILENAME,
-        _path_field(_section(raw, "resources"), "state_path", "statePath", default=RESOURCES_STATE_PATH),
-        _path_field(
-            _section(raw, "main_runtime"),
-            "governance_store_path",
-            "governanceStorePath",
-            default=GOVERNANCE_STORE_PATH,
-        ),
-        SECRET_REALMS_DIR,
-        LLM_CONFIG_DIR,
-    ]
-    return sorted(dict.fromkeys(candidates))
+    """配置面包裹哪些相对路径：结构配置、密钥覆盖层与 provider 记录。
+
+    治理库与资源状态不在其中：它们是目标机自己的派生状态，导入一个字节都不该写。
+    """
+    return sorted({CONFIG_FILENAME, SECRET_REALMS_DIR, LLM_CONFIG_DIR})
+
+
+def _governance_store_path(root: Path) -> Path:
+    """这台机器的活治理库落点：相对值挂数据根，与运行时同源。"""
+    raw = _raw_config(root)
+    section = _section(raw, "mainRuntime") or _section(raw, "main_runtime")
+    rel = _path_field(
+        section,
+        "governance_store_path",
+        "governanceStorePath",
+        default=GOVERNANCE_STORE_DEFAULT_REL,
+    )
+    path = Path(rel).expanduser()
+    if path.is_absolute():
+        return Path(os.path.normpath(str(path)))
+    return resolve_data_root_for(root) / path
+
+
+def _is_retired_config_entry(rel: str) -> bool:
+    text = str(rel or "").replace("\\", "/")
+    return text in _RETIRED_CONFIG_KEYS or text.startswith(_RETIRED_CONFIG_PREFIXES)
+
+
+def _collect_governance_policy(
+    root: Path, *, selection: dict[str, list[str]], with_resources: bool
+) -> str | None:
+    """策略条目：全局治理开关随配置面走，每资源策略字段只跟被勾选的技能/工具走。
+
+    只读打开活治理库（数据根那份），因此导出不会在本机留下新库或改写它。
+    """
+    path = _governance_store_path(root)
+    if not path.is_file():
+        return None
+    from main.governance.resource_registry import PERMISSION_DERIVED_TOOL_IDS
+
+    policy: dict[str, Any] = {"meta": {}, "skills": {}, "tools": {}}
+    wanted_skills = {str(item or "").strip() for item in list(selection.get("skills") or [])}
+    wanted_tools = {str(item or "").strip() for item in list(selection.get("tools") or [])}
+    try:
+        with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)) as conn:
+            for key, value in conn.execute("SELECT key, value FROM governance_meta"):
+                if str(key) in POLICY_META_KEYS:
+                    policy["meta"][str(key)] = str(value)
+            if with_resources:
+                for (payload_json,) in conn.execute("SELECT payload_json FROM skill_resources"):
+                    row = _policy_row(payload_json, "skill_id")
+                    if row is None or row["id"] not in wanted_skills:
+                        continue
+                    policy["skills"][row["id"]] = {
+                        "enabled": bool(row["payload"].get("enabled", True)),
+                        "allowed_roles": list(row["payload"].get("allowed_roles") or []),
+                        "editable_files": list(row["payload"].get("editable_files") or []),
+                        "risk_level": str(row["payload"].get("risk_level") or "medium"),
+                    }
+                for (payload_json,) in conn.execute("SELECT payload_json FROM tools"):
+                    row = _policy_row(payload_json, "tool_id")
+                    if row is None or row["id"] not in wanted_tools:
+                        continue
+                    entry: dict[str, Any] = {"enabled": bool(row["payload"].get("enabled", True))}
+                    # 权限派生工具的角色不是可编辑维度：导入也会被下一次刷新覆盖，不搬。
+                    if row["id"] not in PERMISSION_DERIVED_TOOL_IDS:
+                        entry["allowed_roles"] = list(row["payload"].get("allowed_roles") or [])
+                    policy["tools"][row["id"]] = entry
+    except sqlite3.Error:
+        return None
+    if not policy["meta"] and not policy["skills"] and not policy["tools"]:
+        return None
+    return base64.b64encode(json.dumps(policy, ensure_ascii=False).encode("utf-8")).decode("ascii")
+
+
+def _policy_row(payload_json: Any, id_field: str) -> dict[str, Any] | None:
+    try:
+        payload = json.loads(str(payload_json or "{}"))
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    resource_id = str(payload.get(id_field) or "").strip()
+    if not resource_id:
+        return None
+    return {"id": resource_id, "payload": payload}
+
+
+def _apply_governance_policy(path: Path, encoded: str) -> dict[str, Any]:
+    """把策略条目合并进目标机的活治理库：勾选即覆盖，没勾的一律不动。"""
+    from main.governance.resource_registry import PERMISSION_DERIVED_TOOL_IDS
+    from main.governance.store import GovernanceStore
+
+    result: dict[str, Any] = {
+        "policy_applied": {"meta": [], "skills": [], "tools": []},
+        "policy_overridden": {"meta": [], "skills": [], "tools": []},
+        "policy_skipped": {"meta": [], "skills": [], "tools": []},
+    }
+    try:
+        payload = json.loads(base64.b64decode(str(encoded or "")).decode("utf-8"))
+    except (ValueError, TypeError):
+        result["policy_error"] = "policy_entry_unreadable"
+        return result
+    if not isinstance(payload, dict):
+        result["policy_error"] = "policy_entry_unreadable"
+        return result
+
+    store = GovernanceStore(path)
+    try:
+        tools = {record.tool_id: record for record in store.list_tools()}
+        skills = {record.skill_id: record for record in store.list_skill_resources()}
+        stamp = datetime.now(UTC).isoformat()
+        for key, value in dict(payload.get("meta") or {}).items():
+            if str(key) not in POLICY_META_KEYS:
+                continue
+            text = str(value)
+            if str(key) == "ceo_frontdoor_tool_review_whitelist":
+                # 免审名单按目标机真的有的工具过滤；一台工具还没落地的机器不写这个键，
+                # 否则空名单会被读成「操作员主动清空」。
+                if not tools:
+                    result["policy_skipped"]["meta"].append(str(key))
+                    continue
+                try:
+                    wanted = json.loads(text)
+                except ValueError:
+                    result["policy_skipped"]["meta"].append(str(key))
+                    continue
+                kept = [item for item in list(wanted or []) if str(item) in tools]
+                text = json.dumps(kept, ensure_ascii=False)
+            if store.get_meta(str(key)) == text:
+                result["policy_applied"]["meta"].append(str(key))
+                continue
+            if store.get_meta(str(key)) is not None:
+                result["policy_overridden"]["meta"].append(str(key))
+            store.set_meta(str(key), text)
+            result["policy_applied"]["meta"].append(str(key))
+        for skill_id, fields in dict(payload.get("skills") or {}).items():
+            record = skills.get(str(skill_id))
+            if record is None:
+                result["policy_skipped"]["skills"].append(str(skill_id))
+                continue
+            update = _policy_update(record, fields, id_field="skill_id")
+            if update is None:
+                result["policy_applied"]["skills"].append(str(skill_id))
+                continue
+            if _policy_changes(record, fields):
+                result["policy_overridden"]["skills"].append(str(skill_id))
+            store.upsert_skill_resource(record.model_copy(update=update), updated_at=stamp)
+            result["policy_applied"]["skills"].append(str(skill_id))
+        for tool_id, fields in dict(payload.get("tools") or {}).items():
+            record = tools.get(str(tool_id))
+            if record is None:
+                result["policy_skipped"]["tools"].append(str(tool_id))
+                continue
+            if str(tool_id) in PERMISSION_DERIVED_TOOL_IDS:
+                fields = {key: value for key, value in dict(fields).items() if key != "allowed_roles"}
+            update = _policy_update(record, fields, id_field="tool_id")
+            if update is None:
+                result["policy_applied"]["tools"].append(str(tool_id))
+                continue
+            if _policy_changes(record, fields):
+                result["policy_overridden"]["tools"].append(str(tool_id))
+            store.upsert_tool(record.model_copy(update=update), updated_at=stamp)
+            result["policy_applied"]["tools"].append(str(tool_id))
+    finally:
+        store.close()
+    return result
+
+
+def _policy_update(record: Any, fields: Any, *, id_field: str) -> dict[str, Any] | None:
+    """只覆盖策略字段；没带来任何策略字段时返回 None（目标机原样保留）。"""
+    source = dict(fields or {})
+    update: dict[str, Any] = {}
+    if "enabled" in source:
+        update["enabled"] = bool(source["enabled"])
+    if "allowed_roles" in source:
+        update["allowed_roles"] = [str(item) for item in list(source["allowed_roles"] or [])]
+    if id_field == "skill_id":
+        if "editable_files" in source:
+            update["editable_files"] = [str(item) for item in list(source["editable_files"] or [])]
+        if "risk_level" in source:
+            update["risk_level"] = str(source["risk_level"])
+    return update or None
+
+
+def _policy_changes(record: Any, fields: Any) -> bool:
+    source = dict(fields or {})
+    for key, value in source.items():
+        if getattr(record, key, None) != value:
+            return True
+    return False
 
 
 def _relative_to(workspace: Path, path: Path) -> str:
@@ -756,6 +949,12 @@ def export_bundle(
     entries = _collect_entries(
         root, clean_scopes, resource_selection=selection, progress=report, skipped=skipped
     )
+    if SCOPE_CONFIG in clean_scopes:
+        policy = _collect_governance_policy(
+            root, selection=selection, with_resources=SCOPE_RESOURCES in clean_scopes
+        )
+        if policy is not None:
+            entries[GOVERNANCE_POLICY_KEY] = policy
     payload: dict[str, Any] = {
         "created_at": created_at,
         "workspace_label": root.name,
@@ -1328,6 +1527,7 @@ def preview_bundle(
     return {
         "scopes": list(bundle_scopes),
         "entry_count": len(entries),
+        "policy_entry_count": 1 if GOVERNANCE_POLICY_KEY in entries else 0,
         "config_entry_count": _count_by_scope(entries, SCOPE_CONFIG),
         "memory_entry_count": _count_by_scope(entries, SCOPE_MEMORY),
         "persona_entry_count": _count_by_scope(entries, SCOPE_PERSONA),
@@ -1372,6 +1572,9 @@ def import_bundle(
 
     clean_scopes = _validate_scopes(scopes if scopes is not None else (SCOPE_CONFIG,))
     root = (workspace or Path.cwd()).resolve()
+    # 策略落点按目标机**导入前**自己的配置解析：包里的配置写进来之后再解析，一个带着
+    # 外部绝对路径的配置就会把合并写到别人的库上。
+    governance_target_path = _governance_store_path(root)
     security = get_bootstrap_security_service(root)
     # 本机已经有解锁口令时，导入先用它证身份，再用它重裹包里的新主密钥：
     # 「导入不改项目口令」是合同，而不是操作员要自己记住的副作用。
@@ -1442,13 +1645,20 @@ def import_bundle(
             kept_rels.extend(groups[key])
             resource_imported.append(key)
         applied_rels = kept_rels
-    entries = {rel: all_entries[rel] for rel in applied_rels}
+    # 旧包里的治理库与资源状态不再落盘：它们是目标机自己的派生状态。
+    config_skipped = [rel for rel in applied_rels if _is_retired_config_entry(rel)]
+    file_rels = [
+        rel
+        for rel in applied_rels
+        if not _is_retired_config_entry(rel) and rel != GOVERNANCE_POLICY_KEY
+    ]
+    entries = {rel: all_entries[rel] for rel in file_rels}
     # 端口/host 是本机运行事实：导入不改已经在跑的那个绑定（否则下次启动去抢另一台的端口）。
     web_binding_kept: dict[str, Any] = {}
     if SCOPE_CONFIG in clean_scopes:
         web_binding_kept = _preserve_local_web_binding(entries, root, bound_port=bound_port)
     persona_land = _persona_landing_paths(root)
-    targets = _entry_targets(root, applied_rels)
+    targets = _entry_targets(root, file_rels)
     resources_apply = SCOPE_RESOURCES in clean_scopes
     output_apply = SCOPE_OUTPUT in clean_scopes
 
@@ -1492,6 +1702,15 @@ def import_bundle(
     except Exception:
         _restore_backup(backup_root, backup_sources, backed_up)
         raise
+    # 策略是往活治理库里合并，不是覆盖文件：文件已经落盘，合并失败只记账不回滚整包。
+    policy_result: dict[str, Any] = {}
+    if GOVERNANCE_POLICY_KEY in applied_rels:
+        try:
+            policy_result = _apply_governance_policy(
+                governance_target_path, all_entries[GOVERNANCE_POLICY_KEY]
+            )
+        except Exception as exc:  # noqa: BLE001
+            policy_result = {"policy_error": f"{type(exc).__name__}: {exc}"}
     base_report("done", len(targets), len(targets))
     return {
         "entries": sorted(targets),
@@ -1518,6 +1737,8 @@ def import_bundle(
         # 空 dict = 包里的 web 段原样落地（新装设备没有本机绑定可保留）。
         "web_binding_kept": web_binding_kept,
         "status": status,
+        "config_skipped": sorted(config_skipped),
+        **policy_result,
     }
 
 

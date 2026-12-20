@@ -40,7 +40,8 @@ def _write_workspace(workspace: Path) -> Path:
 
 
 def _governance_path(workspace: Path) -> Path:
-    return workspace / ".g3ku" / "main-runtime" / "governance.sqlite3"
+    # 治理库锚在数据根（运行时同源），不是工作区；测试夹具把数据根钉在 tmp_path。
+    return config_bundle._governance_store_path(workspace)
 
 
 def _seed_governance(workspace: Path, value: str) -> None:
@@ -128,6 +129,8 @@ def test_project_lane_imports_with_the_project_password(tmp_path: Path) -> None:
     archive = Path(config_bundle.export_bundle(source)["path"])
 
     target = _fresh_target(tmp_path)
+    # 目标机先有一份不同的值：导入后必须被包里的策略覆盖，否则这条断言什么也证明不了。
+    _seed_governance(target, "false")
     restored = config_bundle.import_bundle(target, archive_path=archive, password=OWNER_PASSWORD)
 
     assert restored["key_source"] == config_bundle.KEY_SOURCE_PROJECT_PASSWORD
@@ -172,6 +175,7 @@ def test_custom_lane_round_trip_restores_config_overlay_and_governance(tmp_path:
     assert b"super-secret-app" not in archive.read_bytes()
 
     target = _fresh_target(tmp_path)
+    _seed_governance(target, "false")
     restored = config_bundle.import_bundle(target, archive_path=archive, password=BUNDLE_PASSWORD)
 
     assert (target / ".g3ku" / "config.json").read_text(encoding="utf-8") == original_config
@@ -474,6 +478,7 @@ def test_import_route_applies_bundle_and_rejects_wrong_password(
     assert wrong.json()["detail"] == "bundle_password_invalid"
     assert not (target / ".g3ku" / "config.json").exists()
 
+    _seed_governance(target, "false")
     with archive.open("rb") as handle:
         applied = client.post(
             "/api/bootstrap/config-bundle/import",
