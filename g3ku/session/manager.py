@@ -416,7 +416,8 @@ class SessionManager:
             if entry:
                 entries.append(entry)
 
-        return sorted(entries, key=lambda x: x.get("updated_at", ""), reverse=True)
+        # 导入来的转录可能没有 updated_at：两个 None 撞在一起会让整份会话列表抛错。
+        return sorted(entries, key=lambda x: str(x.get("updated_at") or ""), reverse=True)
 
     def keys_with_pending_user_rows(self) -> list[str]:
         """有界尾窗粗筛：返回转录尾部留着 pending 用户行的会话键。

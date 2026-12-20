@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -69,6 +70,7 @@ PERSONA_BUNDLE_VERSION = 4
 STICKERS_BUNDLE_VERSION = 5
 COMPRESSED_BUNDLE_VERSION = 6
 SCOPES_BUNDLE_VERSION = 7
+SESSIONS_BUNDLE_VERSION = 8
 SUPPORTED_BUNDLE_VERSIONS = (
     CONFIG_ONLY_BUNDLE_VERSION,
     MEMORY_BUNDLE_VERSION,
@@ -76,6 +78,7 @@ SUPPORTED_BUNDLE_VERSIONS = (
     STICKERS_BUNDLE_VERSION,
     COMPRESSED_BUNDLE_VERSION,
     SCOPES_BUNDLE_VERSION,
+    SESSIONS_BUNDLE_VERSION,
 )
 BUNDLE_EXTENSION = ".g3kucb"
 # v6 是「明文头 + 原始令牌」的二进制信封：头里只有元数据，令牌是 Fernet 的
@@ -94,6 +97,7 @@ SCOPE_PERSONA = "persona"
 SCOPE_STICKERS = "stickers"
 SCOPE_RESOURCES = "resources"
 SCOPE_OUTPUT = "output"
+SCOPE_SESSIONS = "sessions"
 BUNDLE_SCOPES = (
     SCOPE_CONFIG,
     SCOPE_MEMORY,
@@ -101,10 +105,19 @@ BUNDLE_SCOPES = (
     SCOPE_STICKERS,
     SCOPE_RESOURCES,
     SCOPE_OUTPUT,
+    SCOPE_SESSIONS,
 )
 V6_BUNDLE_SCOPES = (SCOPE_CONFIG, SCOPE_MEMORY, SCOPE_PERSONA, SCOPE_STICKERS)
 V4_BUNDLE_SCOPES = (SCOPE_CONFIG, SCOPE_MEMORY, SCOPE_PERSONA)
 V3_BUNDLE_SCOPES = (SCOPE_CONFIG, SCOPE_MEMORY)
+V7_BUNDLE_SCOPES = (
+    SCOPE_CONFIG,
+    SCOPE_MEMORY,
+    SCOPE_PERSONA,
+    SCOPE_STICKERS,
+    SCOPE_RESOURCES,
+    SCOPE_OUTPUT,
+)
 
 CONFIG_FILENAME = ".g3ku/config.json"
 SECRET_REALMS_DIR = ".g3ku/secret-realms"
@@ -167,6 +180,9 @@ RESOURCES_TOOLS_ROOT = f"{RESOURCES_DIR_ROOT}/tools"
 RESOURCE_KINDS = ("skills", "tools")
 # 产出面：数据根下 `output/` 整棵树，导入整面替换。
 OUTPUT_DIR_ROOT = "output"
+# 会话面：按会话分组收转录、渠道注册表条目、对应记忆域、群成员映射、会话工作目录、
+# 附件与节点投递行。逻辑键以 `sessions/` 为根，记忆域因此不会与记忆面的前缀撞车。
+SESSION_ROOT = "sessions"
 BUNDLE_ROOTS = (
     CONFIG_BUNDLE_ROOT,
     MEMORY_DIR_ROOT,
@@ -174,6 +190,7 @@ BUNDLE_ROOTS = (
     STICKERS_DIR_ROOT,
     RESOURCES_DIR_ROOT,
     OUTPUT_DIR_ROOT,
+    SESSION_ROOT,
 )
 
 # 进度上报：phase ∈ collect/compress/decrypt/decompress/backup/apply/done，
@@ -431,6 +448,454 @@ def _policy_changes(record: Any, fields: Any) -> bool:
     return False
 
 
+# ---- 会话面 ----
+
+EXTERNAL_SESSION_REGISTRY_REL = ".g3ku/external-sessions/registry.json"
+EXTERNAL_MEMBERS_DIR = "external-sessions/members"
+SESSION_WORKSPACE_DIR = "session-workspaces"
+SESSION_UPLOAD_DIR = ".g3ku/web-ceo-uploads"
+RUNTIME_STORE_DEFAULT_REL = ".g3ku/main-runtime/runtime.sqlite3"
+SESSION_DOMAIN_DIRS = {"group": "groups", "dm": "dms", "session": "sessions", "task": "tasks"}
+SESSION_DOMAIN_FILES = ("MEMORY.md", "memory_state.sqlite3", "dream_state.json")
+SESSION_SPECIAL_NAMES = ("session.json", "registry.json", "node_messages.jsonl")
+_NODE_MESSAGE_COLUMNS = (
+    "message_id",
+    "session_id",
+    "task_id",
+    "source_node_id",
+    "status",
+    "created_at",
+    "consumed_at",
+    "payload_json",
+)
+
+
+def _encode_json(payload: Any) -> str:
+    return base64.b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
+
+
+def _session_safe_stem(session_key: Any) -> str:
+    from g3ku.utils.helpers import safe_filename
+
+    return safe_filename(str(session_key or "").replace(":", "_"))
+
+
+def _session_transcript_path(root: Path, session_key: Any) -> Path:
+    return _workspace_anchor(root) / SESSION_ROOT / f"{_session_safe_stem(session_key)}.jsonl"
+
+
+def _session_upload_dir(root: Path, session_key: Any) -> Path:
+    return resolve_data_root_for(root) / SESSION_UPLOAD_DIR / (
+        _session_safe_stem(session_key) or "web_shared"
+    )
+
+
+def _session_workspace_dir(root: Path, session_key: Any) -> Path:
+    raw = str(session_key or "").strip()
+    safe = _session_safe_stem(raw).strip("._")[:80] or "shared"
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8] if raw else "00000000"
+    return resolve_data_root_for(root) / SESSION_WORKSPACE_DIR / f"{safe}-{digest}"
+
+
+def _session_members_path(root: Path, session_key: Any) -> Path:
+    from g3ku.runtime.external_member_roster import _safe_session
+
+    return (
+        resolve_data_root_for(root)
+        / EXTERNAL_MEMBERS_DIR
+        / f"{_safe_session(str(session_key or ''))}.json"
+    )
+
+
+def _runtime_store_path(root: Path) -> Path:
+    raw = _raw_config(root)
+    section = _section(raw, "mainRuntime") or _section(raw, "main_runtime")
+    rel = _path_field(section, "store_path", "storePath", default=RUNTIME_STORE_DEFAULT_REL)
+    path = Path(rel).expanduser()
+    if path.is_absolute():
+        return Path(os.path.normpath(str(path)))
+    return resolve_data_root_for(root) / path
+
+
+def _read_external_registry(root: Path) -> dict[str, dict[str, Any]]:
+    path = _workspace_anchor(root) / EXTERNAL_SESSION_REGISTRY_REL
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    sessions = payload.get("sessions") if isinstance(payload, dict) else None
+    if not isinstance(sessions, dict):
+        return {}
+    return {str(key): dict(value) for key, value in sessions.items() if isinstance(value, dict)}
+
+
+def _session_domain_target(session_key: Any, registry_entry: Any) -> tuple[str, str] | None:
+    """会话 → (域类型, 域目录名)。渠道会话按注册表条目的 bridge_id + external_key 派生，
+    与记忆路由同源，所以同一个 QQ 号在新机器上算出的域目录与旧机一致。"""
+    from g3ku.runtime.memory_scope_router import _dm_key, _group_key, _session_domain_key
+    from g3ku.runtime.session_trust import is_multi_party_chat
+
+    entry = dict(registry_entry or {})
+    bridge_id = str(entry.get("bridge_id") or "").strip()
+    external_key = str(entry.get("external_key") or "").strip()
+    if bridge_id and external_key:
+        raw = f"{bridge_id}:{external_key}"
+        kind = (
+            "group"
+            if is_multi_party_chat(
+                chat_type=str(entry.get("chat_type") or ""), external_key=external_key
+            )
+            else "dm"
+        )
+        scope = _group_key(raw) if kind == "group" else _dm_key(raw)
+    else:
+        kind, scope = "session", _session_domain_key(session_key)
+    if not group_scope_name_ok(scope):
+        return None
+    return kind, scope
+
+
+def _read_frontdoor_node_messages(root: Path, session_key: str) -> list[dict[str, Any]]:
+    path = _runtime_store_path(root)
+    if not path.is_file():
+        return []
+    try:
+        with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)) as conn:
+            rows = conn.execute(
+                f"SELECT {', '.join(_NODE_MESSAGE_COLUMNS)} FROM frontdoor_node_messages "
+                "WHERE session_id = ? ORDER BY created_at ASC, message_id ASC",
+                (str(session_key),),
+            ).fetchall()
+    except sqlite3.Error:
+        return []
+    return [dict(zip(_NODE_MESSAGE_COLUMNS, row)) for row in rows]
+
+
+def _collect_session_domain_entries(
+    root: Path, prefix: str, domain: tuple[str, str], entries: dict[str, str], skipped: list[str]
+) -> None:
+    kind, scope = domain
+    base = _workspace_anchor(root) / "memory" / SESSION_DOMAIN_DIRS[kind] / scope / "memory"
+    if not base.is_dir():
+        return
+    for name in SESSION_DOMAIN_FILES:
+        path = base / name
+        if path.is_file():
+            _encode_or_skip(path, f"{prefix}/domain/{kind}/{scope}/memory/{name}", entries, skipped)
+    for dirname in ("notes", "index"):
+        directory = base / dirname
+        if not directory.is_dir():
+            continue
+        for child in sorted(directory.iterdir()):
+            if child.is_file() and child.suffix == ".md":
+                _encode_or_skip(
+                    child,
+                    f"{prefix}/domain/{kind}/{scope}/memory/{dirname}/{child.name}",
+                    entries,
+                    skipped,
+                )
+
+
+def _collect_session_entries(root: Path, session_keys: Sequence[str]) -> tuple[dict[str, str], list[str]]:
+    """按会话分组收：转录、渠道注册表条目、对应记忆域（含 dream 水位）、群成员映射、
+    会话工作目录、附件与节点投递行。"""
+    entries: dict[str, str] = {}
+    skipped: list[str] = []
+    registry = _read_external_registry(root)
+    for raw_key in list(session_keys or []):
+        session_key = str(raw_key or "").strip()
+        stem = _session_safe_stem(session_key)
+        if not session_key or not stem:
+            continue
+        prefix = f"{SESSION_ROOT}/{stem}"
+        entry = registry.get(session_key)
+        domain = _session_domain_target(session_key, entry)
+        entries[f"{prefix}/session.json"] = _encode_json(
+            {
+                "session_key": session_key,
+                "domain_kind": domain[0] if domain else "",
+                "domain_scope": domain[1] if domain else "",
+            }
+        )
+        transcript = _session_transcript_path(root, session_key)
+        if transcript.is_file():
+            _encode_or_skip(transcript, f"{prefix}/transcript.jsonl", entries, skipped)
+        if entry is not None:
+            entries[f"{prefix}/registry.json"] = _encode_json(
+                {"session_key": session_key, "entry": entry}
+            )
+        if domain is not None:
+            _collect_session_domain_entries(root, prefix, domain, entries, skipped)
+        members = _session_members_path(root, session_key)
+        if members.is_file():
+            _encode_or_skip(members, f"{prefix}/members.json", entries, skipped)
+        for source_dir, sub in (
+            (_session_workspace_dir(root, session_key), "workspace"),
+            (_session_upload_dir(root, session_key), "uploads"),
+        ):
+            if not source_dir.is_dir():
+                continue
+            for child in _iter_tree_files(source_dir):
+                rel = f"{prefix}/{sub}/{child.relative_to(source_dir).as_posix()}"
+                _encode_or_skip(child, rel, entries, skipped)
+        rows = _read_frontdoor_node_messages(root, session_key)
+        if rows:
+            blob = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
+            entries[f"{prefix}/node_messages.jsonl"] = base64.b64encode(
+                blob.encode("utf-8")
+            ).decode("ascii")
+    return entries, skipped
+
+
+def session_inventory(root: Path, session_keys: Sequence[str]) -> list[dict[str, Any]]:
+    """勾选前的大小账：每个会话会往包里加多少字节。
+
+    与 `_collect_session_entries` 走同一套落点派生，导出面板据此显示增量体积。
+    sqlite 条目按磁盘原样计，导出时走在线快照，实际字节可能略差一点。
+    """
+    registry = _read_external_registry(root)
+    items: list[dict[str, Any]] = []
+    for raw_key in list(session_keys or []):
+        session_key = str(raw_key or "").strip()
+        if not session_key:
+            continue
+        entry = registry.get(session_key)
+        files = 0
+        total = 0
+        transcript = _session_transcript_path(root, session_key)
+        if transcript.is_file():
+            files += 1
+            total += transcript.stat().st_size
+        domain = _session_domain_target(session_key, entry)
+        if domain is not None:
+            kind, scope = domain
+            base = _workspace_anchor(root) / "memory" / SESSION_DOMAIN_DIRS[kind] / scope / "memory"
+            if base.is_dir():
+                for name in SESSION_DOMAIN_FILES:
+                    path = base / name
+                    if path.is_file():
+                        files += 1
+                        total += path.stat().st_size
+                for dirname in ("notes", "index"):
+                    directory = base / dirname
+                    if not directory.is_dir():
+                        continue
+                    for child in sorted(directory.iterdir()):
+                        if child.is_file() and child.suffix == ".md":
+                            files += 1
+                            total += child.stat().st_size
+        members = _session_members_path(root, session_key)
+        if members.is_file():
+            files += 1
+            total += members.stat().st_size
+        for directory in (
+            _session_workspace_dir(root, session_key),
+            _session_upload_dir(root, session_key),
+        ):
+            if not directory.is_dir():
+                continue
+            for child in _iter_tree_files(directory):
+                files += 1
+                total += child.stat().st_size
+        rows = _read_frontdoor_node_messages(root, session_key)
+        if rows:
+            blob = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
+            files += 1
+            total += len(blob.encode("utf-8"))
+        items.append(
+            {
+                "session_key": session_key,
+                "files": files,
+                "bytes": total,
+                "has_transcript": transcript.is_file(),
+                "has_registry": entry is not None,
+                "domain_key": f"{domain[0]}:{domain[1]}" if domain else "",
+            }
+        )
+    return items
+
+
+def _is_session_special(rel: str) -> bool:
+    parts = PurePosixPath(str(rel or "").replace("\\", "/")).parts
+    return len(parts) == 3 and parts[0] == SESSION_ROOT and parts[2] in SESSION_SPECIAL_NAMES
+
+
+def _read_session_manifests(entries: dict[str, str], rels: Sequence[str]) -> dict[str, dict[str, Any]]:
+    manifests: dict[str, dict[str, Any]] = {}
+    for rel in rels:
+        parts = PurePosixPath(str(rel or "").replace("\\", "/")).parts
+        if len(parts) != 3 or parts[0] != SESSION_ROOT or parts[2] != "session.json":
+            continue
+        try:
+            payload = json.loads(base64.b64decode(str(entries.get(rel) or "")).decode("utf-8"))
+        except (ValueError, TypeError):
+            continue
+        if isinstance(payload, dict) and str(payload.get("session_key") or "").strip():
+            manifests[parts[1]] = payload
+    return manifests
+
+
+def _safe_session_join(base: Path, parts: Sequence[str], rel: str) -> Path:
+    for part in parts:
+        if part in {"", ".", ".."} or "/" in part or "\\" in part or ":" in part:
+            raise ValueError(f"unsafe session bundle path rejected: {rel}")
+    return base.joinpath(*parts)
+
+
+def _session_entry_target(root: Path, rel: str, manifests: dict[str, dict[str, Any]]) -> Path:
+    parts = PurePosixPath(str(rel).replace("\\", "/")).parts
+    if len(parts) < 2 or parts[0] != SESSION_ROOT:
+        raise ValueError(f"unsupported session bundle path: {rel}")
+    session_key = str((manifests.get(parts[1]) or {}).get("session_key") or "")
+    if len(parts) < 3:
+        raise ValueError(f"unsupported session bundle path: {rel}")
+    sub = parts[2]
+    if sub == "transcript.jsonl":
+        return _session_transcript_path(root, session_key)
+    if sub == "domain":
+        if len(parts) < 7 or parts[3] not in SESSION_DOMAIN_DIRS or parts[5] != "memory":
+            raise ValueError(f"unsupported session bundle path: {rel}")
+        if not group_scope_name_ok(parts[4]):
+            raise ValueError(f"unsafe session bundle path rejected: {rel}")
+        base = _workspace_anchor(root) / "memory" / SESSION_DOMAIN_DIRS[parts[3]] / parts[4] / "memory"
+        return _safe_session_join(base, parts[6:], rel)
+    if sub == "members.json":
+        return _session_members_path(root, session_key)
+    if sub == "workspace":
+        return _safe_session_join(_session_workspace_dir(root, session_key), parts[3:], rel)
+    if sub == "uploads":
+        return _safe_session_join(_session_upload_dir(root, session_key), parts[3:], rel)
+    raise ValueError(f"unsupported session bundle path: {rel}")
+
+
+def _merge_external_registry(root: Path, updates: dict[str, dict[str, Any]]) -> list[str]:
+    """按 session_key 覆盖同名条目，目标机自己的其它渠道会话一条都不丢。"""
+    path = _workspace_anchor(root) / EXTERNAL_SESSION_REGISTRY_REL
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        payload = {}
+    sessions = payload.get("sessions") if isinstance(payload, dict) else None
+    merged = (
+        {str(key): dict(value) for key, value in sessions.items() if isinstance(value, dict)}
+        if isinstance(sessions, dict)
+        else {}
+    )
+    for session_key, entry in updates.items():
+        merged[session_key] = dict(entry)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.with_suffix(path.suffix + ".tmp")
+    temp_path.write_text(
+        json.dumps(
+            {"updated_at": datetime.now().isoformat(), "sessions": merged},
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    temp_path.replace(path)
+    return sorted(updates)
+
+
+def _upsert_frontdoor_node_messages(root: Path, rows: list[dict[str, Any]]) -> tuple[int, str]:
+    path = _runtime_store_path(root)
+    if not path.is_file():
+        return 0, "runtime_store_missing"
+    try:
+        with closing(sqlite3.connect(str(path))) as conn:
+            table = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='frontdoor_node_messages'"
+            ).fetchone()
+            if table is None:
+                return 0, "frontdoor_node_messages_missing"
+            applied = 0
+            with conn:
+                for row in rows:
+                    conn.execute(
+                        "INSERT INTO frontdoor_node_messages "
+                        f"({', '.join(_NODE_MESSAGE_COLUMNS)}) "
+                        f"VALUES ({', '.join('?' for _ in _NODE_MESSAGE_COLUMNS)}) "
+                        "ON CONFLICT(message_id) DO UPDATE SET "
+                        + ", ".join(f"{column} = excluded.{column}" for column in _NODE_MESSAGE_COLUMNS[1:]),
+                        tuple(str(row.get(column) or "") for column in _NODE_MESSAGE_COLUMNS),
+                    )
+                    applied += 1
+    except sqlite3.Error as exc:
+        return 0, f"{type(exc).__name__}"
+    return applied, ""
+
+
+def _missing_bridges(root: Path, bridge_ids: set[str]) -> list[str]:
+    """导入后的配置里没有这个桥：会话会变成有身份但桥永远路由不到的孤儿。"""
+    wanted = {str(item or "").strip() for item in bridge_ids if str(item or "").strip()}
+    if not wanted:
+        return []
+    raw = _raw_config(root)
+    section = raw.get("qqBot") if isinstance(raw.get("qqBot"), dict) else {}
+    accounts = dict(section.get("accounts") or {})
+    known = {f"qq-official-{app_id}" for app_id in accounts}
+    return sorted(item for item in wanted if item.startswith("qq-official-") and item not in known)
+
+
+def _apply_session_specials(
+    root: Path,
+    entries: dict[str, str],
+    rels: Sequence[str],
+    manifests: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "sessions_imported": [],
+        "registry_merged": [],
+        "node_messages_applied": 0,
+        "node_messages_skipped": "",
+        "session_bridge_missing": [],
+    }
+    registry_updates: dict[str, dict[str, Any]] = {}
+    node_rows: list[dict[str, Any]] = []
+    session_keys: set[str] = set()
+    for rel in rels:
+        parts = PurePosixPath(str(rel or "").replace("\\", "/")).parts
+        if len(parts) != 3 or parts[0] != SESSION_ROOT:
+            continue
+        session_key = str((manifests.get(parts[1]) or {}).get("session_key") or "")
+        if session_key:
+            session_keys.add(session_key)
+        if parts[2] == "registry.json" and session_key:
+            try:
+                payload = json.loads(base64.b64decode(str(entries.get(rel) or "")).decode("utf-8"))
+            except (ValueError, TypeError):
+                continue
+            entry = payload.get("entry") if isinstance(payload, dict) else None
+            if isinstance(entry, dict):
+                registry_updates[session_key] = entry
+        elif parts[2] == "node_messages.jsonl":
+            try:
+                blob = base64.b64decode(str(entries.get(rel) or "")).decode("utf-8")
+            except (ValueError, TypeError):
+                continue
+            for line in blob.splitlines():
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    row = json.loads(text)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    node_rows.append(row)
+    if registry_updates:
+        result["registry_merged"] = _merge_external_registry(root, registry_updates)
+        result["session_bridge_missing"] = _missing_bridges(
+            root, {str(entry.get("bridge_id") or "") for entry in registry_updates.values()}
+        )
+    if node_rows:
+        applied, reason = _upsert_frontdoor_node_messages(root, node_rows)
+        result["node_messages_applied"] = applied
+        result["node_messages_skipped"] = reason
+    result["sessions_imported"] = sorted(session_keys)
+    return result
+
+
 def _relative_to(workspace: Path, path: Path) -> str:
     return path.resolve().relative_to(workspace.resolve()).as_posix()
 
@@ -532,6 +997,8 @@ def _entry_scope(rel: str) -> str:
         return SCOPE_RESOURCES
     if text.startswith(f"{OUTPUT_DIR_ROOT}/"):
         return SCOPE_OUTPUT
+    if text.startswith(f"{SESSION_ROOT}/"):
+        return SCOPE_SESSIONS
     return ""
 
 
@@ -558,6 +1025,8 @@ def _envelope_scopes(envelope: dict[str, Any]) -> tuple[str, ...]:
         allowed = V4_BUNDLE_SCOPES
     elif version < SCOPES_BUNDLE_VERSION:
         allowed = V6_BUNDLE_SCOPES
+    elif version < SESSIONS_BUNDLE_VERSION:
+        allowed = V7_BUNDLE_SCOPES
     else:
         allowed = BUNDLE_SCOPES
     return _validate_scopes(envelope.get("scopes"), allowed=allowed)
@@ -890,6 +1359,7 @@ def export_bundle(
     use_project_password: bool = True,
     scopes: Sequence[str] | None = None,
     resource_selection: dict[str, Any] | None = None,
+    session_selection: Sequence[str] | None = None,
     progress: ProgressReport | None = None,
     cancel_check: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
@@ -918,6 +1388,14 @@ def export_bundle(
         check()
         base_report(phase, done, total)
     clean_scopes = _validate_scopes(scopes if scopes is not None else (SCOPE_CONFIG,))
+    session_keys = [
+        str(item or "").strip() for item in list(session_selection or []) if str(item or "").strip()
+    ]
+    if SCOPE_SESSIONS in clean_scopes and not session_keys:
+        # 勾了会话面却一个会话都没选：按没勾处理，不往包里写一个空面。
+        clean_scopes = tuple(scope for scope in clean_scopes if scope != SCOPE_SESSIONS)
+        if not clean_scopes:
+            raise ValueError("bundle_scope_empty")
     root = (workspace or Path.cwd()).resolve()
     service = get_bootstrap_security_service(root)
     master_key = service.active_master_key()
@@ -955,6 +1433,10 @@ def export_bundle(
         )
         if policy is not None:
             entries[GOVERNANCE_POLICY_KEY] = policy
+    if SCOPE_SESSIONS in clean_scopes:
+        session_entries, session_skipped = _collect_session_entries(root, session_keys)
+        entries.update(session_entries)
+        skipped.extend(session_skipped)
     payload: dict[str, Any] = {
         "created_at": created_at,
         "workspace_label": root.name,
@@ -971,10 +1453,18 @@ def export_bundle(
             progress=report,
         )
     )
-    has_new_scopes = SCOPE_RESOURCES in clean_scopes or SCOPE_OUTPUT in clean_scopes
+    has_new_scopes = (
+        SCOPE_RESOURCES in clean_scopes
+        or SCOPE_OUTPUT in clean_scopes
+        or SCOPE_SESSIONS in clean_scopes
+    )
     envelope = {
         "kind": BUNDLE_KIND,
-        "version": SCOPES_BUNDLE_VERSION if has_new_scopes else COMPRESSED_BUNDLE_VERSION,
+        "version": (
+            SESSIONS_BUNDLE_VERSION
+            if SCOPE_SESSIONS in clean_scopes
+            else (SCOPES_BUNDLE_VERSION if has_new_scopes else COMPRESSED_BUNDLE_VERSION)
+        ),
         # 格式版本决定能不能读，程序版本只用于对照：跨设备排障时"两端构建不一致"
         # 是最常见的原因，光靠 version 字段查不出来。
         "app_version": __version__,
@@ -1014,6 +1504,8 @@ def export_bundle(
         "sticker_entry_count": _count_by_scope(entries, SCOPE_STICKERS),
         "resource_entry_count": _count_by_scope(entries, SCOPE_RESOURCES),
         "output_entry_count": _count_by_scope(entries, SCOPE_OUTPUT),
+        "session_entry_count": _count_by_scope(entries, SCOPE_SESSIONS),
+        "session_keys": list(session_keys),
         "resource_selection": selection,
         # 导出途中正在变化/被独占的文件：跳过并记账，整次导出不因此失败。
         "skipped": sorted(skipped),
@@ -1230,12 +1722,15 @@ def _output_entry_target(land: dict[str, Path], rel: str) -> Path:
     return land[OUTPUT_DIR_ROOT].joinpath(*rest)
 
 
-def _entry_targets(root: Path, rels: list[str]) -> dict[str, Path]:
+def _entry_targets(
+    root: Path, rels: list[str], *, session_manifests: dict[str, dict[str, Any]] | None = None
+) -> dict[str, Path]:
     memory_land = _memory_landing_paths(root)
     persona_land = _persona_landing_paths(root, memory_land)
     stickers_land = _stickers_landing_paths(root)
     resources_land = _resources_landing_paths(root)
     output_land = _output_landing_paths(root)
+    manifests = session_manifests or {}
     targets: dict[str, Path] = {}
     for rel in rels:
         pure = _safe_relative_path(rel)
@@ -1250,6 +1745,8 @@ def _entry_targets(root: Path, rels: list[str]) -> dict[str, Path]:
             target = _resources_entry_target(resources_land, str(pure))
         elif scope == SCOPE_OUTPUT:
             target = _output_entry_target(output_land, str(pure))
+        elif scope == SCOPE_SESSIONS:
+            target = _session_entry_target(root, str(pure), manifests)
         else:
             target = root.joinpath(*pure.parts)
         targets[str(pure)] = target
@@ -1524,6 +2021,16 @@ def preview_bundle(
         # base64 文本长度反推原始字节（约 3/4），预览不值得为此解码整包。
         bucket["bytes"] += len(str(entries[rel])) * 3 // 4
     selection = envelope.get("resource_selection")
+    session_inventory: dict[str, dict[str, int]] = {}
+    for rel in entries:
+        if _entry_scope(rel) != SCOPE_SESSIONS:
+            continue
+        parts = PurePosixPath(rel).parts
+        if len(parts) < 2:
+            continue
+        bucket = session_inventory.setdefault(parts[1], {"files": 0, "bytes": 0})
+        bucket["files"] += 1
+        bucket["bytes"] += len(str(entries[rel])) * 3 // 4
     return {
         "scopes": list(bundle_scopes),
         "entry_count": len(entries),
@@ -1534,6 +2041,11 @@ def preview_bundle(
         "sticker_entry_count": _count_by_scope(entries, SCOPE_STICKERS),
         "resource_entry_count": _count_by_scope(entries, SCOPE_RESOURCES),
         "output_entry_count": _count_by_scope(entries, SCOPE_OUTPUT),
+        "session_entry_count": _count_by_scope(entries, SCOPE_SESSIONS),
+        "sessions": [
+            {"stem": stem, "files": info["files"], "bytes": info["bytes"]}
+            for stem, info in sorted(session_inventory.items())
+        ],
         "resources": {
             kind: [
                 {"id": res_id, "files": info["files"], "bytes": info["bytes"]}
@@ -1647,10 +2159,14 @@ def import_bundle(
         applied_rels = kept_rels
     # 旧包里的治理库与资源状态不再落盘：它们是目标机自己的派生状态。
     config_skipped = [rel for rel in applied_rels if _is_retired_config_entry(rel)]
+    session_special_rels = [rel for rel in applied_rels if _is_session_special(rel)]
+    session_manifests = _read_session_manifests(all_entries, session_special_rels)
     file_rels = [
         rel
         for rel in applied_rels
-        if not _is_retired_config_entry(rel) and rel != GOVERNANCE_POLICY_KEY
+        if not _is_retired_config_entry(rel)
+        and rel != GOVERNANCE_POLICY_KEY
+        and not _is_session_special(rel)
     ]
     entries = {rel: all_entries[rel] for rel in file_rels}
     # 端口/host 是本机运行事实：导入不改已经在跑的那个绑定（否则下次启动去抢另一台的端口）。
@@ -1658,7 +2174,7 @@ def import_bundle(
     if SCOPE_CONFIG in clean_scopes:
         web_binding_kept = _preserve_local_web_binding(entries, root, bound_port=bound_port)
     persona_land = _persona_landing_paths(root)
-    targets = _entry_targets(root, file_rels)
+    targets = _entry_targets(root, file_rels, session_manifests=session_manifests)
     resources_apply = SCOPE_RESOURCES in clean_scopes
     output_apply = SCOPE_OUTPUT in clean_scopes
 
@@ -1711,6 +2227,14 @@ def import_bundle(
             )
         except Exception as exc:  # noqa: BLE001
             policy_result = {"policy_error": f"{type(exc).__name__}: {exc}"}
+    session_result: dict[str, Any] = {}
+    if session_special_rels:
+        try:
+            session_result = _apply_session_specials(
+                root, all_entries, session_special_rels, session_manifests
+            )
+        except Exception as exc:  # noqa: BLE001
+            session_result = {"sessions_error": f"{type(exc).__name__}: {exc}"}
     base_report("done", len(targets), len(targets))
     return {
         "entries": sorted(targets),
@@ -1739,6 +2263,7 @@ def import_bundle(
         "status": status,
         "config_skipped": sorted(config_skipped),
         **policy_result,
+        **session_result,
     }
 
 

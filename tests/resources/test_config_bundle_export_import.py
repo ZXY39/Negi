@@ -362,9 +362,13 @@ def test_import_backs_up_replaced_files(tmp_path: Path) -> None:
 
 
 def test_safe_relative_path_rejects_escapes() -> None:
-    for bad in ("../outside.json", "/abs/config.json", "C:/windows/config.json", "sessions/x.jsonl", ""):
+    for bad in ("../outside.json", "/abs/config.json", "C:/windows/config.json", "unknown/x.jsonl", ""):
         with pytest.raises(ValueError):
             config_bundle._safe_relative_path(bad)
+    # 会话面是包内合法根：路径校验放行，具体形状由会话落点自己再把一次关。
+    assert str(config_bundle._safe_relative_path("sessions/web_ceo-1/transcript.jsonl")) == (
+        "sessions/web_ceo-1/transcript.jsonl"
+    )
 
 
 def test_preflight_rejects_master_key_that_cannot_read_overlay() -> None:

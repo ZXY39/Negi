@@ -25,11 +25,13 @@ from g3ku.config.config_bundle import (
     SCOPE_OUTPUT,
     SCOPE_PERSONA,
     SCOPE_RESOURCES,
+    SCOPE_SESSIONS,
     SCOPE_STICKERS,
     BundleCancelledError,
     export_bundle,
     import_bundle,
     preview_bundle,
+    session_inventory,
 )
 from g3ku.config.loader import load_config
 from g3ku.deployment.autostart import apply_enabled as apply_autostart
@@ -775,6 +777,7 @@ def _bundle_scopes(
     include_stickers: bool,
     include_resources: bool = False,
     include_output: bool = False,
+    include_sessions: bool = False,
 ) -> tuple[str, ...]:
     scopes = tuple(
         scope
@@ -785,6 +788,7 @@ def _bundle_scopes(
             (SCOPE_STICKERS, include_stickers),
             (SCOPE_RESOURCES, include_resources),
             (SCOPE_OUTPUT, include_output),
+            (SCOPE_SESSIONS, include_sessions),
         )
         if selected
     )
@@ -794,12 +798,65 @@ def _bundle_scopes(
     return scopes
 
 
+def _bundle_session_catalog() -> list[dict[str, Any]]:
+    """本机会话清单：转录目录 + 渠道注册表，附每个会话会往包里加多少字节。"""
+    from g3ku.runtime.external_sessions import get_external_session_registry
+    from g3ku.runtime.session_keys import is_channel_session_key
+
+    keys: list[str] = []
+    titles: dict[str, str] = {}
+    try:
+        session_manager = getattr(get_agent(), "sessions", None)
+    except Exception:
+        session_manager = None
+    if session_manager is not None:
+        for item in list(session_manager.list_sessions() or []):
+            key = str(item.get("key") or "").strip()
+            if key and key not in titles:
+                keys.append(key)
+                titles[key] = str(item.get("title") or "")
+    try:
+        for entry in list(get_external_session_registry().list_entries() or []):
+            key = str(getattr(entry, "session_key", "") or "").strip()
+            if not key:
+                continue
+            if key not in titles:
+                keys.append(key)
+                titles[key] = str(getattr(entry, "title", "") or "")
+    except Exception:
+        pass
+    inventory = {item["session_key"]: item for item in session_inventory(Path.cwd(), keys)}
+    items: list[dict[str, Any]] = []
+    for key in keys:
+        info = inventory.get(key) or {}
+        items.append(
+            {
+                "session_key": key,
+                "title": str(titles.get(key) or ""),
+                "family": "channel" if is_channel_session_key(key) else "local",
+                "has_transcript": bool(info.get("has_transcript")),
+                "has_registry": bool(info.get("has_registry")),
+                "domain_key": str(info.get("domain_key") or ""),
+                "files": int(info.get("files") or 0),
+                "bytes": int(info.get("bytes") or 0),
+            }
+        )
+    return items
+
+
+@router.get("/bootstrap/config-bundle/sessions")
+async def bootstrap_config_bundle_sessions():
+    """导出面板的会话勾选清单：每个会话的身份、记忆域与增量体积。"""
+    return {"ok": True, "items": _bundle_session_catalog()}
+
+
 @router.post("/bootstrap/config-bundle/export")
 async def bootstrap_config_bundle_export(payload: dict = Body(...)):
     raw = payload.get("use_project_password")
     if raw is None:
         raw = payload.get("useProjectPassword")
     use_project = True if raw is None else bool(raw)
+    include_sessions = _bundle_flag(payload, "include_sessions", "includeSessions", default=False)
     scopes = _bundle_scopes(
         _bundle_flag(payload, "include_config", "includeConfig", default=True),
         _bundle_flag(payload, "include_memory", "includeMemory", default=False),
@@ -807,10 +864,23 @@ async def bootstrap_config_bundle_export(payload: dict = Body(...)):
         _bundle_flag(payload, "include_stickers", "includeStickers", default=False),
         _bundle_flag(payload, "include_resources", "includeResources", default=False),
         _bundle_flag(payload, "include_output", "includeOutput", default=False),
+        include_sessions=include_sessions,
     )
     selection = payload.get("resource_selection")
     if selection is None:
         selection = payload.get("resourceSelection")
+    session_keys: list[str] = []
+    if include_sessions:
+        if _bundle_flag(payload, "session_all", "sessionAll", default=False):
+            session_keys = [item["session_key"] for item in _bundle_session_catalog()]
+        else:
+            raw_selection = payload.get("session_selection")
+            if raw_selection is None:
+                raw_selection = payload.get("sessionSelection")
+            if isinstance(raw_selection, list):
+                session_keys = [
+                    str(item or "").strip() for item in raw_selection if str(item or "").strip()
+                ]
     _begin_bundle_job("export")
     try:
         # 打包是纯 CPU/磁盘活，贴纸面能跑上百秒：放线程里，WebSocket、审计与
@@ -822,6 +892,7 @@ async def bootstrap_config_bundle_export(payload: dict = Body(...)):
             use_project_password=use_project,
             scopes=scopes,
             resource_selection=selection if isinstance(selection, dict) else None,
+            session_selection=session_keys,
             progress=_bundle_progress_report,
             cancel_check=_bundle_cancel_check,
         )
@@ -906,6 +977,7 @@ async def bootstrap_config_bundle_import(
     include_stickers: bool = Form(False),
     include_resources: bool = Form(False),
     include_output: bool = Form(False),
+    include_sessions: bool = Form(False),
     resource_selection: str = Form(""),
 ):
     scopes = _bundle_scopes(
@@ -915,6 +987,7 @@ async def bootstrap_config_bundle_import(
         include_stickers,
         include_resources,
         include_output,
+        include_sessions=include_sessions,
     )
     selection_payload: dict[str, Any] | None = None
     raw_selection = str(resource_selection or "").strip()
