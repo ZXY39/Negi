@@ -839,6 +839,8 @@ def _bundle_session_catalog() -> list[dict[str, Any]]:
                 "domain_key": str(info.get("domain_key") or ""),
                 "files": int(info.get("files") or 0),
                 "bytes": int(info.get("bytes") or 0),
+                "workspace_files": int(info.get("workspace_files") or 0),
+                "workspace_bytes": int(info.get("workspace_bytes") or 0),
             }
         )
     return items
@@ -870,6 +872,7 @@ async def bootstrap_config_bundle_export(payload: dict = Body(...)):
     if selection is None:
         selection = payload.get("resourceSelection")
     session_keys: list[str] = []
+    session_workspace_keys: list[str] = []
     if include_sessions:
         if _bundle_flag(payload, "session_all", "sessionAll", default=False):
             session_keys = [item["session_key"] for item in _bundle_session_catalog()]
@@ -881,6 +884,14 @@ async def bootstrap_config_bundle_export(payload: dict = Body(...)):
                 session_keys = [
                     str(item or "").strip() for item in raw_selection if str(item or "").strip()
                 ]
+        # 工作目录按会话单独勾选：默认一颗不勾，勾了才带。
+        raw_workspaces = payload.get("session_workspaces")
+        if raw_workspaces is None:
+            raw_workspaces = payload.get("sessionWorkspaces")
+        if isinstance(raw_workspaces, list):
+            session_workspace_keys = [
+                str(item or "").strip() for item in raw_workspaces if str(item or "").strip()
+            ]
     _begin_bundle_job("export")
     try:
         # 打包是纯 CPU/磁盘活，贴纸面能跑上百秒：放线程里，WebSocket、审计与
@@ -893,6 +904,7 @@ async def bootstrap_config_bundle_export(payload: dict = Body(...)):
             scopes=scopes,
             resource_selection=selection if isinstance(selection, dict) else None,
             session_selection=session_keys,
+            session_workspace_selection=session_workspace_keys,
             progress=_bundle_progress_report,
             cancel_check=_bundle_cancel_check,
         )

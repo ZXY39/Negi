@@ -345,7 +345,7 @@ test("勾选态下不填任何口令就能导出，提交空口令", async () =>
     await app.submitConfigBundleExport();
 
     assert.deepEqual(plain(app.calls), [
-        ["export", { password: "", useProjectPassword: true, includeConfig: true, includeMemory: false, includePersona: false, includeStickers: false, includeResources: false, includeOutput: false, includeSessions: false, resourceSelection: null, sessionSelection: null }],
+        ["export", { password: "", useProjectPassword: true, includeConfig: true, includeMemory: false, includePersona: false, includeStickers: false, includeResources: false, includeOutput: false, includeSessions: false, resourceSelection: null, sessionSelection: null, sessionWorkspaces: null }],
     ]);
     assert.equal(app.anchors.length, 1);
     assert.equal(app.toasts.at(-1).title, "配置包已生成");
@@ -373,7 +373,7 @@ test("自定义口令导出成功后按服务端返回的文件名触发下载�
     await app.submitConfigBundleExport();
 
     assert.deepEqual(plain(app.calls), [
-        ["export", { password: "secret-pass-123", useProjectPassword: false, includeConfig: true, includeMemory: false, includePersona: false, includeStickers: false, includeResources: false, includeOutput: false, includeSessions: false, resourceSelection: null, sessionSelection: null }],
+        ["export", { password: "secret-pass-123", useProjectPassword: false, includeConfig: true, includeMemory: false, includePersona: false, includeStickers: false, includeResources: false, includeOutput: false, includeSessions: false, resourceSelection: null, sessionSelection: null, sessionWorkspaces: null }],
     ]);
     assert.equal(app.anchors.length, 1);
     assert.deepEqual(app.anchors[0].clicks, [
@@ -578,6 +578,7 @@ test("勾上记忆才提交 includeMemory，提示按面报数", async () => {
         includeSessions: false,
         resourceSelection: null,
         sessionSelection: null,
+        sessionWorkspaces: null,
     }]);
     assert.equal(app.toasts.at(-1).text, "共 9 个文件（配置 4、记忆 5、人设 0、表情包 0、技能与工具 0、产出 0、会话 0）。下载已发起，取消保存则不会落盘；导入时输项目解锁密码。");
 });
@@ -648,6 +649,7 @@ test("勾上人设才提交 includePersona，提示按六面报数", async () =>
         includeSessions: false,
         resourceSelection: null,
         sessionSelection: null,
+        sessionWorkspaces: null,
     }]);
     assert.equal(app.toasts.at(-1).text, "共 8 个文件（配置 4、记忆 0、人设 4、表情包 0、技能与工具 0、产出 0、会话 0）。下载已发起，取消保存则不会落盘；导入时输项目解锁密码。");
 });
@@ -819,6 +821,7 @@ test("勾上表情包才提交 includeStickers，提示按六面报数", async (
         includeSessions: false,
         resourceSelection: null,
         sessionSelection: null,
+        sessionWorkspaces: null,
     }]);
     assert.equal(app.toasts.at(-1).text, "共 12 个文件（配置 4、记忆 0、人设 0、表情包 8、技能与工具 0、产出 0、会话 0）。下载已发起，取消保存则不会落盘；导入时输项目解锁密码。");
 });
@@ -934,8 +937,9 @@ test("关窗回到入口菜单", () => {
     assert.equal(app.U.configBundleBack.hidden, true);
 });
 
-test("勾选会话后实时统计增量体积，并随导出一起提交", async () => {
-    const inputs = [];
+test("会话按渠道与本地分组，勾选后实时统计体积并随导出提交", async () => {
+    const sessionInputs = [];
+    const workspaceInputs = [];
     const app = loadApp({
         getConfigBundleSessions: async () => [
             { session_key: "web:ceo-a", title: "本地会话", family: "local", has_transcript: true, files: 3, bytes: 2048 },
@@ -950,19 +954,23 @@ test("勾选会话后实时统计增量体积，并随导出一起提交", async
     app.U.bundleSessionPickerCount = new StubHTMLElement();
     app.U.bundleSessionPickerStatus = new StubHTMLElement();
     app.U.bundleSessionPickerConfirm = new StubHTMLElement();
-    app.U.bundleSessionPickerList = { innerHTML: "", querySelectorAll: () => inputs };
+    app.U.bundleSessionPickerList = {
+        innerHTML: "",
+        querySelectorAll: (selector) => (String(selector).includes("workspace") ? workspaceInputs : sessionInputs),
+    };
 
     await app.openBundleSessionPicker();
     assert.equal(app.U.bundleSessionPickerBackdrop.hidden, false);
-
-    // 默认一颗不勾：全选之前计数是 0。
+    // 渠道按桥分组在前，本地会话一组在后。
+    assert.match(app.U.bundleSessionPickerList.innerHTML, /bundle-session-group-title">渠道 · qq-official-1</);
+    assert.match(app.U.bundleSessionPickerList.innerHTML, /bundle-session-group-title">本地会话</);
     assert.equal(app.U.bundleSessionPickerCount.textContent, "已选 0 个会话 · 增加 0 B");
 
     app.setAllBundleSessions(true);
     assert.equal(app.U.bundleSessionPickerCount.textContent, "已选 2 个会话 · 增加 1.0 MB");
 
-    inputs.length = 0;
-    inputs.push(
+    sessionInputs.length = 0;
+    sessionInputs.push(
         { checked: true, dataset: { bundleSessionKey: "web:ceo-a" } },
         { checked: true, dataset: { bundleSessionKey: "ext:qq-official-1:abc" } },
     );
@@ -974,6 +982,52 @@ test("勾选会话后实时统计增量体积，并随导出一起提交", async
     const exportCall = app.calls.find((call) => call[0] === "export");
     assert.equal(exportCall[1].includeSessions, true);
     assert.deepEqual(plain(exportCall[1].sessionSelection), ["web:ceo-a", "ext:qq-official-1:abc"]);
+    assert.deepEqual(plain(exportCall[1].sessionWorkspaces), []);
+});
+
+test("会话工作目录按会话单独勾选，并计入增量体积", async () => {
+    const sessionInputs = [];
+    const workspaceInputs = [];
+    const app = loadApp({
+        getConfigBundleSessions: async () => [
+            {
+                session_key: "ext:qq-official-1:abc",
+                title: "群会话",
+                family: "channel",
+                has_transcript: true,
+                files: 5,
+                bytes: 1048576,
+                workspace_files: 12,
+                workspace_bytes: 5242880,
+            },
+        ],
+    });
+    app.U.configBundleExportSessions = new StubHTMLElement();
+    app.U.configBundleExportSessions.checked = true;
+    app.U.configBundleExportSessionsCount = new StubHTMLElement();
+    app.U.bundleSessionPickerBackdrop = new StubHTMLElement();
+    app.U.bundleSessionPickerDialog = new StubHTMLElement();
+    app.U.bundleSessionPickerCount = new StubHTMLElement();
+    app.U.bundleSessionPickerStatus = new StubHTMLElement();
+    app.U.bundleSessionPickerConfirm = new StubHTMLElement();
+    app.U.bundleSessionPickerList = {
+        innerHTML: "",
+        querySelectorAll: (selector) => (String(selector).includes("workspace") ? workspaceInputs : sessionInputs),
+    };
+
+    await app.openBundleSessionPicker();
+    // 工作目录是行内独立勾选，体积单独标出。
+    assert.match(app.U.bundleSessionPickerList.innerHTML, /data-bundle-session-workspace="ext:qq-official-1:abc"/);
+    assert.match(app.U.bundleSessionPickerList.innerHTML, /\+5\.0 MB/);
+
+    sessionInputs.push({ checked: true, dataset: { bundleSessionKey: "ext:qq-official-1:abc" } });
+    workspaceInputs.push({ checked: true, dataset: { bundleSessionWorkspace: "ext:qq-official-1:abc" } });
+    app.confirmBundleSessionPicker();
+    assert.equal(app.U.configBundleExportSessionsCount.textContent, "已选 1 个 · +6.0 MB");
+
+    await app.submitConfigBundleExport();
+    const exportCall = app.calls.find((call) => call[0] === "export");
+    assert.deepEqual(plain(exportCall[1].sessionWorkspaces), ["ext:qq-official-1:abc"]);
 });
 
 test("一个会话都不勾时不允许导出会话面", async () => {

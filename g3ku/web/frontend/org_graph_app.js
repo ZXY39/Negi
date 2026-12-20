@@ -11849,6 +11849,7 @@ function resetBundleScopeCheckboxes() {
     bundleResourceSelection = { skills: [], tools: [] };
     syncBundleResourceCount();
     bundleSessionSelection = [];
+    bundleSessionWorkspaces = [];
     syncBundleSessionCount();
 }
 
@@ -12242,26 +12243,54 @@ function confirmBundleResourcePicker() {
 }
 
 // ---- 会话选择窗口（导出侧）-------------------------------------------------
-// 默认一颗不勾；勾选变化时实时统计这一面会让包变大多少。
+// 默认一颗不勾；勾选变化时实时统计这一面会让包变大多少。会话工作目录按会话单独勾选，
+// 不进基础体积那一列。
 let bundleSessionSelection = [];
+let bundleSessionWorkspaces = [];
 let bundleSessionPickerItemsCache = [];
 
 function bundleSessionPickerItems() {
-    return (Array.isArray(bundleSessionPickerItemsCache) ? bundleSessionPickerItemsCache : []).map((item) => ({
-        key: String(item?.session_key || "").trim(),
-        title: String(item?.title || "").trim(),
-        family: String(item?.family || "").trim(),
-        hasTranscript: !!item?.has_transcript,
-        hasRegistry: !!item?.has_registry,
-        domainKey: String(item?.domain_key || "").trim(),
-        files: Number(item?.files || 0),
-        bytes: Number(item?.bytes || 0),
-    })).filter((item) => item.key);
+    return (Array.isArray(bundleSessionPickerItemsCache) ? bundleSessionPickerItemsCache : []).map((item) => {
+        const key = String(item?.session_key || "").trim();
+        return {
+            key,
+            title: String(item?.title || "").trim(),
+            family: String(item?.family || "").trim(),
+            bridgeId: key.startsWith("ext:") ? String(key.split(":")[1] || "").trim() : "",
+            hasTranscript: !!item?.has_transcript,
+            hasRegistry: !!item?.has_registry,
+            domainKey: String(item?.domain_key || "").trim(),
+            files: Number(item?.files || 0),
+            bytes: Number(item?.bytes || 0),
+            workspaceFiles: Number(item?.workspace_files || 0),
+            workspaceBytes: Number(item?.workspace_bytes || 0),
+        };
+    }).filter((item) => item.key);
+}
+
+function bundleSessionGroups() {
+    const groups = new Map();
+    bundleSessionPickerItems().forEach((item) => {
+        const label = item.family === "channel"
+            ? `渠道 · ${item.bridgeId || "未知桥"}`
+            : "本地会话";
+        if (!groups.has(label)) groups.set(label, []);
+        groups.get(label).push(item);
+    });
+    return [...groups.entries()].sort((left, right) => {
+        const rank = (label) => (label.startsWith("渠道") ? 0 : 1);
+        return rank(left[0]) - rank(right[0]) || left[0].localeCompare(right[0]);
+    });
 }
 
 function bundleSessionSelectionBytes() {
-    const bytesByKey = new Map(bundleSessionPickerItems().map((item) => [item.key, item.bytes]));
-    return bundleSessionSelection.reduce((total, key) => total + Number(bytesByKey.get(key) || 0), 0);
+    const byKey = new Map(bundleSessionPickerItems().map((item) => [item.key, item]));
+    return bundleSessionSelection.reduce((total, key) => {
+        const item = byKey.get(key);
+        if (!item) return total;
+        const workspace = bundleSessionWorkspaces.includes(key) ? item.workspaceBytes : 0;
+        return total + item.bytes + workspace;
+    }, 0);
 }
 
 function syncBundleSessionCount() {
@@ -12275,7 +12304,8 @@ function syncBundleSessionCount() {
 function syncBundleSessionPickerSummary() {
     if (U.bundleSessionPickerCount) {
         const bytes = formatFileSize(bundleSessionSelectionBytes()) || "0 B";
-        U.bundleSessionPickerCount.textContent = `已选 ${bundleSessionSelection.length} 个会话 · 增加 ${bytes}`;
+        const workspaceNote = bundleSessionWorkspaces.length ? `（含 ${bundleSessionWorkspaces.length} 个工作目录）` : "";
+        U.bundleSessionPickerCount.textContent = `已选 ${bundleSessionSelection.length} 个会话 · 增加 ${bytes}${workspaceNote}`;
     }
     if (U.bundleSessionPickerConfirm) U.bundleSessionPickerConfirm.disabled = false;
 }
@@ -12283,35 +12313,60 @@ function syncBundleSessionPickerSummary() {
 function renderBundleSessionPicker() {
     if (!U.bundleSessionPickerList) return;
     const selected = new Set(bundleSessionSelection);
-    U.bundleSessionPickerList.innerHTML = bundleSessionPickerItems().map((item) => `
-        <label class="ui-checkbox-row bundle-resource-picker-item">
-            <input class="ui-checkbox-input" type="checkbox" data-bundle-session-key="${esc(item.key)}"${selected.has(item.key) ? " checked" : ""}>
-            <span class="ui-checkbox-box" aria-hidden="true"></span>
-            <span class="bundle-resource-picker-item-name">${esc(item.title || item.key)}</span>
-            <span class="bundle-resource-picker-item-id">${esc(item.family === "channel" ? "渠道" : "本地")}${item.hasTranscript ? "" : " · 无历史"}</span>
-            <span class="bundle-resource-picker-item-id">${esc(formatFileSize(item.bytes) || "0 B")}</span>
-        </label>`).join("");
+    const workspaces = new Set(bundleSessionWorkspaces);
+    U.bundleSessionPickerList.innerHTML = bundleSessionGroups().map(([label, items]) => `
+        <div class="bundle-session-group">
+            <div class="bundle-session-group-title">${esc(label)}</div>
+            ${items.map((item) => `
+            <div class="bundle-session-row">
+                <label class="ui-checkbox-row">
+                    <input class="ui-checkbox-input" type="checkbox" data-bundle-session-key="${esc(item.key)}"${selected.has(item.key) ? " checked" : ""}>
+                    <span class="ui-checkbox-box" aria-hidden="true"></span>
+                </label>
+                <div class="bundle-session-row-main">
+                    <span class="bundle-session-row-name" title="${esc(item.title || item.key)}">${esc(item.title || item.key)}</span>
+                    <span class="bundle-session-row-key" title="${esc(item.key)}">${esc(item.key)}${item.hasTranscript ? "" : " · 无历史"}</span>
+                </div>
+                <span class="bundle-session-row-kind">${esc(item.family === "channel" ? "渠道" : "本地")}</span>
+                <span class="bundle-session-row-bytes">${esc(formatFileSize(item.bytes) || "0 B")}</span>
+                <label class="ui-checkbox-row bundle-session-row-workspace">
+                    <input class="ui-checkbox-input" type="checkbox" data-bundle-session-workspace="${esc(item.key)}"${workspaces.has(item.key) ? " checked" : ""}${item.workspaceFiles ? "" : " disabled"}>
+                    <span class="ui-checkbox-box" aria-hidden="true"></span>
+                    <span>${item.workspaceFiles ? `+${esc(formatFileSize(item.workspaceBytes) || "0 B")}` : "无"}</span>
+                </label>
+            </div>`).join("")}
+        </div>`).join("");
     syncBundleSessionPickerSummary();
 }
 
 function readBundleSessionPickerDom() {
-    const next = [];
+    const keys = [];
+    const workspaces = [];
     U.bundleSessionPickerList?.querySelectorAll("input[data-bundle-session-key]").forEach((input) => {
         if (!input.checked) return;
         const key = String(input.dataset.bundleSessionKey || "").trim();
-        if (key && !next.includes(key)) next.push(key);
+        if (key && !keys.includes(key)) keys.push(key);
     });
-    return next;
+    U.bundleSessionPickerList?.querySelectorAll("input[data-bundle-session-workspace]").forEach((input) => {
+        if (!input.checked) return;
+        const key = String(input.dataset.bundleSessionWorkspace || "").trim();
+        // 会话没勾上的工作目录不算数：它跟着那个会话走。
+        if (key && keys.includes(key) && !workspaces.includes(key)) workspaces.push(key);
+    });
+    return { keys, workspaces };
 }
 
 function setAllBundleSessions(checked) {
     bundleSessionSelection = checked ? bundleSessionPickerItems().map((item) => item.key) : [];
+    if (!checked) bundleSessionWorkspaces = [];
     renderBundleSessionPicker();
 }
 
 function invertBundleSessions() {
-    const selected = new Set(readBundleSessionPickerDom());
+    const current = readBundleSessionPickerDom();
+    const selected = new Set(current.keys);
     bundleSessionSelection = bundleSessionPickerItems().map((item) => item.key).filter((key) => !selected.has(key));
+    bundleSessionWorkspaces = current.workspaces.filter((key) => bundleSessionSelection.includes(key));
     renderBundleSessionPicker();
 }
 
@@ -12355,11 +12410,12 @@ async function openBundleSessionPicker() {
 
 function confirmBundleSessionPicker() {
     const next = readBundleSessionPickerDom();
-    if (!next.length) {
+    if (!next.keys.length) {
         showToast({ title: "请至少勾选一个会话", text: "一颗都不勾时请取消，而不是导出一个空的会话面。", kind: "error" });
         return;
     }
-    bundleSessionSelection = next;
+    bundleSessionSelection = next.keys;
+    bundleSessionWorkspaces = next.workspaces;
     closeBundleSessionPicker();
 }
 
@@ -12465,6 +12521,7 @@ async function runConfigBundleExport({ useProject, scopes, scopeLabels, password
             includeSessions: scopes.includeSessions,
             resourceSelection: scopes.includeResources ? bundleResourceSelection : null,
             sessionSelection: scopes.includeSessions ? bundleSessionSelection : null,
+            sessionWorkspaces: scopes.includeSessions ? bundleSessionWorkspaces : null,
         });
         downloadConfigBundleFile(item?.filename);
         clearConfigBundleInputs();
@@ -15722,7 +15779,9 @@ function bindProjectSettings() {
     U.bundleSessionPickerAll?.addEventListener("click", () => setAllBundleSessions(true));
     U.bundleSessionPickerInvert?.addEventListener("click", () => invertBundleSessions());
     U.bundleSessionPickerList?.addEventListener("change", () => {
-        bundleSessionSelection = readBundleSessionPickerDom();
+        const next = readBundleSessionPickerDom();
+        bundleSessionSelection = next.keys;
+        bundleSessionWorkspaces = next.workspaces;
         syncBundleSessionPickerSummary();
     });
     U.bundleSessionPickerBackdrop?.addEventListener("click", (e) => {

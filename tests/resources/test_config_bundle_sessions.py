@@ -369,6 +369,51 @@ def test_inventory_matches_what_the_bundle_carries(tmp_path: Path) -> None:
     assert inventory["domain_key"].startswith("group:")
 
 
+def _seed_workspace_dir(workspace: Path, session_key: str, marker: str) -> Path:
+    directory = config_bundle._session_workspace_dir(workspace, session_key)
+    (directory / "group-inbox").mkdir(parents=True, exist_ok=True)
+    (directory / "group-inbox" / "messages.jsonl").write_text(f"{marker} inbox\n", encoding="utf-8")
+    return directory
+
+
+def test_session_workspace_travels_only_when_checked(tmp_path: Path) -> None:
+    source = _write_workspace(tmp_path / "source")
+    get_bootstrap_security_service(source).setup_initial_realm(password=OWNER_PASSWORD)
+    _seed_registry(source, {GROUP_SESSION: GROUP_ENTRY})
+    _seed_transcript(source, GROUP_SESSION, "SRC-A")
+    _seed_workspace_dir(source, GROUP_SESSION, "SRC-A")
+
+    inventory = config_bundle.session_inventory(source, [GROUP_SESSION])[0]
+    assert inventory["workspace_files"] == 1
+    assert inventory["workspace_bytes"] > 0
+
+    # 默认不带工作目录：它是按会话单独勾选的一项。
+    without = _export(source, [GROUP_SESSION])
+    assert not any("/workspace/" in rel for rel in without["entries"])
+    assert without["session_workspace_keys"] == []
+
+    with_workspace = config_bundle.export_bundle(
+        source,
+        password=BUNDLE_PASSWORD,
+        use_project_password=False,
+        scopes=(config_bundle.SCOPE_SESSIONS,),
+        session_selection=[GROUP_SESSION],
+        session_workspace_selection=[GROUP_SESSION],
+    )
+    assert any("/workspace/" in rel for rel in with_workspace["entries"])
+    assert with_workspace["session_workspace_keys"] == [GROUP_SESSION]
+
+    target = _write_workspace(tmp_path / "target")
+    config_bundle.import_bundle(
+        target,
+        archive_path=Path(with_workspace["path"]),
+        password=BUNDLE_PASSWORD,
+        scopes=(config_bundle.SCOPE_SESSIONS,),
+    )
+    landed = config_bundle._session_workspace_dir(target, GROUP_SESSION) / "group-inbox" / "messages.jsonl"
+    assert landed.read_text(encoding="utf-8") == "SRC-A inbox\n"
+
+
 def test_preview_reports_the_sessions_in_the_bundle(tmp_path: Path) -> None:
     source = _write_workspace(tmp_path / "source")
     get_bootstrap_security_service(source).setup_initial_realm(password=OWNER_PASSWORD)

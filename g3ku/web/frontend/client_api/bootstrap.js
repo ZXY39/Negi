@@ -155,7 +155,7 @@
         return data.item || null;
     },
 
-    async exportConfigBundle({ password = "", useProjectPassword = true, includeConfig = true, includeMemory = false, includePersona = false, includeStickers = false, includeResources = false, includeOutput = false, includeSessions = false, resourceSelection = null, sessionSelection = null } = {}) {
+    async exportConfigBundle({ password = "", useProjectPassword = true, includeConfig = true, includeMemory = false, includePersona = false, includeStickers = false, includeResources = false, includeOutput = false, includeSessions = false, resourceSelection = null, sessionSelection = null, sessionWorkspaces = null } = {}) {
         const body = {
             password,
             use_project_password: !!useProjectPassword,
@@ -175,6 +175,9 @@
         }
         if (Array.isArray(sessionSelection)) {
             body.session_selection = sessionSelection.map((item) => String(item || "")).filter(Boolean);
+        }
+        if (Array.isArray(sessionWorkspaces)) {
+            body.session_workspaces = sessionWorkspaces.map((item) => String(item || "")).filter(Boolean);
         }
         const data = await this._request("POST", "/api/bootstrap/config-bundle/export", {
             body,

@@ -596,12 +596,16 @@ def _collect_session_domain_entries(
                 )
 
 
-def _collect_session_entries(root: Path, session_keys: Sequence[str]) -> tuple[dict[str, str], list[str]]:
+def _collect_session_entries(
+    root: Path, session_keys: Sequence[str], workspace_keys: Sequence[str] | None = None
+) -> tuple[dict[str, str], list[str]]:
     """按会话分组收：转录、渠道注册表条目、对应记忆域（含 dream 水位）、群成员映射、
-    会话工作目录、附件与节点投递行。"""
+    附件与节点投递行。会话工作目录是唯一按会话单独勾选的一项：它装着群收件箱这类
+    运行时产物，体积常常远大于会话本身。"""
     entries: dict[str, str] = {}
     skipped: list[str] = []
     registry = _read_external_registry(root)
+    wanted_workspaces = {str(item or "").strip() for item in list(workspace_keys or [])}
     for raw_key in list(session_keys or []):
         session_key = str(raw_key or "").strip()
         stem = _session_safe_stem(session_key)
@@ -629,10 +633,10 @@ def _collect_session_entries(root: Path, session_keys: Sequence[str]) -> tuple[d
         members = _session_members_path(root, session_key)
         if members.is_file():
             _encode_or_skip(members, f"{prefix}/members.json", entries, skipped)
-        for source_dir, sub in (
-            (_session_workspace_dir(root, session_key), "workspace"),
-            (_session_upload_dir(root, session_key), "uploads"),
-        ):
+        sources: list[tuple[Path, str]] = [(_session_upload_dir(root, session_key), "uploads")]
+        if session_key in wanted_workspaces:
+            sources.append((_session_workspace_dir(root, session_key), "workspace"))
+        for source_dir, sub in sources:
             if not source_dir.is_dir():
                 continue
             for child in _iter_tree_files(source_dir):
@@ -651,7 +655,8 @@ def session_inventory(root: Path, session_keys: Sequence[str]) -> list[dict[str,
     """勾选前的大小账：每个会话会往包里加多少字节。
 
     与 `_collect_session_entries` 走同一套落点派生，导出面板据此显示增量体积。
-    sqlite 条目按磁盘原样计，导出时走在线快照，实际字节可能略差一点。
+    会话工作目录单独计（`workspace_files` / `workspace_bytes`）：它按会话勾选，
+    不进 `bytes` 这一档。sqlite 条目按磁盘原样计，导出时走在线快照，实际字节可能略差一点。
     """
     registry = _read_external_registry(root)
     items: list[dict[str, Any]] = []
@@ -662,6 +667,8 @@ def session_inventory(root: Path, session_keys: Sequence[str]) -> list[dict[str,
         entry = registry.get(session_key)
         files = 0
         total = 0
+        workspace_files = 0
+        workspace_bytes = 0
         transcript = _session_transcript_path(root, session_key)
         if transcript.is_file():
             files += 1
@@ -688,15 +695,19 @@ def session_inventory(root: Path, session_keys: Sequence[str]) -> list[dict[str,
         if members.is_file():
             files += 1
             total += members.stat().st_size
-        for directory in (
-            _session_workspace_dir(root, session_key),
-            _session_upload_dir(root, session_key),
+        for directory, is_workspace in (
+            (_session_workspace_dir(root, session_key), True),
+            (_session_upload_dir(root, session_key), False),
         ):
             if not directory.is_dir():
                 continue
             for child in _iter_tree_files(directory):
-                files += 1
-                total += child.stat().st_size
+                if is_workspace:
+                    workspace_files += 1
+                    workspace_bytes += child.stat().st_size
+                else:
+                    files += 1
+                    total += child.stat().st_size
         rows = _read_frontdoor_node_messages(root, session_key)
         if rows:
             blob = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
@@ -710,6 +721,8 @@ def session_inventory(root: Path, session_keys: Sequence[str]) -> list[dict[str,
                 "has_transcript": transcript.is_file(),
                 "has_registry": entry is not None,
                 "domain_key": f"{domain[0]}:{domain[1]}" if domain else "",
+                "workspace_files": workspace_files,
+                "workspace_bytes": workspace_bytes,
             }
         )
     return items
@@ -1360,6 +1373,7 @@ def export_bundle(
     scopes: Sequence[str] | None = None,
     resource_selection: dict[str, Any] | None = None,
     session_selection: Sequence[str] | None = None,
+    session_workspace_selection: Sequence[str] | None = None,
     progress: ProgressReport | None = None,
     cancel_check: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
@@ -1390,6 +1404,11 @@ def export_bundle(
     clean_scopes = _validate_scopes(scopes if scopes is not None else (SCOPE_CONFIG,))
     session_keys = [
         str(item or "").strip() for item in list(session_selection or []) if str(item or "").strip()
+    ]
+    session_workspace_keys = [
+        str(item or "").strip()
+        for item in list(session_workspace_selection or [])
+        if str(item or "").strip() in set(session_keys)
     ]
     if SCOPE_SESSIONS in clean_scopes and not session_keys:
         # 勾了会话面却一个会话都没选：按没勾处理，不往包里写一个空面。
@@ -1434,7 +1453,9 @@ def export_bundle(
         if policy is not None:
             entries[GOVERNANCE_POLICY_KEY] = policy
     if SCOPE_SESSIONS in clean_scopes:
-        session_entries, session_skipped = _collect_session_entries(root, session_keys)
+        session_entries, session_skipped = _collect_session_entries(
+            root, session_keys, session_workspace_keys
+        )
         entries.update(session_entries)
         skipped.extend(session_skipped)
     payload: dict[str, Any] = {
@@ -1506,6 +1527,7 @@ def export_bundle(
         "output_entry_count": _count_by_scope(entries, SCOPE_OUTPUT),
         "session_entry_count": _count_by_scope(entries, SCOPE_SESSIONS),
         "session_keys": list(session_keys),
+        "session_workspace_keys": list(session_workspace_keys),
         "resource_selection": selection,
         # 导出途中正在变化/被独占的文件：跳过并记账，整次导出不因此失败。
         "skipped": sorted(skipped),

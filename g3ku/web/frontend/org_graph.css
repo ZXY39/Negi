@@ -20685,6 +20685,98 @@ a.artifact-item-link:focus-visible {
     margin-left: auto;
 }
 
+/* 会话选择窗：按「渠道 · 桥」与「本地会话」分组，行是固定列的网格——标题与键各自
+   单行省略、大小右对齐等宽数字，工作目录是行内独立勾选，不混进基础体积那一列。 */
+.bundle-session-picker-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 48px;
+    max-height: min(46vh, 460px);
+    overflow: auto;
+    scrollbar-gutter: stable;
+    padding-right: 2px;
+}
+
+.bundle-session-picker-head,
+.bundle-session-row {
+    display: grid;
+    grid-template-columns: 22px minmax(0, 1fr) 52px 88px 136px;
+    align-items: center;
+    gap: 10px;
+}
+
+.bundle-session-picker-head {
+    padding: 0 8px;
+    color: var(--ui-text-muted);
+    font-size: 12px;
+}
+
+.bundle-session-picker-head > span:nth-child(n + 3) {
+    text-align: right;
+}
+
+.bundle-session-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.bundle-session-group-title {
+    padding: 0 8px;
+    color: var(--ui-text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.bundle-session-row {
+    padding: 6px 8px;
+    border-radius: var(--ui-radius-control);
+}
+
+.bundle-session-row:hover {
+    background: var(--ui-bg-subtle);
+}
+
+.bundle-session-row-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.bundle-session-row-name,
+.bundle-session-row-key {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bundle-session-row-key {
+    color: var(--ui-text-muted);
+    font-size: 12px;
+}
+
+.bundle-session-row-kind {
+    color: var(--ui-text-muted);
+    font-size: 12px;
+    text-align: right;
+}
+
+.bundle-session-row-bytes {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.bundle-session-row-workspace {
+    display: inline-flex;
+    justify-content: flex-end;
+    width: 100%;
+    color: var(--ui-text-secondary);
+    font-size: 12px;
+    font-weight: 400;
+}
+
 /* 官方 QQ 机器人账号卡里的沙箱勾选项并入输入档（38px 高、控制圆角、同一表面色）。
    状态徽标复用 .status-badge，配色由生命周期色给出，这里不再上一次色。 */
 .qq-bot-sandbox {
