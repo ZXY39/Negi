@@ -59,6 +59,9 @@ SESSION_MODE_NOTICE_HEADING = '### Session mode'
 # 控制台操作的一次性声明：写明"这是操作员（用户）做的"，与状态差分行分开。
 OPERATOR_ACTIONS_HEADING = '### Operator actions (from the console)'
 QQ_IDENTITY_NOTICE_HEADING = '### QQ 身份'
+# 配置包把会话从别的项目搬过来之后的一次性提示：历史正文里的绝对路径是原样搬运的，
+# 这里把新地址交给模型自查。台账与正文渲染归 `g3ku/runtime/session_migration.py`。
+SESSION_MIGRATION_NOTICE_HEADING = '### 会话迁移'
 # 上一轮没发出去的表情包：键与原因各一行，整表只投一次就清。与 QQ 身份同一先例，
 # 模型可见文案用中文——键与原因本身就是中文短句，抬头混英文反而割裂。
 STICKER_FAILURE_NOTICE_HEADING = '### 上一轮未发出的表情包'
@@ -269,11 +272,15 @@ def deliver_notice_and_bundle(
     covered_session_ids: list[Any] | None = None,
     survived_process_notices: list[Any] | None = None,
     heartbeat_events: dict[str, Any] | None = None,
+    migration_text: str = '',
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]], dict[str, Any] | None]:
     """会话道的入口：返回（通知消息，本次宣布的 skill 条目，事件束行）。
 
     事件束是独立一行、独立家族（`HEARTBEAT_EVENT_BUNDLE_KIND`）：压缩跳剥掉头部派生
     通知后由下一跳重印，事件束必须留在正文里——它就是这一轮被叫醒的原因。
+
+    `migration_text` 是会话迁移提示的正文（调用方按当刻地址渲染）；调用方在这条通知
+    真投出去之后再销账，本函数只负责把它并进同一条消息。
     """
     return _deliver_for_scope(
         scope_key,
@@ -293,6 +300,7 @@ def deliver_notice_and_bundle(
         covered_session_ids=covered_session_ids,
         survived_process_notices=survived_process_notices,
         heartbeat_events=heartbeat_events,
+        migration_text=migration_text,
     )
 
 
@@ -315,6 +323,7 @@ def _deliver_for_scope(
     covered_session_ids: list[Any] | None = None,
     survived_process_notices: list[Any] | None = None,
     heartbeat_events: dict[str, Any] | None = None,
+    migration_text: str = '',
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]], dict[str, Any] | None]:
     """记账 + 有未宣布的就投一条；通知行与事件束行分开返回。"""
     readable_skills = readable_skill_items(list(live_skills or []))
@@ -561,6 +570,7 @@ def _deliver_for_scope(
     sticker_failures = pending_sticker_failures(context)
     media_failures = pending_media_failures(context)
     heartbeat_text = str((heartbeat_events or {}).get('text') or '').strip()
+    migration_section = str(migration_text or '').strip()
     if (
         not pending
         and not removed_skills
@@ -578,6 +588,7 @@ def _deliver_for_scope(
         and not session_links_removed
         and not survived_process_notices
         and not heartbeat_text
+        and not migration_section
     ):
         set_notice_context(scope_key, context)
         return None, [], None
@@ -599,6 +610,7 @@ def _deliver_for_scope(
         session_links_added=session_links_added,
         session_links_removed=session_links_removed,
         survived_process_notices=survived_process_notices,
+        migration_text=migration_section,
     )
     bundle_message = build_heartbeat_event_bundle_message(heartbeat_text)
     if message is not None:
@@ -1558,14 +1570,16 @@ def build_notice_message(
     session_links_added: list[Any] | None = None,
     session_links_removed: list[Any] | None = None,
     survived_process_notices: list[Any] | None = None,
+    migration_text: str = '',
 ) -> dict[str, Any] | None:
     """一次性投递那条消息：role=user，落在本轮历史末尾。
 
     各节共用一条消息：上一轮未发出的表情包在最前（那是模型自己上一轮的动作，最
     就近、最该先看到），没发出去的媒体文件紧随其后（同一类事实：引用过、用户没
-    收到），控制台动作其次（先交代是谁改的），skill 名单再次（新增在
-    前、删除/收回紧随），会话可达性与重启后仍存活的后台进程居中，记忆增量随后，
-    群聊专属记忆紧随其后，人设更新在其后，运行时合同变化在其后；空节省略。
+    收到），会话迁移提示其次（历史来自别的项目，地址要先对齐），控制台动作再次
+    （先交代是谁改的），skill 名单再次（新增在前、删除/收回紧随），会话可达性与
+    重启后仍存活的后台进程居中，记忆增量随后，群聊专属记忆紧随其后，人设更新在
+    其后，运行时合同变化在其后；空节省略。
 
     后台事件束**不在**这条消息里：它由 `build_heartbeat_event_bundle_message` 单独成行，
     压缩跳剥掉这条头部派生通知后由下一跳重印，事件束必须留在正文里。
@@ -1577,6 +1591,9 @@ def build_notice_message(
     media_lines = render_media_failure_lines(media_failures)
     if media_lines:
         sections.append('\n'.join(media_lines))
+    migration_section = str(migration_text or '').strip()
+    if migration_section:
+        sections.append('\n'.join([SESSION_MIGRATION_NOTICE_HEADING, migration_section]))
     qq_identity_section = str(qq_identity_text or '').strip()
     if qq_identity_section:
         sections.append('\n'.join([QQ_IDENTITY_NOTICE_HEADING, qq_identity_section]))
@@ -1810,6 +1827,7 @@ __all__ = [
     'SESSION_LINKS_ADDED_HEADING',
     'SESSION_LINKS_REMOVED_HEADING',
     'SESSION_LINKS_NOTICE_HINT',
+    'SESSION_MIGRATION_NOTICE_HEADING',
     'SURVIVED_PROCESS_NOTICE_HEADING',
     'SURVIVED_PROCESS_NOTICE_HINT',
     'STICKER_FAILURE_NOTICE_HEADING',

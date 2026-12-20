@@ -757,6 +757,8 @@ cron 内部轮是唯一还带内部来源元数据的回合；心跳唤醒回合
 
 投递是消费式台账，只有真正要发出的请求装配可以读它：`_frontdoor_send_preflight_snapshot` 是唯一投递点，估算车道（composer 的 token 读数、手动压缩的起点）按 `deliver_runtime_notices=False` 渲同一份请求体但不投递。估算车道走投递会把 `persona_cursor`、`memory_cursor`、`operator_action_cursor` 与合同摘要一起推走，真正发送的那一跳永远拿空——这两条车道的"只读"指不推进任何会话状态，包括通知游标。
 
+会话迁移提示是这条车道里唯一不由通知游标驱动的一节：配置包把会话从别的项目搬进来时，导入侧在数据根写一条台账（`session-migrations/<safe-stem>.json`，记旧数据根、随包搬来的面、导入时记忆域落点与销账时间），前门在下一跳读它、按**当刻**推导的地址渲染 `### 会话迁移` 一节并入同一条 `[RUNTIME_NOTICE]`，通知行真投出去之后才把 `delivered_at` 写回台账。销账落在台账而不是通知台账的游标里，所以压缩跳重置游标不会把同一条重投；会话不开口就不投，也不唤醒它。历史正文是原样搬运的，导入不改写任何路径，这一节的职责就是让模型自查：旧前缀是什么，当前数据根、会话工作目录、会话临时目录、上传目录与交付落点在哪，附件注记与 `attachments[].path` 仍指旧位置。沙箱档单独措辞：沙箱内只认 `/workspace`、`/shared`、`/tmp`，宿主绝对路径被拒、数据根不可达。导入侧的写入点与"同一个数据根不记账"的判据见 `config-and-models.md`「Config Bundle Export And Import」。
+
 另有两条运行时边界：
 
 - prompt token trace 只有两个字段：`pre_request_prompt_tokens` 是内联 `token_compression` 之前的发送前估算；`effective_prompt_tokens` 是 prompt 组装完成后最终真实发送请求的估算。

@@ -11,6 +11,7 @@ import pytest
 
 from g3ku.config import config_bundle
 from g3ku.deployment import data_root as dr
+from g3ku.runtime import session_migration
 from g3ku.runtime.external_member_roster import MemberRoster
 from g3ku.runtime.frontdoor.session_workspace import ceo_session_workspace_dir
 from g3ku.runtime.web_ceo_sessions import upload_dir_for_session
@@ -430,3 +431,67 @@ def test_preview_reports_the_sessions_in_the_bundle(tmp_path: Path) -> None:
         config_bundle._session_safe_stem(GROUP_SESSION)
     ]
     assert item["sessions"][0]["bytes"] > 0
+
+
+def test_export_records_the_source_data_root(tmp_path: Path) -> None:
+    source = _write_workspace(tmp_path / "source")
+    get_bootstrap_security_service(source).setup_initial_realm(password=OWNER_PASSWORD)
+    _seed_registry(source, {GROUP_SESSION: GROUP_ENTRY})
+    _seed_transcript(source, GROUP_SESSION, "SRC-A")
+
+    item = _export(source, [GROUP_SESSION])
+
+    envelope = config_bundle._read_envelope(Path(item["path"]))
+    payload = config_bundle._decrypt_payload(
+        envelope, config_bundle._validate_password(BUNDLE_PASSWORD)
+    )
+    manifest_rel = (
+        f"{config_bundle.SESSION_ROOT}/"
+        f"{config_bundle._session_safe_stem(GROUP_SESSION)}/session.json"
+    )
+    manifest = json.loads(
+        base64.b64decode(str(dict(payload["entries"])[manifest_rel])).decode("utf-8")
+    )
+    assert manifest["source_data_root"] == str(config_bundle.resolve_data_root_for(source))
+
+
+def test_import_records_a_migration_ledger(tmp_path: Path) -> None:
+    source = _write_workspace(tmp_path / "source")
+    get_bootstrap_security_service(source).setup_initial_realm(password=OWNER_PASSWORD)
+    _seed_registry(source, {GROUP_SESSION: GROUP_ENTRY})
+    _seed_transcript(source, GROUP_SESSION, "SRC-A")
+    _seed_domain(source, GROUP_SESSION, GROUP_ENTRY, "SRC-A")
+    archive = Path(_export(source, [GROUP_SESSION])["path"])
+
+    target = _write_workspace(tmp_path / "target")
+    restored = config_bundle.import_bundle(
+        target, archive_path=archive, password=BUNDLE_PASSWORD, scopes=(config_bundle.SCOPE_SESSIONS,)
+    )
+
+    assert restored["session_migrations"] == [GROUP_SESSION]
+    payload = json.loads(
+        session_migration.marker_path(GROUP_SESSION, root=target).read_text(encoding="utf-8")
+    )
+    assert payload["session_key"] == GROUP_SESSION
+    assert payload["source_data_root"] == str(config_bundle.resolve_data_root_for(source))
+    assert payload["delivered_at"] == ""
+    assert set(payload["faces"]) == {"transcript", "registry", "domain"}
+
+
+def test_same_data_root_import_leaves_no_ledger(tmp_path: Path) -> None:
+    source = _write_workspace(tmp_path / "source")
+    get_bootstrap_security_service(source).setup_initial_realm(password=OWNER_PASSWORD)
+    _seed_registry(source, {GROUP_SESSION: GROUP_ENTRY})
+    _seed_transcript(source, GROUP_SESSION, "SRC-A")
+    archive = Path(_export(source, [GROUP_SESSION])["path"])
+
+    restored = config_bundle.import_bundle(
+        source,
+        archive_path=archive,
+        password=BUNDLE_PASSWORD,
+        current_password=OWNER_PASSWORD,
+        scopes=(config_bundle.SCOPE_SESSIONS,),
+    )
+
+    assert restored["session_migrations"] == []
+    assert not session_migration.marker_path(GROUP_SESSION, root=source).exists()

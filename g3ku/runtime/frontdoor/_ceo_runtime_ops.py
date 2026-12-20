@@ -56,7 +56,7 @@ from g3ku.resources.retired_schemas import (
     placeholder_tool_schema,
     schema_name,
 )
-from g3ku.runtime import image_admission, tool_arg_stash
+from g3ku.runtime import image_admission, session_migration, tool_arg_stash
 from g3ku.runtime import skill_roster_notice as _skill_roster_notice
 from g3ku.runtime.chunk_compression_plan import (
     CHUNK_MAX_CHUNKS,
@@ -4922,6 +4922,12 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         )
         survived_notices = self._frontdoor_survived_process_notices(normalized_session_key)
         heartbeat_events = _heartbeat_notice_bridge.pending_events(normalized_session_key)
+        migration_marker = session_migration.pending_migration(normalized_session_key)
+        migration_text = (
+            session_migration.render_notice(normalized_session_key, migration_marker)
+            if migration_marker
+            else ""
+        )
         message, _delivered, bundle_message = _skill_roster_notice.deliver_notice_and_bundle(
             scope,
             self._frontdoor_live_visible_skills(session_key),
@@ -4968,12 +4974,15 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             ),
             survived_process_notices=survived_notices,
             heartbeat_events=heartbeat_events,
+            migration_text=migration_text,
         )
         if message is None and bundle_message is None:
             return base_messages
         if message is not None:
             # 存活进程凭证只随通知行渲染；这一跳没有通知行就不能销账，下一跳还要重投。
             self._drop_survived_process_notices(survived_notices)
+            if migration_text:
+                session_migration.mark_delivered(normalized_session_key)
         if bundle_message is not None:
             _heartbeat_notice_bridge.mark_consumed(normalized_session_key, heartbeat_events)
         # 现有顺序是"当轮 user → 通知 → 事件束 → turn-only"：两条都落在 live 请求尾部，

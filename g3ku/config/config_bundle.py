@@ -475,9 +475,9 @@ def _encode_json(payload: Any) -> str:
 
 
 def _session_safe_stem(session_key: Any) -> str:
-    from g3ku.utils.helpers import safe_filename
+    from g3ku.runtime.session_migration import session_migration_stem
 
-    return safe_filename(str(session_key or "").replace(":", "_"))
+    return session_migration_stem(session_key)
 
 
 def _session_transcript_path(root: Path, session_key: Any) -> Path:
@@ -619,6 +619,8 @@ def _collect_session_entries(
                 "session_key": session_key,
                 "domain_kind": domain[0] if domain else "",
                 "domain_scope": domain[1] if domain else "",
+                # 导入侧靠这一行知道历史里的地址是哪个项目写的：正文不改写，只提示。
+                "source_data_root": str(resolve_data_root_for(root)),
             }
         )
         transcript = _session_transcript_path(root, session_key)
@@ -907,6 +909,73 @@ def _apply_session_specials(
         result["node_messages_skipped"] = reason
     result["sessions_imported"] = sorted(session_keys)
     return result
+
+
+def _same_path(left: str, right: Path) -> bool:
+    try:
+        return os.path.normcase(os.path.normpath(str(left))) == os.path.normcase(
+            os.path.normpath(str(right))
+        )
+    except (OSError, ValueError):
+        return False
+
+
+def _record_session_migrations(
+    root: Path, rels: Sequence[str], manifests: dict[str, dict[str, Any]]
+) -> list[str]:
+    """导入后给每个会话留一条迁移台账：通知车道下一跳按它投一次新地址提示。
+
+    历史正文里的绝对路径是原样搬运的，导入不改写；这里只记账"这个会话来自别的项目"，
+    由会话道在下一跳把新地址交给模型自查。同一个数据根来回导不算迁移，不留台账。
+    """
+    from g3ku.runtime.session_migration import record_migration
+
+    faces_by_stem: dict[str, set[str]] = {}
+    keys_by_stem: dict[str, str] = {}
+    for rel in rels:
+        parts = PurePosixPath(str(rel or "").replace("\\", "/")).parts
+        if len(parts) < 3 or parts[0] != SESSION_ROOT:
+            continue
+        session_key = str((manifests.get(parts[1]) or {}).get("session_key") or "").strip()
+        if not session_key:
+            continue
+        keys_by_stem[parts[1]] = session_key
+        faces = faces_by_stem.setdefault(parts[1], set())
+        sub = parts[2]
+        if sub == "transcript.jsonl":
+            faces.add("transcript")
+        elif sub == "registry.json":
+            faces.add("registry")
+        elif sub == "node_messages.jsonl":
+            faces.add("node_messages")
+        elif sub == "members.json":
+            faces.add("members")
+        elif sub in {"domain", "uploads", "workspace"}:
+            faces.add(sub)
+
+    target_root = resolve_data_root_for(root)
+    recorded: list[str] = []
+    for stem, session_key in sorted(keys_by_stem.items()):
+        manifest = manifests.get(stem) or {}
+        source_root = str(manifest.get("source_data_root") or "").strip()
+        if source_root and _same_path(source_root, target_root):
+            continue
+        kind = str(manifest.get("domain_kind") or "").strip()
+        scope = str(manifest.get("domain_scope") or "").strip()
+        domain_dir = ""
+        if kind in SESSION_DOMAIN_DIRS and scope:
+            domain_dir = str(
+                _workspace_anchor(root) / "memory" / SESSION_DOMAIN_DIRS[kind] / scope / "memory"
+            )
+        record_migration(
+            root,
+            session_key,
+            source_data_root=source_root,
+            faces=sorted(faces_by_stem.get(stem) or ()),
+            domain_dir=domain_dir,
+        )
+        recorded.append(session_key)
+    return sorted(recorded)
 
 
 def _relative_to(workspace: Path, path: Path) -> str:
@@ -2257,6 +2326,12 @@ def import_bundle(
             )
         except Exception as exc:  # noqa: BLE001
             session_result = {"sessions_error": f"{type(exc).__name__}: {exc}"}
+    session_migrations: list[str] = []
+    if SCOPE_SESSIONS in clean_scopes:
+        try:
+            session_migrations = _record_session_migrations(root, applied_rels, session_manifests)
+        except Exception as exc:  # noqa: BLE001
+            session_result["session_migrations_error"] = f"{type(exc).__name__}: {exc}"
     base_report("done", len(targets), len(targets))
     return {
         "entries": sorted(targets),
@@ -2284,6 +2359,7 @@ def import_bundle(
         "web_binding_kept": web_binding_kept,
         "status": status,
         "config_skipped": sorted(config_skipped),
+        "session_migrations": session_migrations,
         **policy_result,
         **session_result,
     }
