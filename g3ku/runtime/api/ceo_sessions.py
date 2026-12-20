@@ -625,8 +625,7 @@ async def get_ceo_session_pending_interrupts(session_id: str):
     return {"ok": True, "session_id": session.key, "items": items}
 
 
-@router.get("/ceo/sessions/{session_id}/tool-jobs")
-async def get_ceo_session_tool_jobs(session_id: str):
+def _load_ceo_session_tool_jobs(session_id: str) -> dict[str, object]:
     _agent, session_manager, runtime_manager, state_store = _sessions()
     session_key, _is_channel = _resolve_bulk_session_key(
         session_manager,
@@ -673,6 +672,14 @@ async def get_ceo_session_tool_jobs(session_id: str):
         "items": items,
         "finished": finished,
     }
+
+
+@router.get("/ceo/sessions/{session_id}/tool-jobs")
+async def get_ceo_session_tool_jobs(session_id: str):
+    # 整段读放线程池：会话目录构建、进程扫描与 tool job 行三样都是同步重活
+    # （实盘并发下 5 秒级）。任何一样留在事件循环上，worker 投过来的摘要补丁就会
+    # 排在接受队列里，任务胶囊跟着迟滞。
+    return await asyncio.to_thread(_load_ceo_session_tool_jobs, session_id)
 
 
 @router.post("/ceo/sessions/{session_id}/tool-jobs/{job_id}/stop")
