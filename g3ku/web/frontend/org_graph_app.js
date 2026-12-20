@@ -12034,10 +12034,15 @@ function maybeReplayBundleResult(result) {
     const skippedNote = skipped > 0 ? `已跳过 ${skipped} 个无法读取的文件。` : "";
     const filename = String(result.filename || "").trim();
     if (filename) downloadConfigBundleFile(filename);
+    // 刷新后的补发落在页面加载或轮询里，没有用户手势：浏览器与桌面窗口壳都可能把这次
+    // 程序化下载静默拦掉，而页面收不到任何失败信号。所以除照旧补发一次，还要留一颗真
+    // 点击的下载入口，并且这条 toast 不自动消失。
     showToast({
         title: "配置包已生成",
-        text: `${counts}。${skippedNote}下载已重新发起，若未开始请重新导出。`,
+        text: `${counts}。${skippedNote}下载已重新发起；若被浏览器拦截，点左侧箭头重新下载。`,
         kind: "success",
+        persistent: true,
+        action: filename ? { label: "下载配置包", onClick: () => downloadConfigBundleFile(filename) } : null,
     });
 }
 

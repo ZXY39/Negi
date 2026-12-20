@@ -165,6 +165,7 @@ function loadApp(apiClientOverrides = {}) {
             closeBundleSessionPicker,
             setAllBundleSessions,
             confirmBundleSessionPicker,
+            resumeBundleJobOnLoad,
         };`,
         context
     );
@@ -1051,4 +1052,34 @@ test("一个会话都不勾时不允许导出会话面", async () => {
     await app.submitConfigBundleExport();
     assert.equal(app.toasts.at(-1).title, "请先选择要导出的会话");
     assert.equal(app.calls.find((call) => call[0] === "export"), undefined);
+});
+
+test("刷新后补发的导出回执留一颗真点击的下载入口", async () => {
+    const app = loadApp({
+        getConfigBundleProgress: async () => ({
+            active: false,
+            last_result: {
+                ok: true,
+                op: "export",
+                filename: "g3ku-config-bundle-20260924-010203.g3kucb",
+                entry_count: 6,
+                finished_at: 1797779430.31,
+            },
+        }),
+    });
+
+    await app.resumeBundleJobOnLoad();
+
+    const toast = app.toasts.at(-1);
+    assert.equal(toast.title, "配置包已生成");
+    assert.equal(toast.persistent, true);
+    assert.equal(typeof toast.action?.onClick, "function");
+    assert.equal(app.anchors.length, 1);
+
+    // 自动补发那一次被浏览器拦掉时，这颗入口是操作员唯一的落点。
+    toast.action.onClick();
+    assert.equal(app.anchors.length, 2);
+    assert.deepEqual(app.anchors.at(-1).clicks, [
+        "http://localhost/api/bootstrap/config-bundle/download?filename=g3ku-config-bundle-20260924-010203.g3kucb",
+    ]);
 });
