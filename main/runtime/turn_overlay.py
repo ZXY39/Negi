@@ -23,8 +23,8 @@ TURN_ONLY_SYSTEM_NOTE_PREFIX = "System note for this turn only:"
 # 子 Agent 行只在能派生子节点/异步任务的节点上出现；skills 行恒有。
 TURN_ONLY_NOTE_HEADER = '处理上方消息的内容前注意以下点：'
 MEMORY_NOTE_READ_BULLET = (
-    '- 必须参考上方或者通知中相关的一个或多个记忆，用memory_search工具搜索归并区有关联的关键词'
-    '或者搜索可能的关键词定位记忆，如果记忆带有notes则**必须**读取相关note 正文，'
+    '- 必须参考上方或者通知中相关的一个或多个记忆，如果归并区有有关联的关键词则用memory_search工具搜索，'
+    '如果记忆带有notes则**必须**读取相关note 正文，'
     '不得只看简要说明，**注意如果note已经在之前读取过，正文在上下文中可读，则不允许重复读取**，'
     '如果记忆存在错误则提交修改。'
 )
