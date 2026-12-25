@@ -8572,9 +8572,13 @@ class ReActToolLoop:
             stage=_mid_insert.STAGE_PROMPT_TAIL,
             lane=_mid_insert.LANE_NODE,
         )
-        if not previous_records or len(current_records) < len(previous_records):
+        comparison = runtime_send_token_preflight.memory_scope_comparison(
+            previous_records, current_records, node_memory_heading=NODE_MEMORY_HEAD_HEADING,
+        )
+        before, after = comparison or (previous_records, current_records)
+        if not before or len(after) < len(before):
             return 0, False
-        if not self._fresh_turn_seed_records_match(current_records[: len(previous_records)], previous_records):
+        if not self._fresh_turn_seed_records_match(after[: len(before)], before):
             return 0, False
         previous_tool_schema_hash = str(
             build_actual_request_diagnostics(

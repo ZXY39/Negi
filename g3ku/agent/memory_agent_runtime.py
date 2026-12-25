@@ -4498,6 +4498,9 @@ class MemoryManager:
             if str(row.op or "").strip().lower() != "retired_edit":
                 updated.append(row)
                 continue
+            if self._global_queue_access_revoked(MemoryBatch(op=row.op, items=[row])):
+                updated.append(row)
+                continue
             still_retired: list[str] = []
             back_in_block: list[str] = []
             gone: list[str] = []
@@ -5028,9 +5031,10 @@ class MemoryManager:
         self._atomic_write_text(self.memory_file, document_text)
 
     async def _append_queue_request(self, request: MemoryQueueRequest) -> None:
-        rows = self._read_queue_requests()
-        rows.append(self._normalize_queue_request(request))
-        self._write_queue_requests(rows)
+        with self._io_lock:
+            rows = self._read_queue_requests()
+            rows.append(self._normalize_queue_request(request))
+            self._write_queue_requests(rows)
 
     def _insert_queue_request_at_head(self, request: MemoryQueueRequest) -> None:
         """Push a runtime-generated batch to the front: it must run before the requests
@@ -5046,7 +5050,12 @@ class MemoryManager:
         Never ahead of a batch already in flight or a consolidation that must run first:
         the queue's single-in-flight invariant is "the processing row is rows[0]".
         """
-        rows = self._read_queue_requests()
+        with self._io_lock:
+            rows = self._read_queue_requests()
+            self._insert_active_row(rows, request)
+            self._write_queue_requests(rows)
+
+    def _insert_active_row(self, rows: list[MemoryQueueRequest], request: MemoryQueueRequest) -> None:
         index = len(rows)
         for position, row in enumerate(rows):
             if str(row.status or "").strip() == "processing":
@@ -5057,7 +5066,6 @@ class MemoryManager:
                 index = position
                 break
         rows.insert(index, self._normalize_queue_request(request))
-        self._write_queue_requests(rows)
 
     def _insert_queue_request_runtime(self, request: MemoryQueueRequest) -> None:
         """Place a runtime-lane submission ahead of the review backlog, in submission order.
@@ -10036,7 +10044,12 @@ class MemoryManager:
         这份共享前缀由审批模式与 RBAC 决定，不是一张正则表能替它回答的问题。
         """
 
-        max_tokens = self._memory_window_split_target_tokens()
+        # 旧管理器手里的窗口也可能在切换的同一拍被压缩或按龄冲刷。
+        from g3ku.agent.memory_relocation import private_review_target
+
+        redirect = private_review_target(self, session_key)
+        owner, domain_key = redirect or (self, "")
+        max_tokens = owner._memory_window_split_target_tokens()
         requests: list[MemoryQueueRequest] = []
         for piece in self._split_window_payload(payload_text, max_tokens=max_tokens):
             if not str(piece or "").strip():
@@ -10050,10 +10063,13 @@ class MemoryManager:
                     request_id=self._request_id("write"),
                     session_key=str(session_key or "").strip(),
                     trigger_source=trigger_source,
+                    memory_domain="private" if redirect else "",
+                    write_scope="private" if redirect else "",
+                    domain_key=domain_key,
                 )
             )
         for request in requests:
-            await self._append_queue_request(request)
+            await owner._append_queue_request(request)
         if len(requests) > 1:
             logger.info(
                 "复核窗口超单片容量，按 {} 片分别入队：session={} 目标={} tok",
@@ -13670,6 +13686,41 @@ class MemoryManager:
             "dream_plan_path": str(sweep.get("plan_path") or ""),
         }
 
+    def relocate_isolated_work(self) -> None:
+        """Try immediately after a settings change. An active worker rechecks before commit."""
+        from g3ku.agent.memory_relocation import reconcile
+
+        lease = self._try_acquire_memory_worker_lease()
+        if lease is None:
+            return
+        try:
+            self._drop_processed_queue_requests()
+            reconcile(self, force=True)
+        finally:
+            _release_file_lock(lease)
+
+    def _redirect_revoked_batch(self, batch: MemoryBatch) -> dict[str, Any] | None:
+        from g3ku.agent.memory_relocation import portable, reconcile
+
+        if not all(portable(row) for row in batch.items):
+            return None
+        ids = {row.request_id for row in batch.items}
+        if self._batch_cancel_requested(list(ids)):
+            return None
+        moved = reconcile(self, force=True)
+        if ids <= moved:
+            return {"ok": True, "status": "redirected", "processed": 0, "request_ids": sorted(ids)}
+        # 目标 worker 忙时保留原请求，钉住私有域，避免随后解除隔离把它发回全局。
+        with self._io_lock:
+            rows = self._read_queue_requests()
+            waiting = [
+                replace(row, write_scope="private", status="pending", processing_started_at="", retry_after="")
+                for row in rows if row.request_id in ids
+            ]
+            self._write_queue_requests([row for row in rows if row.request_id not in ids] + waiting)
+        self._clear_live_progress(list(ids))
+        return {"ok": True, "status": "awaiting_private_domain", "processed": 0, "request_ids": sorted(ids)}
+
     async def run_due_batch_once(
         self, *, now_iso: str | None = None, force_dream: bool = False
     ) -> dict[str, Any]:
@@ -13682,6 +13733,11 @@ class MemoryManager:
             dropped_request_ids = self._drop_processed_queue_requests(
                 processed_request_ids=processed_request_ids,
             )
+            from g3ku.agent.memory_relocation import reconcile
+
+            moved = reconcile(self)
+            if moved:
+                return {"ok": True, "status": "redirected", "processed": 0, "request_ids": sorted(moved)}
             effective_now = str(now_iso or self._now_iso()).strip()
             self._promote_aged_review_row(now_iso=effective_now)
             # 回流先结算：它抢的是已存在的有用记忆，新写入排在这一批之后。
@@ -13715,6 +13771,10 @@ class MemoryManager:
                     "processed": 0,
                     "request_ids": list(duplicate_request_ids),
                 }
+            if self._global_queue_access_revoked(batch):
+                redirected = self._redirect_revoked_batch(batch)
+                if redirected is not None:
+                    return redirected
             precheck_error = self._precheck_batch_for_processing(batch)
             if precheck_error:
                 self._drop_request_ids({item.request_id for item in batch.items})
@@ -13771,6 +13831,10 @@ class MemoryManager:
                         model_chain=model_chain,
                     )
             except Exception as exc:
+                if self._global_queue_access_revoked(batch):
+                    redirected = self._redirect_revoked_batch(batch)
+                    if redirected is not None:
+                        return redirected
                 # 运行时异常（含 provider 抛出的链路耗尽错误）按瞬时失败停车：
                 # 离开主队列、保留完整载荷与错误，等成功信号或人工重试，不再队头无限自旋。
                 # 停车读数由 `_park_failed_batch` 统一打一条，这里不再重复一行只带异常文本的告警。
@@ -13790,9 +13854,16 @@ class MemoryManager:
 
             # 在记忆模型推理期间也可能切换隔离。旧全局行号/退场 id 不能套到私有库上。
             if result.get("discard_reason") != "cancelled" and self._global_queue_access_revoked(batch):
+                if self._batch_cancel_requested([item.request_id for item in batch.items]):
+                    return self._finalize_cancelled_batch(batch, result, now_iso=effective_now)
+                redirected = self._redirect_revoked_batch(batch)
+                if redirected is not None:
+                    return redirected
                 result.pop("capacity_replay", None)
                 result["discard_reason"] = "agent_fault"
-                result["error"] = "Global memory access revoked. Request parked without applying changes."
+                result["error"] = (
+                    "Global memory access revoked. This edit references a specific memory in its original domain."
+                )
             sweep_result = result.get("dream_sweep")
             if isinstance(sweep_result, dict) and (
                 str(sweep_result.get("status") or "").strip().lower() in {"applied", "cancelled", "partially_applied"}

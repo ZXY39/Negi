@@ -407,7 +407,7 @@ CEO/frontdoor 在真正发 provider 请求前有最后一层 token preflight。�
 | 字段 | 排查含义 |
 | --- | --- |
 | `effective_input_tokens` | 用作锚点的上一轮 provider 输入规模真值（阶段裁撤扣回之后的值） |
-| `anchor_projection_shrink_tokens` | 锚点从真实 usage 里扣回的体量：只在阶段过期点那一跳非 0，非 0 而读数仍按裁撤前规模报＝扣回没生效（见「同 turn 的 append-only 规则被破坏」锚点同源不变量） |
+| `anchor_projection_shrink_tokens` | 锚点从真实 usage 扣除的体量。阶段过期或会话切换记忆域造成净缩减时可为正值。读数仍按裁撤前规模报告时检查扣回是否生效（见「同 turn 的 append-only 规则被破坏」锚点同源不变量） |
 | `delta_estimate_tokens` | 相对上一请求的增量估算 |
 | `comparable_to_previous_request` | 为 `false` 说明触发源退回 preview-only 估算（usage-first 合同的前提不成立）；先查不可比原因，而不是先怀疑阈值 |
 | `estimate_source=usage_plus_delta` | 可 append-only 比对且上一请求 usage 真值可用：触发源＝上一请求有效输入（input + cache read）＋增量估算，preview 不覆盖它。这条前提要求"上一跳与这一跳是同一颗模型"判得对——身份按下一段那把尺子的同一优先序取，不取链首 |
@@ -415,6 +415,8 @@ CEO/frontdoor 在真正发 provider 请求前有最后一层 token preflight。�
 | `observed_input_truth.source=preflight_estimate` | provider 未给出可用输入侧 usage，runtime 用最终 send 时估算兜底；预期回退，不自动是 cache bug |
 | `pre_compaction_*` | top-level `final_request_tokens` / `estimated_total_tokens` 已是压缩后值时，用它们解释“为什么这轮会先压缩” |
 
+- 切换隔离后上下文用量突增时，先查 `comparable_to_previous_request` 和 `estimate_source`。只有系统头的隔离声明发生切换时，`memory_scope_comparison` 才在比较副本中排除记忆域声明、节点钉住块的记忆尾段和运行时通知的记忆小节。混合通知的其他小节、用户正文和工具结果仍需匹配。会话按两侧记忆快照、声明、通知与新增消息的净差修正上一次实测用量。节点按原始记录计算增量，下限为零。
+- Responses 会话预览按目标模型筛选可回放的推理项。会话与节点预检在估算副本中排除推理项的 `encrypted_content`，保留可见摘要。密文长度不能换算成提示词 token。真实发送、历史记录与 provider 用量回执均不受此处理影响。
 - artifact 的 `provider_model` 与 `observed_input_truth.provider_model` 记**这一跳真正发出去的模型**（取 `provider_request_body.model`），链首另存 `requested_provider_model`。跨档（429 降档）那一跳的 usage 因此记在服务它的那颗模型上；"同一颗模型才可比"的闸门也才真的会在跨档处判不可比。
 - 压缩车道自己的请求落 `request_lane=token_compression`、`request_kind=frontdoor_internal_request`，`provider_request_body.max_tokens` 就是那一跳划容量用的那颗输出余量（同一颗数，判据见 `runtime-overview.md`「Frontdoor Context Compression」）。某一块始终拿不到摘要时的形状是：这类 artifact 连着几份**字节完全相同**、`usage={}`，同一时间窗的运行日志里 `finish_reason_seen=0`——那是上游没给终止分片，不是装箱算错。判因看抛出的 `frontdoor_compression_provider_rejected` 正文（provider 原话，压缩车道不改写它），别把这类失败归因到模型窗口尺寸；两条超窗文案只描述"压完仍装不下"这一种事实。
 

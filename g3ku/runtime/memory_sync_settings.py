@@ -43,6 +43,11 @@ def _file_version(path: Path) -> tuple[int, int, int] | None:
     return stat.st_ino, stat.st_mtime_ns, stat.st_size
 
 
+def settings_version() -> tuple[int, int, int] | None:
+    """Cheap invalidation signal for workers, including changes from another process."""
+    return _file_version(_store_path())
+
+
 def _store_path() -> Path:
     from g3ku.deployment.data_root import data_work_path
 

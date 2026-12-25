@@ -4071,10 +4071,17 @@ async def update_memory_local_sync_sessions(payload: dict | None = Body(default=
             action=_memory_isolation_switch_action_text(isolated=after_isolated),
         )
     agent = get_agent()
+    manager = getattr(agent, 'memory_manager', None)
+    relocate = getattr(manager, 'relocate_isolated_work', None)
+    if changed and callable(relocate):
+        try:
+            await asyncio.to_thread(relocate)
+        except Exception:
+            # 权限已经落盘。后台 worker 仍会按最新权限重试搬移。
+            logger.exception("Could not immediately transfer isolated memory work")
     audit_logged = False
     audit_error = ''
     try:
-        manager = getattr(agent, 'memory_manager', None)
         if manager is None:
             raise RuntimeError('memory_manager_unavailable')
         _append_memory_admin_audit_event(

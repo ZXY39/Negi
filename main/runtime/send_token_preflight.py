@@ -267,6 +267,70 @@ def _payload_without_inline_images(value: Any) -> Any:
     }
 
 
+def omit_reasoning_ciphertext_from_estimate(text_payload: dict[str, Any]) -> None:
+    """Only touch the estimation copy. Encrypted replay bytes are not prompt text."""
+    model = str(text_payload.get("model") or "").removeprefix("responses:")
+    for field in ("input", "messages"):
+        rows = text_payload.get(field)
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if field == "input" and row.get("type") == "reasoning":
+                row.pop("encrypted_content", None)
+            items = row.get("reasoning_items")
+            if row.get("role") != "assistant" or not isinstance(items, list):
+                continue
+            kept = []
+            for item in items:
+                if isinstance(item, dict) and item.get("type") == "reasoning":
+                    if model and item.get("g3ku_reasoning_model") not in (None, "", model):
+                        continue
+                    item.pop("encrypted_content", None)
+                kept.append(item)
+            row["reasoning_items"] = kept
+
+
+def memory_scope_comparison(
+    previous: list[dict[str, Any]], current: list[dict[str, Any]], *, node_memory_heading: str = "",
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
+    """Only relax prefix matching for a switch of the generated isolation declaration.
+
+    The caller still measures the original records and checks the remaining
+    history, tool schemas, model and usage anchor exactly as for an append.
+    """
+    from g3ku.runtime.frontdoor.prompt_builder import CeoPromptBuilder
+    from g3ku.runtime.frontdoor.tool_contract import split_pinned_contract_from_system_text
+    from g3ku.runtime.skill_roster_notice import filter_memory_notices_for_scope
+
+    block = CeoPromptBuilder.memory_domain_block(isolated_from_global=True)
+
+    def project(records: list[dict[str, Any]]) -> tuple[str, bool]:
+        text = str(records[0].get("content") or "")
+        if node_memory_heading:
+            base, pinned = split_pinned_contract_from_system_text(text)
+            roster, marker, memory = pinned.partition(f"\n\n{node_memory_heading}\n")
+            if not marker:
+                return text, False
+            return f"{base}\n\n{roster}", block in memory
+        return text.replace("\n\n" + block, "", 1), block in text
+
+    if not all(records and records[0].get("role") == "system" for records in (previous, current)):
+        return None
+    old_head, old_isolated = project(previous)
+    new_head, new_isolated = project(current)
+    if old_isolated == new_isolated:
+        return None
+
+    def without_memory(records: list[dict[str, Any]], head: str) -> list[dict[str, Any]]:
+        return filter_memory_notices_for_scope(
+            [{**records[0], "content": head}, *records[1:]], include_local=False, isolated_kind="",
+        )
+
+    return without_memory(previous, old_head), without_memory(current, new_head)
+
+
 def estimate_runtime_provider_request_token_breakdown(
     *,
     provider_request_body: dict[str, Any] | None,
@@ -293,6 +357,7 @@ def estimate_runtime_provider_request_token_breakdown(
     )
     text_payload = dict(_payload_without_inline_images(payload) or {})
     text_payload.pop("tools", None)
+    omit_reasoning_ciphertext_from_estimate(text_payload)
     estimated_text_tokens = estimate_tokens(
         json.dumps(text_payload, ensure_ascii=False, separators=(",", ":"), default=str)
     )

@@ -173,7 +173,7 @@ async def test_stale_tool_view_cannot_read_or_change_global_memory(router, task_
 
 
 @pytest.mark.parametrize("switch_in_flight", [True, False])
-async def test_pending_and_in_flight_global_writes_are_parked_on_isolation(router, monkeypatch, switch_in_flight):
+async def test_pending_and_in_flight_global_writes_move_on_isolation(router, monkeypatch, switch_in_flight):
     local = router.local_manager
     monkeypatch.setattr(memory, "get_runtime_config", lambda: (SimpleNamespace(), 1, False))
     monkeypatch.setattr(local, "_memory_model_chain", lambda config: ["test"])
@@ -194,8 +194,14 @@ async def test_pending_and_in_flight_global_writes_are_parked_on_isolation(route
         memory_sync_settings.set_session_mode(KEY, "disabled")
     future = (datetime.fromisoformat(local._now_iso()) + timedelta(seconds=60)).isoformat()
     result = await local.run_due_batch_once(now_iso=future)
-    assert "park" in result["status"]
+    assert result["status"] == "redirected"
     assert [row.session_key for row in local._read_queue_requests()] == ["web:other"]
+    assert not local._read_failed_records()
+    private = router.view_for_session(KEY).private_manager
+    rows = private._read_queue_requests()
+    assert len(rows) == 1 and rows[0].request_id == result["request_ids"][0]
+    assert rows[0].payload_text == "remember" and rows[0].write_scope == "private"
+    assert rows[0].status == "pending" and not rows[0].processing_started_at
 
 
 async def test_task_waiting_for_model_rebuilds_request_when_isolation_changes(router, monkeypatch):
@@ -263,3 +269,227 @@ async def test_task_waiting_for_model_rebuilds_request_when_isolation_changes(ro
     assert len(sent) == 1
     assert "GLOBAL-ONLY" not in str(sent) and "TASK-ONLY" in str(sent)
     assert "## 记忆域" in sent[0][0]["content"]
+
+
+async def test_admin_switch_moves_reviews_and_writes_before_returning(router, monkeypatch):
+    from g3ku.runtime.api import memory_isolation
+    from main.api import admin_rest
+
+    local = router.local_manager
+    await local.record_turn_for_review(
+        session_key=KEY, turn_id="before", user_messages=["user"], assistant_text="reply",
+    )
+    await local.enqueue_write_request(
+        session_key=KEY, decision_source="self", payload_text="task write", trigger_source="memory_update_tool",
+        task_id="task-a", write_scope="global",
+    )
+
+    async def catalog(**kwargs):
+        return [], {KEY: None}
+
+    async def validate(body):
+        assert body["unlock_password"] == "test-only"
+        assert len(local._read_queue_requests()) == 1
+
+    monkeypatch.setattr(admin_rest, "get_agent", lambda: SimpleNamespace(memory_manager=local))
+    monkeypatch.setattr(admin_rest, "_memory_local_sync_catalog", catalog)
+    monkeypatch.setattr(admin_rest, "_record_console_action", lambda **kwargs: None)
+    monkeypatch.setattr(memory_isolation, "require_memory_isolation_password", validate)
+    result = await admin_rest.update_memory_local_sync_sessions({
+        "items": [{"session_key": KEY, "mode": "disabled"}], "unlock_password": "test-only",
+    })
+    assert result["changed"] == 1
+    assert not local._read_queue_requests()
+    view = router.view_for_session(KEY, task_id="task-a")
+    assert view.private_manager._read_queue_requests()[0].domain_key == "task:task-a"
+    assert len(view.session_domain_manager()._read_review_state()["sessions"][KEY]["pending_turns"]) == 1
+
+
+async def test_stale_flush_cannot_fall_back_to_global_while_router_is_starting(router, monkeypatch):
+    local = router.local_manager
+    await local.record_turn_for_review(
+        session_key=KEY, turn_id="original", user_messages=["isolated"], assistant_text="answer",
+    )
+    memory_sync_settings.set_session_mode(KEY, "disabled")
+    with monkeypatch.context() as patch:
+        patch.setattr(memory_scope_router, "active_memory_scope_router", lambda: None)
+        await local.flush_review_window(session_key=KEY, trigger_source="stale_buffer")
+        assert local._read_queue_requests()[0].write_scope == "private"
+    memory_sync_settings.set_session_mode(KEY, "inherit")
+    await local.record_turn_for_review(
+        session_key=KEY, turn_id="after", user_messages=["shared"], assistant_text="new",
+    )
+    local.relocate_isolated_work()
+    assert not local._read_queue_requests()
+    assert local._read_review_state()["sessions"][KEY]["pending_turns"][0]["turn_id"] == "after"
+    private = router.view_for_session(KEY).private_manager
+    assert "isolated" in private._read_queue_requests()[0].payload_text
+
+
+@pytest.mark.parametrize("flush_before_tick", [True, False])
+async def test_buffered_review_follows_switch_even_when_stale_flush_races(router, flush_before_tick):
+    local = router.local_manager
+    for key in (KEY, "web:other"):
+        await local.record_turn_for_review(
+            session_key=key, turn_id="old", user_messages=["old question"], assistant_text="old answer"
+        )
+    memory_sync_settings.set_session_mode(KEY, "disabled")
+    if flush_before_tick:
+        await local.flush_review_window(session_key=KEY, trigger_source="stale_buffer")
+    else:
+        private = router.view_for_session(KEY).session_domain_manager(create=True)
+        await private.record_turn_for_review(
+            session_key=KEY, turn_id="new", user_messages=["new question"], assistant_text="new answer"
+        )
+        local.relocate_isolated_work()
+        state = private._read_review_state()["sessions"][KEY]
+        assert [turn["turn_id"] for turn in state["pending_turns"]] == ["old", "new"]
+        await private.flush_review_window(session_key=KEY, trigger_source="stale_buffer")
+    local.relocate_isolated_work()
+    assert not local._read_queue_requests()
+    sessions = local._read_review_state()["sessions"]
+    assert not sessions[KEY]["pending_turns"] and len(sessions["web:other"]["pending_turns"]) == 1
+    private = router.view_for_session(KEY).private_manager
+    (row,) = private._read_queue_requests()
+    assert row.trigger_source == "stale_buffer" and row.payload_text.count("old question") == 1
+    assert ("new question" in row.payload_text) is not flush_before_tick
+
+
+async def test_legacy_scope_failure_retries_once_only_in_private_domain(router, monkeypatch):
+    local = router.local_manager
+    ids = []
+    for error in ("Global memory access revoked. Request parked without applying changes.", "Bad memory format"):
+        receipt = await local.enqueue_write_request(
+            session_key=KEY, decision_source="self", payload_text="review me", trigger_source="stale_buffer",
+        )
+        ids.append(receipt["request_id"])
+        local._park_failed_batch(
+            memory.MemoryBatch(op="write", items=local._read_queue_requests()),
+            category="agent_fault", discard_reason="agent_fault", error=error,
+        )
+    memory_sync_settings.set_session_mode(KEY, "disabled")
+    private = router.view_for_session(KEY).session_domain_manager(create=True)
+    # Crash between destination write and clearing the old failed record.
+    with monkeypatch.context() as patch:
+        patch.setattr(local, "_purge_failed_records_for_request_ids", lambda ids: None)
+        assert (await local.run_due_batch_once())["status"] == "redirected"
+        assert len(local._read_failed_records()) == 2
+    local.relocate_isolated_work()
+    local.relocate_isolated_work()
+    (remaining,) = local._read_failed_records()
+    assert remaining["request_ids"] == [ids[1]]
+    (row,) = private._read_queue_requests()
+    assert row.request_id == ids[0] and row.payload_text == "review me"
+    assert row.status == "pending" and row.domain_key == f"session:{KEY}"
+    assert row.write_scope == "private" and not row.last_error_text
+
+
+async def test_busy_task_queue_retries_in_its_own_domain_after_unlock(router, monkeypatch):
+    local = router.local_manager
+    task_id = "busy"
+    view = router.view_for_session(KEY, task_id=task_id)
+    target = view.task_domain_manager(create=True)
+    receipt = await local.enqueue_write_request(
+        session_key=KEY, task_id=task_id, node_id="root", payload_text="task memory", decision_source="user",
+        trigger_source="memory_update_tool", memory_domain="global", write_scope="global", domain_key="global",
+    )
+    memory_sync_settings.set_session_mode(KEY, "disabled")
+    with monkeypatch.context() as patch:
+        patch.setattr(target, "_try_acquire_memory_worker_lease", lambda: None)
+        local.relocate_isolated_work()
+        assert not target._read_queue_requests()
+        assert local._read_queue_requests()[0].write_scope == "private"
+    memory_sync_settings.set_session_mode(KEY, "inherit")
+    assert (await local.run_due_batch_once())["status"] == "redirected"
+    assert not local._read_queue_requests() and not local._read_failed_records()
+    assert view.session_domain_manager() is None
+    (row,) = target._read_queue_requests()
+    assert row.domain_key == f"task:{task_id}" and row.node_id == "root"
+    assert row.request_id == receipt["request_id"] and row.write_scope == "private"
+
+
+@pytest.mark.parametrize("node", [True, False])
+def test_memory_switch_compares_only_generated_scope_changes(node):
+    from g3ku.runtime.frontdoor.prompt_builder import CeoPromptBuilder
+
+    system = "system"
+    pinned = "\n\n## Runtime Contract (pinned)\npinned"
+    isolation = CeoPromptBuilder.memory_domain_block(isolated_from_global=True)
+    shared = "## 长期记忆\n" + ("shared text " * 1000)
+    private = "## 长期记忆\nprivate"
+    if node:
+        old = [{"role": "system", "content": system + pinned + "\n\n" + shared}]
+        new = [{"role": "system", "content": system + pinned + "\n\n" + private + "\n\n" + isolation}]
+    else:
+        old = [{"role": "system", "content": system + pinned}, {"role": "assistant", "content": shared}]
+        new = [
+            {"role": "system", "content": system + "\n\n" + isolation + pinned},
+            {"role": "assistant", "content": private},
+        ]
+    delta = f"[RUNTIME_NOTICE]\n\n{MEMORY_NOTICE_HEADING}\nshared"
+    old.extend([
+        {"role": "user", "content": delta},
+        {"role": "user", "content": delta + "\n### Other\nkeep"},
+    ])
+    new.append({"role": "user", "content": "[RUNTIME_NOTICE]\n\n### Other\nkeep"})
+    for rows in (old, new):
+        rows.append({"role": "user", "content": "real question"})
+
+    def compare(previous, current):
+        method = (
+            object.__new__(ReActToolLoop)._append_only_delta_estimate_tokens if node
+            else CreateAgentCeoFrontDoorRunner._frontdoor_append_only_delta_estimate_tokens
+        )
+        return method(
+            previous_request_messages=previous, current_request_messages=current,
+            previous_tool_schemas=[], current_tool_schemas=[],
+        )
+
+    result = compare(old, new)
+    assert result[:2] == (0, True)
+    if not node:
+        assert result[2] > 1000
+    assert compare(new, old)[0] > 1000
+    for index in (-1, -2, 0):
+        changed = list(new)
+        changed[index] = {**new[index], "content": "changed " + new[index]["content"]}
+        assert not compare(old, changed)[1]
+
+
+def test_preflight_filters_other_models_and_counts_visible_reasoning_only():
+    from g3ku.runtime.frontdoor import _ceo_runtime_ops as ops
+    from main.runtime.send_token_preflight import estimate_runtime_provider_request_token_breakdown
+
+    runner = CreateAgentCeoFrontDoorRunner(loop=SimpleNamespace())
+    ciphertext = "opaque" * 30000
+    rows = [
+        {"role": "user", "content": "question"},
+        {"role": "assistant", "content": "answer", "reasoning_items": [
+            {"type": "reasoning", "g3ku_reasoning_model": name, "encrypted_content": ciphertext,
+             "summary": [{"type": "summary_text", "text": name}]}
+            for name in ("old", "current")
+        ]},
+    ]
+    body = runner._build_frontdoor_provider_request_body_preview(
+        request_messages=rows, tool_schemas=[], model_info={"provider_id": "responses", "resolved_model": "current"},
+        prompt_cache_key="sample", parallel_tool_calls=False,
+    )
+    (reasoning,) = [item for item in body["input"] if item.get("type") == "reasoning"]
+    assert reasoning["summary"][0]["text"] == "current"
+    for estimate, payload in (
+        (ops._estimate_frontdoor_provider_request_token_breakdown, body),
+        (estimate_runtime_provider_request_token_breakdown, {"messages": rows, "model": "current"}),
+    ):
+        def count():
+            return estimate(
+                provider_request_body=payload, request_messages=rows, tool_schemas=[],
+            )["estimated_total_tokens"]
+
+        visible = reasoning if payload is body else rows[1]["reasoning_items"][1]
+        assert count() < 1000
+        original = visible["summary"]
+        visible["summary"] = [{"type": "summary_text", "text": "summary " * 3000}]
+        assert count() > 1000
+        visible["summary"] = original
+        assert visible["encrypted_content"] == ciphertext
+    assert len(rows[1]["reasoning_items"]) == 2

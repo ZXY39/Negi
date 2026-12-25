@@ -206,6 +206,8 @@ from main.runtime.send_token_preflight import (
     build_runtime_observed_input_truth,
     build_runtime_send_token_preflight_snapshot,
     compute_runtime_send_token_preflight_thresholds,
+    memory_scope_comparison,
+    omit_reasoning_ciphertext_from_estimate,
 )
 from main.runtime.tool_call_repair import (
     XML_REPAIR_ATTEMPT_LIMIT,
@@ -679,6 +681,7 @@ def _estimate_frontdoor_provider_request_token_breakdown(
     )
     text_payload = dict(_payload_without_inline_images(payload) or {})
     text_payload.pop("tools", None)
+    omit_reasoning_ciphertext_from_estimate(text_payload)
     estimated_text_tokens = estimate_tokens(
         json.dumps(text_payload, ensure_ascii=False, separators=(",", ":"), default=str)
     )
@@ -2067,7 +2070,9 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             or dict(model_info or {}).get("model_key")
             or ""
         ).strip()
-        system_prompt, input_items = _preview_responses_messages(list(request_messages or []))
+        system_prompt, input_items = _preview_responses_messages(
+            list(request_messages or []), model=resolved_model.removeprefix("responses:") or None,
+        )
         if system_prompt:
             input_items.insert(
                 0,
@@ -2529,7 +2534,8 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         ):
             comparable_to_previous_request = False
             delta_estimate_tokens = 0
-        # 锚点取的是上一跳的真实 usage；投影修正量当前恒为 0。
+            anchor_projection_shrink_tokens = 0
+        # 锚点取上一跳真实 usage，切换记忆域时扣除可比历史的净缩减。
         previous_effective_input_tokens = max(
             0,
             previous_effective_input_tokens - anchor_projection_shrink_tokens,
@@ -4115,9 +4121,11 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         # 拼装，按原始形态比对会让前缀恒不等，usage-first 估算静默退化成全量 preview。
         previous_records = cls._frontdoor_comparable_request_records(previous_request_messages)
         current_records = cls._frontdoor_comparable_request_records(current_request_messages)
-        if not previous_records or len(current_records) < len(previous_records):
+        comparison = memory_scope_comparison(previous_records, current_records)
+        before, after = comparison or (previous_records, current_records)
+        if not before or len(after) < len(before):
             return 0, False, 0
-        if not cls._fresh_turn_seed_records_match(current_records[: len(previous_records)], previous_records):
+        if not cls._fresh_turn_seed_records_match(after[: len(before)], before):
             return 0, False, 0
         previous_tool_schema_hash = str(
             build_actual_request_diagnostics(
@@ -4174,12 +4182,17 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             )
             or 0
         )
-        projection_shrink_tokens = 0
-        return (
-            max(0, current_estimate_tokens - previous_estimate_tokens),
-            True,
-            projection_shrink_tokens,
-        )
+        delta = current_estimate_tokens - previous_estimate_tokens
+        if comparison is not None:
+            # 可比投影不含长期记忆快照，切域时需单独计入它的真实增减。
+            def snapshot_tokens(records: list[dict[str, Any]] | None) -> int:
+                return sum(
+                    estimate_tokens(str(row.get("content") or ""))
+                    for row in records or [] if CeoMessageBuilder._is_memory_snapshot_message(row)
+                )
+
+            delta += snapshot_tokens(current_request_messages) - snapshot_tokens(previous_request_messages)
+        return max(0, delta), True, max(0, -delta) if comparison is not None else 0
 
     @staticmethod
     def _provider_tool_exposure_revision(tool_names: list[str] | None) -> str:

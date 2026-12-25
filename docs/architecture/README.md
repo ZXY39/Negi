@@ -192,7 +192,7 @@ Start here when you are new to the repository or when a change crosses subsystem
 - 记忆页点重试/放弃提示失败、或弹条正文是 `Request timeout` → `web-and-admin.md`「Memory Management Page And Admin Contract」（四条失败正文各自的指向与 30s 客户端超时）
 - 用户说「记住/忘掉」但模型照旧，或某轮命中前缀在第二条消息就分叉 → `runtime-overview.md`「Memory Runtime State」（头部基座的压缩边界更新与修订增量）+ `context-and-cache-troubleshooting.md`「长期记忆的头部基座与增量」
 - 群聊/第三方私聊里说「记住」后本地记忆没变、会话看不到自己的隔离记忆、群/DM 会话里能看到操作员的本地记忆或本地 notes（应默认不可见）、记忆页切不到某个群/私聊，或 owner DM 仍读写错误域 → `sandbox-execution-plane.md`「记忆分域」+ `runtime-overview.md`「记忆分域（全局 / 私有）」+ `web-and-admin.md`「Memory Management Page And Admin Contract」
-- 【记忆隔离设置】或会话脑图标开关不生效、本地会话缺失、切换后当前回合或任务仍携带全局记忆 → `web-and-admin.md`「Memory Management Page And Admin Contract」+ `runtime-overview.md`「记忆分域（全局 / 私有）」+ `context-and-cache-troubleshooting.md`「长期记忆的头部基座与增量」。渠道身份变化见 `external-agent-api.md`「入站身份契约」。
+- 【记忆隔离设置】或会话脑图标开关不生效、本地会话缺失、切换后当前回合或任务仍携带全局记忆、待处理复核滞留全局队列、出现 `Global memory access revoked` 或上下文用量突增 → `web-and-admin.md`「Memory Management Page And Admin Contract」+ `runtime-overview.md`「记忆分域（全局 / 私有）」+ `context-and-cache-troubleshooting.md`「长期记忆的头部基座与增量」。渠道身份变化见 `external-agent-api.md`「入站身份契约」。
 - 人设没生效、头部没有「我的人设」、没有人设时模型仍自称 Negi、改了人设旧会话没变、压缩后还留着旧人设通知、或同一条人设通知重复出现 → `runtime-overview.md`「人设块、人设 note 与身份」+ `context-and-cache-troubleshooting.md`「长期记忆的头部基座与增量」
 - 初次引导不弹、卡在半途、照片没进 `my_image`、设置页画廊空、保存模型链后人设没入队 → `web-and-admin.md`「First-Run Onboarding And Persona Contract」+ `operations-and-maintenance.md`「人设与初次引导」
 - 设置入口或人设按钮的红点不亮/一直亮、空人设点不进去、照片空态文案不对 → `web-and-admin.md`「First-Run Onboarding And Persona Contract」
