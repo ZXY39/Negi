@@ -26,12 +26,12 @@ function openMemoryIsolationConfirm({ enabling = [], disabling = [], createSessi
     const lines = [];
     if (enabling.length) {
         lines.push("开启隔离（" + enabling.length + "） " + enabling.join("、"),
-            "会话及其创建的任务只能使用私有记忆。全局记忆和笔记将从后续上下文中移除，不能读取或修改。指定 global 的写入也会转入私有记忆。");
-        if (!createSession) lines.push("待处理的普通写入和自动复核将转到对应的会话或任务私有记忆。");
+            "会话与同步记忆的任务只能使用该会话的私有记忆。全局记忆和笔记将从后续上下文中移除，不能读取或修改。指定 global 的写入也会转入私有记忆。");
+        if (!createSession) lines.push("待处理的普通写入和自动复核将转到对应的会话私有记忆。");
     }
     if (disabling.length) {
         lines.push("解除隔离（" + disabling.length + "） " + disabling.join("、"),
-            "会话及其创建的任务将重新读取和修改全局记忆。全局记忆会进入上下文，新写入的全局内容可被其他未隔离会话使用。已进入私有队列的请求仍在私有域处理。");
+            "会话与同步记忆的任务将恢复全局记忆读写权限。全局记忆会进入上下文，新写入的全局内容可被其他未隔离会话使用。已进入私有队列的请求仍在私有域处理。");
     }
     lines.push(createSession
         ? "确认后将创建一个隔离的本地会话，保留输入框内容，从第一条消息开始生效。"
@@ -224,7 +224,7 @@ async function runMemoryFailedAction(action, failedId) {
 async function runMemoryDreamTrigger() {
     if (S.memoryDreamBusy) return;
     if (!memoryBrowserDomainQuery()) {
-        showToast({ title: "请先选择会话或任务", text: "整理记忆作用在「查看记忆」当前选中的域上。", kind: "warn" });
+        showToast({ title: "请先选择会话", text: "整理记忆作用在「查看记忆」当前选中的域上。", kind: "warn" });
         return;
     }
     S.memoryDreamBusy = true;

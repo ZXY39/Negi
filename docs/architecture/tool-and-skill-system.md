@@ -299,6 +299,7 @@ exec 与 memory 工具：
 - `tools/<name>/resource.yaml` 一个目录 = 一个工具 = 一条治理记录 = 一个 `tool_id` = 一个可调用执行器。发现以磁盘 `tools/` 目录扫描为准，与 git 跟踪状态无关：`.gitignore` 排除、只在本机保留的能力包同样会被发现并进入该机工具列表，只是不随仓库分发。
 - Tool 管理台一行一个工具；RBAC（`allowed_roles`）、启停（`enabled`）、删除、核心保护全部按这一条判。
 - 同一个名字同时是治理记录 id、注册表实例名与模型面调用名，三者不换拼写。
+- `memory_update(scope="private")` 在根节点与发起会话写入同一私有域。隔离时显式请求 `global` 也写入该域并返回警告。搜索、退场 ID 校验以及笔记查找都使用相同的可读域，参见 `runtime-overview.md`「记忆分域（全局 / 私有）」。
 - **记忆工具的可见性分两类**：`memory_update` 与 `memory_search` 是**权限派生**工具——节点道只有同步记忆的根节点可见（`_node_visible_tool_names` 在角色可见集上按 `_node_memory_sync_allowed` 剔除），前门按会话档位/会话工具列表；管理页不展示、`allowed_roles` 不可编辑（`admin_visible=false`、`admin_mode=readonly_system`），启停仍可用。`memory_note` 仍按 RBAC，默认 `allowed_roles=['ceo','execution']`，与节点是否同步记忆无关。前门侧 `memory_search` 另有一道记忆域门：会话的 `MemoryScopeView.readable_managers()` 为空时它既不进曝光名单、也不进 callable 名单。**节点种类门只作用于记忆同步**：`MainRuntimeService._node_memory_sync_allowed`（无 `parent_node_id`、且非验收节点）决定记忆块基座、作用域签名、增量通知与 `memory_update` 的节点可见性。这两个工具在节点道是**固定内置**（`NODE_FIXED_BUILTIN_TOOL_NAMES`），调用不需要契约投递那一跳；`memory_update` 的根节点收口由 `_node_visible_tool_names` 与 `_provider_tool_context` 的节点可见集同口径执行。
 - **权限派生工具的角色跟随发现值**：`memory_update` 与 `memory_search` 的角色不是可编辑维度，`_merge_tools` 刷新时忽略持久化角色、直接采用发现的默认值（`ceo` / `execution`），历史安装与操作员旧选择都不会把它锁死；启停仍按持久化 `enabled` 生效。
 

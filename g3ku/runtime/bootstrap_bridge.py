@@ -279,8 +279,6 @@ class RuntimeBootstrapBridge:
                 raise RuntimeError('memory manager class is not configured')
             self._loop.memory_manager = manager_cls(self._loop.workspace, cfg)
             start = getattr(self._loop.memory_manager, 'start', None)
-            if callable(start):
-                start()
             if getattr(self._loop, 'main_task_service', None) is not None:
                 self._loop.main_task_service.memory_manager = self._loop.memory_manager
             from g3ku.runtime.memory_scope_router import (
@@ -295,6 +293,16 @@ class RuntimeBootstrapBridge:
             )
             self._loop.memory_scope_router = router
             set_active_memory_scope_router(router)
+            try:
+                from g3ku.agent.legacy_task_memory import migrate_task_memory
+
+                migrate_task_memory(router, cfg)
+            except BlockingIOError:
+                logger.info("Another process is migrating historical task memory")
+            except Exception:
+                logger.exception("Could not migrate historical task memory, retaining original files")
+            if callable(start):
+                start()
             logger.info('Memory runtime enabled')
         except Exception as exc:
             logger.warning('Memory runtime init failed: {}', exc)

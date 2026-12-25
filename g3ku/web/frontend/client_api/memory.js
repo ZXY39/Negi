@@ -9,7 +9,7 @@
         return value ? { scope: value } : {};
     };
     const scopeKey = (scope) => String(scope || "").trim() || "local";
-    // 域键（global / session:<key> / group:<scope> / dm:<scope> / task:<id>）与作用域键
+    // 域键（global / session:<key> / group:<scope> / dm:<scope>）与作用域键
     // 是两套写法：服务端两条都认，前端按域走 `domain` 参数。
     const domainParams = (domain) => {
         const value = String(domain || "").trim();

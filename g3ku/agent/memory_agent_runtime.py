@@ -478,7 +478,7 @@ class MemoryQueueRequest:
     # 管理页的「来源」按它把请求指回具体节点；空串表示不是节点发起的。
     node_id: str = ""
     task_id: str = ""
-    # 写入的域：global=全局记忆，private=该会话/任务的私有域；空串表示老行（按所在
+    # 写入的域：global=全局记忆，private=发起会话的私有域；空串表示老行（按所在
     # manager 自己的域算）。`domain_key` 是管理面按域回跳用的域键。
     memory_domain: str = ""
     domain_key: str = ""
@@ -10749,7 +10749,6 @@ class MemoryManager:
             "session": "会话私有记忆",
             "group": "群聊长期记忆",
             "dm": "私聊长期记忆",
-            "task": "任务私有记忆",
         }.get(str(kind or "").strip().lower(), "记忆域")
         return f"{heading}（{name}）" if name and heading != "全局记忆" else heading
 
@@ -10775,7 +10774,7 @@ class MemoryManager:
         )
 
     def _memory_batch_domains(self, batch: MemoryBatch) -> list[dict[str, Any]]:
-        """本批可写的记忆域，按来源侧看到记忆块的顺序：全局 → 会话私有 → 任务私有。
+        """本批可写的记忆域，按来源侧看到记忆块的顺序：全局 → 会话私有。
 
         域还没落盘时 `manager` 为 None：读侧不建域，只有 agent 真往那个域提交时才建。
         """
@@ -10852,20 +10851,8 @@ class MemoryManager:
                         view.session_domain_manager(create=False),
                         lambda v=view: v.session_domain_manager(create=True),
                         "private",
-                        f"{private_kind}:{private_key}",
+                        view.private_domain_key,
                     )
-                task_key = str(getattr(view, "task_domain_key", "") or "").strip()
-                if task_key:
-                    _add(
-                        "task",
-                        task_key,
-                        f"任务私有记忆（{task_id}）",
-                        view.task_domain_manager(create=False),
-                        lambda v=view: v.task_domain_manager(create=True),
-                        "private",
-                        task_key,
-                    )
-
         # 切换前入全局队列的请求不能借队列宿主重新取得全局权限。
         if private_only and self_kind == "global":
             return entries
@@ -10927,7 +10914,7 @@ class MemoryManager:
             return by_id.get(str(domain or "").strip())
 
         def _read_order() -> list[dict[str, Any]]:
-            # 来源侧 read_note 的解析顺序：任务域 → 会话域 → 全局。
+            # 来源侧 read_note 的解析顺序：会话域 → 全局。
             return list(reversed(domains))
 
         def memory_read_note(ref: str, domain: str = "") -> str:
@@ -11259,7 +11246,7 @@ class MemoryManager:
         domain_rule = (
             f"只可使用 {domains[0]['id']}（{domains[0]['label']}），不得向其他域写入。"
             if len(domains) == 1
-            else "仅在列出的域中选择。全局域可用时可写入跨会话规则，会话或任务专属内容写入各自私有域。"
+            else "仅在列出的域中选择。全局域可用时可写入跨会话规则，会话及其任务的专属内容写入发起会话的私有域。"
         )
         return (
             "本次可写的记忆域："
@@ -11753,12 +11740,6 @@ class MemoryManager:
                 f"本记忆域是会话私有记忆{label}：不含操作员人设，不要创建或修改 note_persona。"
                 "只记录这个会话自己用得上的事实、偏好、约定与经验；不要把全局长期记忆复制进来，"
                 "也不要写成跨会话通用的结论。"
-            )
-        if self.scope_kind == "task":
-            return (
-                f"本记忆域是任务私有记忆{label}：不含操作员人设，不要创建或修改 note_persona。"
-                "只记录这个任务自己用得上的事实、约定与经验；不要把全局长期记忆或发起会话的"
-                "私有记忆复制进来。"
             )
         return (
             f"本记忆域是群聊记忆{label}：不含操作员人设，不要创建或修改 note_persona。"

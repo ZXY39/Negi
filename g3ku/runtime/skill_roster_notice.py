@@ -159,8 +159,6 @@ def private_memory_notice_heading(kind: Any) -> str:
         return GROUP_MEMORY_NOTICE_HEADING
     if normalized == 'dm':
         return DM_MEMORY_NOTICE_HEADING
-    if normalized == 'task':
-        return TASK_MEMORY_NOTICE_HEADING
     if normalized == 'session':
         return SESSION_MEMORY_NOTICE_HEADING
     return ''
@@ -201,7 +199,6 @@ def deliver_for_scope(
     covered_skill_ids: list[Any] | None = None,
     memory_provider: Any = None,
     group_memory_provider: Any = None,
-    task_memory_provider: Any = None,
     persona_provider: Any = None,
     mode_provider: Any = None,
     operator_actions_provider: Any = None,
@@ -238,7 +235,6 @@ def deliver_for_scope(
         covered_skill_ids=covered_skill_ids,
         memory_provider=memory_provider,
         group_memory_provider=group_memory_provider,
-        task_memory_provider=task_memory_provider,
         persona_provider=persona_provider,
         mode_provider=mode_provider,
         operator_actions_provider=operator_actions_provider,
@@ -261,7 +257,6 @@ def deliver_notice_and_bundle(
     covered_skill_ids: list[Any] | None = None,
     memory_provider: Any = None,
     group_memory_provider: Any = None,
-    task_memory_provider: Any = None,
     persona_provider: Any = None,
     mode_provider: Any = None,
     operator_actions_provider: Any = None,
@@ -289,7 +284,6 @@ def deliver_notice_and_bundle(
         covered_skill_ids=covered_skill_ids,
         memory_provider=memory_provider,
         group_memory_provider=group_memory_provider,
-        task_memory_provider=task_memory_provider,
         persona_provider=persona_provider,
         mode_provider=mode_provider,
         operator_actions_provider=operator_actions_provider,
@@ -312,7 +306,6 @@ def _deliver_for_scope(
     covered_skill_ids: list[Any] | None = None,
     memory_provider: Any = None,
     group_memory_provider: Any = None,
-    task_memory_provider: Any = None,
     persona_provider: Any = None,
     mode_provider: Any = None,
     operator_actions_provider: Any = None,
@@ -394,35 +387,6 @@ def _deliver_for_scope(
                 next_cursor['base_rev'] = next_rev
             group_cursor = next_cursor
     context['group_memory_cursor'] = group_cursor
-    task_memory_text = ''
-    task_memory_heading = TASK_MEMORY_NOTICE_HEADING
-    task_cursor = dict(context.get('task_memory_cursor') or {})
-    if callable(task_memory_provider):
-        try:
-            task_delta = task_memory_provider(
-                since_rev=int(task_cursor.get('rev') or 0),
-                base_rev=int(task_cursor.get('base_rev') or 0),
-                initialized=bool(task_cursor.get('initialized')),
-            )
-        except Exception:
-            task_delta = None
-        if isinstance(task_delta, dict):
-            next_rev = max(int(task_delta.get('rev') or 0), 0)
-            text = str(task_delta.get('text') or '').strip()
-            heading = str(task_delta.get('heading') or '').strip()
-            if heading:
-                task_memory_heading = heading
-            if text:
-                task_memory_text = text
-            next_cursor = {
-                'rev': max(next_rev, int(task_cursor.get('rev') or 0)),
-                'base_rev': int(task_cursor.get('base_rev') or 0),
-                'initialized': True,
-            }
-            if task_delta.get('rebase') or task_delta.get('align'):
-                next_cursor['base_rev'] = next_rev
-            task_cursor = next_cursor
-    context['task_memory_cursor'] = task_cursor
     persona_text = ''
     persona_cursor = dict(context.get('persona_cursor') or {})
     if callable(persona_provider):
@@ -576,7 +540,6 @@ def _deliver_for_scope(
         and not removed_skills
         and not memory_text
         and not group_memory_text
-        and not task_memory_text
         and not persona_text
         and not mode_text
         and not qq_identity_text
@@ -598,8 +561,6 @@ def _deliver_for_scope(
         memory_text=memory_text,
         group_memory_text=group_memory_text,
         group_memory_heading=group_memory_heading,
-        task_memory_text=task_memory_text,
-        task_memory_heading=task_memory_heading,
         persona_text=persona_text,
         mode_text=mode_text,
         qq_identity_text=qq_identity_text,
@@ -631,7 +592,6 @@ def _deliver_for_scope(
         context['media_failures_pending'] = []
         context['memory_cursor'] = cursor
         context['group_memory_cursor'] = group_cursor
-        context['task_memory_cursor'] = task_cursor
     if bundle_message is not None:
         context['heartbeat_event_keys_delivered'] = _normalize_heartbeat_event_keys(
             [
@@ -658,7 +618,6 @@ def reset_memory_cursor(scope_key: str) -> None:
     context = notice_context_for(scope_key)
     context['memory_cursor'] = {'rev': 0, 'base_rev': 0, 'initialized': False}
     context['group_memory_cursor'] = {'rev': 0, 'base_rev': 0, 'initialized': False}
-    context['task_memory_cursor'] = {'rev': 0, 'base_rev': 0, 'initialized': False}
     set_notice_context(scope_key, context)
 
 
@@ -675,7 +634,6 @@ def filter_memory_notice_for_scope(
     include_local: bool,
     isolated_kind: str,
     private_kind: str = '',
-    include_task: bool = False,
 ) -> dict[str, Any] | None:
     """Remove memory sections the current scope may no longer read.
 
@@ -696,7 +654,7 @@ def filter_memory_notice_for_scope(
         SESSION_MEMORY_NOTICE_HEADING,
         TASK_MEMORY_NOTICE_HEADING,
     }
-    # 私有域按当前作用域的私有域类型判读：节点道在发起会话的 session/group/dm 之外还带 task。
+    # 仍识别旧任务域的通知标题，在模型请求中剔除旧小节。
     current_private = str(private_kind or '').strip() or str(isolated_kind or '').strip()
     keep = True
     in_memory_section = False
@@ -715,7 +673,7 @@ def filter_memory_notice_for_scope(
             elif heading == SESSION_MEMORY_NOTICE_HEADING:
                 keep = current_private == 'session'
             else:
-                keep = include_task or current_private == 'task'
+                keep = False
             changed = changed or not keep
             if keep:
                 output.append(line)
@@ -744,7 +702,6 @@ def filter_memory_notices_for_scope(
     include_local: bool,
     isolated_kind: str,
     private_kind: str = '',
-    include_task: bool = False,
 ) -> list[dict[str, Any]]:
     filtered: list[dict[str, Any]] = []
     for item in list(messages or []):
@@ -753,7 +710,6 @@ def filter_memory_notices_for_scope(
             include_local=include_local,
             isolated_kind=isolated_kind,
             private_kind=private_kind,
-            include_task=include_task,
         )
         if next_item is not None:
             filtered.append(next_item)
@@ -875,9 +831,6 @@ def normalize_skill_roster_notice_context(payload: Any) -> dict[str, Any]:
     group_cursor_source = (
         source.get('group_memory_cursor') if isinstance(source.get('group_memory_cursor'), dict) else {}
     )
-    task_cursor_source = (
-        source.get('task_memory_cursor') if isinstance(source.get('task_memory_cursor'), dict) else {}
-    )
     persona_source = source.get('persona_cursor') if isinstance(source.get('persona_cursor'), dict) else {}
     mode_source = source.get('mode_cursor') if isinstance(source.get('mode_cursor'), dict) else {}
     operator_action_source = (
@@ -915,11 +868,6 @@ def normalize_skill_roster_notice_context(payload: Any) -> dict[str, Any]:
             'rev': _cursor_value('rev', group_cursor_source),
             'base_rev': _cursor_value('base_rev', group_cursor_source),
             'initialized': bool(group_cursor_source.get('initialized')),
-        },
-        'task_memory_cursor': {
-            'rev': _cursor_value('rev', task_cursor_source),
-            'base_rev': _cursor_value('base_rev', task_cursor_source),
-            'initialized': bool(task_cursor_source.get('initialized')),
         },
         'persona_cursor': {
             'digest': str(persona_source.get('digest') or '')[:64],
@@ -986,7 +934,6 @@ def context_has_state(payload: Any) -> bool:
         for key in (
             'memory_cursor',
             'group_memory_cursor',
-            'task_memory_cursor',
             'persona_cursor',
             'mode_cursor',
             'operator_action_cursor',
@@ -1561,8 +1508,6 @@ def build_notice_message(
     memory_text: str = '',
     group_memory_text: str = '',
     group_memory_heading: str = GROUP_MEMORY_NOTICE_HEADING,
-    task_memory_text: str = '',
-    task_memory_heading: str = TASK_MEMORY_NOTICE_HEADING,
     persona_text: str = '',
     mode_text: str = '',
     qq_identity_text: str = '',
@@ -1624,9 +1569,6 @@ def build_notice_message(
     group_memory_section = str(group_memory_text or '').strip()
     if group_memory_section:
         sections.append('\n'.join([group_memory_heading, group_memory_section]))
-    task_memory_section = str(task_memory_text or '').strip()
-    if task_memory_section:
-        sections.append('\n'.join([task_memory_heading, task_memory_section]))
     persona_section = str(persona_text or '').strip()
     if persona_section:
         sections.append(persona_section)

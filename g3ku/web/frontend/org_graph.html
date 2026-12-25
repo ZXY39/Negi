@@ -755,11 +755,11 @@
                         role="dialog" aria-modal="true" aria-labelledby="memory-domain-picker-title" tabindex="-1">
                         <div class="confirm-header">
                             <div>
-                                <h2 id="memory-domain-picker-title">选择会话或任务</h2>
-                                <p class="subtitle">私有记忆按会话与任务各自独立；选择后「查看记忆」「整理记忆」都作用在这个域上。</p>
+                                <h2 id="memory-domain-picker-title">选择会话</h2>
+                                <p class="subtitle">会话与同步记忆的任务共用私有记忆。查看和整理操作都作用于所选会话。</p>
                             </div>
                             <button id="memory-domain-picker-close-btn" class="icon-btn dialog-close-btn" type="button"
-                                aria-label="关闭选择会话或任务">
+                                aria-label="关闭选择会话">
                                 <i data-lucide="x" aria-hidden="true"></i>
                             </button>
                         </div>
@@ -1775,7 +1775,7 @@
                                 <input id="config-bundle-export-confirm" class="resource-search" type="password"
                                     autocomplete="new-password">
                             </label>
-                            <p class="confirm-text">配置＝项目配置、模型与 provider 凭据、密钥覆盖层与权限策略（全局治理开关随配置面，技能/工具的策略随勾选的资源）；记忆＝长期记忆库、笔记正文与常驻镜像；人设＝人设描述与人设图；表情包＝表情包资源与注册表；技能与工具＝勾选的技能/工具目录（含内置）；产出＝数据目录下 output 文件夹整棵；会话＝勾选的会话连同它的记忆域、渠道身份、附件与节点投递记录。都不含任务与日志，数据目录本身不会被包改写。口令是包的唯一防线，拿到文件即可离线反复试。</p>
+                            <p class="confirm-text">配置包含项目设置、模型凭据、密钥覆盖层与权限策略。记忆包含全局和所有私有域的记忆库、笔记、镜像及会话隔离设置。会话包含所选会话的记录、与任务共用的私有记忆、隔离设置、渠道身份、附件和节点投递记录。人设包含描述与图片，表情包包含资源与注册表，技能与工具包含所选目录，产出包含整个 output 目录。任务执行记录、记忆队列和日志留在本机。口令是包的唯一防线，拿到文件即可离线反复试。</p>
                             <div class="resource-field">
                                 <span class="resource-field-label">最近生成的包</span>
                                 <div id="config-bundle-recent-list" class="config-bundle-recent-list"></div>
@@ -1846,7 +1846,7 @@
                                     <input id="config-bundle-import-password" class="resource-search" type="password"
                                         autocomplete="off">
                                 </label>
-                                <p class="confirm-text">导入按勾选范围整体替换，不做合并：勾配置会换掉配置与密钥覆盖层，勾记忆会换掉这台机器整库记忆与笔记，勾人设会换掉这台机器的人设描述与 my_image 照片，勾表情包会换掉这台机器整棵表情包目录，勾技能与工具会逐个替换包里带来的技能/工具目录，勾产出会换掉整个 output 文件夹。会话是唯一按会话键合并的一面：包里的会话、记忆域与渠道身份落到这台机器，本机已有的其它会话一条都不丢。设备已有解锁口令时导入后仍用它解锁。导入完成后项目会自动重启。</p>
+                                <p class="confirm-text">勾选记忆会按原域恢复全局和所有私有记忆。只勾选会话时，恢复所选会话与任务共用的私有记忆。两种方式都会恢复包中对应会话的隔离设置，可能改变其全局记忆读写权限。包中同名记忆库会覆盖本机版本。配置包含密钥覆盖层，人设、表情包与产出按所选范围替换，同名技能与工具保留本机版本。导入后项目会自动重启，已有设备仍用原解锁口令。</p>
                                 <div class="config-bundle-footer config-bundle-footer-end">
                                     <button id="config-bundle-import-btn" class="toolbar-btn danger" type="button">导入配置</button>
                                 </div>

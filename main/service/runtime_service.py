@@ -15530,7 +15530,7 @@ class MainRuntimeService:
     def _node_memory_snapshot_supplier(self, *, task, node: NodeRecord) -> str | None:
         """根节点（长期或一次性）的长期记忆投影；子节点与验收节点返回空串。
 
-        任务跟随发起会话的有效权限，额外携带自己的任务私有域。读取失败只允许在
+        任务与发起会话共用私有记忆和全局权限。读取失败只允许在
         权限签名不变时保留冻结值。冻结与重印由 react_loop 管理。
         """
         if not self._node_memory_sync_allowed(node):
@@ -16080,12 +16080,11 @@ class MainRuntimeService:
         task,
         node: NodeRecord,
         group: bool = False,
-        task_domain: bool = False,
         since_rev: int = 0,
         base_rev: int = 0,
         initialized: bool = False,
     ) -> dict[str, Any] | None:
-        """根节点的记忆增量：全局、发起会话私有域、任务私有域各一条游标。
+        """根节点的记忆增量：全局与发起会话私有域各一条游标。
 
         节点头部基座在两次重印之间冻结，中途变化只能由这条一次性通知纠正；没有它，
         节点会带着旧记忆一直跑到下一次压缩。被隔离全局记忆的会话源只投私有域增量：
@@ -16108,10 +16107,7 @@ class MainRuntimeService:
         except Exception:
             return None
         heading = ''
-        if task_domain:
-            manager = view.task_domain_manager() if view is not None else None
-            heading = private_memory_notice_heading('task')
-        elif group:
+        if group:
             manager = view.session_domain_manager() if view is not None else None
             heading = private_memory_notice_heading(
                 str(getattr(view, 'private_kind', '') or '') if view is not None else ''

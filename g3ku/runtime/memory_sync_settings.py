@@ -5,8 +5,8 @@ owns the global-memory read/write decision: ``inherit`` follows the
 current session identity, while ``enabled`` / ``disabled`` are explicit operator
 overrides that survive identity changes.
 
-Overrides are authorization state local to this machine. They are stored under
-the data root and are deliberately not part of config-bundle export/import.
+Overrides live under the data root. A memory or session bundle restores
+the modes of the sessions it carries by key.
 """
 
 from __future__ import annotations
@@ -59,6 +59,27 @@ def normalize_mode(value: Any) -> str:
     return raw if raw in MODES else ""
 
 
+def read_session_modes(path: Path, *, strict: bool = True) -> dict[str, str]:
+    """Read a deployment's overrides without binding the live process to that root."""
+    if not path.exists():
+        return {}
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    sessions = payload.get("sessions") if isinstance(payload, dict) else None
+    if not isinstance(sessions, dict):
+        raise ValueError("invalid memory local-sync settings")
+    overrides = {}
+    for key, value in sessions.items():
+        key = key.strip()
+        mode = normalize_mode(value)
+        if not key or not mode:
+            if strict:
+                raise ValueError("invalid memory local-sync mode")
+            continue
+        if mode != MODE_INHERIT:
+            overrides[key] = mode
+    return overrides
+
+
 def _load_locked() -> dict[str, str]:
     global _OVERRIDES, _OVERRIDES_PATH, _OVERRIDES_VERSION
     path = _store_path()
@@ -67,26 +88,22 @@ def _load_locked() -> dict[str, str]:
         return _OVERRIDES
     _OVERRIDES_PATH = path
     _OVERRIDES_VERSION = version
-    overrides: dict[str, str] = {}
     try:
-        payload = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        _OVERRIDES = read_session_modes(path, strict=False)
     except Exception as exc:  # noqa: BLE001 - fail closed to identity defaults
         logger.warning("memory local-sync settings unreadable, using defaults: {}", exc)
-        payload = {}
-    sessions = payload.get("sessions") if isinstance(payload, dict) else None
-    if isinstance(sessions, dict):
-        for key, value in sessions.items():
-            normalized_key = str(key or "").strip()
-            mode = normalize_mode(value)
-            if normalized_key and mode and mode != MODE_INHERIT:
-                overrides[normalized_key] = mode
-    _OVERRIDES = overrides
-    return overrides
+        _OVERRIDES = {}
+    return _OVERRIDES
 
 
 def _write_locked(overrides: dict[str, str]) -> None:
     global _OVERRIDES_VERSION
     path = _OVERRIDES_PATH or _store_path()
+    _write_modes(path, overrides)
+    _OVERRIDES_VERSION = _file_version(path)
+
+
+def _write_modes(path: Path, overrides: dict[str, str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "version": 1,
@@ -99,7 +116,14 @@ def _write_locked(overrides: dict[str, str]) -> None:
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(tmp, path)
-    _OVERRIDES_VERSION = _file_version(path)
+
+
+def restore_session_modes(path: Path, modes: dict[str, str]) -> None:
+    """Merge imported keys into the latest settings. File replacement invalidates worker caches."""
+    with _LOCK:
+        overrides = read_session_modes(path)
+        if _merge_modes(overrides, list(modes.items())):
+            _write_modes(path, overrides)
 
 
 def session_kind(session_key: Any, *, entry: Any = None) -> str:
@@ -191,20 +215,24 @@ def set_session_modes(items: list[tuple[Any, Any]]) -> int:
         normalized_items.append((key, mode))
     with _LOCK:
         overrides = dict(_load_locked())
-        changed = 0
-        for key, mode in normalized_items:
-            current = overrides.get(key, MODE_INHERIT)
-            if current == mode:
-                continue
-            changed += 1
-            if mode == MODE_INHERIT:
-                overrides.pop(key, None)
-            else:
-                overrides[key] = mode
+        changed = _merge_modes(overrides, normalized_items)
         if changed:
             _write_locked(overrides)
             _OVERRIDES.clear()
             _OVERRIDES.update(overrides)
+    return changed
+
+
+def _merge_modes(overrides: dict[str, str], items: list[tuple[str, str]]) -> int:
+    changed = 0
+    for key, mode in items:
+        if overrides.get(key, MODE_INHERIT) == mode:
+            continue
+        changed += 1
+        if mode == MODE_INHERIT:
+            overrides.pop(key, None)
+        else:
+            overrides[key] = mode
     return changed
 
 
@@ -258,7 +286,9 @@ __all__ = [
     "is_global_memory_isolated",
     "list_overrides",
     "normalize_mode",
+    "read_session_modes",
     "reset_memory_sync_settings",
+    "restore_session_modes",
     "session_kind",
     "set_session_mode",
     "set_session_modes",

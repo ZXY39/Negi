@@ -16,7 +16,7 @@ Queue a durable long-term memory request in natural language.
 ## Where the change lands
 
 - Omit the optional `scope` to let the memory agent choose among the caller's accessible domains.
-- Use `scope="global"` for shared memory and `scope="private"` for this session or task. Isolation forces private writes and the tool warns when it redirects a global request. A retired id must belong to an accessible domain within the selected scope.
+- Use `scope="global"` for shared memory and `scope="private"` for the originating session. Tasks share that session’s private memory. Isolation forces private writes and the tool warns when it redirects a global request. A retired id must belong to an accessible domain within the selected scope.
 
 ## Important Rules
 

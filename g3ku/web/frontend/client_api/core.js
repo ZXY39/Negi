@@ -54,7 +54,9 @@ class ApiCore {
             case "bundle_scope_not_in_package":
                 return "这个包里没有你勾选的那一面，请改勾选或换一个包。";
             case "bundle_memory_store_missing":
-                return "这台机器还没有记忆库，导不出记忆。";
+                return "这台机器还没有记忆库或会话隔离设置，无法导出记忆。";
+            case "bundle_memory_unreadable":
+                return "有记忆文件读取失败，已停止导出。请检查文件是否被占用或损坏后重试。";
             case "bundle_persona_empty":
                 return "这台机器还没有人设描述或人设图，导不出人设。";
             case "bundle_stickers_empty":

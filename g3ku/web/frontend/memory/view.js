@@ -1562,7 +1562,7 @@ function ensureMemoryBrowserUi() {
                     <button type="button" class="toolbar-btn ghost" data-memory-domain-mode="global" role="tab">全局记忆</button>
                     <button type="button" class="toolbar-btn ghost" data-memory-domain-mode="private" role="tab">私有记忆</button>
                 </div>
-                <button type="button" class="toolbar-btn ghost" id="memory-browser-domain-pick" hidden>选择会话或任务</button>
+                <button type="button" class="toolbar-btn ghost" id="memory-browser-domain-pick" hidden>选择会话</button>
                 <span id="memory-browser-domain-label" class="memory-browser-domain-label"></span>
                 <span class="memory-browser-domain-spacer"></span>
                 <button type="button" class="toolbar-btn ghost" id="memory-browser-retired">归并记忆</button>
@@ -2181,7 +2181,7 @@ function renderMemoryBrowserDomainBar() {
     if (U.memoryBrowserDomainPick) U.memoryBrowserDomainPick.hidden = state.mode !== "private";
     if (U.memoryBrowserDomainLabel) {
         U.memoryBrowserDomainLabel.textContent = state.mode === "private"
-            ? (state.domainKey ? state.label : "请选择会话或任务")
+            ? (state.domainKey ? state.label : "请选择会话")
             : "全局记忆";
     }
 }
@@ -2191,25 +2191,27 @@ function memoryDomainPickerTabs() {
         { kind: "dm", title: "外部私聊" },
         { kind: "session", title: "本地会话" },
         { kind: "group", title: "群会话" },
-        { kind: "task", title: "任务" },
     ];
 }
 
 function renderMemoryDomainPickerBody() {
     ensureMemoryDomainState();
     const state = S.memoryDomainPicker;
-    if (state.loading) return '<div class="empty-state compact">正在加载会话与任务...</div>';
+    if (state.loading) return '<div class="empty-state compact">正在加载会话...</div>';
     if (state.error) {
         return `<div class="memory-local-sync-error" role="alert"><p>${esc(state.error)}</p></div>`;
     }
     const domains = (S.memoryDomains || []).filter((item) => String(item?.domain || "") === "private");
+    // Operator DMs use the session store but still belong in the external DM tab.
+    const tabKind = (item) => item.kind === "session" && String(item.session_key || "").startsWith("ext:")
+        ? "dm" : item.kind;
     const tabs = memoryDomainPickerTabs().map((tab) => ({
         ...tab,
-        count: domains.filter((item) => String(item?.kind || "") === tab.kind).length,
+        count: domains.filter((item) => tabKind(item) === tab.kind).length,
     }));
     const activeTab = tabs.some((tab) => tab.kind === state.tab) ? state.tab : tabs[0].kind;
     const activeItems = domains
-        .filter((item) => String(item?.kind || "") === activeTab)
+        .filter((item) => tabKind(item) === activeTab)
         .sort((left, right) => String(right?.updated_at || "").localeCompare(String(left?.updated_at || "")));
     const tabHtml = tabs.map((tab) => `
         <button type="button" class="memory-local-sync-tab ${tab.kind === activeTab ? "is-active" : ""}"
@@ -2233,9 +2235,9 @@ function renderMemoryDomainPickerBody() {
                 </div>
             `;
         }).join("")}</div>`
-        : '<div class="empty-state compact">这个分类下没有可选的会话或任务。</div>';
+        : '<div class="empty-state compact">这个分类下没有可选的会话。</div>';
     return `
-        <p class="memory-local-sync-intro">选择要查看的私有记忆域：外部私聊、本地会话、群会话与任务各自独立。</p>
+        <p class="memory-local-sync-intro">选择要查看的会话。</p>
         <div class="memory-local-sync-tabs" role="tablist">${tabHtml}</div>
         ${listHtml}
     `;
@@ -2303,7 +2305,7 @@ async function loadMemoryBrowser() {
         S.memoryBrowser.error = "";
     } catch (error) {
         if (requestToken !== S.memoryBrowser.requestToken) return;
-        // 这个会话/任务还没有私有记忆：读道回 404，按空列表处理，不是加载失败。
+        // 这个会话还没有私有记忆：读道回 404，按空列表处理，不是加载失败。
         if (memoryDomainMissingError(error)) {
             S.memoryBrowser.items = [];
             S.memoryBrowser.total = 0;
@@ -2411,7 +2413,7 @@ function renderMemoryLocalSyncBody() {
         ? `<div class="memory-local-sync-list" role="tabpanel">${activeItems.map(renderMemoryLocalSyncRow).join("")}</div>`
         : '<div class="empty-state compact">这个分类下没有会话。</div>';
     return `
-        <p class="memory-local-sync-intro">勾选后，会话及其创建的任务只能使用私有记忆，无法读取、修改或向上下文注入全局记忆。群聊和第三方私聊默认隔离，本地会话和操作员私聊默认不隔离。</p>
+        <p class="memory-local-sync-intro">勾选后，会话与同步记忆的任务只能使用该会话的私有记忆，无法读取、修改或向上下文注入全局记忆。群聊和第三方私聊默认隔离，本地会话和操作员私聊默认不隔离。</p>
         <div class="memory-local-sync-tabs" role="tablist">${tabHtml}</div>
         ${listHtml}
     `;
@@ -2781,7 +2783,7 @@ async function loadMemoryRetired() {
         state.items = [];
         state.total = 0;
         state.hasMore = false;
-        state.error = "请先选择会话或任务。";
+        state.error = "请先选择会话。";
         state.busy = false;
         renderMemoryRetired();
         return;
@@ -2804,7 +2806,7 @@ async function loadMemoryRetired() {
         state.total = 0;
         state.hasMore = false;
         state.error = memoryDomainMissingError(error)
-            ? "这个会话或任务还没有归并记忆。"
+            ? "这个会话还没有归并记忆。"
             : (error?.message || "归并记忆暂时不可读取，请稍后刷新。");
     } finally {
         state.busy = false;

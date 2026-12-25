@@ -584,7 +584,7 @@ main/ 侧所有持久化写在磁盘满（ENOSPC / SQLITE_FULL）条件下的行
 - dream 使用独立 `memory_agent_dream.md` 提示词，分 review 与 apply 两阶段。review 输入与普通回合共用同一份记忆面：全部常驻行的完整行卡（全局行号、memory_id、source、`created_at`、`updated_at`、完整 `memory_body`；正文保持存储原文，若正文没有提到归属 note，第一行元数据给 `note_ref=<真实 ref>`，已含则不重复）、全部 note ref 列表、人设行、归并区导航与上一批 note 回收报告；note 索引只给紧凑摘要，section 卡与候选对由 `memory_read_notes` 按需读取，压缩行全文由 `memory_read_entry` 补读。dream 不做候选选择：常驻行卡始终全量展开，全量输入超过模型窗口时显式失败并保留 pending，不静默退回子集。review 通过 `memory_dream_plan` 提交 `opened_note_refs`、action groups 与 uncertain；覆盖清单（全部常驻 id 与 note ref）由运行时按当前快照回填，模型不手工枚举 id——覆盖证据是全量行卡投递与 opened/groups/uncertain，不是复制能力。复审期间常驻集漂移在 plan 与终态行记 `drift` / `dream_plan_drift` 标记而不拒绝（拒绝会强制重审，代价远高于按稳定 id 落地）。计划在首次落地前写入 `.g3ku/memory-requests/dream_plan_<request_id>.json`。apply 逐组读取当前相关行卡，按稳定 id 对应的新行号走 `memory_apply_batch` → 预览 →（含删除、分类删除或 note 写入的组）`memory_apply_confirm` → 提交；每组到达终态只结束该组，运行时刷新快照后继续下一组。骨架按 group kind 预生成槽位：有存活替代行的组给每个成员行**同时**一条 `deletes` 与一条 `rewrites`（模型二选一——仍有有效内容就删掉 delete、只留改写，整行无剩余价值才留 delete），`scope_match` 留成待填占位，`note_conflict` 组另给一条 `note_section_updates` 槽。组 disjoint 在 plan 校验保证，失败组未提交不污染后续组：单组语义失败（修复耗尽 `rejected`、模型显式 `noop_reason` 否决）记 `failed` / `skipped` 后继续跑完计划，不中止整轮；系统性故障（provider / 窗口 / 容量 / 取消 / 确定性构建故障 `agent_fault` / 提交异常 / 组调用异常）硬停，并把尚未尝试的组补记 `not_attempted`。模型可用只带 `noop_reason` 的 `memory_apply_batch` 非破坏性否决本组；第一次否决不会直接丢组——运行时把否决理由带进同一组的第二次 apply（payload 的 `veto_reason`，apply prompt 渲染成"上一轮被你否决"段），第二次仍否决才记 `skipped`（带 `retried: true`）。模型可 merge/replace 产物 `adds`、改写/删除行、改 note 与已有归并分类，但不得新建分类或引入新事实；`already_satisfied` 与 `operator_request` 都不是 dream 出口。每个 review/apply 模型循环的轮数上限固定为 100，普通批次沿用 memory 角色的 `max_iterations`。完整成功只写一条聚合 ops；有失败组（含零提交的纯语义失败）终态 `partially_applied`、取消终态 `operator_cancelled`，保留已提交 group，不自动重放整份计划（确定性语义失败重放无益，恢复靠新鲜复审或人工 `negi memory dream --once`）。`dream_plan_summary` 的 `groups_failed` / `groups_skipped` / `groups_not_attempted` 一律按 `dream_group_results` 实数计，不用减法；仅有跳过组的轮终态 `applied`。dream 自己的提交在 `memory_revisions` 记 `op=dream`，调度与结算都跳过它；终态 ops 带 `dream_mode` / `dream_scope_key` / `dream_base_revision` / `dream_reason` / `dream_plan_path` / `dream_plan_summary` / `dream_group_results`，旧 cluster 行继续按 `dream_cluster_key` 读取。
 - `.g3ku/memory-requests/` 存暴露请求元数据的 memory 请求 artifact；processed 行可以指向这些路径供后续取证。dream 的 review plan 在首次 apply 前写成 `dream_plan_<request_id>.json`，终态行用 `dream_plan_path` 指回，计划不进入长期记忆。每份工件同时记 `request_messages` 与这一发的 `response`（assistant text 与 tool_calls）：终态工具调用（`plan_staged` / `batch_confirmed`）结束循环后没有下一请求把它带进历史，不落 response 就看不到最终提交的参数与回执。每份工件在写盘时就带上**这一发自己的 `usage`（input / output / cache_read 三项）与 `usage_counted`**，判据只有一条：provider 回包里三项有任一非 0。`usage_counted` 逐发相加就是终态行与停车记录上的 `usage_counted_requests`，它与同一行的 `usage` 合计同源：429/超时/上游错误被转成 error 回包的那一发不落进这个数，发送前被本地窗口闸门拒发的那一轮连工件都没有、同样不在数里；一次 `chat()` 内部走到的链位与换 key 重发只交出最后那一份回包，前面几发的 token 本来也没进账。它与同一行的 `request_count`（并入这一批的队列请求条数）不同源：一批可以合并多条队列请求却只发一两轮模型（零变更批 1 跳、变更批 2 跳）。管理面把 `usage_counted_requests` 当「请求数」显示、把 `request_count` 当「合并条数」显示，两个读数并列且互不冒充，合同见 `web-and-admin.md`「Memory Management Page And Admin Contract」。
 - `memory/notes/note_persona.md` 是人设正文的唯一载体。它由保留名归属，不是 memories 行，因此不进常驻字数、压缩候选、退场判据与行号定义域；孤儿回收、`reconcile-notes` 与 `doctor_report` 都不把它当孤儿，普通记忆的 `note_ref` 不能指向它，归并环节也不能用同名分类 note 占它。记忆 agent 只看到一行 `人设描述:note <句柄>`，正文按需 `memory_read_note`。
-- `memory/groups/<scope>/` 与 `memory/dms/<scope>/` 是群/第三方私聊记忆根：每个隔离域一个独立 `MemoryManager`（sqlite、`MEMORY.md`、notes、index、queue/review_state 与 worker），布局与本地一致，并由 `MemoryScopeRouter` 按需创建、按 kind+scope LRU 缓存。隔离 manager 不读人设 note。数据根 `memory/local-sync.json` 存逐会话本地同步覆盖（本机授权状态，不随配置包迁移）。
+- `memory/groups/<scope>/` 与 `memory/dms/<scope>/` 是群/第三方私聊记忆根：每个隔离域一个独立 `MemoryManager`（sqlite、`MEMORY.md`、notes、index、queue/review_state 与 worker），布局与本地一致，并由 `MemoryScopeRouter` 按需创建、按 kind+scope LRU 缓存。隔离 manager 不读人设 note。数据根 `memory/local-sync.json` 存逐会话隔离设置。跨设备恢复见 `config-and-models.md`「Private Memory And Session Isolation」。
 
 维护边界：
 
@@ -653,29 +653,24 @@ main/ 侧所有持久化写在磁盘满（ENOSPC / SQLITE_FULL）条件下的行
 `MemoryScopeRouter` / `MemoryScopeView`。域有两类：
 
 - **全局域**＝工作区本地 manager（`memory/`），跨会话与任务共享；人设只属于这一份。
-- **私有域**＝每个会话、每个任务各一份自己的 manager，根在
-  `<workspace>/memory/{sessions,groups,dms,tasks}/<safe-key>-<hash>/`，各自有 sqlite、
-  `MEMORY.md`、notes、index、queue 与 worker：
-  - 本地会话（`web:` / `internal:` / CLI）私有域在 `sessions/`；
-  - 群聊会话（`session_trust.is_multi_party_chat`）私有域在 `groups/`，模型可见块为
-    `## 群聊长期记忆`；作用域键只由 `bridge_id:external_key` 决定；
-  - 第三方私聊私有域在 `dms/`，模型可见块为 `## 私聊长期记忆`；
-  - 任务私有域在 `tasks/`，按 `task_id` 建域，节点道才带；模型可见块为 `## 任务私有记忆`。
+- **私有域**由发起会话持有。同步记忆的任务和发起会话共用同一份 SQLite、镜像、笔记、索引、队列和 worker。同一会话的其他同步任务可以读取已提交的私有记忆。任务 ID 和节点 ID 用于追溯写入来源，不参与选库。
+  - 本地会话和操作员私聊按会话键使用 `memory/sessions/<scope>/`。
+  - 群聊和第三方私聊按 `bridge_id:external_key` 使用 `memory/groups/<scope>/` 和 `memory/dms/<scope>/`。
+  - 启动时旧任务库通过 `g3ku/agent/legacy_task_memory.py` 归入发起会话。归档和异常处理见 `operations-and-maintenance.md`「Historical Task Memory」。
 
-视图按域取管理器：`view.manager_for_domain("global" | "private", create=...)`。
-`private` 在节点道上落任务域，在会话道上落会话域；`global` 在被隔离的会话上返回
-`None`——**隔离是读写双封**：读不到全局记忆，也写不进全局记忆。
+`view.manager_for_domain("private", create=...)` 在前门和节点上都指向会话私有域。
+隔离时 `global` 返回 `None`，所有读取、写入、搜索和上下文投影都排除全局域。
 
 `memory_sync_settings.is_global_memory_isolated(session_key)` 决定会话和它发起的任务能否使用全局记忆。
 本地与 owner 私聊默认共享，群与第三方私聊默认隔离。`inherit` 跟随身份，`enabled` 开放全局读写，
 `disabled` 隔离。显式覆盖保存在数据根 `memory/local-sync.json`。Web 与任务进程按文件版本重读原子替换后的配置。
 
-- `memory_update` 每次执行重新取视图。未隔离且省略 `scope` 时，记忆 agent 可在全局、会话私有及任务私有域中选择；
-  显式指定 `global` 或 `private` 时只处理指定域。隔离时一律限定到会话私有域或任务自己的私有域。
+- `memory_update` 每次执行重新取视图。未隔离且省略 `scope` 时，记忆 agent 可在全局和会话私有域中选择；
+  显式指定 `global` 或 `private` 时只处理指定域。隔离时一律限定到发起会话的私有域。
   显式请求 `global` 会收到 `warning` 和实际 `memory_domain`。搜索、退场行校验与 note 解析也只访问可见域。
 - 队列按来源会话、任务和 `write_scope` 分批。私有队列只处理自己的域，解除隔离也保持该约束。
   全局队列在处理前、每次推理前及提交前检查来源权限。隔离后，会话复核和普通写入归会话私有域，
-  群与第三方私聊归各自私有域，带 `task_id` 的写入归该任务的私有域。已有记忆和已完成的台账留在原域。
+  群与第三方私聊归各自私有域，任务的写入也归发起会话的私有域。已有记忆和已完成的台账留在原域。
 - 保存隔离设置时立即尝试迁移，启动和后续 worker 节拍由 `g3ku/agent/memory_relocation.py` 复查。
   迁移同时持有全局和目标 worker 租约，目标忙时稍后重试。复核缓冲按轮次指纹合并，保留工具去重游标和原始时间。
   若旧管理器恰好在此时冲刷窗口，入队前再取一次目标域。已入队或推理中的普通请求保留原请求 ID 和载荷，
@@ -685,19 +680,15 @@ main/ 侧所有持久化写在磁盘满（ENOSPC / SQLITE_FULL）条件下的行
 - `memory_apply_batch(domain=...)` 按域暂存，`memory_apply_confirm()` 一次确认所有暂存域。域内行号、note 归属、
   字符预算与镜像对账由各自的 manager 校验。终态台账按实际落写的域记录 `memory_domains`、`domain_keys` 和 `written_domains`。
 - 私有域 manager 以 `persona_enabled=False` 创建：`persona_text()` 恒为空、`set_persona()`
-  拒绝，记忆 agent 提示词按 `scope_kind` 区分群聊/第三方私聊/会话/任务，都不含人设。
-- 会话域与任务域**惰性落盘**：只有写侧带 `create=True` 才建目录并起 worker；读侧
+  拒绝，记忆 agent 提示词按 `scope_kind` 区分群聊/第三方私聊/会话，都不含人设。
+- 本地会话域**惰性落盘**：只有写侧带 `create=True` 才建目录并起 worker；读侧
   （快照、note 解析、增量）拿不到已存在的域就当它为空，不会凭空造域。manager 实例按
   `kind:key` LRU 缓存（上限 32，逐出即 `close()`）；管理面 `list_domains()` 只读注册表、
   会话目录、任务库与磁盘目录，不创建实例。
-- 通知车道有三条游标：`memory_cursor`（全局增量，只投给未隔离的视图）、
-  `group_memory_cursor`（会话私有域增量）与 `task_memory_cursor`（任务私有域增量）；
-  抬头按域类型取 `### Long-term memory updates` / `### Group memory updates` /
-  `### Private chat memory updates` / `### Session memory updates` /
-  `### Task memory updates`。压缩跳三条同时归零。人设增量对所有会话同源投递。
+- 每条会话或节点上下文各自跟踪全局增量 `memory_cursor` 和会话私有增量 `group_memory_cursor`。隔离时仅投递私有增量。群聊、私聊和本地会话的私有抬头分别为 `### Group memory updates`、`### Private chat memory updates` 和 `### Session memory updates`。压缩时重置游标，人设增量单独投递。
 - 会话复核、冲刷与 `run_due_batch_once` 都走 `view.review_manager`；会话删除时的边界
   冲刷按同一路由取 manager；群/DM 目录不随会话删除，管理页按注册表与磁盘目录继续列出它。
-- 会话组装、输入框预检和每次模型发出前都核对 `context_signature`（kind、scope、全局可见性、私有域类型与键、任务域键）。
+- 会话组装、输入框预检和每次模型发出前都核对 `context_signature`（kind、scope、全局可见性、私有域类型与键）。
   签名变化时按 `memory_scope_change` 重采纳基座并重置记忆游标。即使在同一回合的工具往返中，
   发送前也会更新稳定前缀、当前请求和复用的消息中的隔离声明与记忆块，过滤历史 `[RUNTIME_NOTICE]` 中越界的记忆小节。
   已发送的请求与转录原文保持原样，已有记忆不迁移。取证见 `context-and-cache-troubleshooting.md`「长期记忆的头部基座与增量」。
@@ -707,8 +698,8 @@ main/ 侧所有持久化写在磁盘满（ENOSPC / SQLITE_FULL）条件下的行
   `### Operator actions (from the console)` 一节——**不唤醒会话**。文案自带读写两侧后果
   （隔离后这个会话既读不到也写不进全局记忆）。节点道经 `scope_keys_for_node(session_key)`
   看到发起会话的这条动作。
-- **根节点**（长期或一次性）按任务的 originating session_key 与 `task_id` 问进程内活动路由
-  （`active_memory_scope_router()`）取视图：读全局（未隔离时）+ 发起会话私有域 + 任务私有域；
+- **根节点**（长期或一次性）按 `task.session_id` 向进程内活动路由
+  （`active_memory_scope_router()`）取视图：读全局（未隔离时）+ 发起会话私有域；
   节点道不携带前门视图——投影文本、作用域签名与增量由 `MainRuntimeService` 的
   side-channel 递给节点道。同步范围由发起会话决定：`task.session_id` 就是会话键，
   视图的 `include_local` 继承该会话的本地同步设置，任务不另存一份开关。

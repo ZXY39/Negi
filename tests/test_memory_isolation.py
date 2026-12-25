@@ -51,7 +51,8 @@ def test_existing_task_sees_other_process_switch_without_restart(router):
     view = router.view_for_session(KEY, task_id=task.task_id)
     router.local_manager.memory_file.write_text("GLOBAL", encoding="utf8")
     view.session_domain_manager(create=True).memory_file.write_text("SESSION", encoding="utf8")
-    view.task_domain_manager(create=True).memory_file.write_text("TASK", encoding="utf8")
+    assert view.private_manager is router.view_for_session(KEY).private_manager
+    assert view.context_signature == router.view_for_session(KEY).context_signature
 
     def head():
         return loop._node_memory_head_text(
@@ -72,7 +73,7 @@ def test_existing_task_sees_other_process_switch_without_restart(router):
         text = head()
         assert ("GLOBAL" in text) is visible
         assert ("## 记忆域" in text) is not visible
-        assert "SESSION" in text and "TASK" in text
+        assert text.count("SESSION") == 1 and "任务私有记忆" not in text
         assert router.view_for_session("web:other").snapshot_text() == "GLOBAL"
         if not visible:
             assert service._node_memory_notice_provider(task=task, node=node) is None
@@ -123,16 +124,16 @@ def test_same_turn_frontdoor_preflight_replaces_stale_live_and_stable_memory(rou
     assert "## 记忆域" not in str(restored)
 
 
-def test_task_history_keeps_both_private_delta_sections():
+def test_task_history_keeps_session_delta_and_removes_legacy_task_section():
     notice = {"role": "user", "content": (
         f"[RUNTIME_NOTICE]\n\n{MEMORY_NOTICE_HEADING}\nshared\n"
         f"{SESSION_MEMORY_NOTICE_HEADING}\nsession-private\n{TASK_MEMORY_NOTICE_HEADING}\ntask-private"
     )}
     projected = filter_memory_notices_for_scope(
-        [notice], include_local=False, isolated_kind="local", private_kind="session", include_task=True
+        [notice], include_local=False, isolated_kind="local", private_kind="session"
     )
     assert "shared" not in str(projected)
-    assert "session-private" in str(projected) and "task-private" in str(projected)
+    assert "session-private" in str(projected) and "task-private" not in str(projected)
 
 
 @pytest.mark.parametrize("task_id", ["", "task-1"])
@@ -157,10 +158,15 @@ async def test_stale_tool_view_cannot_read_or_change_global_memory(router, task_
     receipt = json.loads(await tool.execute(content="remember me", scope=scope, __g3ku_runtime=runtime))
     assert receipt["ok"] and receipt["memory_domain"] == "private"
     assert ("warning" in receipt) is (scope == "global")
-    assert receipt["domain_key"] == (f"task:{task_id}" if task_id else f"session:{KEY}")
+    assert receipt["domain_key"] == f"session:{KEY}"
     assert not local._read_queue_requests()
     private = router.view_for_session(KEY, task_id=task_id).private_manager
+    assert router.view_for_session(KEY, task_id="sibling").private_manager is private
+    assert router.view_for_session(KEY).private_manager is private
+    assert router.view_for_session("web:unrelated").private_manager is None
+    assert not (local.workspace / "memory/tasks").exists()
     queued = private._read_queue_requests()
+    assert queued[0].task_id == task_id
     assert len(queued) == 1 and queued[0].write_scope == "private"
     memory_sync_settings.set_session_mode(KEY, "inherit")
     batch = memory.MemoryBatch(op="write", items=queued)
@@ -221,7 +227,7 @@ async def test_task_waiting_for_model_rebuilds_request_when_isolation_changes(ro
     service = object.__new__(MainRuntimeService)
     router.local_manager.memory_file.write_text("GLOBAL-ONLY", encoding="utf8")
     view = router.view_for_session(KEY, task_id=task.task_id)
-    view.task_domain_manager(create=True).memory_file.write_text("TASK-ONLY", encoding="utf8")
+    view.session_domain_manager(create=True).memory_file.write_text("SESSION-ONLY", encoding="utf8")
     sent = []
     admissions = []
 
@@ -267,7 +273,7 @@ async def test_task_waiting_for_model_rebuilds_request_when_isolation_changes(ro
     )
     assert len(admissions) == 2 and loop._node_turn_controller.release_turn.call_count == 2
     assert len(sent) == 1
-    assert "GLOBAL-ONLY" not in str(sent) and "TASK-ONLY" in str(sent)
+    assert "GLOBAL-ONLY" not in str(sent) and "SESSION-ONLY" in str(sent)
     assert "## 记忆域" in sent[0][0]["content"]
 
 
@@ -301,7 +307,8 @@ async def test_admin_switch_moves_reviews_and_writes_before_returning(router, mo
     assert result["changed"] == 1
     assert not local._read_queue_requests()
     view = router.view_for_session(KEY, task_id="task-a")
-    assert view.private_manager._read_queue_requests()[0].domain_key == "task:task-a"
+    (pending,) = view.private_manager._read_queue_requests()
+    assert pending.domain_key == f"session:{KEY}" and pending.task_id == "task-a"
     assert len(view.session_domain_manager()._read_review_state()["sessions"][KEY]["pending_turns"]) == 1
 
 
@@ -384,11 +391,11 @@ async def test_legacy_scope_failure_retries_once_only_in_private_domain(router, 
     assert row.write_scope == "private" and not row.last_error_text
 
 
-async def test_busy_task_queue_retries_in_its_own_domain_after_unlock(router, monkeypatch):
+async def test_busy_task_queue_retries_in_shared_session_domain_after_unlock(router, monkeypatch):
     local = router.local_manager
     task_id = "busy"
     view = router.view_for_session(KEY, task_id=task_id)
-    target = view.task_domain_manager(create=True)
+    target = view.session_domain_manager(create=True)
     receipt = await local.enqueue_write_request(
         session_key=KEY, task_id=task_id, node_id="root", payload_text="task memory", decision_source="user",
         trigger_source="memory_update_tool", memory_domain="global", write_scope="global", domain_key="global",
@@ -402,9 +409,9 @@ async def test_busy_task_queue_retries_in_its_own_domain_after_unlock(router, mo
     memory_sync_settings.set_session_mode(KEY, "inherit")
     assert (await local.run_due_batch_once())["status"] == "redirected"
     assert not local._read_queue_requests() and not local._read_failed_records()
-    assert view.session_domain_manager() is None
+    assert router.view_for_session(KEY).private_manager is target
     (row,) = target._read_queue_requests()
-    assert row.domain_key == f"task:{task_id}" and row.node_id == "root"
+    assert row.domain_key == f"session:{KEY}" and row.task_id == task_id and row.node_id == "root"
     assert row.request_id == receipt["request_id"] and row.write_scope == "private"
 
 

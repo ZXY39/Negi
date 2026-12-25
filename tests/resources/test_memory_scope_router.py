@@ -800,8 +800,8 @@ def test_memory_bundle_import_keeps_target_only_group_scopes(tmp_path) -> None:
     assert (extra / "MEMORY.md").read_text(encoding="utf-8").strip() == "目标机独有群记忆"
 
 
-def test_disk_discovered_session_and_task_domain_keys_resolve_to_their_own_directory(tmp_path, monkeypatch) -> None:
-    """磁盘发现的域键带目录名本身；读道不得把它当会话键/任务 id 再派生一次。"""
+def test_disk_discovered_session_domain_resolves_and_legacy_task_stays_offline(tmp_path, monkeypatch) -> None:
+    """磁盘发现的域键带目录名本身；读道不得把它当会话键 再派生一次。"""
     session_key = "ext:qq-official-1:dm-a"
     session_scope = _session_domain_key(session_key)
     task_id = "task-abc123"
@@ -816,27 +816,15 @@ def test_disk_discovered_session_and_task_domain_keys_resolve_to_their_own_direc
     try:
         domain_keys = {item["domain_key"] for item in router.list_domains()}
         assert f"session:{session_scope}" in domain_keys
-        assert f"task:{task_scope}" in domain_keys
-
-        for kind, scope, root in (
-            ("session", session_scope, session_root),
-            ("task", task_scope, task_root),
-        ):
-            manager = router.manager_for_domain(f"{kind}:{scope}", read_only=True)
-            assert manager is not None, f"{kind}:{scope} 必须解析到磁盘上已有的域"
+        assert f"task:{task_scope}" not in domain_keys
+        for key in (task_scope, task_id):
+            assert router.manager_for_domain(f"task:{key}", read_only=True) is None
+            assert router.manager_for_domain(f"task:{key}", create=True) is None
+        for key in (session_scope, session_key):
+            manager = router.manager_for_domain(f"session:{key}", read_only=True)
+            assert manager is not None and manager.scope_kind == "session"
             opened.append(manager)
-            assert Path(manager.workspace) == root
-            assert manager.scope_kind == kind
-
-        # 会话键 / 任务 id 写法仍解析到同一个目录，不受目录名写法影响。
-        for domain_key, root in (
-            (f"session:{session_key}", session_root),
-            (f"task:{task_id}", task_root),
-        ):
-            manager = router.manager_for_domain(domain_key, read_only=True)
-            assert manager is not None
-            opened.append(manager)
-            assert Path(manager.workspace) == root
+            assert Path(manager.workspace) == session_root
 
         # 读侧不建域：没落盘的会话键依旧拿不到 manager。
         assert router.manager_for_domain("session:web:ceo-unknown", read_only=True) is None
@@ -869,7 +857,9 @@ def test_disk_discovered_session_domain_carries_its_session_name(tmp_path, monke
     router, local = _router(tmp_path, monkeypatch, entries=[entry])
     try:
         domains = {item["domain_key"]: item for item in router.list_domains()}
-        row = domains[f"session:{session_scope}"]
+        row = domains[f"session:{session_key}"]
+        assert row["scope"] == session_scope
+        assert [item for item in domains.values() if item["session_key"] == session_key] == [row]
         assert row["session_key"] == session_key
         assert row["title"] == "小N"
         assert row["exists"] is True
@@ -878,16 +868,14 @@ def test_disk_discovered_session_domain_carries_its_session_name(tmp_path, monke
         local.close()
 
 
-def test_disk_discovered_task_domain_is_not_listed_twice(tmp_path, monkeypatch) -> None:
-    task_id = "task-abc123"
-    task_scope = _task_domain_key(task_id)
-    (tmp_path / "memory" / TASK_MEMORY_DIRNAME / task_scope / "memory").mkdir(parents=True)
-
+def test_tasks_never_create_or_list_a_private_store(tmp_path, monkeypatch) -> None:
     router, local = _router(tmp_path, monkeypatch, entries=[])
     try:
-        rows = [item for item in router.list_domains(task_ids=[task_id]) if item["kind"] == "task"]
-        assert [item["domain_key"] for item in rows] == [f"task:{task_id}"]
-        assert rows[0]["task_id"] == task_id
+        task = router.view_for_session("web:shared", task_id="task-abc123")
+        assert task.private_domain_key == "session:web:shared"
+        assert router.private_manager("task", _task_domain_key(task.task_id), create=True) is None
+        assert not (tmp_path / "memory" / TASK_MEMORY_DIRNAME).exists()
+        assert all(row["kind"] != "task" for row in router.list_domains())
     finally:
         router.close()
         local.close()

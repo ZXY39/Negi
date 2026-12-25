@@ -237,7 +237,7 @@ Heartbeat / cron 不在主 CEO/frontdoor 路径上使用单独的短 `ceo_heartb
 ### 3.17 长期记忆的头部基座与增量
 
 - `## 长期记忆` 紧随 system。它的字节变化会使后续历史失去前缀复用。会话首次请求采纳一次，压缩或记忆作用域签名改变时更新。签名在每次模型请求前检查，包括同一轮的工具往返。规则见 `runtime-overview.md`「记忆分域（全局 / 私有）」。
-- 压缩时先冲刷复核窗口并落盘记忆批次。作用域变化时重置记忆游标并重建投影。检查切换后的首个实际请求，包括运行中任务的下一跳，确认记忆头、隔离声明和历史通知都符合新范围。域内普通变化走增量。`build_stable_prompt_cache_key` 不包含记忆块，判读看 artifact 的 `memory_snapshot` 字段与通知消息。
+- 压缩时先冲刷复核窗口并落盘记忆批次。作用域变化时重置记忆游标并重建投影。检查切换后的首个实际请求，包括运行中任务的下一跳，确认记忆头、隔离声明和历史通知都符合新范围。域内普通变化走增量。任务与发起会话的作用域签名相同，保留固定后缀 `task=-` 兼容原会话基座。带旧任务域的节点签名在升级后触发一次重建，历史 `### Task memory updates` 小节从请求投影中移除。`build_stable_prompt_cache_key` 不包含记忆块，判读看 artifact 的 `memory_snapshot` 字段与通知消息。
 - 作用域变化会在请求投影层剥掉超出当前范围的历史记忆小节（关闭本地同步剥 local 节，换隔离域剥旧群/DM 节），同一 `[RUNTIME_NOTICE]` 的 skill/模式等其它节保留，转录不改写。`memory_snapshot` 同时带 `signature / kind / includes_local / scope_key`：`adoption_reason=memory_scope_change` 是合法边界，不属于“非压缩跳改写基座”缺陷；签名不变却重印仍按缺陷排查。
 - 人设块：`## 我的人设` 是独立稳定消息，排在长期记忆块之后；它同样在首次请求与两处压缩边界采纳，重印之间字节冻结。中途改人设不碰头部字节，由同一条 `[RUNTIME_NOTICE]` 的 `### Persona updates` 投最新正文（人设为空时投询问指令），`persona_cursor` 按 digest 去重；压缩后头部重印、游标对齐。通知消息在压缩跳被丢弃，人设正文由重印后的头部承担，空人设的询问指令不重投。判读顺序：先确认头部块是不是压缩后的版本，再看通知里有没有 Persona updates；两者都在而模型仍按旧人设说话，才是投递链问题。合同见 `runtime-overview.md`「人设块、人设 note 与身份」。
 - `adoption_reason` 的合法值为 `session_first_request`、`token_compression`、`manual_compression`、`memory_scope_change`。签名不变且未压缩时若 `memory_snapshot.hash` 变化，沿采纳路径排查。新记忆未投递时，核对该域的修订号、游标与下一跳对应的增量小节。隔离后仍出现全局内容时，先区分已发送的对话文本、记忆头和 `### Long-term memory updates`。

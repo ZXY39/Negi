@@ -161,7 +161,9 @@ def test_memory_local_sync_settings_surface_and_row_states() -> None:
     assert "function runMemoryLocalSyncSave()" in app_js
     assert "getMemoryLocalSyncSessions(sessionKey" in api_js
     assert "updateMemoryLocalSyncSessions(items, password)" in api_js
-    assert "会话及其创建的任务只能使用私有记忆" in app_js
+    assert "会话与同步记忆的任务只能使用该会话的私有记忆" in app_js
+    assert '选择会话或任务' not in memory_html
+    assert '{ kind: "task", title: "任务" }' not in app_js
 
     result = _run_app_script(
         """

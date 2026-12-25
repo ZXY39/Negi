@@ -22775,7 +22775,7 @@ a.artifact-item-link:focus-visible {
     }
 }
 
-/* 查看记忆窗口的域工具条：全局/私有切换 + 选择会话或任务 + 归并/整理入口。 */
+/* 查看记忆窗口的域工具条：全局/私有切换 + 选择会话 + 归并/整理入口。 */
 .memory-browser-domain-bar {
     display: flex;
     align-items: center;

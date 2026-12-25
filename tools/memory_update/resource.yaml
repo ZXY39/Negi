@@ -1,7 +1,7 @@
 schema_version: 1
 kind: tool
 name: memory_update
-description: "Queue a long-term memory change; do not edit `memory/` files. One call covers many needs, but it targets one area: the resident block (plain language, no ids) or retired memories (ids from memory_search's `retired_memory_id`). Fill at least one side; when both need a change, make two calls. Say in plain language what should be remembered, revised or forgotten. Optional scope: global for shared memory or private for this session or task. Omit scope to let the memory agent choose. When isolated, every change stays private, even if you request global. An id whose memory already came back to the resident block is queued as an ordinary resident request. This only submits it—never say it is saved, revised or removed."
+description: "Queue a long-term memory change; do not edit `memory/` files. One call covers many needs, but it targets one area: the resident block (plain language, no ids) or retired memories (ids from memory_search's `retired_memory_id`). Fill at least one side; when both need a change, make two calls. Say in plain language what should be remembered, revised or forgotten. Optional scope: global for shared memory or private for the originating session. Tasks share that session’s private memory. Omit scope to let the memory agent choose. When isolated, every change stays private, even if you request global. An id whose memory already came back to the resident block is queued as an ordinary resident request. This only submits it—never say it is saved, revised or removed."
 tool_result_delivery_contract: runtime_managed
 source:
   type: ''

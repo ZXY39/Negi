@@ -1,7 +1,7 @@
 """记忆 agent 多域写入：拿到来源侧读得到的全部域，自己决定落到哪个域。
 
 不变量：
-- 写车道的域清单与来源侧顺序一致（全局 → 会话私有 → 任务私有），读侧不建域。
+- 写车道的域清单与来源侧顺序一致（全局 → 会话私有），读侧不建域。
 - 每个域一份独立暂存会话，校验与提交都在那个域自己的 manager 上跑。
 - 已处理台账按实际落写的域记，不按请求排进的那个队列记。
 """
@@ -186,7 +186,8 @@ def test_confirm_covers_every_staged_domain(router) -> None:
     assert confirmed["domains"] == ["d1", "d2"]
 
 
-def test_settle_commits_every_domain_and_records_the_written_domains(router, monkeypatch) -> None:
+@pytest.mark.parametrize("task_id", ["", "task:shared-writer"])
+def test_settle_commits_every_domain_and_records_the_written_domains(router, monkeypatch, task_id) -> None:
     module = _module()
     scope_router, local = router
     session_key = "web:test"
@@ -196,6 +197,7 @@ def test_settle_commits_every_domain_and_records_the_written_domains(router, mon
     asyncio.run(
         local.enqueue_write_request(
             session_key=session_key,
+            task_id=task_id,
             decision_source="user",
             payload_text="把评论监听线 tools 的缺件清单更正掉",
             trigger_source="memory_update_tool",
@@ -206,6 +208,7 @@ def test_settle_commits_every_domain_and_records_the_written_domains(router, mon
 
     async def fake_run(*, batch, runtime_config, runtime_revision, model_chain):
         entries = local._memory_batch_domains(batch)
+        assert [entry["domain_key"] for entry in entries] == ["global", f"session:{session_key}"]
         sessions: dict[str, object] = {}
         tools = local._memory_agent_domain_tools(batch=batch, domains=entries, sessions=sessions)
         apply_tool = _tool(tools, "memory_apply_batch")
@@ -238,6 +241,8 @@ def test_settle_commits_every_domain_and_records_the_written_domains(router, mon
     assert report["status"] == "applied"
     assert "全局可复用的一条" in local.snapshot_text()
     assert "只对这个会话有意义的一条" in private.snapshot_text()
+    assert "只对这个会话有意义的一条" in scope_router.view_for_session(session_key, task_id="sibling").snapshot_text()
+    assert "只对这个会话有意义的一条" not in scope_router.view_for_session("web:unrelated").snapshot_text()
     rows = local._read_processed_batches(prune_expired=False)
     assert rows and rows[-1]["memory_domains"] == ["global", "private"]
     assert [item["id"] for item in rows[-1]["written_domains"]] == ["d1", "d2"]

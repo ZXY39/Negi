@@ -474,6 +474,7 @@ _BUNDLE_ERROR_CODES: tuple[tuple[str, str, int], ...] = (
     ("bundle_scope_not_in_package", "bundle_scope_not_in_package", 400),
     ("bundle_scope_empty", "bundle_scope_empty", 400),
     ("bundle_memory_store_missing", "bundle_memory_store_missing", 400),
+    ("bundle_memory_unreadable", "bundle_memory_unreadable", 400),
     ("bundle_persona_empty", "bundle_persona_empty", 400),
     ("bundle_stickers_empty", "bundle_stickers_empty", 400),
     ("bundle_stickers_only_builtin", "bundle_stickers_only_builtin", 400),

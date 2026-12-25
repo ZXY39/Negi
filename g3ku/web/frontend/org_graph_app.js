@@ -12816,15 +12816,27 @@ async function openConfigBundleImportConfirm({ file, password, scopes, scopeLabe
     const snapshot = await ApiClient.getBootstrapExitCheck().catch(() => null);
     const hasRunning = !!snapshot?.has_running_work;
     const summary = String(snapshot?.summary_text || "").trim();
-    const heavyNote = [
+    const replaced = bundleScopeLabels({
+        ...scopes, includeSessions: false, includeMemory: false, includeResources: false,
+    });
+    const details = [
+        replaced ? `导入会整体替换当前${replaced}。` : "",
+        scopes.includeResources ? "同名技能与工具保留本机版本。" : "",
+        scopes.includeSessions ? "会话按会话键合并，恢复所选会话与任务共用的私有记忆。" : "",
+        scopes.includeMemory
+            ? "导入会整体替换当前记忆中与包内同域的记忆库，其他域保持不变。"
+            : scopes.includeSessions ? "同域的私有记忆库会被覆盖。" : "",
+        scopes.includeMemory || scopes.includeSessions
+            ? "包中对应会话的隔离设置会生效，可能改变会话及其任务的全局记忆读写权限。"
+            : "",
         scopes.includeStickers ? "表情包会显著增加导入时间。" : "",
         scopes.includeOutput ? "产出面会显著增加导入时间。" : "",
+        hasRunning ? `检测到${summary}。需要先暂停它们。` : "",
+        "输入当前项目解锁口令，导入后仍用它解锁。导入完成后项目会自动重启。",
     ].filter(Boolean).join("");
     openConfirm({
         title: "确认导入配置包？",
-        text: hasRunning
-            ? `${heavyNote}检测到${summary}。导入会整体替换${scopeLabels}，需要先暂停它们；导入完成后项目会自动重启。`
-            : `${heavyNote}导入会整体替换当前${scopeLabels}；输入当前项目解锁口令，导入后仍用它解锁。导入完成后项目会自动重启。`,
+        text: details,
         confirmLabel: "导入配置包",
         confirmKind: "danger",
         // 口令错误等失败必须留在窗里：内联报错保住已填内容，窗口不关。

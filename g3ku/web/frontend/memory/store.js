@@ -5,7 +5,7 @@ function memoryScopeQuery() {
     return "";
 }
 
-// 「查看记忆」窗口的域：默认全局；切到私有后由「选择会话或任务」定到具体域。
+// 「查看记忆」窗口的域：默认全局；切到私有后由「选择会话」定到具体域。
 function ensureMemoryDomainState() {
     if (!Array.isArray(S.memoryDomains)) S.memoryDomains = [];
     if (typeof S.memoryDomainsLoaded !== "boolean") S.memoryDomainsLoaded = false;
@@ -92,7 +92,7 @@ function closeMemoryDomainPicker() {
 function setMemoryDomainPickerTab(kind) {
     ensureMemoryDomainState();
     const next = String(kind || "").trim();
-    if (!["dm", "session", "group", "task"].includes(next)) return;
+    if (!["dm", "session", "group"].includes(next)) return;
     S.memoryDomainPicker.tab = next;
     renderMemoryDomainPicker();
 }

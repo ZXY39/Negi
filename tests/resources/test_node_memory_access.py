@@ -167,7 +167,7 @@ def test_snapshot_supplier_skips_non_root_nodes(tmp_path: Path) -> None:
     assert service._node_memory_snapshot_supplier(task=task, node=_node(kind="acceptance")) == ""
 
 
-def test_one_shot_root_reads_the_originating_session_and_task_domains(
+def test_one_shot_root_reads_the_originating_session_domain(
     tmp_path: Path, monkeypatch
 ) -> None:
     service = _service(tmp_path)
@@ -205,7 +205,6 @@ def test_group_origin_root_reads_and_notifies_only_the_group_scope(tmp_path: Pat
         local_manager=local_manager,
         isolated_manager=group_manager,
         session_domain_manager=lambda **kwargs: group_manager,
-        task_domain_manager=lambda **kwargs: None,
         manager_for_domain=lambda domain, **kwargs: None if domain == "global" else group_manager,
         snapshot_text=lambda: "## 群聊长期记忆\n群记忆",
     )
@@ -226,47 +225,45 @@ def test_group_origin_root_reads_and_notifies_only_the_group_scope(tmp_path: Pat
     assert group_delta is not None and group_delta["text"] == "群增量"
 
 
-def test_root_reads_its_own_task_domain_alongside_the_session_domain(
+def test_root_reads_shared_session_snapshot_and_deltas(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from g3ku.runtime.skill_roster_notice import TASK_MEMORY_NOTICE_HEADING
+    from g3ku.runtime.skill_roster_notice import SESSION_MEMORY_NOTICE_HEADING
 
     service = _service(tmp_path)
     task = SimpleNamespace(session_id="web:x", task_id="task-9")
-    task_manager = SimpleNamespace(
+    session_manager = SimpleNamespace(
         latest_memory_revision=lambda: 7,
-        memory_notice_delta=lambda since_rev: {"rev": 7, "text": "任务增量", "rebase": False},
+        memory_notice_delta=lambda since_rev: {"rev": 7, "text": "会话增量", "rebase": False},
     )
     view = SimpleNamespace(
         kind="local",
         private_kind="session",
         private_key="session-web_x-1234abcd",
-        task_domain_key="task-task_9-1234abcd",
-        context_signature="local:-:local=1:private=session:session-web_x-1234abcd:task=task-task_9-1234abcd",
+        context_signature="local:-:local=1:private=session:session-web_x-1234abcd:task=-",
         include_local_memory=True,
         local_manager=SimpleNamespace(
             latest_memory_revision=lambda: 1,
             memory_notice_delta=lambda since_rev: {"rev": 1, "text": "全局增量", "rebase": False},
         ),
-        session_domain_manager=lambda **kwargs: None,
-        task_domain_manager=lambda **kwargs: task_manager,
-        manager_for_domain=lambda domain, **kwargs: task_manager,
-        snapshot_text=lambda: "## 任务私有记忆\n任务记忆",
+        session_domain_manager=lambda **kwargs: session_manager,
+        manager_for_domain=lambda domain, **kwargs: session_manager,
+        snapshot_text=lambda: "## 会话私有记忆\n会话记忆",
     )
     monkeypatch.setattr(
         "g3ku.runtime.memory_scope_router.active_memory_scope_router",
         lambda: SimpleNamespace(view_for_session=lambda key, task_id="": view),
     )
-    assert service._node_memory_snapshot_supplier(task=task, node=_node()) == "## 任务私有记忆\n任务记忆"
+    assert service._node_memory_snapshot_supplier(task=task, node=_node()) == "## 会话私有记忆\n会话记忆"
     scope_meta = service._node_memory_scope_supplier(task=task, node=_node())
     assert scope_meta["private_kind"] == "session"
     assert scope_meta["private_key"] == "session-web_x-1234abcd"
-    task_delta = service._node_memory_notice_provider(
-        task=task, node=_node(), task_domain=True, since_rev=0, initialized=True
+    session_delta = service._node_memory_notice_provider(
+        task=task, node=_node(), group=True, since_rev=0, initialized=True
     )
-    assert task_delta is not None
-    assert task_delta["text"] == "任务增量"
-    assert task_delta["heading"] == TASK_MEMORY_NOTICE_HEADING
+    assert session_delta is not None
+    assert session_delta["text"] == "会话增量"
+    assert session_delta["heading"] == SESSION_MEMORY_NOTICE_HEADING
 
 
 def test_dm_origin_root_reads_and_notifies_its_isolated_scope(tmp_path: Path, monkeypatch) -> None:
@@ -292,7 +289,6 @@ def test_dm_origin_root_reads_and_notifies_its_isolated_scope(tmp_path: Path, mo
         local_manager=local_manager,
         isolated_manager=dm_manager,
         session_domain_manager=lambda **kwargs: dm_manager,
-        task_domain_manager=lambda **kwargs: None,
         manager_for_domain=lambda domain, **kwargs: None if domain == "global" else dm_manager,
         snapshot_text=lambda: "## 私聊长期记忆\n私聊记忆",
     )
@@ -336,7 +332,6 @@ def test_root_receives_global_delta_and_children_do_not(tmp_path: Path, monkeypa
         include_local_memory=True,
         local_manager=local_manager,
         session_domain_manager=lambda **kwargs: None,
-        task_domain_manager=lambda **kwargs: None,
         manager_for_domain=lambda domain, **kwargs: local_manager,
         snapshot_text=lambda: "",
     )
@@ -556,7 +551,7 @@ def test_node_turn_only_overlay_text_reads_memory_flag_and_delegation_tools() ->
 def test_node_turn_only_overlay_reads_keywords_from_visible_memory_head(has_keywords: bool) -> None:
     loop = _loop()
     # Check the actual pinned head, including a private memory section after the global one.
-    memory_text = "260101:常驻记忆\n## 归并记忆\n## 任务私有记忆\n260101:私有记忆"
+    memory_text = "260101:常驻记忆\n## 归并记忆\n## 会话私有记忆\n260101:私有记忆"
     if has_keywords:
         memory_text += "\n" + render_consolidation_block([("260101", "私有关键词")])
     messages = loop._apply_node_skill_roster_head(

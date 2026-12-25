@@ -37,12 +37,10 @@ def _view(*managers):
     return SimpleNamespace(
         readable_managers=lambda: list(managers),
         local_manager=managers[-1],
-        task_domain_key="",
         task_id="",
         private_kind="",
         private_key="",
         session_key="cli:demo",
-        task_domain_manager=lambda: None,
         session_domain_manager=lambda: None,
         private_domain_key=lambda: "",
     )

@@ -1,18 +1,8 @@
-"""Memory domains: one global store plus a private store per session and per task.
+"""Memory domains are global or owned by a session, group or third-party DM.
 
-The global store is the workspace manager. Every session and every task also has its
-own private store: local sessions under ``<workspace>/memory/sessions/<key>``, groups
-under ``<workspace>/memory/groups/<scope>``, third-party DMs under
-``<workspace>/memory/dms/<scope>`` and tasks under ``<workspace>/memory/tasks/<key>``.
-
-A session that is isolated from global memory (``effective_local_sync`` says no) can
-neither read nor write the global store: its ``global`` domain resolves to ``None`` and
-the caller has to fall back to the private domain.
-
-The router is deliberately a thin routing layer: the memory runtime itself
-(sqlite, mirror, notes, queue, worker) is unchanged. Each domain manager is a
-normal ``MemoryManager`` rooted at its own mini-workspace. Session and task domains
-are created lazily — reading a view never puts a new domain on disk.
+A task's ID identifies the writer, never a separate store. Synced tasks use
+the initiating session's view, including its current global-access gate.
+Local session stores are created lazily on the first private write.
 """
 
 from __future__ import annotations
@@ -31,6 +21,7 @@ from g3ku.runtime.session_keys import is_channel_session_key
 from g3ku.runtime.session_trust import (
     TRUST_OWNER,
     is_multi_party_chat,
+    normalize_trust,
     session_trust,
 )
 from g3ku.utils.helpers import safe_filename
@@ -38,7 +29,7 @@ from g3ku.utils.helpers import safe_filename
 GROUP_MEMORY_DIRNAME = "groups"
 DM_MEMORY_DIRNAME = "dms"
 SESSION_MEMORY_DIRNAME = "sessions"
-TASK_MEMORY_DIRNAME = "tasks"
+TASK_MEMORY_DIRNAME = "tasks"  # Legacy imports only. Never a routable domain.
 DOMAIN_GLOBAL = "global"
 DOMAIN_PRIVATE = "private"
 _ISOLATED_SCOPE_MAX = 32
@@ -72,9 +63,8 @@ class MemoryScopeView:
     private_kind: str = ""  # session / group / dm
     private_key: str = ""
     private_label: str = ""
-    # 任务私有域：节点道才带；它与发起会话的私有域并存，写入时 `private` 落任务域。
+    # 任务编号只标记请求来源。
     task_id: str = ""
-    task_domain_key: str = ""
     router: Any = None
 
     @property
@@ -83,7 +73,7 @@ class MemoryScopeView:
             f"{self.kind}:{self.scope_key or '-'}:"
             f"local={int(bool(self.include_local_memory))}:"
             f"private={self.private_kind or '-'}:{self.private_key or '-'}:"
-            f"task={self.task_domain_key or '-'}"
+            "task=-"  # Preserve existing session baselines, invalidate former task baselines.
         )
 
     @property
@@ -121,8 +111,6 @@ class MemoryScopeView:
     @property
     def private_domain_key(self) -> str:
         """写入侧私有域的域键，与 `MemoryScopeRouter.manager_for_domain` 同一套写法。"""
-        if self.task_domain_key:
-            return f"task:{self.task_id}"
         if self.private_kind == "session":
             return f"session:{self.session_key}"
         if self.private_kind and self.private_key:
@@ -139,28 +127,13 @@ class MemoryScopeView:
             create=create,
         )
 
-    def task_domain_manager(self, *, create: bool = False) -> Any | None:
-        if self.router is None or not self.task_domain_key:
-            return None
-        return self.router.private_manager(
-            "task",
-            self.task_domain_key,
-            label=self.task_id,
-            create=create,
-        )
-
     def manager_for_domain(self, domain: Any, *, create: bool = False) -> Any | None:
-        """按域取管理器：global 受隔离门约束，private 走任务域或会话域。
-
-        `create=True` 才会为会话域/任务域落盘并起 worker；读侧一律不带它。
-        """
+        """Private writes always use the initiating session, including on task nodes."""
         normalized = str(domain or "").strip().lower()
         if normalized == DOMAIN_GLOBAL:
             return None if self.isolated_from_global else self.local_manager
         if normalized != DOMAIN_PRIVATE:
             return None
-        if self.task_domain_key:
-            return self.task_domain_manager(create=create)
         return self.session_domain_manager(create=create)
 
     def snapshot_text(self) -> str:
@@ -169,26 +142,19 @@ class MemoryScopeView:
             local_text = str(self.local_manager.snapshot_text() or "").strip()
             if local_text:
                 parts.append(local_text)
-        for manager, kind in (
-            (self.session_domain_manager(), self.private_kind),
-            (self.task_domain_manager(), "task"),
-        ):
-            if manager is None:
-                continue
+        manager = self.session_domain_manager()
+        if manager is not None:
             domain_text = str(manager.snapshot_text() or "").strip()
             if domain_text:
-                parts.append(f"{_private_heading(kind)}\n{domain_text}")
+                parts.append(f"{_private_heading(self.private_kind)}\n{domain_text}")
         return "\n".join(parts)
 
     def persona_text(self) -> str:
         return str(self.local_manager.persona_text() or "")
 
     def _domain_chain(self) -> list[Any]:
-        return [
-            manager
-            for manager in (self.task_domain_manager(), self.session_domain_manager())
-            if manager is not None
-        ]
+        manager = self.session_domain_manager()
+        return [manager] if manager is not None else []
 
     def readable_managers(self) -> list[Any]:
         """Every manager this caller may read, private domains first and global last.
@@ -247,7 +213,7 @@ def resolve_memory_view(
             return router.view_for_session(session_key)
         except Exception:
             logger.warning("Memory routing unavailable for session {}", session_key)
-    if effective_local_sync(session_key):
+    if (session_key or not task_id) and effective_local_sync(session_key):
         return None
     # Keep shared persona access, but provide no readable/writable memory domains.
     return MemoryScopeView(
@@ -275,8 +241,6 @@ def _private_heading(kind: Any) -> str:
         return "## 群聊长期记忆"
     if normalized == "dm":
         return "## 私聊长期记忆"
-    if normalized == "task":
-        return "## 任务私有记忆"
     return "## 会话私有记忆"
 
 
@@ -313,7 +277,6 @@ class MemoryScopeRouter:
             "group": GROUP_MEMORY_DIRNAME,
             "dm": DM_MEMORY_DIRNAME,
             "session": SESSION_MEMORY_DIRNAME,
-            "task": TASK_MEMORY_DIRNAME,
         }.get(str(kind or "").strip(), "")
         if not dirname:
             raise ValueError(f"unknown memory domain kind: {kind!r}")
@@ -329,12 +292,12 @@ class MemoryScopeRouter:
     ) -> Any | None:
         """取某个私有域的管理器；`create=False` 时域没落盘就返回 None。
 
-        会话域与任务域只在写侧（`create=True`）才落盘并起 worker，读侧拿到 None 就等于
-        "这个会话/任务还没有私有记忆"，不会凭空造一个空域出来。
+        会话域只在写侧（`create=True`）才落盘并起 worker，读侧拿到 None 就等于
+        "这个会话还没有私有记忆"，不会凭空造一个空域出来。
         """
         normalized_kind = str(kind or "").strip()
         normalized_key = str(key or "").strip()
-        if not normalized_kind or not normalized_key or not group_scope_name_ok(normalized_key):
+        if normalized_kind not in {"session", "group", "dm"} or not group_scope_name_ok(normalized_key):
             return None
         cache_key = f"{normalized_kind}:{normalized_key}"
         always_live = normalized_kind in {"group", "dm"}
@@ -345,18 +308,18 @@ class MemoryScopeRouter:
                 if create or always_live:
                     self._ensure_started(existing)
                 return existing
-        root = self.private_root(normalized_kind) / normalized_key
-        if not create and not (root.is_dir() and not root.is_symlink()):
-            return None
-        manager = self._build_domain_manager(
-            normalized_kind,
-            normalized_key,
-            root,
-            label=label,
-        )
-        if create or always_live:
-            self._ensure_started(manager)
-        with self._lock:
+            # A session and its tasks may all issue their first private write at once.
+            root = self.private_root(normalized_kind) / normalized_key
+            if not create and not (root.is_dir() and not root.is_symlink()):
+                return None
+            manager = self._build_domain_manager(
+                normalized_kind,
+                normalized_key,
+                root,
+                label=label,
+            )
+            if create or always_live:
+                self._ensure_started(manager)
             self._isolated[cache_key] = manager
             self._isolated.move_to_end(cache_key)
             while len(self._isolated) > self._max_isolated_managers:
@@ -397,22 +360,25 @@ class MemoryScopeRouter:
     def view_for_session(self, session_key: Any, task_id: Any = "") -> MemoryScopeView:
         key = str(session_key or "").strip()
         task = str(task_id or "").strip()
-        if not key and not task:
+        if not key:
+            # Without an origin a task cannot inherit any global or private access.
             return MemoryScopeView(
                 session_key="",
                 kind="local",
                 local_manager=self.local_manager,
+                task_id=task,
+                include_local_memory=not task,
                 router=self,
             )
-        entry = self._entry_for_session(key) if key and is_channel_session_key(key) else None
-        include_local = effective_local_sync(key, entry=entry) if key else True
+        entry = self._entry_for_session(key) if is_channel_session_key(key) else None
+        include_local = effective_local_sync(key, entry=entry)
         kind = "local"
         scope_key = ""
         isolated_manager: Any | None = None
         private_kind = "session"
-        private_key = _session_domain_key(key) if key else ""
+        private_key = _session_domain_key(key)
         private_label = key
-        if key and is_channel_session_key(key):
+        if is_channel_session_key(key):
             label = _entry_label(entry, fallback=key)
             if _is_group_entry(entry):
                 kind = "group"
@@ -431,11 +397,6 @@ class MemoryScopeRouter:
                 private_kind = "dm"
                 private_key = scope_key
                 private_label = label
-        if task:
-            # 任务道：任务自己的私有域与发起会话的私有域并存；写入时 `private` 落任务域。
-            task_domain_key = _task_domain_key(task)
-        else:
-            task_domain_key = ""
         return MemoryScopeView(
             session_key=key,
             kind=kind,
@@ -447,7 +408,6 @@ class MemoryScopeRouter:
             private_key=private_key,
             private_label=private_label,
             task_id=task,
-            task_domain_key=task_domain_key,
             router=self,
         )
 
@@ -624,7 +584,7 @@ class MemoryScopeRouter:
         """管理面按域键取管理器。
 
         域键：`global`（或空 / `local`）、`session:<session_key>`、`group:<scope>`、
-        `dm:<scope>`、`task:<task_id>`。`read_only=True` 只用于列举与读投影：打开库但
+        `dm:<scope>`。`read_only=True` 只用于列举与读投影：打开库但
         不建布局、不起 worker。
         """
         key = str(domain_key or "").strip()
@@ -635,17 +595,12 @@ class MemoryScopeRouter:
         raw = str(raw or "").strip()
         if kind == "session":
             scope_key = _session_domain_key(raw)
-        elif kind == "task":
-            scope_key = _task_domain_key(raw)
         elif kind in {"group", "dm"}:
             scope_key = raw
         else:
             return None
-        if kind in {"session", "task"} and raw != scope_key:
-            # 域目录的磁盘发现产出的域键带的是目录名本身（`session:<scope_key>` /
-            # `task:<scope_key>`），而这里按会话键/任务 id 重新派生一次目录名。派生名
-            # 没落盘、raw 自己就是已存在的域目录时按目录名解析，否则这一域在聚合读面
-            # 会被整列丢掉（读侧拿不到 manager 就跳过），写侧还会凭空建一个双重编码的空域。
+        if kind == "session" and raw != scope_key:
+            # Disk-discovered keys may already contain the encoded directory name.
             if not self._disk_scope_exists(kind, scope_key) and self._disk_scope_exists(kind, raw):
                 scope_key = raw
         if not scope_key or not group_scope_name_ok(scope_key):
@@ -677,13 +632,8 @@ class MemoryScopeRouter:
         self,
         *,
         session_keys: list[str] | None = None,
-        task_ids: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """全部记忆域：全局 + 会话私有（本地会话/群/DM）+ 任务私有。
-
-        只读：这里不创建管理器，避免管理页一打开就为每个域起一个 worker。`session_keys` /
-        `task_ids` 用来把"还没有私有域"的会话/任务也列出来（它们的 `exists` 为假）。
-        """
+        """列举全局记忆与会话私有域，包含还未写入的会话。"""
         domains: list[dict[str, Any]] = [
             {
                 "domain": DOMAIN_GLOBAL,
@@ -708,11 +658,14 @@ class MemoryScopeRouter:
             session_key = str(getattr(entry, "session_key", "") or "").strip()
             if kind == "group":
                 scope_key = _group_key_for_entry(entry, fallback=session_key)
+            elif session_key and normalize_trust(getattr(entry, "trust", "")) == TRUST_OWNER:
+                kind = "session"
+                scope_key = _session_domain_key(session_key)
             else:
                 scope_key = _dm_key_for_entry(entry, fallback=session_key)
             if not scope_key:
                 continue
-            domain_key = f"{kind}:{scope_key}"
+            domain_key = f"session:{session_key}" if kind == "session" else f"{kind}:{scope_key}"
             if domain_key in seen:
                 continue
             seen.add(domain_key)
@@ -749,29 +702,7 @@ class MemoryScopeRouter:
                     "exists": self._disk_scope_exists("session", scope_key),
                 }
             )
-        for raw_task in list(task_ids or []):
-            task_id = str(raw_task or "").strip()
-            if not task_id:
-                continue
-            domain_key = f"task:{task_id}"
-            if domain_key in seen:
-                continue
-            seen.add(domain_key)
-            scope_key = _task_domain_key(task_id)
-            domains.append(
-                {
-                    "domain": DOMAIN_PRIVATE,
-                    "domain_key": domain_key,
-                    "kind": "task",
-                    "scope": scope_key,
-                    "session_key": "",
-                    "task_id": task_id,
-                    "title": task_id,
-                    "exists": self._disk_scope_exists("task", scope_key),
-                }
-            )
-        # 磁盘发现：配置包导入的域在注册表/会话目录里还没有条目，管理页仍要能查看与整理。
-        # 目录名本身读不出出处，所以按已知会话键与任务 id 反查，把会话名与任务标题接回来。
+        # Include stores restored before their session catalogue.
         session_by_scope: dict[str, tuple[str, str]] = {}
         for entry in entries:
             known_session = str(getattr(entry, "session_key", "") or "").strip()
@@ -784,23 +715,13 @@ class MemoryScopeRouter:
             known_session = str(raw_session or "").strip()
             if known_session:
                 session_by_scope.setdefault(_session_domain_key(known_session), (known_session, known_session))
-        task_id_by_scope = {
-            _task_domain_key(str(raw_task or "").strip()): str(raw_task or "").strip()
-            for raw_task in list(task_ids or [])
-            if str(raw_task or "").strip()
-        }
-        for kind in ("group", "dm", "session", "task"):
+        for kind in ("group", "dm", "session"):
             for scope_key in self._disk_scope_keys(kind):
                 domain_key = f"{kind}:{scope_key}"
                 if domain_key in seen:
                     continue
                 session_key, session_title = session_by_scope.get(scope_key, ("", scope_key))
-                task_id = task_id_by_scope.get(scope_key, "") if kind == "task" else ""
-                # 同一个域可能已经按会话键 / 任务 id 那一形列过；再按目录名列一次只会在
-                # 选择器里多出一条同名的行。
                 if kind == "session" and session_key and f"session:{session_key}" in seen:
-                    continue
-                if kind == "task" and task_id and f"task:{task_id}" in seen:
                     continue
                 seen.add(domain_key)
                 domains.append(
@@ -810,7 +731,7 @@ class MemoryScopeRouter:
                         "kind": kind,
                         "scope": scope_key,
                         "session_key": session_key if kind == "session" else "",
-                        "task_id": task_id,
+                        "task_id": "",
                         "title": session_title if kind == "session" else scope_key,
                         "exists": True,
                     }

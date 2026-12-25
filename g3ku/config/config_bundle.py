@@ -1,16 +1,7 @@
-"""口令加密的配置包：把一台部署的配置面、记忆面、人设面、表情包面、资源面与产出面导出成单文件，在另一台上还原。
+"""口令加密的配置包。配置、记忆、人设、表情包、资源、产出与会话可独立选择。
 
-配置面（结构配置、provider 记录、密钥覆盖层，以及一条权限策略条目）、记忆面（记忆库、
-笔记正文、常驻镜像）、人设面（人设 note 与 `my_image/` 照片）、表情包面（`stickers/`
-下的包目录、manifest 与注册表）、资源面（勾选的技能/工具目录，含内置）与产出面
-（数据根下 `output/` 整棵树）是六颗独立勾选：没勾的一面既不进包也不落盘，勾上的面
-整体替换、不做合并（资源面按勾选的资源目录逐个替换）。记忆面不夹带人设 note，人设只随人设面走。不含任务、会话与取证数据。
-
-权限策略不走整库覆盖：全局治理开关随配置面走，每个技能/工具的策略字段只跟被勾选的
-资源走，导入时合并进目标机的活治理库（勾选即覆盖，没勾的一律不动）。治理库与资源状态
-本身不进包、导入也不写——它们是目标机按自己装了什么资源重算出来的派生状态，数据根因此
-完全不受导入影响。
-导出要求进程已解锁，因为带配置面时包里必须有主密钥本身。
+记忆按原域恢复。会话携带与任务共用的私有记忆及尚未归并的旧任务记忆，隔离设置按会话键合并。
+任务记录、运行队列和日志留在原部署。导出要求进程已解锁，带配置时包里含主密钥。
 """
 
 from __future__ import annotations
@@ -40,7 +31,15 @@ from g3ku.agent.persona import (
 )
 from g3ku.deployment.data_root import resolve_data_root_for
 from g3ku.resources.tool_settings import MemoryRuntimeSettings, load_tool_settings_from_manifest
-from g3ku.runtime.memory_scope_router import group_scope_name_ok
+from g3ku.runtime import memory_sync_settings
+from g3ku.runtime.memory_scope_router import (
+    DM_MEMORY_DIRNAME,
+    GROUP_MEMORY_DIRNAME,
+    SESSION_MEMORY_DIRNAME,
+    TASK_MEMORY_DIRNAME,
+    _task_domain_key,
+    group_scope_name_ok,
+)
 from g3ku.security import (
     PASSWORD_KDF,
     derive_password_key,
@@ -58,7 +57,7 @@ from g3ku.stickers.catalog import (
 from g3ku.stickers.registry import REGISTRY_NAME
 
 BUNDLE_KIND = "g3ku-config-bundle"
-BUNDLE_VERSION = 7
+BUNDLE_VERSION = 9
 # v2 只有配置面，v3 增加记忆面，v4 增加人设面，v5 增加表情包面；旧文件都继续认，
 # 不能因为我们多加了面就失效。v6 起载荷在 Fernet 前经 zlib 压缩：条目的 base64 文本
 # 自带 1/3 冗余，压缩把信封从 2.4 倍素材体积拉回约 1.4 倍。压缩与否只由外层版本决定，
@@ -70,7 +69,9 @@ PERSONA_BUNDLE_VERSION = 4
 STICKERS_BUNDLE_VERSION = 5
 COMPRESSED_BUNDLE_VERSION = 6
 SCOPES_BUNDLE_VERSION = 7
-SESSIONS_BUNDLE_VERSION = 8
+LEGACY_SESSIONS_BUNDLE_VERSION = 8
+# 隔离开关影响导入后的读写权限。含新记忆条目的包要求读端能恢复开关。
+SESSIONS_BUNDLE_VERSION = BUNDLE_VERSION
 SUPPORTED_BUNDLE_VERSIONS = (
     CONFIG_ONLY_BUNDLE_VERSION,
     MEMORY_BUNDLE_VERSION,
@@ -78,6 +79,7 @@ SUPPORTED_BUNDLE_VERSIONS = (
     STICKERS_BUNDLE_VERSION,
     COMPRESSED_BUNDLE_VERSION,
     SCOPES_BUNDLE_VERSION,
+    LEGACY_SESSIONS_BUNDLE_VERSION,
     SESSIONS_BUNDLE_VERSION,
 )
 BUNDLE_EXTENSION = ".g3kucb"
@@ -144,13 +146,17 @@ MEMORY_MIRROR_KEY = "memory/MEMORY.md"
 MEMORY_STATE_DB_KEY = "memory/memory_state.sqlite3"
 MEMORY_NOTES_KEY = "memory/notes"
 MEMORY_INDEX_KEY = "memory/index"
-# 隔离记忆：每个群/第三方私聊一个独立根，包内逻辑键保持
-# `memory/groups/<scope>/...` 与 `memory/dms/<scope>/...`。
-GROUP_MEMORY_ROOT = f"{MEMORY_DIR_ROOT}/groups"
-DM_MEMORY_ROOT = f"{MEMORY_DIR_ROOT}/dms"
-ISOLATED_MEMORY_ROOTS = (GROUP_MEMORY_ROOT, DM_MEMORY_ROOT)
-ISOLATED_MEMORY_MIRROR_NAME = "MEMORY.md"
-ISOLATED_MEMORY_STATE_DB_NAME = "memory_state.sqlite3"
+MEMORY_SYNC_KEY = "memory/local-sync.json"
+MEMORY_DREAM_KEY = "memory/dream_state.json"
+SESSION_DOMAIN_DIRS = {
+    "group": GROUP_MEMORY_DIRNAME,
+    "dm": DM_MEMORY_DIRNAME,
+    "session": SESSION_MEMORY_DIRNAME,
+    "task": TASK_MEMORY_DIRNAME,
+}
+ISOLATED_MEMORY_ROOTS = tuple(f"memory/{name}" for name in SESSION_DOMAIN_DIRS.values())
+TASK_ORIGIN_NAME = "task_origin.json"
+SESSION_DOMAIN_FILES = ("MEMORY.md", "memory_state.sqlite3", "dream_state.json")
 ISOLATED_MEMORY_NOTE_DIRS = ("notes", "index")
 MEMORY_TOOL_NAME = "memory_runtime"
 MEMORY_NOTE_SUFFIXES = {".md"}
@@ -456,8 +462,6 @@ SESSION_WORKSPACE_DIR = "session-workspaces"
 SESSION_UPLOAD_DIR = ".g3ku/web-ceo-uploads"
 SESSION_CONTINUITY_DIR = ".g3ku/web-ceo-continuity"
 RUNTIME_STORE_DEFAULT_REL = ".g3ku/main-runtime/runtime.sqlite3"
-SESSION_DOMAIN_DIRS = {"group": "groups", "dm": "dms", "session": "sessions", "task": "tasks"}
-SESSION_DOMAIN_FILES = ("MEMORY.md", "memory_state.sqlite3", "dream_state.json")
 SESSION_SPECIAL_NAMES = ("session.json", "registry.json", "node_messages.jsonl", "continuity.json")
 _NODE_MESSAGE_COLUMNS = (
     "message_id",
@@ -543,7 +547,7 @@ def _session_domain_target(session_key: Any, registry_entry: Any) -> tuple[str, 
     """会话 → (域类型, 域目录名)。渠道会话按注册表条目的 bridge_id + external_key 派生，
     与记忆路由同源，所以同一个 QQ 号在新机器上算出的域目录与旧机一致。"""
     from g3ku.runtime.memory_scope_router import _dm_key, _group_key, _session_domain_key
-    from g3ku.runtime.session_trust import is_multi_party_chat
+    from g3ku.runtime.session_trust import TRUST_OWNER, is_multi_party_chat, normalize_trust
 
     entry = dict(registry_entry or {})
     bridge_id = str(entry.get("bridge_id") or "").strip()
@@ -557,7 +561,10 @@ def _session_domain_target(session_key: Any, registry_entry: Any) -> tuple[str, 
             )
             else "dm"
         )
-        scope = _group_key(raw) if kind == "group" else _dm_key(raw)
+        if kind == "dm" and normalize_trust(entry.get("trust")) == TRUST_OWNER:
+            kind, scope = "session", _session_domain_key(session_key)
+        else:
+            scope = _group_key(raw) if kind == "group" else _dm_key(raw)
     else:
         kind, scope = "session", _session_domain_key(session_key)
     if not group_scope_name_ok(scope):
@@ -581,33 +588,147 @@ def _read_frontdoor_node_messages(root: Path, session_key: str) -> list[dict[str
     return [dict(zip(_NODE_MESSAGE_COLUMNS, row)) for row in rows]
 
 
-def _collect_session_domain_entries(
-    root: Path, prefix: str, domain: tuple[str, str], entries: dict[str, str], skipped: list[str]
-) -> None:
-    kind, scope = domain
-    base = _workspace_anchor(root) / "memory" / SESSION_DOMAIN_DIRS[kind] / scope / "memory"
-    if not base.is_dir():
-        return
-    for name in SESSION_DOMAIN_FILES:
-        path = base / name
-        if path.is_file():
-            _encode_or_skip(path, f"{prefix}/domain/{kind}/{scope}/memory/{name}", entries, skipped)
-    for dirname in ("notes", "index"):
-        directory = base / dirname
-        if not directory.is_dir():
+def _memory_sync_path(root: Path) -> Path:
+    return resolve_data_root_for(root) / MEMORY_SYNC_KEY
+
+
+def _task_memory_owners(
+    root: Path, *, workspace: Path | None = None, strict: bool = True
+) -> dict[str, str]:
+    """Map persisted task domains to their session, including domains imported without task rows."""
+    base = (workspace or _workspace_anchor(root)) / MEMORY_DIR_ROOT / TASK_MEMORY_DIRNAME
+    if not base.is_dir() or base.is_symlink():
+        return {}
+    scopes = {
+        child.name for child in base.iterdir()
+        if child.is_dir() and not child.is_symlink() and group_scope_name_ok(child.name)
+    }
+    owners: dict[str, str] = {}
+    path = _runtime_store_path(root)
+    if scopes and path.is_file():
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks'").fetchone():
+                for task_id, key in conn.execute("SELECT task_id, session_id FROM tasks"):
+                    scope = _task_domain_key(task_id)
+                    if scope in scopes and key:
+                        owners[scope] = str(key)
+    for scope in scopes:
+        marker = base / scope / MEMORY_DIR_ROOT / TASK_ORIGIN_NAME
+        if not marker.is_file() or marker.is_symlink() or marker.parent.is_symlink():
             continue
-        for child in sorted(directory.iterdir()):
-            if child.is_file() and child.suffix == ".md":
-                _encode_or_skip(
-                    child,
-                    f"{prefix}/domain/{kind}/{scope}/memory/{dirname}/{child.name}",
-                    entries,
-                    skipped,
-                )
+        try:
+            origin = json.loads(marker.read_text(encoding="utf-8"))
+            key = origin.get("session_key") if isinstance(origin, dict) else None
+            if not isinstance(key, str) or not key.strip() or owners.get(scope, key) != key:
+                raise ValueError("invalid or conflicting task owner")
+            owners[scope] = key.strip()
+        except (OSError, ValueError) as exc:
+            # An ambiguous owner must never get rewritten as a valid-looking export.
+            if strict:
+                raise ValueError("bundle_memory_unreadable") from exc
+            owners.pop(scope, None)
+    return owners
+
+
+def _domain_path(land: dict[str, Path], directory: Path, name: str) -> Path:
+    """Use the runtime manifest relative to each domain's own workspace."""
+    logical = f"{MEMORY_DIR_ROOT}/{name}"
+    workspace = land[MEMORY_STATE_DB_KEY].parent.parent
+    source = land.get(logical, workspace / logical)
+    if not source.is_relative_to(workspace):
+        raise ValueError(f"memory path outside domain: {logical}")
+    relative = source.relative_to(workspace)
+    if ".." in relative.parts:
+        raise ValueError(f"memory path outside domain: {logical}")
+    return directory / relative
+
+
+def _private_memory_files(
+    land: dict[str, Path], directory: Path, owner: str = "", domain: tuple[str, str] | None = None,
+) -> dict[str, Path | bytes]:
+    """The same allowlist drives memory export, selected sessions and picker totals."""
+    if not directory.is_dir() or directory.is_symlink() or directory.parent.is_symlink():
+        return {}
+    files: dict[str, Path | bytes] = {}
+    for name in SESSION_DOMAIN_FILES:
+        path = _domain_path(land, directory, name)
+        if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(directory.resolve()):
+            files[name] = path
+    for dirname in ISOLATED_MEMORY_NOTE_DIRS:
+        notes = _domain_path(land, directory, dirname)
+        if not notes.is_dir() or notes.is_symlink() or not notes.resolve().is_relative_to(directory.resolve()):
+            continue
+        for path in sorted(notes.iterdir()):
+            if path.is_file() and not path.is_symlink() and path.suffix in MEMORY_NOTE_SUFFIXES:
+                files[f"{dirname}/{path.name}"] = path
+    if owner and files:
+        origin = {"session_key": owner}
+        marker = directory / MEMORY_DIR_ROOT / TASK_ORIGIN_NAME
+        if marker.is_file() and not marker.is_symlink() and not marker.parent.is_symlink():
+            # Retain the original channel scope on re-export before registry restoration.
+            stored = json.loads(marker.read_text(encoding="utf-8"))
+            if stored.get("session_key") != owner:
+                raise ValueError("bundle_memory_unreadable")
+            kind, scope = stored.get("domain_kind"), stored.get("domain_scope")
+            if kind in ("group", "dm") and group_scope_name_ok(scope):
+                domain = (kind, scope)
+        if domain:
+            origin.update(domain_kind=domain[0], domain_scope=domain[1])
+        files[TASK_ORIGIN_NAME] = json.dumps(origin, ensure_ascii=False).encode("utf-8")
+    return files
+
+
+def _session_memory_files(
+    land: dict[str, Path], domain: tuple[str, str] | None, task_scopes: Sequence[str],
+    session_key: str,
+) -> dict[str, Path | bytes]:
+    files: dict[str, Path | bytes] = {}
+    domains = [domain] if domain else []
+    domains.extend(("task", scope) for scope in task_scopes)
+    for kind, scope in domains:
+        directory = land[MEMORY_STATE_DB_KEY].parent / SESSION_DOMAIN_DIRS[kind] / scope
+        owner = session_key if kind == "task" else ""
+        for name, source in _private_memory_files(land, directory, owner, domain).items():
+            files[f"domain/{kind}/{scope}/memory/{name}"] = source
+    return files
+
+
+def _tasks_by_session(owners: dict[str, str]) -> dict[str, list[str]]:
+    result: dict[str, list[str]] = {}
+    for scope, key in sorted(owners.items()):
+        result.setdefault(key, []).append(scope)
+    return result
+
+
+def _encode_memory_file(source: Path | bytes) -> str:
+    """Never export a partial memory domain when a snapshot or a note cannot be read."""
+    if isinstance(source, bytes):
+        return base64.b64encode(source).decode("ascii")
+    try:
+        return _encode_file(source)
+    except (OSError, sqlite3.Error) as exc:
+        raise ValueError("bundle_memory_unreadable") from exc
+
+
+def _shared_memory_key(rel: str) -> str:
+    """Only a private domain file can be shared between the two scopes."""
+    parts = PurePosixPath(rel).parts
+    if (
+        len(parts) not in (7, 8)
+        or parts[0] != SESSION_ROOT
+        or parts[2] != "domain"
+        or parts[3] not in SESSION_DOMAIN_DIRS
+        or parts[5] != "memory"
+        or not group_scope_name_ok(parts[4])
+    ):
+        raise ValueError(f"invalid shared memory entry: {rel}")
+    return "/".join((MEMORY_DIR_ROOT, SESSION_DOMAIN_DIRS[parts[3]], parts[4], *parts[6:]))
 
 
 def _collect_session_entries(
-    root: Path, session_keys: Sequence[str], workspace_keys: Sequence[str] | None = None
+    root: Path, session_keys: Sequence[str], workspace_keys: Sequence[str] | None = None,
+    *, modes: dict[str, str] | None = None, task_owners: dict[str, str] | None = None,
+    memory_entries: dict[str, str] | None = None,
 ) -> tuple[dict[str, str], list[str]]:
     """按会话分组收：转录、渠道注册表条目、对应记忆域（含 dream 水位）、群成员映射、
     附件与节点投递行。会话工作目录是唯一按会话单独勾选的一项：它装着群收件箱这类
@@ -615,6 +736,10 @@ def _collect_session_entries(
     entries: dict[str, str] = {}
     skipped: list[str] = []
     registry = _read_external_registry(root)
+    if modes is None:
+        modes = memory_sync_settings.read_session_modes(_memory_sync_path(root))
+    land = _memory_landing_paths(root)
+    tasks = _tasks_by_session(task_owners if task_owners is not None else _task_memory_owners(root))
     wanted_workspaces = {str(item or "").strip() for item in list(workspace_keys or [])}
     for raw_key in list(session_keys or []):
         session_key = str(raw_key or "").strip()
@@ -627,6 +752,7 @@ def _collect_session_entries(
         entries[f"{prefix}/session.json"] = _encode_json(
             {
                 "session_key": session_key,
+                "memory_sync_mode": modes.get(session_key, memory_sync_settings.MODE_INHERIT),
                 "domain_kind": domain[0] if domain else "",
                 "domain_scope": domain[1] if domain else "",
                 # 导入侧靠这一行知道历史里的地址是哪个项目写的：正文不改写，只提示。
@@ -640,8 +766,14 @@ def _collect_session_entries(
             entries[f"{prefix}/registry.json"] = _encode_json(
                 {"session_key": session_key, "entry": entry}
             )
-        if domain is not None:
-            _collect_session_domain_entries(root, prefix, domain, entries, skipped)
+        files = _session_memory_files(land, domain, tasks.get(session_key, []), session_key)
+        for name, source in files.items():
+            rel = f"{prefix}/{name}"
+            shared = (memory_entries or {}).get(_shared_memory_key(rel))
+            if shared is not None:
+                entries[rel] = shared
+            else:
+                entries[rel] = _encode_memory_file(source)
         members = _session_members_path(root, session_key)
         if members.is_file():
             _encode_or_skip(members, f"{prefix}/members.json", entries, skipped)
@@ -675,6 +807,8 @@ def session_inventory(root: Path, session_keys: Sequence[str]) -> list[dict[str,
     不进 `bytes` 这一档。sqlite 条目按磁盘原样计，导出时走在线快照，实际字节可能略差一点。
     """
     registry = _read_external_registry(root)
+    land = _memory_landing_paths(root)
+    tasks = _tasks_by_session(_task_memory_owners(root))
     items: list[dict[str, Any]] = []
     for raw_key in list(session_keys or []):
         session_key = str(raw_key or "").strip()
@@ -690,23 +824,10 @@ def session_inventory(root: Path, session_keys: Sequence[str]) -> list[dict[str,
             files += 1
             total += transcript.stat().st_size
         domain = _session_domain_target(session_key, entry)
-        if domain is not None:
-            kind, scope = domain
-            base = _workspace_anchor(root) / "memory" / SESSION_DOMAIN_DIRS[kind] / scope / "memory"
-            if base.is_dir():
-                for name in SESSION_DOMAIN_FILES:
-                    path = base / name
-                    if path.is_file():
-                        files += 1
-                        total += path.stat().st_size
-                for dirname in ("notes", "index"):
-                    directory = base / dirname
-                    if not directory.is_dir():
-                        continue
-                    for child in sorted(directory.iterdir()):
-                        if child.is_file() and child.suffix == ".md":
-                            files += 1
-                            total += child.stat().st_size
+        domain_files = _session_memory_files(land, domain, tasks.get(session_key, []), session_key)
+        files += len(domain_files)
+        for source in domain_files.values():
+            total += len(source) if isinstance(source, bytes) else source.stat().st_size
         members = _session_members_path(root, session_key)
         if members.is_file():
             files += 1
@@ -768,6 +889,34 @@ def _read_session_manifests(entries: dict[str, str], rels: Sequence[str]) -> dic
     return manifests
 
 
+def _import_memory_modes(
+    entries: dict[str, str], rels: list[str], manifests: dict[str, dict[str, Any]],
+) -> dict[str, str]:
+    """A session carries one mode. Memory carries the set of known source session keys."""
+    modes: dict[str, str] = {}
+    if MEMORY_SYNC_KEY in rels:
+        payload = json.loads(base64.b64decode(entries[MEMORY_SYNC_KEY], validate=True))
+        if not isinstance(payload, dict) or not isinstance(payload.get("sessions"), dict):
+            raise ValueError("invalid memory local-sync settings")
+        modes.update(payload["sessions"])
+    for stem, manifest in manifests.items():
+        if "memory_sync_mode" not in manifest:
+            continue  # A legacy bundle gives no instruction about target permissions.
+        key = manifest["session_key"]
+        mode = manifest["memory_sync_mode"]
+        if (
+            not isinstance(key, str)
+            or _session_safe_stem(key) != stem
+            or (key in modes and modes[key] != mode)
+        ):
+            raise ValueError("inconsistent memory local-sync settings")
+        modes[key] = mode
+    for key, mode in modes.items():
+        if not key or key.strip() != key or not isinstance(mode, str) or mode not in memory_sync_settings.MODES:
+            raise ValueError("invalid memory local-sync mode")
+    return modes
+
+
 def _safe_session_join(base: Path, parts: Sequence[str], rel: str) -> Path:
     for part in parts:
         if part in {"", ".", ".."} or "/" in part or "\\" in part or ":" in part:
@@ -775,7 +924,9 @@ def _safe_session_join(base: Path, parts: Sequence[str], rel: str) -> Path:
     return base.joinpath(*parts)
 
 
-def _session_entry_target(root: Path, rel: str, manifests: dict[str, dict[str, Any]]) -> Path:
+def _session_entry_target(
+    root: Path, rel: str, manifests: dict[str, dict[str, Any]], memory_land: dict[str, Path],
+) -> Path:
     parts = PurePosixPath(str(rel).replace("\\", "/")).parts
     if len(parts) < 2 or parts[0] != SESSION_ROOT:
         raise ValueError(f"unsupported session bundle path: {rel}")
@@ -786,12 +937,9 @@ def _session_entry_target(root: Path, rel: str, manifests: dict[str, dict[str, A
     if sub == "transcript.jsonl":
         return _session_transcript_path(root, session_key)
     if sub == "domain":
-        if len(parts) < 7 or parts[3] not in SESSION_DOMAIN_DIRS or parts[5] != "memory":
-            raise ValueError(f"unsupported session bundle path: {rel}")
-        if not group_scope_name_ok(parts[4]):
-            raise ValueError(f"unsafe session bundle path rejected: {rel}")
-        base = _workspace_anchor(root) / "memory" / SESSION_DOMAIN_DIRS[parts[3]] / parts[4] / "memory"
-        return _safe_session_join(base, parts[6:], rel)
+        key = _shared_memory_key(rel)
+        logical_root = f"{MEMORY_DIR_ROOT}/{SESSION_DOMAIN_DIRS[parts[3]]}"
+        return _isolated_memory_entry_target(memory_land, key, logical_root)
     if sub == "members.json":
         return _session_members_path(root, session_key)
     if sub == "workspace":
@@ -1071,15 +1219,17 @@ def _workspace_anchor(root: Path) -> Path:
 
 
 def _memory_landing_paths(root: Path) -> dict[str, Path]:
-    """记忆面在这台机器上的四个落点，键就是包内逻辑名。"""
+    """目标机的全局路径也决定私有域各自工作区内的相对布局。"""
     anchor = _workspace_anchor(root)
     memory_file = MEMORY_MIRROR_KEY
     notes_dir = MEMORY_NOTES_KEY
+    dream_state = MEMORY_DREAM_KEY
     try:
         # 清单缺失或读不动都回默认值：导入要能在还没走完解锁/种子流程的新设备上跑。
         settings = load_tool_settings_from_manifest(anchor, MEMORY_TOOL_NAME, MemoryRuntimeSettings)
         memory_file = str(settings.document.memory_file or "").strip() or memory_file
         notes_dir = str(settings.document.notes_dir or "").strip() or notes_dir
+        dream_state = str(settings.dream.state_file or "").strip() or dream_state
     except Exception:
         pass
     return {
@@ -1087,6 +1237,7 @@ def _memory_landing_paths(root: Path) -> dict[str, Path]:
         MEMORY_STATE_DB_KEY: anchor / MEMORY_STATE_DB_KEY,
         MEMORY_NOTES_KEY: anchor / notes_dir,
         MEMORY_INDEX_KEY: anchor / MEMORY_INDEX_KEY,
+        MEMORY_DREAM_KEY: anchor / dream_state,
     }
 
 
@@ -1182,7 +1333,7 @@ def _envelope_scopes(envelope: dict[str, Any]) -> tuple[str, ...]:
         allowed = V4_BUNDLE_SCOPES
     elif version < SCOPES_BUNDLE_VERSION:
         allowed = V6_BUNDLE_SCOPES
-    elif version < SESSIONS_BUNDLE_VERSION:
+    elif version < LEGACY_SESSIONS_BUNDLE_VERSION:
         allowed = V7_BUNDLE_SCOPES
     else:
         allowed = BUNDLE_SCOPES
@@ -1200,54 +1351,28 @@ def _collect_config_entries(workspace: Path, skipped: list[str]) -> dict[str, st
     return entries
 
 
-def _isolated_memory_base(root: Path, logical_root: str) -> Path:
-    return _workspace_anchor(root) / logical_root
+def _all_memory_modes(root: Path, overrides: dict[str, str], owners: dict[str, str]) -> dict[str, str]:
+    """An inherited source mode clears a stale target override only for a known source session."""
+    from g3ku.session.manager import SessionManager
+
+    keys = set(_read_external_registry(root)) | set(owners.values())
+    workspace = _workspace_anchor(root)
+    if (workspace / SESSION_ROOT).is_dir():
+        keys.update(row["key"] for row in SessionManager(workspace).list_sessions() if row.get("key"))
+    return dict.fromkeys(sorted(keys), memory_sync_settings.MODE_INHERIT) | overrides
 
 
-def _collect_isolated_memory_entries(
-    root: Path, logical_root: str, skipped: list[str]
+def _collect_memory_entries(
+    root: Path, *, modes: dict[str, str] | None = None,
+    task_owners: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    """隔离记忆面：每个群/DM 根下的 mirror、sqlite、notes、index。
-
-    队列/ops/review_state、worker lock 与 `.bak` 漂移取证都不进包——它们是运行时状态，
-    不是记忆内容。
-    """
-    base = _isolated_memory_base(root, logical_root)
-    if not base.is_dir():
-        return {}
-    entries: dict[str, str] = {}
-    for scope_dir in sorted(base.iterdir(), key=lambda item: item.name):
-        if not scope_dir.is_dir() or scope_dir.is_symlink() or not group_scope_name_ok(scope_dir.name):
-            continue
-        memory_dir = scope_dir / MEMORY_DIR_ROOT
-        prefix = f"{logical_root}/{scope_dir.name}"
-        mirror = memory_dir / ISOLATED_MEMORY_MIRROR_NAME
-        if mirror.is_file():
-            _encode_or_skip(mirror, f"{prefix}/{ISOLATED_MEMORY_MIRROR_NAME}", entries, skipped)
-        store = memory_dir / ISOLATED_MEMORY_STATE_DB_NAME
-        if store.is_file():
-            _encode_or_skip(store, f"{prefix}/{ISOLATED_MEMORY_STATE_DB_NAME}", entries, skipped)
-        for dirname in ISOLATED_MEMORY_NOTE_DIRS:
-            directory = memory_dir / dirname
-            if not directory.is_dir():
-                continue
-            for child in sorted(directory.iterdir()):
-                if child.is_file() and child.suffix in MEMORY_NOTE_SUFFIXES:
-                    _encode_or_skip(child, f"{prefix}/{dirname}/{child.name}", entries, skipped)
-    return entries
-
-
-def _collect_memory_entries(root: Path, skipped: list[str]) -> dict[str, str]:
     land = _memory_landing_paths(root)
     persona_note_name = note_file_name(PERSONA_NOTE_REF)
     entries: dict[str, str] = {}
     for key in (MEMORY_MIRROR_KEY, MEMORY_STATE_DB_KEY):
         path = land[key]
         if path.is_file():
-            _encode_or_skip(path, key, entries, skipped)
-    if MEMORY_STATE_DB_KEY not in entries:
-        # 没有记忆库的"记忆面"会导出一份空知识，导入方却按整包替换理解它。
-        raise ValueError("bundle_memory_store_missing")
+            entries[key] = _encode_memory_file(path)
     for key in (MEMORY_NOTES_KEY, MEMORY_INDEX_KEY):
         directory = land[key]
         if not directory.is_dir():
@@ -1257,9 +1382,31 @@ def _collect_memory_entries(root: Path, skipped: list[str]) -> dict[str, str]:
             if child.name == persona_note_name:
                 continue
             if child.is_file() and child.suffix in MEMORY_NOTE_SUFFIXES:
-                _encode_or_skip(child, f"{key}/{child.name}", entries, skipped)
-    for logical_root in ISOLATED_MEMORY_ROOTS:
-        entries.update(_collect_isolated_memory_entries(root, logical_root, skipped))
+                entries[f"{key}/{child.name}"] = _encode_memory_file(child)
+    if task_owners is None:
+        task_owners = _task_memory_owners(root)
+    registry = _read_external_registry(root) if task_owners else {}
+    for kind, dirname in SESSION_DOMAIN_DIRS.items():
+        logical_root = f"{MEMORY_DIR_ROOT}/{dirname}"
+        base = land[MEMORY_STATE_DB_KEY].parent / dirname
+        if not base.is_dir() or base.is_symlink():
+            continue
+        for directory in sorted(base.iterdir()):
+            if not group_scope_name_ok(directory.name):
+                continue
+            owner = task_owners.get(directory.name, "") if kind == "task" else ""
+            domain = _session_domain_target(owner, registry.get(owner)) if owner else None
+            files = _private_memory_files(land, directory, owner, domain)
+            for name, source in files.items():
+                entries[f"{logical_root}/{directory.name}/{name}"] = _encode_memory_file(source)
+    if modes is None:
+        modes = memory_sync_settings.read_session_modes(_memory_sync_path(root))
+    # A session can be isolated before the first memory is ever written.
+    if not modes and not any(rel.endswith("/memory_state.sqlite3") for rel in entries):
+        raise ValueError("bundle_memory_store_missing")
+    all_modes = _all_memory_modes(root, modes, task_owners)
+    if all_modes:
+        entries[MEMORY_SYNC_KEY] = _encode_json({"version": 1, "sessions": all_modes})
     return entries
 
 
@@ -1377,6 +1524,8 @@ def _collect_entries(
     resource_selection: dict[str, list[str]] | None = None,
     progress: ProgressReport = _noop_progress,
     skipped: list[str] | None = None,
+    modes: dict[str, str] | None = None,
+    task_owners: dict[str, str] | None = None,
 ) -> dict[str, str]:
     skipped = skipped if skipped is not None else []
     entries: dict[str, str] = {}
@@ -1384,7 +1533,7 @@ def _collect_entries(
         entries.update(_collect_config_entries(workspace, skipped))
         progress("collect", len(entries), 0)
     if SCOPE_MEMORY in scopes:
-        entries.update(_collect_memory_entries(workspace, skipped))
+        entries.update(_collect_memory_entries(workspace, modes=modes, task_owners=task_owners))
         progress("collect", len(entries), 0)
     if SCOPE_PERSONA in scopes:
         entries.update(_collect_persona_entries(workspace, skipped))
@@ -1587,8 +1736,14 @@ def export_bundle(
     stamp = _stamp()
     created_at = _now_iso()
     skipped: list[str] = []
+    modes = {}
+    task_owners = {}
+    if SCOPE_MEMORY in clean_scopes or SCOPE_SESSIONS in clean_scopes:
+        modes = memory_sync_settings.read_session_modes(_memory_sync_path(root))
+        task_owners = _task_memory_owners(root)
     entries = _collect_entries(
-        root, clean_scopes, resource_selection=selection, progress=report, skipped=skipped
+        root, clean_scopes, resource_selection=selection, progress=report, skipped=skipped,
+        modes=modes, task_owners=task_owners,
     )
     if SCOPE_CONFIG in clean_scopes:
         policy = _collect_governance_policy(
@@ -1598,7 +1753,8 @@ def export_bundle(
             entries[GOVERNANCE_POLICY_KEY] = policy
     if SCOPE_SESSIONS in clean_scopes:
         session_entries, session_skipped = _collect_session_entries(
-            root, session_keys, session_workspace_keys
+            root, session_keys, session_workspace_keys,
+            modes=modes, task_owners=task_owners, memory_entries=entries,
         )
         entries.update(session_entries)
         skipped.extend(session_skipped)
@@ -1607,6 +1763,17 @@ def export_bundle(
         "workspace_label": root.name,
         "entries": entries,
     }
+    if SCOPE_MEMORY in clean_scopes and SCOPE_SESSIONS in clean_scopes:
+        # 两面都可以单独导入。同一个域在包内只保存一份快照，展开时由域名反推唯一来源。
+        shared = [
+            rel for rel in session_entries
+            if PurePosixPath(rel).parts[2] == "domain" and _shared_memory_key(rel) in entries
+        ]
+        if shared:
+            payload["shared_memory_entries"] = shared
+            payload["entries"] = entries.copy()
+            for rel in shared:
+                del payload["entries"][rel]
     if SCOPE_CONFIG in clean_scopes:
         # 只带记忆或人设的包不必再拷一份主密钥：那面根本不动密钥，少一份副本就少一个泄漏面。
         payload["master_key"] = master_key
@@ -1618,18 +1785,18 @@ def export_bundle(
             progress=report,
         )
     )
-    has_new_scopes = (
-        SCOPE_RESOURCES in clean_scopes
-        or SCOPE_OUTPUT in clean_scopes
-        or SCOPE_SESSIONS in clean_scopes
-    )
+    version = COMPRESSED_BUNDLE_VERSION
+    if SCOPE_RESOURCES in clean_scopes or SCOPE_OUTPUT in clean_scopes:
+        version = SCOPES_BUNDLE_VERSION
+    if SCOPE_SESSIONS in clean_scopes or MEMORY_SYNC_KEY in entries or any(
+        rel.startswith(("memory/sessions/", "memory/tasks/"))
+        or (rel.startswith("memory/") and rel.endswith("/dream_state.json"))
+        for rel in entries
+    ):
+        version = SESSIONS_BUNDLE_VERSION
     envelope = {
         "kind": BUNDLE_KIND,
-        "version": (
-            SESSIONS_BUNDLE_VERSION
-            if SCOPE_SESSIONS in clean_scopes
-            else (SCOPES_BUNDLE_VERSION if has_new_scopes else COMPRESSED_BUNDLE_VERSION)
-        ),
+        "version": version,
         # 格式版本决定能不能读，程序版本只用于对照：跨设备排障时"两端构建不一致"
         # 是最常见的原因，光靠 version 字段查不出来。
         "app_version": __version__,
@@ -1765,6 +1932,19 @@ def _decrypt_payload(
         raise ValueError("invalid config bundle payload") from exc
     if not isinstance(payload, dict):
         raise ValueError("invalid config bundle payload")
+    shared = payload.get("shared_memory_entries", [])
+    if not isinstance(shared, list):
+        raise ValueError("invalid config bundle shared memory entries")
+    if shared and not {SCOPE_MEMORY, SCOPE_SESSIONS}.issubset(_envelope_scopes(envelope)):
+        raise ValueError("invalid config bundle shared memory scopes")
+    for rel in shared:
+        entries = payload.get("entries")
+        if not isinstance(entries, dict) or not isinstance(rel, str):
+            raise ValueError("invalid shared memory entry")
+        source = _shared_memory_key(rel)
+        if source not in entries or rel in entries:
+            raise ValueError(f"invalid shared memory entry: {rel}")
+        entries[rel] = entries[source]
     return payload
 
 
@@ -1778,7 +1958,7 @@ def _safe_relative_path(rel: str) -> PurePosixPath:
     return PurePosixPath(*parts)
 
 
-def _isolated_memory_entry_target(root: Path, rel: str, logical_root: str) -> Path:
+def _isolated_memory_entry_target(land: dict[str, Path], rel: str, logical_root: str) -> Path:
     """隔离记忆逻辑名 → 本机落点；只认固定布局，scope 与文件名都必须安全。"""
     parts = PurePosixPath(rel).parts
     expected_prefix = PurePosixPath(logical_root).parts
@@ -1788,28 +1968,33 @@ def _isolated_memory_entry_target(root: Path, rel: str, logical_root: str) -> Pa
     if not group_scope_name_ok(scope):
         raise ValueError(f"unsafe isolated memory bundle path rejected: {rel}")
     rest = parts[len(expected_prefix) + 1 :]
-    base = _isolated_memory_base(root, logical_root) / scope / MEMORY_DIR_ROOT
-    if len(rest) == 1 and rest[0] in {
-        ISOLATED_MEMORY_MIRROR_NAME,
-        ISOLATED_MEMORY_STATE_DB_NAME,
-    }:
-        return base / rest[0]
-    if (
+    directory = land[MEMORY_STATE_DB_KEY].parent / expected_prefix[1] / scope
+    if len(rest) == 1 and (
+        rest[0] in SESSION_DOMAIN_FILES
+        or (logical_root == f"memory/{TASK_MEMORY_DIRNAME}" and rest[0] == TASK_ORIGIN_NAME)
+    ):
+        target = _domain_path(land, directory, rest[0])
+    elif (
         len(rest) == 2
         and rest[0] in ISOLATED_MEMORY_NOTE_DIRS
-        and rest[1] not in {"", ".", ".."}
         and PurePosixPath(rest[1]).suffix in MEMORY_NOTE_SUFFIXES
     ):
-        return base / rest[0] / rest[1]
-    raise ValueError(f"unsupported isolated memory bundle path: {rel}")
+        target = _safe_session_join(_domain_path(land, directory, rest[0]), rest[1:], rel)
+    else:
+        raise ValueError(f"unsupported isolated memory bundle path: {rel}")
+    if directory.is_symlink() or directory.parent.is_symlink() or not target.resolve().is_relative_to(directory.resolve()):
+        raise ValueError(f"unsafe isolated memory bundle path rejected: {rel}")
+    return target
 
 
-def _memory_entry_target(land: dict[str, Path], rel: str, *, root: Path) -> Path:
+def _memory_entry_target(land: dict[str, Path], rel: str) -> Path:
     """包内逻辑名 → 这台机器的落点；路径由本机清单算，所以不跟包里的字节走。"""
     for logical_root in ISOLATED_MEMORY_ROOTS:
         if rel.startswith(f"{logical_root}/"):
-            return _isolated_memory_entry_target(root, rel, logical_root)
+            return _isolated_memory_entry_target(land, rel, logical_root)
     for key, base in land.items():
+        if key == MEMORY_DREAM_KEY:
+            continue
         if rel == key:
             if key in (MEMORY_NOTES_KEY, MEMORY_INDEX_KEY):
                 raise ValueError(f"memory bundle entry must name a file: {rel}")
@@ -1902,7 +2087,7 @@ def _entry_targets(
         pure = _safe_relative_path(rel)
         scope = _entry_scope(str(pure))
         if scope == SCOPE_MEMORY:
-            target = _memory_entry_target(memory_land, str(pure), root=root)
+            target = _memory_entry_target(memory_land, str(pure))
         elif scope == SCOPE_PERSONA:
             target = _persona_entry_target(persona_land, str(pure))
         elif scope == SCOPE_STICKERS:
@@ -1912,7 +2097,7 @@ def _entry_targets(
         elif scope == SCOPE_OUTPUT:
             target = _output_entry_target(output_land, str(pure))
         elif scope == SCOPE_SESSIONS:
-            target = _session_entry_target(root, str(pure), manifests)
+            target = _session_entry_target(root, str(pure), manifests, memory_land)
         else:
             target = root.joinpath(*pure.parts)
         targets[str(pure)] = target
@@ -2327,11 +2512,23 @@ def import_bundle(
     config_skipped = [rel for rel in applied_rels if _is_retired_config_entry(rel)]
     session_special_rels = [rel for rel in applied_rels if _is_session_special(rel)]
     session_manifests = _read_session_manifests(all_entries, session_special_rels)
+    if SCOPE_SESSIONS in clean_scopes and int(envelope["version"]) >= SESSIONS_BUNDLE_VERSION:
+        # 缺少开关时按默认权限恢复，可能使隔离的会话重新取得全局访问权。
+        session_stems = {
+            PurePosixPath(rel).parts[1] for rel in applied_rels
+            if rel.startswith(f"{SESSION_ROOT}/")
+        }
+        if any("memory_sync_mode" not in session_manifests.get(stem, {}) for stem in session_stems):
+            raise ValueError("config bundle missing session memory mode")
+    modes = _import_memory_modes(all_entries, applied_rels, session_manifests)
+    sync_path = _memory_sync_path(root)
+    shared = set(payload.get("shared_memory_entries", ())) if SCOPE_MEMORY in clean_scopes else set()
     file_rels = [
         rel
         for rel in applied_rels
         if not _is_retired_config_entry(rel)
-        and rel != GOVERNANCE_POLICY_KEY
+        and rel not in (GOVERNANCE_POLICY_KEY, MEMORY_SYNC_KEY)
+        and rel not in shared
         and not _is_session_special(rel)
     ]
     entries = {rel: all_entries[rel] for rel in file_rels}
@@ -2353,6 +2550,8 @@ def import_bundle(
         for rel, source in targets.items()
         if _entry_scope(rel) not in {SCOPE_PERSONA, SCOPE_STICKERS, SCOPE_RESOURCES, SCOPE_OUTPUT}
     }
+    if modes:
+        backup_sources[MEMORY_SYNC_KEY] = sync_path
     if SCOPE_PERSONA in clean_scopes:
         backup_sources.update(_persona_backup_sources(root))
     if sticker_apply:
@@ -2374,6 +2573,8 @@ def import_bundle(
         if output_apply:
             _apply_output_scope(root)
         _write_entries(entries, targets, progress=base_report)
+        if modes:
+            memory_sync_settings.restore_session_modes(sync_path, modes)
         if SCOPE_PERSONA in clean_scopes:
             _clean_persona_face(persona_land, entries)
         if SCOPE_CONFIG in clean_scopes:
@@ -2383,7 +2584,15 @@ def import_bundle(
             )
     except Exception:
         _restore_backup(backup_root, backup_sources, backed_up)
+        # 新建的私有库和权限文件没有旧副本，回滚时一并移除。
+        for rel in backup_sources.keys() - set(backed_up):
+            if _entry_scope(rel) == SCOPE_MEMORY or (
+                _entry_scope(rel) == SCOPE_SESSIONS and PurePosixPath(rel).parts[2] == "domain"
+            ):
+                backup_sources[rel].unlink(missing_ok=True)
         raise
+    if MEMORY_SYNC_KEY in applied_rels:
+        targets[MEMORY_SYNC_KEY] = sync_path
     # 策略是往活治理库里合并，不是覆盖文件：文件已经落盘，合并失败只记账不回滚整包。
     policy_result: dict[str, Any] = {}
     if GOVERNANCE_POLICY_KEY in applied_rels:

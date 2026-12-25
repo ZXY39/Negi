@@ -3475,8 +3475,7 @@ def _runtime_memory_manager(scope: str = ''):
     agent = get_agent()
     raw_key = str(scope or '').strip()
     if raw_key.split(':', 1)[0] in {'session', 'group', 'dm', 'task'} and ':' in raw_key:
-        # 域键（`session:<key>` / `group:<scope>` / `dm:<scope>` / `task:<id>`）与管理面
-        # 新的域目录同一套写法；裸作用域键仍走旧解析。
+        # 旧 task: 键也走域校验并返回 404，防止错误地回落到全局记忆。
         return _runtime_memory_manager_for_domain(raw_key)
     normalized_scope = _memory_normalize_scope(scope)
     if normalized_scope:
@@ -3514,7 +3513,7 @@ def _memory_router():
 
 def _memory_domain_key_is_wellformed(domain_key: Any) -> bool:
     kind, sep, raw = str(domain_key or '').strip().partition(':')
-    return bool(sep) and kind in {'session', 'group', 'dm', 'task'} and bool(raw.strip())
+    return bool(sep) and kind in {'session', 'group', 'dm'} and bool(raw.strip())
 
 
 def _runtime_memory_manager_for_domain(
@@ -3525,7 +3524,7 @@ def _runtime_memory_manager_for_domain(
 ):
     """按域键取管理器；未知域回 404，不回落到全局。
 
-    `allow_missing=True` 供浏览面读道使用：域键写得对、但这个会话/任务还没有私有记忆
+    `allow_missing=True` 供浏览面读道使用：域键写得对、但这个会话还没有私有记忆
     （目录没落盘）时返回 None，由调用方回空列表——选一个空域不是错误。
     """
     key = str(domain_key or '').strip()
@@ -3543,12 +3542,7 @@ def _runtime_memory_manager_for_domain(
 
 
 async def _memory_domain_catalog(*, with_previews: bool = True) -> list[dict[str, Any]]:
-    """记忆域目录：全局 + 外部私聊 / 本地会话 / 群会话 / 任务。
-
-    只读列举：不建 manager、不起 worker。标题与预览复用 CEO 会话目录那一份，
-    任务取任务大厅的标题与更新时间。聚合读面每几秒就要跑一次，它传
-    `with_previews=False` 跳过会话目录与任务大厅那两次重活。
-    """
+    """全局与各会话私有域。聚合读取时跳过预览，避免频繁读取目录。"""
     from g3ku.runtime.memory_scope_router import DOMAIN_GLOBAL, DOMAIN_PRIVATE
 
     agent = get_agent()
@@ -3582,49 +3576,21 @@ async def _memory_domain_catalog(*, with_previews: bool = True) -> list[dict[str
         key = str((row or {}).get('key') or '').strip()
         if key.startswith('web:'):
             local_session_keys.append(key)
-    task_rows: list[dict[str, Any]] = []
-    if with_previews:
-        try:
-            service = _service()
-            tasks = await asyncio.to_thread(service.query_service.get_tasks, None, 'all')
-            for item in list(tasks or []):
-                payload = item.model_dump(mode='json') if hasattr(item, 'model_dump') else dict(item or {})
-                if str(payload.get('task_id') or '').strip():
-                    task_rows.append(payload)
-        except Exception:
-            task_rows = []
-    domains = list(
-        router.list_domains(
-            session_keys=local_session_keys,
-            task_ids=[str(row.get('task_id') or '') for row in task_rows],
-        )
-        or []
-    )
-    task_titles = {
-        str(row.get('task_id') or '').strip(): str(row.get('title') or row.get('goal') or '').strip()
-        for row in task_rows
-    }
-    task_updated = {
-        str(row.get('task_id') or '').strip(): str(row.get('updated_at') or '').strip()
-        for row in task_rows
-    }
+    domains = router.list_domains(session_keys=local_session_keys)
     enriched: list[dict[str, Any]] = []
     for domain in domains:
         session_key = str(domain.get('session_key') or '').strip()
-        task_id = str(domain.get('task_id') or '').strip()
         preview = previews.get(session_key) or {}
         title = str(domain.get('title') or '').strip()
         if session_key and preview.get('title'):
             title = str(preview.get('title') or '').strip() or title
-        if task_id and task_titles.get(task_id):
-            title = task_titles[task_id]
         enriched.append(
             {
                 **domain,
                 'domain': str(domain.get('domain') or DOMAIN_PRIVATE),
                 'title': title or str(domain.get('domain_key') or ''),
                 'preview_text': str(preview.get('preview_text') or '').strip(),
-                'updated_at': str(preview.get('updated_at') or task_updated.get(task_id) or '').strip(),
+                'updated_at': str(preview.get('updated_at') or '').strip(),
             }
         )
     return enriched
@@ -3632,7 +3598,7 @@ async def _memory_domain_catalog(*, with_previews: bool = True) -> list[dict[str
 
 @router.get('/memory/domains')
 async def get_memory_domains():
-    """记忆域目录：查看记忆的「选择会话或任务」弹窗与聚合读面共用。"""
+    """记忆域目录：查看记忆的「选择会话」弹窗与聚合读面共用。"""
     return {'ok': True, 'items': await _memory_domain_catalog()}
 
 

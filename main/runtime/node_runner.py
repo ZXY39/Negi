@@ -4028,11 +4028,6 @@ class NodeRunner:
                 if callable(getattr(self, '_memory_notice_provider', None))
                 else None
             ),
-            'task_memory_notice_provider': (
-                (lambda **kwargs: self._memory_notice_provider(task=task, node=node, task_domain=True, **kwargs))
-                if callable(getattr(self, '_memory_notice_provider', None))
-                else None
-            ),
             # 控制台操作的一次性通知：节点只收工具/skill 的全局动作，按游标取增量。
             'operator_action_supplier': (
                 (lambda **kwargs: self._operator_action_supplier(task=task, **kwargs))

@@ -31,7 +31,7 @@ class MemoryUpdateTool(Tool):
             "but it targets one area: the resident block (plain language, no ids) or retired memories "
             "(ids from memory_search's `retired_memory_id`). Fill at least one side; when both need a "
             "change, make two calls. Say in plain language what should be remembered, revised or "
-            "forgotten. Optional scope: global for shared memory or private for this session or task. "
+            "forgotten. Optional scope: global for shared memory or private for the originating session. Tasks share that session’s private memory. "
             "Omit scope to let the memory agent choose. When isolated, every change stays private, "
             "even if you request global. An id whose "
             "memory already came back to the resident block is queued as an ordinary resident request. "
@@ -100,9 +100,6 @@ class MemoryUpdateTool(Tool):
         try:
             if manager is getattr(view, "local_manager", None):
                 return SCOPE_GLOBAL, SCOPE_GLOBAL
-            task_key = str(getattr(view, "task_domain_key", "") or "")
-            if task_key and manager is view.task_domain_manager():
-                return SCOPE_PRIVATE, f"task:{getattr(view, 'task_id', '')}"
             if manager is view.session_domain_manager():
                 private_kind = str(getattr(view, "private_kind", "") or "")
                 private_key = str(getattr(view, "private_key", "") or "")

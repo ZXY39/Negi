@@ -676,7 +676,6 @@ class ReActToolLoop:
                         include_local=bool(scope_meta.get('includes_local', True)),
                         isolated_kind=str(scope_meta.get('kind') or ''),
                         private_kind=str(scope_meta.get('private_kind') or ''),
-                        include_task=True,
                     )
 
                 message_history = project_memory(message_history)
@@ -807,7 +806,6 @@ class ReActToolLoop:
                 operator_actions_provider=runtime_context.get('operator_action_supplier'),
                 memory_notice_provider=runtime_context.get('memory_notice_provider'),
                 group_memory_notice_provider=runtime_context.get('group_memory_notice_provider'),
-                task_memory_notice_provider=runtime_context.get('task_memory_notice_provider'),
             )
             selected_skill_ids = self._normalized_name_list(
                 [
@@ -4540,7 +4538,6 @@ class ReActToolLoop:
         operator_actions_provider: Any = None,
         memory_notice_provider: Any = None,
         group_memory_notice_provider: Any = None,
-        task_memory_notice_provider: Any = None,
     ) -> list[dict[str, Any]]:
         """一次性提示：落在本轮历史末尾，投过就不再投。skill 与合同增量共用一条。
 
@@ -4568,7 +4565,6 @@ class ReActToolLoop:
             operator_actions_provider=operator_actions_provider,
             memory_provider=memory_notice_provider,
             group_memory_provider=group_memory_notice_provider,
-            task_memory_provider=task_memory_notice_provider,
             survived_process_notices=survived_notices,
         )
         if message is None:

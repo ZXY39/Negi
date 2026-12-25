@@ -886,6 +886,12 @@ N801/N802 走 `per-file-ignores`，控制流异常名（`*Requested` / `*Closed`
 闸门。手工跑 format 时若 ruff 0.17.1 报内部错误（退出码 101）而不是列出文件，原因是带 UTF-8 BOM 的
 `.py` 让它的差异渲染 panic；BOM 在 `.py` 里只是编码元数据，去掉不改变 Python 的解码结果。
 
+## Historical Task Memory
+
+`RuntimeBootstrapBridge.init_memory_runtime` runs `g3ku/agent/legacy_task_memory.py` on startup and after bundle restoration. It checks `memory/tasks/` against the runtime SQLite task list or an imported origin marker. Each verified task is merged under worker leases into the private store of the originating session. Conflicting note names and row IDs receive stable replacements. Retired IDs, pending writes and parked requests follow that mapping. Replayed requests are deduplicated by request ID. Existing session facts remain in place. New task writes go directly to that same store.
+
+After a successful merge the original directory moves to `memory/legacy-tasks/` for recovery. Completed task audit files remain there. If a task has no reliable owner, its directory stays offline under `memory/tasks/`. A busy worker, conflicting ownership, invalid data, missing referenced note or insufficient space in the resident block defers that directory. Check startup logs for `Unresolved task memory owner` or `Task memory migration deferred`. Restore the missing mapping or files, or consolidate the destination session's memory, then restart to retry. Full memory exports retain outstanding legacy stores. See `config-and-models.md` under Private Memory And Session Isolation.
+
 ## Memory Queue Workflow
 
 For the queued Markdown memory runtime, the first operator checks should be:

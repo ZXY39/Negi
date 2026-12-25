@@ -611,6 +611,8 @@ test("只勾记忆时确认文案与载荷都按记忆面走", async () => {
     await app.submitConfigBundleImport();
     const confirm = app.confirmCalls.at(-1);
     assert.match(confirm.text, /整体替换当前记忆/);
+    assert.match(confirm.text, /同域的记忆库，其他域保持不变/);
+    assert.match(confirm.text, /隔离设置.*全局记忆读写权限/);
 
     await confirm.onConfirm({ checked: false, value: "local-pass-1" });
     await flush();
