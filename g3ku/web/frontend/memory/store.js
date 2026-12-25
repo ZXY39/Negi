@@ -123,7 +123,7 @@ function ensureMemoryLocalSyncState() {
             error: "",
             items: [],
             draft: {},
-            tab: "dm",
+            tab: "local",
         };
     }
     const state = S.memoryLocalSync;
@@ -132,14 +132,14 @@ function ensureMemoryLocalSyncState() {
     if (typeof state.error !== "string") state.error = "";
     if (!Array.isArray(state.items)) state.items = [];
     if (!state.draft || typeof state.draft !== "object") state.draft = {};
-    if (!["dm", "group"].includes(String(state.tab || ""))) state.tab = "dm";
+    if (!["local", "dm", "group"].includes(String(state.tab || ""))) state.tab = "local";
     return state;
 }
 
 function setMemoryLocalSyncTab(kind) {
     const state = ensureMemoryLocalSyncState();
     const next = String(kind || "").trim();
-    if (!["dm", "group"].includes(next) || state.tab === next) return;
+    if (!["local", "dm", "group"].includes(next) || state.tab === next) return;
     state.tab = next;
     renderMemoryLocalSyncSettings();
 }
@@ -158,7 +158,7 @@ function memoryLocalSyncMode(item) {
         : memoryLocalSyncInitialMode(item);
 }
 
-// 勾选框语义是「隔离」：勾上＝该会话不读本地记忆（后端 mode=disabled）。
+// 勾选框语义是「隔离」：勾上＝该会话不可读写全局记忆（后端 mode=disabled）。
 function memoryLocalSyncChecked(item) {
     const mode = memoryLocalSyncMode(item);
     if (mode === "enabled") return false;
@@ -171,15 +171,18 @@ function memoryLocalSyncDirty() {
     return Object.keys(state.draft || {}).length > 0;
 }
 
+function memoryIsolationMode(item, isolated) {
+    if (isolated === !item.default_enabled) return "inherit";
+    return isolated ? "disabled" : "enabled";
+}
+
 function setMemoryLocalSyncSession(sessionKey, isolated) {
     const state = ensureMemoryLocalSyncState();
     const key = String(sessionKey || "").trim();
     const item = state.items.find((entry) => String(entry?.session_key || "") === key);
     if (!item || state.busy) return;
     const initial = memoryLocalSyncInitialMode(item);
-    let next = "inherit";
-    if (isolated) next = item.default_enabled ? "disabled" : "inherit";
-    else next = item.default_enabled ? "inherit" : "enabled";
+    const next = memoryIsolationMode(item, isolated);
     if (next === initial) delete state.draft[key];
     else state.draft[key] = next;
     renderMemoryLocalSyncSettings();
@@ -215,7 +218,7 @@ async function openMemoryLocalSyncSettings() {
     state.open = true;
     state.items = [];
     state.draft = {};
-    state.tab = "dm";
+    state.tab = "local";
     renderMemoryLocalSyncSettings();
     await loadMemoryLocalSyncSessions();
 }

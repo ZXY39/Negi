@@ -596,6 +596,8 @@ const U = {
     ceoModelPickerList: document.getElementById("ceo-model-picker-list"),
     ceoModelPickerEmpty: document.getElementById("ceo-model-picker-empty"),
     ceoModelModeNote: document.getElementById("ceo-model-mode-note"),
+    ceoMemoryIsolation: document.getElementById("ceo-memory-isolation"),
+    ceoMemoryIsolationStatus: document.getElementById("ceo-memory-isolation-status"),
     ceoComposerUsageBrain: document.getElementById("ceo-context-usage-brain"),
     ceoComposerUsageBrainFill: document.getElementById("ceo-context-usage-brain-fill"),
     ceoComposerUsageBrainRing: document.getElementById("ceo-context-usage-brain-ring"),
@@ -13052,10 +13054,15 @@ async function bootCeoSessions() {
     enterCeoDraftSession();
 }
 
-// 草稿落成真会话：建会话 → 切过去 → 连 websocket。发送与附件两条道共用。
-async function materializeCeoDraftSession() {
-    const payload = await ApiClient.createCeoSession({});
+// 发送、附件和主动开启隔离共用。开启隔离时把尚未发送的草稿带到新会话。
+async function materializeCeoDraftSession(options = {}) {
+    const payload = await ApiClient.createCeoSession(options);
+    const draftId = options.isolate_memory ? activeSessionId() : "";
+    if (draftId && payload.active_session_id) {
+        setCeoComposerDraft(payload.active_session_id, captureCeoComposerDraftFromUi());
+    }
     const nextActiveId = applyCeoSessionsPayload(payload, { preferLocalActive: false });
+    if (draftId && draftId !== nextActiveId) clearCeoComposerDraft(draftId);
     if (!nextActiveId) throw new Error("新建会话没有返回会话号");
     S.ceoDraftSession = false;
     setCeoSessionTab(S.activeSessionFamily, { pin: true });
@@ -16868,7 +16875,7 @@ function bindGlobalOverlays() {
     document.addEventListener("click", (e) => {
         if (!(e.target instanceof Element)) return;
         if (!e.target.closest(".resource-select-shell")) closeResourceSelects();
-        if (!e.target.closest("#ceo-model-mode-panel") && !e.target.closest("#ceo-context-usage-brain") && !e.target.closest(".ceo-inline-edit")) {
+        if (!e.target.closest("#confirm-backdrop") && !e.target.closest("#ceo-model-mode-panel") && !e.target.closest("#ceo-context-usage-brain") && !e.target.closest(".ceo-inline-edit")) {
             closeCeoModelModePanel();
         }
         if (!e.target.closest(".ceo-session-actions.toolbar-dropdown")) closeCeoSessionMenus();
@@ -16882,7 +16889,7 @@ function bindGlobalOverlays() {
         // 排在确认框之后会先关掉下面那张看不见的弹窗，屏幕上仍留着图片窗。
         if (closeMediaViewer()) return;
         if (closeResourceSelects({ restoreFocus: true })) return;
-        if (closeCeoModelModePanel()) {
+        if (!S.confirmState && closeCeoModelModePanel()) {
             U.ceoComposerUsageBrain?.focus?.();
             return;
         }

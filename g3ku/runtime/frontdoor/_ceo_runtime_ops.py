@@ -75,10 +75,12 @@ from g3ku.runtime.external_sessions import (
 )
 from g3ku.runtime.frontdoor import pinned_tool_bundle
 from g3ku.runtime.frontdoor.message_builder import (
+    MEMORY_SNAPSHOT_TEXT_ATTR,
     PERSONA_DIGEST_ATTR,
     _memory_view_for_session,
     memory_snapshot_provenance,
     persona_provenance,
+    refresh_memory_scope_for_fresh_turn,
 )
 from g3ku.runtime.frontdoor.token_preflight_compaction import (
     FrontdoorTokenPreflightResult,
@@ -156,7 +158,6 @@ from g3ku.runtime.web_ceo_sessions import (
     WEB_CEO_IMAGE_UPLOAD_MAX_BYTES,
     actual_request_dir_for_session,
     durable_frontdoor_request_body_messages,
-    fold_internal_prompt_history,
     internal_prompt_kind,
     is_prompt_visible_message,
     persist_frontdoor_actual_request,
@@ -2333,6 +2334,25 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         # 不会发出去的请求体，却和真实发送共用这本消费式台账，投一次就把游标推走，
         # 真正要发的那一跳反而永远拿空。
         runtime_session = getattr(getattr(runtime, "context", None), "session", None)
+        session_key = str(
+            state_for_request.get("session_key") or getattr(getattr(runtime_session, "state", None), "session_key", "")
+        ).strip()
+        loop = getattr(self, "_loop", None)
+        view = _memory_view_for_session(loop, session_key)
+        if runtime_session is not None and getattr(view, "context_signature", ""):
+            # 回合内的工具往返、重试与恢复都能沿用上一份请求，不能只刷新首轮装配。
+            refresh_memory_scope_for_fresh_turn(
+                runtime_session, memory_manager=getattr(loop, "memory_manager", None), memory_view=view
+            )
+            snapshot = CeoMessageBuilder._memory_snapshot_stable_message(
+                getattr(runtime_session, MEMORY_SNAPSHOT_TEXT_ATTR, "") or ""
+            )
+            for field in ("messages", "stable_messages", "frontdoor_live_request_messages"):
+                records = state_for_request.get(field)
+                if records:
+                    state_for_request[field] = CeoMessageBuilder.project_memory_scope(
+                        self._prompt_message_records(records), snapshot=snapshot, view=view
+                    )
         request_messages = (
             self._apply_frontdoor_skill_roster_notice(
                 list(state_for_request.get("messages") or []),
@@ -2525,6 +2545,8 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         return {
             "request_messages": list(request_messages),
             "durable_request_messages": list(durable_request_messages),
+            "memory_scope_signature": str(getattr(view, "context_signature", "") or ""),
+            "memory_session_key": session_key,
             "tool_schemas": list(actual_tool_schemas),
             "provider_request_body": provider_request_body,
             "prompt_cache_key": prompt_cache_key,
@@ -5228,7 +5250,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         """控制台动作的增量：谁在这个会话的作用域里改了东西。
 
         首次投递只对齐（操作发生在会话存在之前，不重播）；之后按游标取增量。
-        作用域＝全局 + 本会话 + 本地记忆 + 本群记忆（群会话才多这一项）。
+        作用域＝全局 + 本会话 + 当前视图可见的记忆域。
         """
         service = getattr(self._loop, "main_task_service", None)
         lister = getattr(service, "list_operator_actions", None)
@@ -5247,7 +5269,9 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
             return lister(
                 after_id=int(cursor_id or 0),
                 audiences=(AUDIENCE_FRONTDOOR, AUDIENCE_ALL),
-                scopes=scope_keys_for_frontdoor(session_key, scope_key=scope_key),
+                scopes=scope_keys_for_frontdoor(
+                    session_key, scope_key=scope_key, include_local=view_reads_local_memory(view)
+                ),
                 limit=MAX_ACTIONS_PER_NOTICE,
             )
         except Exception:
@@ -5267,7 +5291,7 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
         这份文档，再投一遍整篇会把同一份内容放两次。对齐也把 `initialized` 记为真，
         所以"首跳时还没有任何修订"的会话不会因此漏掉第一条真实修订。
 
-        本地会话与第三方私聊读这一份；群会话的读侧只有本群块，本地增量不投。
+        全局增量只投给当前允许读全局记忆的会话。
         """
         view = _memory_view_for_session(self._loop, session_key)
         if not view_reads_local_memory(view):
@@ -10532,6 +10556,16 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                 ),
             )
             while True:
+                # 压缩和失败退避都可能跨过隔离切换。旧请求体与 token 估算须一起作废。
+                prepared_scope = preflight_snapshot.get("memory_scope_signature")
+                if prepared_scope is not None:
+                    latest_view = _memory_view_for_session(
+                        self._loop, preflight_snapshot.get("memory_session_key") or ""
+                    )
+                    if prepared_scope != str(getattr(latest_view, "context_signature", "") or ""):
+                        state_for_request["messages"] = list(durable_request_messages)
+                        restart_with_refreshed_runtime = True
+                        break
                 try:
                     if not provider_request_started_at:
                         provider_request_started_at = now_iso()

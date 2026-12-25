@@ -40,6 +40,7 @@ from g3ku.runtime.frontdoor.tool_contract import (
     pinned_contract_is_carried_by_head,
     pinned_skill_ids_for,
     skill_roster_epoch_for,
+    split_pinned_contract_from_system_text,
     upsert_frontdoor_tool_contract_message,
 )
 from g3ku.runtime.message_token_estimation import estimate_message_tokens
@@ -75,7 +76,7 @@ from main.runtime.tool_names import (
 )
 
 # 长期记忆快照的会话级冻结载体。快照注入在 message index 1（system 之后、整段历史之前），
-# 所以它的字节变化等价于把身后全部历史重铺一遍；冻结值只在会话首请求采纳一次，
+# 只在首请求、压缩和权限范围变化时重印。
 # 之后的变化由修订流增量投递（见 `skill_roster_notice` 的 `memory_cursor`）。
 MEMORY_SNAPSHOT_TEXT_ATTR = "_frontdoor_memory_snapshot_text"
 MEMORY_SNAPSHOT_ADOPTED_AT_ATTR = "_frontdoor_memory_snapshot_adopted_at"
@@ -84,7 +85,7 @@ MEMORY_SNAPSHOT_ADOPTION_FIRST_REQUEST = "session_first_request"
 # 压缩边界：上下文被整段重写，头部基座在这一跳更新到最新文档。
 MEMORY_SNAPSHOT_ADOPTION_TOKEN_COMPRESSION = "token_compression"
 MEMORY_SNAPSHOT_ADOPTION_MANUAL_COMPRESSION = "manual_compression"
-# 记忆分域/本地同步设置变化：fresh turn 的新边界，必须重采纳基座并重置增量游标。
+# 每次发送前检查记忆域变化，变化时重采纳基座并重置增量游标。
 MEMORY_SNAPSHOT_ADOPTION_SCOPE_CHANGE = "memory_scope_change"
 MEMORY_SCOPE_SIGNATURE_ATTR = "_frontdoor_memory_scope_signature"
 MEMORY_SCOPE_KIND_ATTR = "_frontdoor_memory_scope_kind"
@@ -102,17 +103,16 @@ PERSONA_ADOPTION_FIRST_REQUEST = "session_first_request"
 
 
 def _memory_view_for_session(loop: Any, session_key: str) -> Any | None:
-    """按会话取记忆分域视图；没有路由（旧装配/测试替身）时返回 None。
+    """按当前权限取会话视图。隔离会话在路由不可用时也不能回落全局。"""
+    from g3ku.runtime.memory_scope_router import resolve_memory_view
 
-    视图里的群聊管理器是按需懒建的，这里只解析，不触发任何写盘。
-    """
-    router = getattr(loop, 'memory_scope_router', None)
-    if router is None or not str(session_key or '').strip():
+    if not str(session_key or "").strip():
         return None
-    try:
-        return router.view_for_session(session_key)
-    except Exception:
-        return None
+    return resolve_memory_view(
+        getattr(loop, "memory_scope_router", None),
+        session_key,
+        local_manager=getattr(loop, "memory_manager", None),
+    )
 
 
 def _set_memory_scope_attrs(session: Any, memory_view: Any | None) -> None:
@@ -155,12 +155,7 @@ def refresh_memory_scope_for_fresh_turn(
     memory_manager: Any,
     memory_view: Any | None,
 ) -> bool:
-    """Apply a changed memory scope once at a fresh-turn entrance.
-
-    Returns True only when an already-adopted snapshot was replaced because the
-    scope/sync signature changed. The caller resets memory-notice cursors in
-    that case. Calls between model hops must not run this function.
-    """
+    """Adopt at turn start and recheck before every send, including tool continuations."""
     if session is None or memory_manager is None:
         return False
     signature = str(getattr(memory_view, "context_signature", "") or "").strip()
@@ -176,7 +171,7 @@ def refresh_memory_scope_for_fresh_turn(
         return False
     if not signature:
         return False
-    if not previous:
+    if not previous and getattr(memory_view, "include_local_memory", True):
         # Sessions created before scope signatures existed keep their frozen bytes;
         # the next real boundary will adopt normally.
         _set_memory_scope_attrs(session, memory_view)
@@ -189,6 +184,11 @@ def refresh_memory_scope_for_fresh_turn(
         reason=MEMORY_SNAPSHOT_ADOPTION_SCOPE_CHANGE,
         memory_view=memory_view,
     )
+    from g3ku.runtime import skill_roster_notice
+
+    key = getattr(memory_view, "session_key", "") or getattr(getattr(session, "state", None), "session_key", "")
+    if key:
+        skill_roster_notice.reset_memory_cursor(skill_roster_notice.session_scope_key(key))
     return True
 
 
@@ -200,7 +200,6 @@ def _read_memory_snapshot_text(
     """读当份文档快照；None 表示这次读取失败（与"文档确实为空"的 "" 区分开）。"""
     try:
         if memory_view is not None:
-            # 群聊：只读本群专属块；本地/第三方私聊：只读本地。
             return str(memory_view.snapshot_text() or '').strip()
         reader = getattr(memory_manager, "snapshot_text", None)
         if not callable(reader):
@@ -234,6 +233,12 @@ def adopt_memory_snapshot(
     """
     text = _read_memory_snapshot_text(session, memory_manager, memory_view=memory_view)
     if text is None:
+        # 只允许复用同一授权范围的旧快照。跨域失败留空，下一跳继续尝试。
+        signature = str(getattr(memory_view, "context_signature", "") or "")
+        if signature and signature != getattr(session, MEMORY_SCOPE_SIGNATURE_ATTR, ""):
+            setattr(session, MEMORY_SNAPSHOT_TEXT_ATTR, None)
+            _set_memory_scope_attrs(session, memory_view)
+            return ""
         return str(getattr(session, MEMORY_SNAPSHOT_TEXT_ATTR, "") or "")
     setattr(session, MEMORY_SNAPSHOT_TEXT_ATTR, text)
     setattr(session, MEMORY_SNAPSHOT_ADOPTED_AT_ATTR, datetime.now().astimezone().isoformat())
@@ -585,6 +590,37 @@ class CeoMessageBuilder:
         if str(record.get("role") or "").strip().lower() != "assistant":
             return False
         return str(record.get("content") or "").strip().startswith("## 长期记忆\n")
+
+    @classmethod
+    def project_memory_scope(
+        cls, records: list[dict[str, Any]], *, snapshot: dict[str, Any] | None, view: Any
+    ) -> list[dict[str, Any]]:
+        """向发送副本投影当前域。历史请求、稳定头和多模态活历史都可能携带旧块。"""
+        from g3ku.runtime.frontdoor.prompt_builder import CeoPromptBuilder
+
+        includes_global = bool(view.include_local_memory)
+        messages = filter_memory_notices_for_scope(
+            records,
+            include_local=includes_global,
+            isolated_kind=view.kind,
+            private_kind=getattr(view, "private_kind", ""),
+        )
+        messages = [row for row in messages if not cls._is_memory_snapshot_message(row)]
+        has_system = bool(messages and messages[0].get("role") == "system")
+        if has_system:
+            head = messages[0]
+            text = str(head.get("content") or "")
+            block = CeoPromptBuilder.memory_domain_block(isolated_from_global=True)
+            if includes_global and block in text:
+                text = text.replace("\n\n" + block, "").replace(block, "").strip()
+            elif not includes_global and block not in text:
+                base, pinned = split_pinned_contract_from_system_text(text)
+                text = merge_pinned_contract_into_system_text(f"{base.rstrip()}\n\n{block}", pinned)
+            if text != head.get("content"):
+                messages[0] = {**head, "content": text}
+        if snapshot:
+            messages.insert(int(has_system), snapshot)
+        return messages
 
     @staticmethod
     def _persona_stable_message(persona_text: str, *, workspace_root: str) -> dict[str, Any]:
@@ -1472,6 +1508,8 @@ class CeoMessageBuilder:
             exposure_revision=pinned_exposure_revision or DEFAULT_CACHE_FAMILY_REVISION
         )
         memory_view = _memory_view_for_session(self._loop, session_key)
+        if memory_view is not None:
+            refresh_memory_scope_for_fresh_turn(session, memory_manager=memory_manager, memory_view=memory_view)
         group_memory = bool(
             memory_view is not None
             and str(getattr(memory_view, 'kind', '') or '').strip() == 'group'
@@ -1500,12 +1538,7 @@ class CeoMessageBuilder:
             system_prompt = f"{system_prompt}\n\n{pinned_catalog_message}".strip()
         memory_domain_builder = getattr(self._prompt_builder, 'memory_domain_block', None)
         if callable(memory_domain_builder):
-            try:
-                from g3ku.runtime.memory_sync_settings import is_global_memory_isolated
-
-                memory_isolated = bool(is_global_memory_isolated(session_key)) if session_key else False
-            except Exception:
-                memory_isolated = False
+            memory_isolated = bool(getattr(memory_view, "isolated_from_global", False))
             memory_domain_text = str(
                 memory_domain_builder(isolated_from_global=memory_isolated) or ''
             ).strip()

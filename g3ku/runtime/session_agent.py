@@ -2646,20 +2646,16 @@ class RuntimeAgentSession:
         if memory_manager is None:
             return
         memory_view = _memory_view_for_session(self._loop, self._state.session_key)
-        if not refresh_memory_scope_for_fresh_turn(
+        refresh_memory_scope_for_fresh_turn(
             self,
             memory_manager=memory_manager,
             memory_view=memory_view,
-        ):
-            return
-        scope = _skill_roster_notice.session_scope_key(self._state.session_key)
-        if scope:
-            _skill_roster_notice.reset_memory_cursor(scope)
+        )
 
     def _memory_review_manager(self) -> Any | None:
-        """本会话可写的记忆管理器：本地 → 本地；群 → 本群；私密 → 本私聊。
+        """隔离会话的自动复核只写会话私有域。
 
-        无路由（旧装配/测试替身）时退回本地管理器，保持既有行为。
+        无路由且允许全局访问时才退回本地管理器。
         """
         local_manager = getattr(self._loop, "memory_manager", None)
         if local_manager is None:
@@ -2741,7 +2737,7 @@ class RuntimeAgentSession:
             self,
             memory_manager=memory_manager,
             reason=MEMORY_SNAPSHOT_ADOPTION_TOKEN_COMPRESSION,
-            memory_view=memory_view,
+            memory_view=_memory_view_for_session(self._loop, self._state.session_key),
         )
         adopt_persona(
             self,

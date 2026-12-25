@@ -10,26 +10,28 @@ from g3ku.runtime.frontdoor._ceo_runtime_ops import (
 )
 
 
-def test_memory_update_schema_exposes_both_areas_without_a_domain_argument() -> None:
+def test_memory_update_schema_exposes_both_areas_with_optional_scope() -> None:
     tool = MemoryUpdateTool(manager=object())
 
     assert tool.name == "memory_update"
     assert list(tool.parameters["properties"].keys()) == [
+        "scope",
         "content",
         "retired_content",
         "retired_memory_ids",
     ]
-    assert "scope" not in tool.parameters["properties"]
+    assert tool.parameters["properties"]["scope"]["enum"] == ["global", "private"]
     assert not tool.parameters.get("required")
 
 
-def test_memory_update_provider_visible_schema_uses_both_areas_without_a_domain_argument() -> None:
+def test_memory_update_provider_visible_schema_uses_both_areas_with_optional_scope() -> None:
     tool = MemoryUpdateTool(manager=object())
 
     _description, schema = _provider_visible_tool_contract(tool)
 
     assert isinstance(schema, dict)
     assert list((schema.get("properties") or {}).keys()) == [
+        "scope",
         "content",
         "retired_content",
         "retired_memory_ids",
@@ -66,6 +68,7 @@ def test_frontdoor_selected_tool_schemas_strip_provider_unsupported_combinators(
     assert "oneOf" not in parameters
     assert "allOf" not in parameters
     assert list((parameters.get("properties") or {}).keys()) == [
+        "scope",
         "content",
         "retired_content",
         "retired_memory_ids",

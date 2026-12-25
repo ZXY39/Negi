@@ -166,6 +166,10 @@ def test_node_scope_only_carries_global_actions() -> None:
     assert oa.session_scope("web:abc") in keys
     assert oa.memory_scope("") in keys
     assert oa.memory_scope("g1") in keys
+    isolated = oa.scope_keys_for_frontdoor("web:abc", scope_key="g1", include_local=False)
+    assert oa.memory_scope("") not in isolated
+    assert oa.session_scope("web:abc") in isolated
+    assert oa.memory_scope("g1") in isolated
 
 
 def test_frontdoor_provider_aligns_then_queries_session_scopes() -> None:

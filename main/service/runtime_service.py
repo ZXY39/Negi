@@ -15530,35 +15530,37 @@ class MainRuntimeService:
     def _node_memory_snapshot_supplier(self, *, task, node: NodeRecord) -> str | None:
         """根节点（长期或一次性）的长期记忆投影；子节点与验收节点返回空串。
 
-        节点道没有前门视图，按 originating session_key 问进程内活动路由：群源＝只读本群，
-        本地与第三方私聊源＝只读本地。`None` 专指这次取数失败，调用侧据此保留上一份冻结值——
-        把失败读成"记忆为空"会在头部抹掉整块字节，等于每次读盘抖动都破一次缓存。
-        冻结与重印边界由 react_loop 按 roster epoch 管，这里只取当刻值。
+        任务跟随发起会话的有效权限，额外携带自己的任务私有域。读取失败只允许在
+        权限签名不变时保留冻结值。冻结与重印由 react_loop 管理。
         """
         if not self._node_memory_sync_allowed(node):
             return ''
-        session_key = str(getattr(task, 'session_id', '') or '').strip()
-        if not session_key:
+        if not str(getattr(task, 'session_id', '') or '').strip():
             return ''
-        from g3ku.runtime.memory_scope_router import active_memory_scope_router
-
         try:
-            router = active_memory_scope_router()
-            if router is not None:
-                return str(
-                    router.view_for_session(
-                        session_key,
-                        task_id=str(getattr(task, 'task_id', '') or '').strip(),
-                    ).snapshot_text()
-                    or ''
-                ).strip()
-            manager = self.memory_manager
-            reader = getattr(manager, 'snapshot_text', None)
+            view = self._node_memory_view(task)
+            if view is not None:
+                return str(view.snapshot_text() or '').strip()
+            reader = getattr(self.memory_manager, 'snapshot_text', None)
             if callable(reader):
                 return str(reader() or '').strip()
         except Exception:
             return None
         return ''
+
+    @staticmethod
+    def _node_memory_view(task):
+        from g3ku.runtime.memory_scope_router import active_memory_scope_router, resolve_memory_view
+
+        router = active_memory_scope_router()
+        view = resolve_memory_view(
+            router,
+            str(getattr(task, 'session_id', '') or '').strip(),
+            task_id=str(getattr(task, 'task_id', '') or '').strip(),
+        )
+        if router is not None and view is None:
+            raise RuntimeError("node memory view unavailable")
+        return view
 
     @staticmethod
     def _node_context_selection_cache_key(
@@ -16056,17 +16058,13 @@ class MainRuntimeService:
         if not self._node_memory_sync_allowed(node):
             return {}
         session_key = str(getattr(task, 'session_id', '') or '').strip()
-        task_id = str(getattr(task, 'task_id', '') or '').strip()
         if not session_key:
             return {}
-        from g3ku.runtime.memory_scope_router import active_memory_scope_router
-
         try:
-            router = active_memory_scope_router()
-            if router is None:
-                return {}
-            view = router.view_for_session(session_key, task_id=task_id)
+            view = self._node_memory_view(task)
         except Exception:
+            return {}
+        if view is None:
             return {}
         return {
             'signature': str(getattr(view, 'context_signature', '') or '').strip(),
@@ -16087,7 +16085,7 @@ class MainRuntimeService:
         base_rev: int = 0,
         initialized: bool = False,
     ) -> dict[str, Any] | None:
-        """continuous 根节点的记忆增量：全局、发起会话私有域、任务私有域各一条游标。
+        """根节点的记忆增量：全局、发起会话私有域、任务私有域各一条游标。
 
         节点头部基座在两次重印之间冻结，中途变化只能由这条一次性通知纠正；没有它，
         节点会带着旧记忆一直跑到下一次压缩。被隔离全局记忆的会话源只投私有域增量：
@@ -16097,28 +16095,18 @@ class MainRuntimeService:
         if not self._node_memory_sync_allowed(node):
             return None
         session_key = str(getattr(task, 'session_id', '') or '').strip()
-        task_id = str(getattr(task, 'task_id', '') or '').strip()
         if not session_key:
             return None
-        from g3ku.runtime.memory_scope_router import (
-            DOMAIN_GLOBAL,
-            active_memory_scope_router,
-            view_reads_local_memory,
-        )
+        from g3ku.runtime.memory_scope_router import DOMAIN_GLOBAL, view_reads_local_memory
         from g3ku.runtime.skill_roster_notice import (
             memory_notice_delta_from,
             private_memory_notice_heading,
         )
 
         try:
-            router = active_memory_scope_router()
-            view = (
-                router.view_for_session(session_key, task_id=task_id)
-                if router is not None
-                else None
-            )
+            view = self._node_memory_view(task)
         except Exception:
-            view = None
+            return None
         heading = ''
         if task_domain:
             manager = view.task_domain_manager() if view is not None else None

@@ -3908,8 +3908,23 @@ async def _memory_local_sync_catalog(*, with_previews: bool = True) -> tuple[lis
             'customized': override_enabled is not None,
         }
 
-    # 只列外部会话：本地会话永远读本地记忆，没有可设置的隔离面，因此不进入这张清单，
-    # PUT 也随之拒绝 web: 键（未知会话）。
+    # 与会话栏共用持久化的 web: 键，不能把 internal:、草稿或任意传入的键变成授权目标。
+    for row in await asyncio.to_thread(session_manager.list_sessions):
+        session_key = str(row.get('key') or '').strip()
+        if not session_key.startswith('web:') or session_key in entries:
+            continue
+        preview = previews.get(session_key) or {}
+        items.append(_item(
+            session_key=session_key,
+            title=preview.get('title') or str(row.get('title') or '').strip(),
+            kind='local',
+            trust='owner',
+            origin='local',
+            hidden=False,
+            preview_text=preview.get('preview_text', ''),
+            updated_at=preview.get('updated_at') or str(row.get('updated_at') or ''),
+        ))
+        entries[session_key] = None
     try:
         registry_entries = list(get_external_session_registry().list_entries() or [])
     except Exception:
@@ -3956,14 +3971,17 @@ async def _memory_local_sync_catalog(*, with_previews: bool = True) -> tuple[lis
         ),
         reverse=True,
     )
-    kind_rank = {'dm': 0, 'group': 1}
+    kind_rank = {'local': 0, 'dm': 1, 'group': 2}
     items.sort(key=lambda item: kind_rank.get(str(item.get('session_kind') or ''), 2))
     return items, entries
 
 
 @router.get('/memory/local-sync/sessions')
-async def get_memory_local_sync_sessions():
-    items, _entries = await _memory_local_sync_catalog()
+async def get_memory_local_sync_sessions(session_key: str = ""):
+    key = session_key.strip()
+    items, _entries = await _memory_local_sync_catalog(with_previews=not key)
+    if key:
+        items = [item for item in items if item["session_key"] == key]
     return {'ok': True, 'items': items}
 
 
@@ -4031,6 +4049,10 @@ async def update_memory_local_sync_sessions(payload: dict | None = Body(default=
             )
         seen.add(session_key)
         updates.append((session_key, mode))
+    # 管理页和会话面板共用这道口令校验。审计只写通过校验的键和模式。
+    from g3ku.runtime.api.memory_isolation import require_memory_isolation_password
+
+    await require_memory_isolation_password(body)
     # 切换通知按「实际隔离态」判读：override 改了但生效结果没变（例如 inherit 落回
     # 同一个默认值）不算切换，模型不需要一条说"什么都没变"的通知。
     before_isolated = {
@@ -4778,12 +4800,9 @@ async def resolve_memory_note_names(
     view = None
     normalized_session = str(session_key or '').strip()
     if normalized_session:
-        router = getattr(get_agent(), 'memory_scope_router', None)
-        if router is not None:
-            try:
-                view = router.view_for_session(normalized_session)
-            except Exception:
-                view = None
+        from g3ku.runtime.memory_scope_router import resolve_memory_view
+
+        view = resolve_memory_view(getattr(get_agent(), 'memory_scope_router', None), normalized_session)
     if view is not None and callable(getattr(view, 'resolve_note_ref', None)):
         resolver = view.resolve_note_ref
     else:

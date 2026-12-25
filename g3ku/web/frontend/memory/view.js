@@ -2364,7 +2364,7 @@ function renderMemoryLocalSyncRow(item) {
             <label class="ui-checkbox-row">
                 <input class="ui-checkbox-input" type="checkbox" data-memory-local-sync-session="${esc(key)}"
                     ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}
-                    aria-label="${esc(`隔离 ${item?.title || key}，禁止其读取本地记忆`)}">
+                    aria-label="${esc(`隔离 ${item?.title || key}，禁止其读写全局记忆`)}">
                 <span class="ui-checkbox-box" aria-hidden="true"></span>
                 <span>隔离</span>
             </label>
@@ -2385,16 +2385,16 @@ function renderMemoryLocalSyncBody() {
             </div>
         `;
     }
-    // 本地会话永远读本地记忆，没有可隔离的面，清单里不出现。
     const tabs = [
+        { kind: "local", title: "本地会话" },
         { kind: "dm", title: "外部私聊" },
         { kind: "group", title: "群会话" },
     ].map((tab) => ({
         ...tab,
         count: state.items.filter((item) => String(item?.session_kind || "") === tab.kind).length,
-    })).filter((tab) => tab.kind !== "group" || tab.count > 0);
+    })).filter((tab) => tab.count > 0);
     if (!tabs.length) {
-        return '<div class="empty-state compact">当前没有可配置的外部会话。</div>';
+        return '<div class="empty-state compact">当前没有可配置的会话。</div>';
     }
     const activeTab = tabs.some((tab) => tab.kind === state.tab) ? state.tab : tabs[0].kind;
     const activeItems = state.items
@@ -2411,7 +2411,7 @@ function renderMemoryLocalSyncBody() {
         ? `<div class="memory-local-sync-list" role="tabpanel">${activeItems.map(renderMemoryLocalSyncRow).join("")}</div>`
         : '<div class="empty-state compact">这个分类下没有会话。</div>';
     return `
-        <p class="memory-local-sync-intro">勾选隔离后，该会话不能读取本地长期记忆与本地 notes；它自己产生的新记忆仍写入本会话所属的记忆域。群聊和第三方私聊默认隔离，操作员私聊默认不隔离；本地会话始终读取本地记忆，不在可隔离范围内。</p>
+        <p class="memory-local-sync-intro">勾选后，会话及其创建的任务只能使用私有记忆，无法读取、修改或向上下文注入全局记忆。群聊和第三方私聊默认隔离，本地会话和操作员私聊默认不隔离。</p>
         <div class="memory-local-sync-tabs" role="tablist">${tabHtml}</div>
         ${listHtml}
     `;

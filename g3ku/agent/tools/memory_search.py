@@ -109,20 +109,9 @@ class MemorySearchTool(Tool):
         if not terms:
             return json.dumps({"ok": False, "error": "keywords_required"}, ensure_ascii=False)
 
-        view = runtime.get("memory_view")
-        session_key = str(runtime.get("session_key") or "")
-        task_id = str(runtime.get("task_id") or "")
-        if view is None and (session_key or task_id):
-            # 私有域（会话域 / 任务域）的记忆也要搜得到：没有前门视图时按会话键与任务 id
-            # 问进程内活动路由，读侧不会凭空建域。
-            try:
-                from g3ku.runtime.memory_scope_router import active_memory_scope_router
+        from g3ku.runtime.memory_scope_router import tool_memory_view
 
-                router = active_memory_scope_router()
-                if router is not None:
-                    view = router.view_for_session(session_key, task_id=task_id)
-            except Exception:
-                view = None
+        view = tool_memory_view(runtime)
         readers = getattr(view, "readable_managers", None) if view is not None else None
         managers = list(readers()) if callable(readers) else [self._manager]
 

@@ -1,7 +1,7 @@
 """Per-session local long-term memory sync overrides.
 
 The memory scope router owns which manager is read and written. This module
-owns only the read-side local-memory sharing decision: ``inherit`` follows the
+owns the global-memory read/write decision: ``inherit`` follows the
 current session identity, while ``enabled`` / ``disabled`` are explicit operator
 overrides that survive identity changes.
 
@@ -31,6 +31,16 @@ KIND_DM = "dm"
 _LOCK = threading.RLock()
 _OVERRIDES: dict[str, str] | None = None
 _OVERRIDES_PATH: Path | None = None
+_OVERRIDES_VERSION: tuple[int, int, int] | None = None
+
+
+def _file_version(path: Path) -> tuple[int, int, int] | None:
+    # Web 和任务 worker 各有一份进程缓存。原子替换后，下一次取视图就重读。
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
 
 
 def _store_path() -> Path:
@@ -45,11 +55,13 @@ def normalize_mode(value: Any) -> str:
 
 
 def _load_locked() -> dict[str, str]:
-    global _OVERRIDES, _OVERRIDES_PATH
-    if _OVERRIDES is not None:
-        return _OVERRIDES
+    global _OVERRIDES, _OVERRIDES_PATH, _OVERRIDES_VERSION
     path = _store_path()
+    version = _file_version(path)
+    if _OVERRIDES is not None and _OVERRIDES_PATH == path and _OVERRIDES_VERSION == version:
+        return _OVERRIDES
     _OVERRIDES_PATH = path
+    _OVERRIDES_VERSION = version
     overrides: dict[str, str] = {}
     try:
         payload = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -68,7 +80,7 @@ def _load_locked() -> dict[str, str]:
 
 
 def _write_locked(overrides: dict[str, str]) -> None:
-    global _OVERRIDES_PATH
+    global _OVERRIDES_VERSION
     path = _OVERRIDES_PATH or _store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -82,6 +94,7 @@ def _write_locked(overrides: dict[str, str]) -> None:
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(tmp, path)
+    _OVERRIDES_VERSION = _file_version(path)
 
 
 def session_kind(session_key: Any, *, entry: Any = None) -> str:

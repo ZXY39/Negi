@@ -91,6 +91,8 @@ class MemoryScopeView:
         if self.kind in {"group", "dm"}:
             return self.isolated_manager
         if self.kind == "local":
+            if self.isolated_from_global:
+                return self.session_domain_manager(create=True)
             return self.local_manager
         return None
 
@@ -99,8 +101,8 @@ class MemoryScopeView:
         return self.review_manager
 
     @property
-    def global_manager(self) -> Any:
-        return self.local_manager
+    def global_manager(self) -> Any | None:
+        return self.manager_for_domain(DOMAIN_GLOBAL)
 
     @property
     def reads_local_memory(self) -> bool:
@@ -232,6 +234,39 @@ class MemoryScopeView:
         if not callable(resolver):
             return normalized
         return str(resolver(normalized) or "").strip() or normalized
+
+
+def resolve_memory_view(
+    router: Any, session_key: str, *, task_id: str = "", local_manager: Any = None
+) -> MemoryScopeView | None:
+    """An isolated caller never falls back to the global store if routing is unavailable."""
+    if router is not None:
+        try:
+            if task_id:
+                return router.view_for_session(session_key, task_id=task_id)
+            return router.view_for_session(session_key)
+        except Exception:
+            logger.warning("Memory routing unavailable for session {}", session_key)
+    if effective_local_sync(session_key):
+        return None
+    # Keep shared persona access, but provide no readable/writable memory domains.
+    return MemoryScopeView(
+        session_key=session_key, kind="local", local_manager=local_manager,
+        task_id=task_id, include_local_memory=False,
+    )
+
+
+def tool_memory_view(runtime: dict[str, Any]) -> MemoryScopeView | None:
+    """Resolve the caller at execution time, even for a tool staged before a switch."""
+    view = runtime.get("memory_view")
+    key = str(runtime.get("session_key") or getattr(view, "session_key", "") or "").strip()
+    task = str(runtime.get("task_id") or getattr(view, "task_id", "") or "").strip()
+    if not key and not task:
+        return view
+    if view is not None and getattr(view, "router", None) is None:
+        return view
+    router = getattr(view, "router", None) or active_memory_scope_router()
+    return resolve_memory_view(router, key, task_id=task)
 
 
 def _private_heading(kind: Any) -> str:
@@ -417,20 +452,21 @@ class MemoryScopeRouter:
         )
 
     def review_manager_for_session(self, session_key: Any) -> Any | None:
-        """会话边界的冲刷目标：本地 → 本地；群/DM → 各自隔离域。
+        """会话边界冲刷跟随复核域，隔离的本地会话与操作员私聊只查会话私有域。
 
         只有隔离域目录已经存在时才载入 manager，避免删掉一个从未写过记忆的
         会话时凭空建出一个空域。
         """
         key = str(session_key or "").strip()
-        if not key or not is_channel_session_key(key):
-            return self.local_manager
-        entry = self._entry_for_session(key)
+        channel = is_channel_session_key(key)
+        entry = self._entry_for_session(key) if channel else None
         if _is_group_entry(entry):
             return self._existing_isolated_manager(
                 "group", _group_key_for_entry(entry, fallback=key), label=_entry_label(entry, fallback=key)
             )
-        if session_trust(key) == TRUST_OWNER:
+        if not channel or session_trust(key) == TRUST_OWNER:
+            if not effective_local_sync(key, entry=entry):
+                return self.private_manager("session", _session_domain_key(key), label=key, create=False)
             return self.local_manager
         return self._existing_isolated_manager(
             "dm", _dm_key_for_entry(entry, fallback=key), label=_entry_label(entry, fallback=key)
@@ -914,6 +950,8 @@ __all__ = [
     "TASK_MEMORY_DIRNAME",
     "active_memory_scope_router",
     "group_scope_name_ok",
+    "resolve_memory_view",
     "set_active_memory_scope_router",
+    "tool_memory_view",
     "view_reads_local_memory",
 ]

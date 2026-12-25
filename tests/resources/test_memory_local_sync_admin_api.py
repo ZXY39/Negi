@@ -65,6 +65,7 @@ def _isolated_runtime(tmp_path, monkeypatch):
     monkeypatch.setenv(data_root_module.DATA_DIR_ENV, str(tmp_path / "data"))
     data_root_module.reset_cache()
     memory_sync_settings.reset_memory_sync_settings()
+    monkeypatch.setattr("g3ku.security.bootstrap.verify_unlock_password", lambda value: value == "test-secret")
     fake_registry = _Registry()
     monkeypatch.setattr(
         external_sessions,
@@ -87,13 +88,14 @@ def test_local_sync_catalog_defaults_and_hidden_rows(monkeypatch) -> None:
     body = asyncio.run(admin_rest.get_memory_local_sync_sessions())
     items = {item["session_key"]: item for item in body["items"]}
 
-    # 本地会话永远读本地记忆，没有可隔离的面：清单只列外部会话。
+    assert items["web:ceo-1"]["default_enabled"] is True
     assert set(items) == {
+        "web:ceo-1",
         "ext:bridge:dm-third",
         "ext:bridge:dm-owner",
         "ext:bridge:group",
     }
-    assert "web:ceo-1" not in items
+    assert "internal:hidden" not in items
 
     assert items["ext:bridge:dm-third"]["identity_label"] == "第三方私聊"
     assert items["ext:bridge:dm-third"]["default_enabled"] is False
@@ -136,20 +138,24 @@ def test_local_sync_catalog_uses_recent_preview_and_activity_order(monkeypatch) 
     body = asyncio.run(admin_rest.get_memory_local_sync_sessions())
     items = body["items"]
     assert [item["session_key"] for item in items] == [
+        "web:ceo-1",
         "ext:bridge:dm-third",
         "ext:bridge:dm-owner",
         "ext:bridge:group",
     ]
-    assert items[0]["title"] == "私聊最新标题"
-    assert items[0]["preview_text"] == "私聊最新回复"
-    assert items[0]["updated_at"] == "2026-12-02T12:00:00+08:00"
-    assert items[2]["preview_text"] == "群最新回复"
+    assert items[0]["title"] == "本地最新标题"
+    assert items[0]["preview_text"] == "本地最新回复"
+    assert items[1]["title"] == "私聊最新标题"
+    assert items[1]["preview_text"] == "私聊最新回复"
+    assert items[1]["updated_at"] == "2026-12-02T12:00:00+08:00"
+    assert items[3]["preview_text"] == "群最新回复"
 
 
 def test_local_sync_batch_save_persists_audits_and_returns_effective_state(tmp_path) -> None:
     body = asyncio.run(
         admin_rest.update_memory_local_sync_sessions(
             payload={
+                "unlock_password": "test-secret",
                 "items": [
                     {"session_key": "ext:bridge:dm-owner", "mode": "disabled"},
                     {"session_key": "ext:bridge:dm-third", "mode": "enabled"},
@@ -203,6 +209,7 @@ def test_isolation_switch_records_one_passive_notice_per_real_change(monkeypatch
     asyncio.run(
         admin_rest.update_memory_local_sync_sessions(
             payload={
+                "unlock_password": "test-secret",
                 "items": [
                     # owner DM 默认不隔离 -> 隔离：真切换，发一条。
                     {"session_key": "ext:bridge:dm-owner", "mode": "disabled"},
@@ -225,7 +232,7 @@ def test_isolation_switch_records_one_passive_notice_per_real_change(monkeypatch
     recorded.clear()
     asyncio.run(
         admin_rest.update_memory_local_sync_sessions(
-            payload={"items": [{"session_key": "ext:bridge:dm-owner", "mode": "enabled"}]}
+            payload={"unlock_password": "test-secret", "items": [{"session_key": "ext:bridge:dm-owner", "mode": "enabled"}]}
         )
     )
     assert len(recorded) == 1
@@ -235,21 +242,21 @@ def test_isolation_switch_records_one_passive_notice_per_real_change(monkeypatch
     recorded.clear()
     asyncio.run(
         admin_rest.update_memory_local_sync_sessions(
-            payload={"items": [{"session_key": "ext:bridge:dm-owner", "mode": "enabled"}]}
+            payload={"unlock_password": "test-secret", "items": [{"session_key": "ext:bridge:dm-owner", "mode": "enabled"}]}
         )
     )
     assert recorded == []
 
 
 def test_local_sync_batch_rejects_unknown_and_invalid_without_partial_write() -> None:
-    # 本地会话不在清单里，按未知会话拒绝：非外部会话无法设置隔离。
+    # 未创建的 web: 键不能注入授权清单。
     with pytest.raises(HTTPException) as unknown:
         asyncio.run(
             admin_rest.update_memory_local_sync_sessions(
                 payload={
                     "items": [
                         {"session_key": "ext:bridge:dm-owner", "mode": "disabled"},
-                        {"session_key": "web:ceo-1", "mode": "enabled"},
+                        {"session_key": "web:unknown", "mode": "enabled"},
                     ]
                 }
             )
@@ -260,8 +267,65 @@ def test_local_sync_batch_rejects_unknown_and_invalid_without_partial_write() ->
     with pytest.raises(HTTPException) as invalid:
         asyncio.run(
             admin_rest.update_memory_local_sync_sessions(
-                payload={"items": [{"session_key": "ext:bridge:dm-owner", "mode": "sometimes"}]}
+                payload={"unlock_password": "test-secret", "items": [{"session_key": "ext:bridge:dm-owner", "mode": "sometimes"}]}
             )
         )
     assert invalid.value.detail["code"] == "local_sync_mode_invalid"
     assert memory_sync_settings.get_session_mode("ext:bridge:dm-owner") == memory_sync_settings.MODE_INHERIT
+
+
+@pytest.mark.parametrize("password", ["", "wrong"])
+@pytest.mark.parametrize("mode", ["disabled", "inherit"])
+async def test_local_isolation_change_requires_password(password, mode, tmp_path):
+    key = "web:ceo-1"
+    initial = "disabled" if mode == "inherit" else "inherit"
+    memory_sync_settings.set_session_mode(key, initial)
+    with pytest.raises(HTTPException) as error:
+        await admin_rest.update_memory_local_sync_sessions(
+            {"items": [{"session_key": key, "mode": mode}], "unlock_password": password}
+        )
+    assert error.value.detail["code"] == ("unlock_password_invalid" if password else "unlock_password_required")
+    assert memory_sync_settings.get_session_mode(key) == initial
+    assert not (tmp_path / "workspace/memory/admin_audit.jsonl").exists()
+
+
+async def test_local_toggle_uses_same_settings_and_never_logs_password(tmp_path):
+    key = "web:ceo-1"
+    for mode, enabled in (("disabled", False), ("inherit", True)):
+        await admin_rest.update_memory_local_sync_sessions({
+            "items": [{"session_key": key, "mode": mode}], "unlock_password": "test-secret",
+        })
+        rows = (await admin_rest.get_memory_local_sync_sessions(session_key=key))["items"]
+        assert len(rows) == 1
+        assert rows[0]["session_kind"] == "local"
+        assert rows[0]["effective_enabled"] is enabled
+        assert memory_sync_settings.effective_local_sync(key) is enabled
+    audit = (tmp_path / "workspace/memory/admin_audit.jsonl").read_text(encoding="utf8")
+    assert "test-secret" not in audit and "unlock_password" not in audit
+
+
+def test_draft_password_precedes_session_creation_and_isolation_precedes_publication(monkeypatch):
+    from g3ku.runtime.api import ceo_sessions
+
+    created = []
+    store = SimpleNamespace(set_active_session_id=lambda key: None)
+    monkeypatch.setattr(ceo_sessions, "_sessions", lambda: (None, _Sessions(), None, store))
+    monkeypatch.setattr(ceo_sessions, "_build_catalog", lambda *args, **kwargs: {})
+    monkeypatch.setattr(ceo_sessions, "store_ceo_catalog_cache", lambda *args: None)
+    monkeypatch.setattr(ceo_sessions, "_publish_ceo_sessions_snapshot", lambda *args, **kwargs: None)
+
+    def create(manager, *, session_id, title):
+        assert memory_sync_settings.is_global_memory_isolated(session_id)
+        created.append(session_id)
+        return SimpleNamespace(key=session_id)
+
+    monkeypatch.setattr(ceo_sessions, "create_web_ceo_session", create)
+    payload = {"isolate_memory": True, "unlock_password": "wrong"}
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(ceo_sessions.create_ceo_session(payload))
+    assert exc.value.status_code == 403
+    assert not created
+    payload["unlock_password"] = "test-secret"
+    result = asyncio.run(ceo_sessions.create_ceo_session(payload))
+    assert created == [result["active_session_id"]]
+    assert not memory_sync_settings.is_global_memory_isolated("web:shared")

@@ -147,7 +147,8 @@ def test_memory_local_sync_settings_surface_and_row_states() -> None:
     api_js = (REPO_ROOT / "g3ku/web/frontend/client_api/memory.js").read_text(encoding="utf-8")
 
     assert 'id="memory-local-sync-btn"' in memory_html
-    assert "外部渠道记忆隔离设置" in memory_html
+    assert "外部渠道记忆隔离设置" not in memory_html
+    assert ">记忆隔离设置</button>" in memory_html
     assert "本地记忆同步设置" not in memory_html
     assert 'id="memory-local-sync-dialog"' in memory_html
     assert 'id="memory-local-sync-body"' in memory_html
@@ -158,9 +159,9 @@ def test_memory_local_sync_settings_surface_and_row_states() -> None:
     assert "function renderMemoryLocalSyncBody()" in app_js
     assert "function setMemoryLocalSyncSession(" in app_js
     assert "function runMemoryLocalSyncSave()" in app_js
-    assert "getMemoryLocalSyncSessions()" in api_js
-    assert "updateMemoryLocalSyncSessions(items)" in api_js
-    assert "它自己产生的新记忆仍写入本会话所属的记忆域" in app_js
+    assert "getMemoryLocalSyncSessions(sessionKey" in api_js
+    assert "updateMemoryLocalSyncSessions(items, password)" in api_js
+    assert "会话及其创建的任务只能使用私有记忆" in app_js
 
     result = _run_app_script(
         """
@@ -173,6 +174,7 @@ def test_memory_local_sync_settings_surface_and_row_states() -> None:
             { session_key: "ext:a", title: "操作员私聊标题", preview_text: "操作员最新回复", updated_at: "2026-12-02T13:00:00+08:00", session_kind: "dm", identity_label: "操作员私聊", default_enabled: true, override_enabled: null, effective_enabled: true, hidden: false },
             { session_key: "ext:b", title: "第三方私聊标题", preview_text: "私聊最新回复", updated_at: "2026-12-02T12:00:00+08:00", session_kind: "dm", identity_label: "第三方私聊", default_enabled: false, override_enabled: null, effective_enabled: false, hidden: false },
             { session_key: "ext:c", title: "群标题", preview_text: "群最新回复", updated_at: "2026-12-02T11:00:00+08:00", session_kind: "group", identity_label: "群会话", default_enabled: false, override_enabled: null, effective_enabled: false, hidden: true },
+            { session_key: "web:test", title: "本地标题", session_kind: "local", default_enabled: true, effective_enabled: true },
           ],
           draft: {},
           tab: "dm",
@@ -212,13 +214,12 @@ def test_memory_local_sync_settings_surface_and_row_states() -> None:
     assert "手动设置" not in rows
     assert 'data-memory-local-sync-tab="dm"' in body
     assert 'data-memory-local-sync-tab="group"' in body
-    # 本地会话不在可隔离范围内：没有本地面板
-    assert 'data-memory-local-sync-tab="local"' not in body
+    assert 'data-memory-local-sync-tab="local"' in body
     assert "is-active" in body
     assert "操作员私聊标题" in body
     assert "群标题" not in body
     assert "外部私聊" in body and "群会话" in body
-    assert "默认隔离" in body and "不在可隔离范围内" in body
+    assert "默认隔离" in body and "本地会话" in body
 
 
 def test_memory_management_view_uses_detail_modal_and_toasts_instead_of_page_banners() -> None:

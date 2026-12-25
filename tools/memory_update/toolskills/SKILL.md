@@ -15,13 +15,13 @@ Queue a durable long-term memory request in natural language.
 
 ## Where the change lands
 
-- There is no domain argument. Say what should be remembered, revised or forgotten; the memory agent reads the same memory this session sees and picks the memory domain itself.
-- Say the scope in words when it matters: a rule the operator wants every session to follow is shared; a fact that only makes sense inside this conversation, this group or this task belongs to that conversation only. The agent decides from the request and the memory it can read.
+- Omit the optional `scope` to let the memory agent choose among the caller's accessible domains.
+- Use `scope="global"` for shared memory and `scope="private"` for this session or task. Isolation forces private writes and the tool warns when it redirects a global request. A retired id must belong to an accessible domain within the selected scope.
 
 ## Important Rules
 
 - Do not send temporary runtime state, processing markers, pause/resume control text, or speculative guesses.
-- In a group session, any member's message can justify an update to that group's memory block; it never updates the operator's local long-term memory. Decide by content, not by sender.
+- In a group session, any member's message can justify an update to that group's memory block. Decide by content, not by sender.
 - Do not edit `memory/` files yourself; all memory changes go through this tool.
 - In the node lane this tool is available on task root nodes only: child nodes never see it, so anything they need must be written into their task description or referenced by note name.
 - One call can describe any number of memory changes; do not fan out into batch calls.

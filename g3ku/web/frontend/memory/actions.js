@@ -1,7 +1,64 @@
 // 记忆写路径：失败停车重试/放弃、note 保存、浏览器解压/删除/编辑保存。
 // 状态与渲染仍在 memory/store.js 与 org_graph_app.js。
 
-async function runMemoryLocalSyncSave() {
+function confirmMemoryIsolationChanges(items, sessions, onSaved) {
+    const enabling = [];
+    const disabling = [];
+    for (const change of items) {
+        const row = sessions.find((entry) => entry.session_key === change.session_key);
+        if (!row) return;
+        const isolated = change.mode === "inherit" ? !row.default_enabled : change.mode === "disabled";
+        (isolated ? enabling : disabling).push(row.title || row.session_key);
+    }
+    openMemoryIsolationConfirm({
+        enabling, disabling,
+        save: async (password) => {
+            const payload = await ApiClient.updateMemoryLocalSyncSessions(items, password);
+            onSaved(payload);
+            if (items.some((change) => change.session_key === activeSessionId())) {
+                scheduleCeoComposerUsageRefresh({ immediate: true });
+            }
+        },
+    });
+}
+
+function openMemoryIsolationConfirm({ enabling = [], disabling = [], createSession = false, save }) {
+    const lines = [];
+    if (enabling.length) {
+        lines.push("开启隔离（" + enabling.length + "） " + enabling.join("、"),
+            "会话及其创建的任务只能使用私有记忆。全局记忆和笔记将从后续上下文中移除，不能读取或修改。指定 global 的写入也会转入私有记忆。");
+    }
+    if (disabling.length) {
+        lines.push("解除隔离（" + disabling.length + "） " + disabling.join("、"),
+            "会话及其创建的任务将重新读取和修改全局记忆。全局记忆会进入上下文，新写入的全局内容可被其他未隔离会话使用。");
+    }
+    lines.push(createSession
+        ? "确认后将创建一个隔离的本地会话，保留输入框内容，从第一条消息开始生效。"
+        : "确认后立即生效，包括正在运行的任务。已发送的请求和历史消息保持原样，已有记忆不会被迁移或删除。");
+    const label = enabling.length && disabling.length ? "保存隔离设置" : enabling.length ? "开启记忆隔离" : "解除记忆隔离";
+    openConfirm({
+        title: label + "？",
+        text: lines.join("\n\n"),
+        confirmLabel: label,
+        confirmKind: disabling.length ? "danger" : "success",
+        input: { label: "项目解锁口令", type: "password", placeholder: "仅本次切换使用", required: true },
+        inputPlain: true,
+        textFull: enabling.length + disabling.length === 1,
+        inlineErrors: true,
+        onConfirm: async ({ value }) => {
+            if (!value) throw new Error("请输入项目解锁口令。");
+            await save(value);
+            showToast({
+                title: "记忆隔离设置已生效",
+                text: createSession ? "已创建隔离的本地会话。" : "所选会话和它们创建的任务已同步更新。",
+                kind: "success",
+                durationMs: 3200,
+            });
+        },
+    });
+}
+
+function runMemoryLocalSyncSave() {
     const state = ensureMemoryLocalSyncState();
     if (state.busy || state.loading) return;
     const items = memoryLocalSyncChanges();
@@ -9,33 +66,10 @@ async function runMemoryLocalSyncSave() {
         closeMemoryLocalSyncSettings();
         return;
     }
-    state.busy = true;
-    state.error = "";
-    renderMemoryLocalSyncSettings();
-    try {
-        const payload = await ApiClient.updateMemoryLocalSyncSessions(items);
-        state.items = Array.isArray(payload?.items) ? payload.items : [];
-        state.draft = {};
-        state.busy = false;
+    confirmMemoryIsolationChanges(items, state.items, () => {
         closeMemoryLocalSyncSettings();
-        showToast({
-            title: "隔离设置已保存",
-            text: "新的记忆隔离范围会在各会话下一回合生效。",
-            kind: "success",
-            durationMs: 4200,
-        });
-        await loadMemoryDomains({ force: true });
-    } catch (error) {
-        state.busy = false;
-        state.error = String(error?.message || "保存失败，请稍后重试").trim() || "保存失败，请稍后重试";
-        renderMemoryLocalSyncSettings();
-        showToast({
-            title: "隔离设置保存失败",
-            text: state.error,
-            kind: "error",
-            durationMs: 5200,
-        });
-    }
+        void loadMemoryDomains({ force: true });
+    });
 }
 
 async function runMemoryNoteSave(ref, body) {

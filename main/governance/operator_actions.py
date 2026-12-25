@@ -56,14 +56,13 @@ def format_operator_action(action: str) -> str:
     return f"The user (operator) {text} from the console."
 
 
-def scope_keys_for_frontdoor(session_key: Any, *, scope_key: str = "") -> tuple[str, ...]:
-    """Scopes a front-door session can see.
-
-    Local memory actions remain visible to owner/local sessions, the matching
-    group or DM scope sees its own memory actions, and tier/tool-list changes
-    only reach the session they were made on.
-    """
-    keys = [SCOPE_GLOBAL, session_scope(session_key), memory_scope("")]
+def scope_keys_for_frontdoor(
+    session_key: Any, *, scope_key: str = "", include_local: bool = True
+) -> tuple[str, ...]:
+    """Console actions follow the visible memory domains of this session."""
+    keys = [SCOPE_GLOBAL, session_scope(session_key)]
+    if include_local:
+        keys.append(memory_scope(""))
     normalized_scope = str(scope_key or "").strip()
     if normalized_scope:
         keys.append(memory_scope(normalized_scope))

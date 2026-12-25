@@ -81,8 +81,8 @@ MCP 网关的身份由 `sender.id = "negi-mcp"` 表达（常量 `GATEWAY_SENDER_
 除改配置外，开关还会通过 `ExternalSessionRegistry.set_mcp_operator_trust()` **立即重算该桥既有 `mcp:`
 命名空间 DM 的持久信任**：开启升 owner、关闭降 `third_party_dm`，QQ/OpenAI 兼容和其它 sender
 命名空间不动。响应带 `operator_sessions_updated` 与 `operator_sessions_error`，后者非空表示配置已
-保存但既有会话未切换。命中时该桥的会话按操作员处理：档位默认 `unrestricted`、长期记忆可读可写、
-人设取操作员那份、任务族可派，四扇门读的都是同一个信任级；记忆分域在下一 fresh turn 按新身份
+保存但既有会话未切换。命中时该桥的会话按操作员处理：档位默认 `unrestricted`、默认可读写全局记忆、
+人设取操作员那份、任务族可派，四扇门读的都是同一个信任级；继承身份的记忆域在下次请求前按新身份
 重采纳，不要求额外入站消息。QQ 的 Master 注册/注销同样直接更新既有 DM 信任（见「内置官方 QQ 适配器」）。
 
 ### 会话状态读数（`GET /sessions/{id}/state`）

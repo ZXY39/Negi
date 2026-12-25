@@ -31,16 +31,17 @@
         return { items: data.items || [] };
     },
 
-    async getMemoryLocalSyncSessions() {
+    async getMemoryLocalSyncSessions(sessionKey = "") {
         const data = await this._request("GET", "/api/memory/local-sync/sessions", {
-            requestKey: "memory:local-sync",
+            params: { session_key: sessionKey },
+            requestKey: `memory:local-sync:${sessionKey}`,
         });
         return { items: data.items || [] };
     },
 
-    async updateMemoryLocalSyncSessions(items) {
+    async updateMemoryLocalSyncSessions(items, password) {
         return this._request("PUT", "/api/memory/local-sync/sessions", {
-            body: { items: Array.isArray(items) ? items : [] },
+            body: { items: Array.isArray(items) ? items : [], unlock_password: password },
             timeoutMs: 30000,
         });
     },

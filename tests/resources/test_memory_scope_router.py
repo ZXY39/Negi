@@ -172,7 +172,7 @@ def test_group_snapshot_is_the_group_block_only(tmp_path, monkeypatch) -> None:
         local.close()
 
 
-def test_local_sync_override_controls_reads_but_not_writes(tmp_path, monkeypatch) -> None:
+def test_isolated_local_session_routes_reads_and_review_to_private_memory(tmp_path, monkeypatch) -> None:
     router, local = _router(tmp_path, monkeypatch, entries=[_group_entry(), _dm_entry()])
     try:
         local.memory_file.write_text("本地规则\n", encoding="utf-8")
@@ -185,7 +185,12 @@ def test_local_sync_override_controls_reads_but_not_writes(tmp_path, monkeypatch
         assert local_view.snapshot_text() == ""
         with pytest.raises(FileNotFoundError):
             local_view.read_note("note_local1")
-        assert local_view.review_manager is local
+        assert local_view.global_manager is None
+        assert router.review_manager_for_session(local_key) is None
+        private = local_view.review_manager
+        assert private is not None and private is not local
+        assert private is local_view.session_domain_manager()
+        assert router.review_manager_for_session(local_key) is private
 
         group_key = "ext:qq-official-1:group-a"
         memory_sync_settings.set_session_mode(group_key, memory_sync_settings.MODE_ENABLED)
@@ -513,11 +518,11 @@ def test_memory_update_tool_falls_back_to_its_own_manager_without_a_view() -> No
     assert local.calls[0]["memory_domain"] == "global"
 
 
-def test_memory_update_tool_takes_no_scope_argument() -> None:
+def test_memory_update_tool_takes_optional_scope() -> None:
     from g3ku.agent.tools.memory_update import MemoryUpdateTool
 
     tool = MemoryUpdateTool(manager=_FakeWritableManager())
-    assert "scope" not in tool.parameters["properties"]
+    assert tool.parameters["properties"]["scope"]["enum"] == ["global", "private"]
     assert tool.validate_params({"content": "记住甲"}) == []
 
 

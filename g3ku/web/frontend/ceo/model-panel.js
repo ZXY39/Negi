@@ -838,6 +838,62 @@ function clearCeoModelChainDraft(sessionId) {
     writeStoredUiPreference(CEO_MODEL_CHAIN_DRAFT_KEY, JSON.stringify(store));
 }
 
+// 只显示后端确认的状态。快速切会话或重新打开时，忽略前一次请求的回包。
+let ceoIsolationRequest = 0;
+
+async function refreshCeoMemoryIsolation(sessionId) {
+    const button = U.ceoMemoryIsolation;
+    const status = U.ceoMemoryIsolationStatus;
+    if (!button || !status) return;
+    const draft = !!S.ceoDraftSession;
+    const request = ++ceoIsolationRequest;
+    const current = () => request === ceoIsolationRequest && S.ceoModelSelection.panelOpen
+        && draft === !!S.ceoDraftSession && sessionId === String(activeSessionId() || "").trim();
+    button.disabled = true;
+    button.setAttribute("aria-checked", "false");
+    // 草稿的 activeSessionId 是占位键，不能读写它所指向的旧会话。
+    if (draft) {
+        button.disabled = false;
+        status.textContent = "新会话默认共享全局记忆";
+        button.onclick = () => {
+            if (!current()) return;
+            openMemoryIsolationConfirm({
+                enabling: ["新建本地会话"],
+                createSession: true,
+                save: async (password) => {
+                    if (!current()) throw new Error("会话已切换，请重新打开面板。");
+                    await materializeCeoDraftSession({ isolate_memory: true, unlock_password: password });
+                    scheduleCeoComposerUsageRefresh({ immediate: true });
+                },
+            });
+        };
+        return;
+    }
+    button.onclick = null;
+    status.textContent = "正在读取…";
+    try {
+        const { items } = await ApiClient.getMemoryLocalSyncSessions(sessionId);
+        if (!current()) return;
+        const row = items.find((item) => item.session_key === sessionId);
+        if (!row) {
+            status.textContent = "会话创建后可设置";
+            return;
+        }
+        button.disabled = false;
+        button.setAttribute("aria-checked", String(!row.effective_enabled));
+        status.textContent = row.effective_enabled ? "可读写全局记忆" : "仅使用私有记忆";
+        button.onclick = () => {
+            if (!current()) return;
+            const mode = memoryIsolationMode(row, row.effective_enabled);
+            confirmMemoryIsolationChanges([{ session_key: sessionId, mode }], [row], () => {
+                if (current()) void refreshCeoMemoryIsolation(sessionId);
+            });
+        };
+    } catch {
+        if (current()) status.textContent = "读取失败，请重新打开";
+    }
+}
+
 function openCeoModelModePanel(options = {}) {
     const fromInline = options?.fromInline === true;
     const sessionId = String(activeSessionId() || "").trim();
@@ -878,6 +934,7 @@ function openCeoModelModePanel(options = {}) {
     }
     if (S.ceoModelSelection.pickerOpen) U.ceoModelPickerSearch?.focus();
     void refreshCeoModelSelection(sessionId);
+    void refreshCeoMemoryIsolation(sessionId);
     // 每次打开都重读目录：面板显示的是"此刻生效的那条链"，不能是本页上次加载时的快照。
     void ensureCeoModelCatalog({ force: true });
 }

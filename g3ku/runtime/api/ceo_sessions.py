@@ -59,6 +59,7 @@ from g3ku.runtime.web_ceo_sessions import (
     find_ceo_session_catalog_item,
     list_web_ceo_sessions,
     main_runtime_depth_limits,
+    new_web_ceo_session_id,
     normalize_ceo_metadata,
     normalize_model_selection,
     normalize_task_defaults,
@@ -544,7 +545,12 @@ async def _delete_single_ceo_session(
             try:
                 review_manager = router.review_manager_for_session(session_key)
             except Exception:
-                review_manager = memory_manager
+                review_manager = None
+        else:
+            from g3ku.runtime.memory_sync_settings import is_global_memory_isolated
+
+            if is_global_memory_isolated(session_key):
+                review_manager = None
     if review_manager is not None:
         try:
             await review_manager.enqueue_session_boundary_flush(session_key=session_key)
@@ -832,7 +838,19 @@ async def get_ceo_overview():
 @router.post("/ceo/sessions")
 async def create_ceo_session(payload: dict | None = Body(default=None)):
     agent, session_manager, runtime_manager, state_store = _sessions()
-    session = create_web_ceo_session(session_manager, title=str((payload or {}).get("title") or "").strip() or None)
+    body = payload or {}
+    title = str(body.get("title") or "").strip() or None
+    if body.get("isolate_memory") is True:
+        from g3ku.runtime import memory_sync_settings
+        from g3ku.runtime.api.memory_isolation import require_memory_isolation_password
+
+        await require_memory_isolation_password(body)
+        # 草稿没有会话键。先为新键落盘，再让会话目录、预检或任务看到它。
+        session_id = new_web_ceo_session_id()
+        memory_sync_settings.set_session_mode(session_id, memory_sync_settings.MODE_DISABLED)
+        session = create_web_ceo_session(session_manager, session_id=session_id, title=title)
+    else:
+        session = create_web_ceo_session(session_manager, title=title)
     state_store.set_active_session_id(session.key)
     catalog = _build_catalog(session_manager, runtime_manager, active_session_id=session.key)
     # 写侧新目录写入缓存并提升代际：在途异步构建的过期结果不会覆盖它。

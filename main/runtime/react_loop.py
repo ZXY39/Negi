@@ -664,26 +664,25 @@ class ReActToolLoop:
                         for item in list(refreshed_history or [])
                         if isinstance(item, dict)
                     ]
-            # 记忆分域/本地同步只在新回合第一跳改变历史可见性；同一回合的后续跳保持
-            # append-only，不在中途重写已发出的请求链。
-            if attempts == 1:
-                scope_meta = self._node_memory_scope_meta(runtime_context)
-                if scope_meta:
-                    message_history = _skill_roster_notice.filter_memory_notices_for_scope(
-                        message_history,
+            # 每跳按发起会话重新检查权限，包含恢复种子与同回合追加链。
+            scope_meta = self._node_memory_scope_meta(runtime_context)
+            if scope_meta:
+                def project_memory(rows):
+                    return _skill_roster_notice.filter_memory_notices_for_scope(
+                        rows,
                         include_local=bool(scope_meta.get('includes_local', True)),
                         isolated_kind=str(scope_meta.get('kind') or ''),
                         private_kind=str(scope_meta.get('private_kind') or ''),
+                        include_task=True,
                     )
-                    if isinstance(fresh_turn_request_seed_messages, list):
-                        fresh_turn_request_seed_messages = (
-                            _skill_roster_notice.filter_memory_notices_for_scope(
-                                fresh_turn_request_seed_messages,
-                                include_local=bool(scope_meta.get('includes_local', True)),
-                                isolated_kind=str(scope_meta.get('kind') or ''),
-                                private_kind=str(scope_meta.get('private_kind') or ''),
-                            )
-                        )
+
+                message_history = project_memory(message_history)
+                if fresh_turn_request_seed_messages:
+                    fresh_turn_request_seed_messages = project_memory(fresh_turn_request_seed_messages)
+                if previous_actual_request_messages:
+                    previous_actual_request_messages = project_memory(previous_actual_request_messages)
+                if pending_request_delta_messages:
+                    pending_request_delta_messages = project_memory(pending_request_delta_messages)
             # 投影先于选择：在场判据要按本轮**真正会发出去**的那份正文判，而选择组 callable、
             # 派发字典做准入，两者都在同一跳里消费台账。判据排在它们后面（原来排在写帧前）
             # 就等于"新一轮照旧宣传并放行无契约的工具"，实盘 task:92ad2fe69148 的 01:37:03 跳
@@ -720,7 +719,7 @@ class ReActToolLoop:
                 node_id=str(node.node_id),
                 memory_snapshot_supplier=runtime_context.get('memory_snapshot_supplier'),
                 memory_scope_supplier=runtime_context.get('memory_scope_supplier'),
-                refresh_memory_scope=(attempts == 1),
+                refresh_memory_scope=True,
             )
             # 每跳只算一次在场索引（D12），下传给这一跳的所有消费点（执行准入、冲动投递、
             # 观测读数）。各消费点各自重算会造出"同一轮里两个答案"，那正是本次要消灭的漂移。
@@ -1383,6 +1382,10 @@ class ReActToolLoop:
                 while True:
                     self._check_pause_or_cancel(task.task_id, str(runtime_context.get('node_id') or '').strip())
                     turn_outcome = LEASE_OUTCOME_CANCELLED
+                    # 等待模型名额或重试期间权限可能已变。释放名额并按新头部重新预检。
+                    if scope_meta != self._node_memory_scope_meta(runtime_context):
+                        restart_with_refreshed_runtime = True
+                        break
                     try:
                         self._set_model_await_marker(
                             task_id=task.task_id,
@@ -4161,9 +4164,7 @@ class ReActToolLoop:
     ) -> str:
         """记忆基座在两次重印之间逐字节冻结，只在 roster epoch 或作用域签名变化时取新值。
 
-        进程载体空了（worker 重启、钉住表 LRU 顶掉）时先从已恢复的头部原文里读回那一段，
-        而不是重新取数：重取会改掉刚恢复的字节，等于重启后额外破一次缓存。取数失败保留
-        上一份冻结值——把失败读成"记忆为空"会在头部抹掉整块字节。
+        有作用域签名的请求不能信任无签名的恢复帧。取数失败只复用同一权限范围的冻结值。
         """
         key = str(scope_key or '').strip()
         scope_signature = self._node_memory_scope_signature(scope_supplier)
@@ -4183,7 +4184,8 @@ class ReActToolLoop:
                 return old_text
         text: str | None = None
         fresh = False
-        if cached is None:
+        # 恢复帧不带旧记忆域签名。存在实时签名时必须重新取数，不能把旧块标成新域。
+        if cached is None and not scope_signature:
             carrier_text = str(self._node_pinned_head_carrier(key).get('text') or '')
             marker = f'\n\n{NODE_MEMORY_HEAD_HEADING}\n'
             index = carrier_text.find(marker)
@@ -4198,14 +4200,17 @@ class ReActToolLoop:
                 text = supplied
                 fresh = True
         if text is None:
+            if scope_signature and scope_signature != old_signature:
+                return self._node_memory_isolation_declaration(scope_supplier)
             return old_text
-        if fresh and text:
-            for declaration in (
-                self._node_memory_context_declaration(scope_supplier),
-                self._node_memory_isolation_declaration(scope_supplier),
-            ):
+        if fresh:
+            if text:
+                declaration = self._node_memory_context_declaration(scope_supplier)
                 if declaration:
                     text = f'{text}\n\n{declaration}'
+            isolation = self._node_memory_isolation_declaration(scope_supplier)
+            if isolation:
+                text = f'{text}\n\n{isolation}'.strip()
         if old_signature and scope_signature and old_signature != scope_signature:
             _skill_roster_notice.reset_memory_cursor(key)
         cache[key] = (epoch, scope_signature or old_signature, text)

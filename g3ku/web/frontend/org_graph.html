@@ -350,6 +350,16 @@
                                             </div>
                                             <div id="ceo-model-mode-note" class="ceo-model-mode-note" role="status"
                                                 hidden></div>
+                                            <div class="ceo-memory-isolation-row">
+                                                <button id="ceo-memory-isolation" type="button" role="switch"
+                                                    aria-checked="false" disabled>
+                                                    <span class="ceo-risk-switch" aria-hidden="true">
+                                                        <span class="ceo-risk-switch-thumb"></span>
+                                                    </span>
+                                                    隔离记忆
+                                                </button>
+                                                <span id="ceo-memory-isolation-status" role="status"></span>
+                                            </div>
                                         </div>
                                         <div id="ceo-risk-panel" class="ceo-risk-panel" role="dialog"
                                             aria-label="中高风险工具审批" hidden>
@@ -687,7 +697,7 @@
                         <p class="subtitle">查看未出队记忆队列与已成功处理批次；队列卡片可取消未处理请求，失败记忆区提供受门控的重试 / 放弃操作。</p>
                     </div>
                     <div class="resource-header-actions compact-resource-header-actions">
-                        <button id="memory-local-sync-btn" class="toolbar-btn ghost" type="button" aria-haspopup="dialog">外部渠道记忆隔离设置</button>
+                        <button id="memory-local-sync-btn" class="toolbar-btn ghost" type="button" aria-haspopup="dialog">记忆隔离设置</button>
                         <button id="memory-view-current-btn" class="toolbar-btn ghost" type="button">查看记忆</button>
                         <button id="memory-refresh-btn" class="toolbar-btn ghost" type="button">刷新</button>
                     </div>
@@ -761,11 +771,11 @@
                         role="dialog" aria-modal="true" aria-labelledby="memory-local-sync-title" tabindex="-1">
                         <div class="confirm-header">
                             <div>
-                                <h2 id="memory-local-sync-title">外部渠道记忆隔离设置</h2>
-                                <p class="subtitle">控制哪些外部会话被隔离、不能读取本地长期记忆与本地 notes；写入归属不会改变。</p>
+                                <h2 id="memory-local-sync-title">记忆隔离设置</h2>
+                                <p class="subtitle">按会话设置全局记忆的读写权限，任务跟随创建它的会话。</p>
                             </div>
                             <button id="memory-local-sync-close-btn" class="icon-btn dialog-close-btn" type="button"
-                                aria-label="关闭外部渠道记忆隔离设置">
+                                aria-label="关闭记忆隔离设置">
                                 <i data-lucide="x" aria-hidden="true"></i>
                             </button>
                         </div>

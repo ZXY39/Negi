@@ -675,6 +675,7 @@ def filter_memory_notice_for_scope(
     include_local: bool,
     isolated_kind: str,
     private_kind: str = '',
+    include_task: bool = False,
 ) -> dict[str, Any] | None:
     """Remove memory sections the current scope may no longer read.
 
@@ -695,7 +696,7 @@ def filter_memory_notice_for_scope(
         SESSION_MEMORY_NOTICE_HEADING,
         TASK_MEMORY_NOTICE_HEADING,
     }
-    # 私有域按当前作用域的私有域类型判读：会话道是 session/group/dm，节点道是 task。
+    # 私有域按当前作用域的私有域类型判读：节点道在发起会话的 session/group/dm 之外还带 task。
     current_private = str(private_kind or '').strip() or str(isolated_kind or '').strip()
     keep = True
     in_memory_section = False
@@ -714,7 +715,7 @@ def filter_memory_notice_for_scope(
             elif heading == SESSION_MEMORY_NOTICE_HEADING:
                 keep = current_private == 'session'
             else:
-                keep = current_private == 'task'
+                keep = include_task or current_private == 'task'
             changed = changed or not keep
             if keep:
                 output.append(line)
@@ -743,6 +744,7 @@ def filter_memory_notices_for_scope(
     include_local: bool,
     isolated_kind: str,
     private_kind: str = '',
+    include_task: bool = False,
 ) -> list[dict[str, Any]]:
     filtered: list[dict[str, Any]] = []
     for item in list(messages or []):
@@ -751,6 +753,7 @@ def filter_memory_notices_for_scope(
             include_local=include_local,
             isolated_kind=isolated_kind,
             private_kind=private_kind,
+            include_task=include_task,
         )
         if next_item is not None:
             filtered.append(next_item)

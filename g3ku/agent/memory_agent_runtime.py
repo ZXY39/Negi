@@ -482,6 +482,8 @@ class MemoryQueueRequest:
     # manager 自己的域算）。`domain_key` 是管理面按域回跳用的域键。
     memory_domain: str = ""
     domain_key: str = ""
+    # 空串由记忆 agent 选域；显式指定或隔离时钉住所选域，异步消费不能扩大权限。
+    write_scope: str = ""
     status: str = "pending"
     processing_started_at: str = ""
     last_error_text: str = ""
@@ -5766,13 +5768,20 @@ class MemoryManager:
         if not rows:
             return None
         head = rows[0]
+
+        def same_source(row: MemoryQueueRequest) -> bool:
+            # 同一全局队列可服务多个会话；不同来源的私有域不能合并进一份模型上下文。
+            return (row.session_key, row.task_id, row.write_scope) == (
+                head.session_key, head.task_id, head.write_scope
+            )
+
         if str(head.status or "pending").strip() == "processing":
             retry_after = self._parse_optional_iso(head.retry_after)
             if retry_after is not None and retry_after > datetime.fromisoformat(str(now_iso).strip()):
                 return None
             items: list[MemoryQueueRequest] = []
             for row in rows:
-                if str(row.status or "").strip() != "processing" or row.op != head.op:
+                if str(row.status or "").strip() != "processing" or row.op != head.op or not same_source(row):
                     break
                 items.append(row)
             return MemoryBatch(op=head.op, items=items) if items else None
@@ -5789,7 +5798,7 @@ class MemoryManager:
         for row in rows:
             if str(row.status or "pending").strip() != "pending":
                 break
-            if row.op != head.op:
+            if row.op != head.op or not same_source(row):
                 break
             if _memory_request_lane(op=row.op, trigger_source=row.trigger_source) != "active":
                 break
@@ -6021,6 +6030,7 @@ class MemoryManager:
             task_id=str(getattr(request, "task_id", "") or "").strip(),
             memory_domain=str(getattr(request, "memory_domain", "") or "").strip().lower(),
             domain_key=str(getattr(request, "domain_key", "") or "").strip(),
+            write_scope=str(request.write_scope or "").strip().lower(),
             status=str(request.status or "pending").strip() or "pending",
             processing_started_at=str(request.processing_started_at or "").strip(),
             last_error_text=str(request.last_error_text or "").strip(),
@@ -6527,7 +6537,7 @@ class MemoryManager:
                     repair_reason=repair_reason,
                 )
             else:
-                # 写车道：记忆 agent 看到来源侧读得到的全部域，自己决定落到哪个域。
+                # 写车道按调用方权限和入队指定的域约束 agent。
                 domain_entries = self._memory_batch_domains(batch)
                 domain_sessions: dict[str, _MemoryToolSession] = {}
                 for entry in domain_entries:
@@ -6560,6 +6570,11 @@ class MemoryManager:
         final_text = ""
         try:
             for _ in range(round_limit):
+                if self._global_queue_access_revoked(batch):
+                    raise _MemoryProviderError(
+                        "Global memory access revoked before sending",
+                        usage=usage_total, request_artifacts=request_artifacts, discard_reason="agent_fault",
+                    )
                 if self._batch_cancel_requested(queue_request_ids):
                     raise _MemoryBatchCancelledError(usage=usage_total, request_artifacts=request_artifacts)
                 self._note_live_round(queue_request_ids, usage_total)
@@ -10201,6 +10216,7 @@ class MemoryManager:
         task_id: str = "",
         memory_domain: str = "",
         domain_key: str = "",
+        write_scope: str = "",
     ) -> dict[str, Any]:
         """The one door every memory write goes through, operator page included.
 
@@ -10226,6 +10242,7 @@ class MemoryManager:
             task_id=str(task_id or "").strip(),
             memory_domain=str(memory_domain or "").strip().lower(),
             domain_key=str(domain_key or "").strip(),
+            write_scope=write_scope,
             trigger_source=str(trigger_source or "").strip(),
             request_id=self._request_id(normalized_op),
         )
@@ -10246,6 +10263,7 @@ class MemoryManager:
         task_id: str = "",
         memory_domain: str = "",
         domain_key: str = "",
+        write_scope: str = "",
     ) -> dict[str, Any]:
         return await self.enqueue_operator_request(
             op="write",
@@ -10257,6 +10275,7 @@ class MemoryManager:
             task_id=task_id,
             memory_domain=memory_domain,
             domain_key=domain_key,
+            write_scope=write_scope,
         )
 
     async def enqueue_autonomous_review(
@@ -10724,6 +10743,21 @@ class MemoryManager:
             return "global", ""
         return kind, Path(self.workspace).name
 
+    def _global_queue_access_revoked(self, batch: MemoryBatch) -> bool:
+        return (
+            batch.op in {"write", "delete", "assess", "retired_edit"}
+            and self._memory_self_domain_identity()[0] == "global"
+            and self._batch_requires_private_memory(batch)
+        )
+
+    def _batch_requires_private_memory(self, batch: MemoryBatch) -> bool:
+        from g3ku.runtime.memory_sync_settings import is_global_memory_isolated
+
+        return any(
+            item.write_scope == "private" or is_global_memory_isolated(item.session_key)
+            for item in batch.items
+        )
+
     def _memory_batch_domains(self, batch: MemoryBatch) -> list[dict[str, Any]]:
         """本批可写的记忆域，按来源侧看到记忆块的顺序：全局 → 会话私有 → 任务私有。
 
@@ -10759,6 +10793,11 @@ class MemoryManager:
                 }
             )
 
+        self_kind, self_scope = self._memory_self_domain_identity()
+        pinned = batch.items[0].write_scope if batch.items else ""
+        private_only = self._batch_requires_private_memory(batch)
+        # 私有队列只处理所属域，防止解除隔离后待处理的复核和工具请求回流全局。
+        multi_domain = self_kind == "global" and not pinned
         router = None
         try:
             from g3ku.runtime.memory_scope_router import active_memory_scope_router
@@ -10767,7 +10806,7 @@ class MemoryManager:
         except Exception:
             router = None
 
-        if router is not None:
+        if router is not None and multi_domain:
             for item in list(batch.items or []):
                 session_key = str(getattr(item, "session_key", "") or "").strip()
                 task_id = str(getattr(item, "task_id", "") or "").strip()
@@ -10775,7 +10814,7 @@ class MemoryManager:
                     view = router.view_for_session(session_key, task_id=task_id)
                 except Exception:
                     continue
-                if view.include_local_memory:
+                if view.include_local_memory and not private_only:
                     _add(
                         "global",
                         "",
@@ -10811,8 +10850,9 @@ class MemoryManager:
                         task_key,
                     )
 
-        # 队列宿主自身必须在场：没有会话信息的行（操作员直接提交）也要能落写。
-        self_kind, self_scope = self._memory_self_domain_identity()
+        # 切换前入全局队列的请求不能借队列宿主重新取得全局权限。
+        if private_only and self_kind == "global":
+            return entries
         _add(
             self_kind,
             self_scope,
@@ -10994,6 +11034,12 @@ class MemoryManager:
             """
 
             entry = _entry(domain) if domain else default_entry
+            redirected = False
+            if domain in {"global", "private"}:
+                entry = next((item for item in reversed(domains) if item["domain"] == domain), None)
+                if domain == "global" and entry is None and default_entry is not None:
+                    entry = default_entry
+                    redirected = True
             if entry is None:
                 return {
                     "ok": False,
@@ -11018,6 +11064,10 @@ class MemoryManager:
             )
             staged["domain"] = entry["id"]
             staged["domain_label"] = entry["label"]
+            if redirected:
+                staged.setdefault("warnings", []).append(
+                    "Global memory is unavailable for this request. The change targets private memory."
+                )
             if staged.get("ok") and session.batch_has_mutation():
                 preview = manager._memory_batch_preview(session)
                 if preview.get("status") != "built":
@@ -11190,19 +11240,22 @@ class MemoryManager:
             else ""
         )
         repair_block = f"\n上一轮输出无效：{repair_reason}\n请修复后重试。\n" if repair_reason else ""
-        domain_ids = [entry["id"] for entry in domains]
+        domain_rule = (
+            f"只可使用 {domains[0]['id']}（{domains[0]['label']}），不得向其他域写入。"
+            if len(domains) == 1
+            else "仅在列出的域中选择。全局域可用时可写入跨会话规则，会话或任务专属内容写入各自私有域。"
+        )
         return (
             "本次可写的记忆域："
             + "、".join(f"{entry['id']}={entry['label']}" for entry in domains)
-            + "。这就是来源会话能读到的全部记忆，按域分块给出；"
+            + "。按可写域分块给出，"
             "每块的行号只在该域内有效。\n\n"
             + "\n".join(sections)
             + f"\n当前批次类型：{batch.op}\n"
             f"{request_order_block}"
             f"待处理请求：\n{self._memory_request_prompt_block(requests)}\n"
             "提交要求：\n"
-            f"- 落到哪个域由你判断：全局可复用的写全局域（{domain_ids[0] if domain_ids else 'global'}），"
-            "只对当前会话/任务有意义的写它自己的私有域。同一份内容不要在两个域各写一遍。\n"
+            f"- {domain_rule}同一份内容不要在两个域各写一遍。\n"
             "- 一次 memory_apply_batch 只落一个域（domain 填域 id）；要改多个域就每个域各交一次，"
             "每个域各自暂存、各自预览。\n"
             "- 行号是该域行卡第一行开头的整数，填进 rewrites/deletes/inspired_lines，不要把它抄进 content。\n"
@@ -12888,6 +12941,7 @@ class MemoryManager:
                         task_id=item.task_id,
                         memory_domain=item.memory_domain,
                         domain_key=item.domain_key,
+                        write_scope=item.write_scope,
                         status=item.status,
                         processing_started_at=item.processing_started_at,
                         last_error_text=item.last_error_text,
@@ -13700,7 +13754,9 @@ class MemoryManager:
                 return self._mark_batch_blocked(batch, effective_now, "memory role not configured")
 
             try:
-                if str(batch.op or "").strip().lower() == "dream":
+                if self._global_queue_access_revoked(batch):
+                    result = {"discard_reason": "agent_fault", "error": "Global memory access revoked before processing"}
+                elif str(batch.op or "").strip().lower() == "dream":
                     result = await self._run_dream_sweep_batch(
                         batch=batch,
                         runtime_config=runtime_config,
@@ -13732,6 +13788,11 @@ class MemoryManager:
                 self._settle_dream_batch(batch, status="provider_error: agent_exception", now_iso=effective_now)
                 return self._parked_batch_report(batch, failed_record, discard_reason="agent_exception")
 
+            # 在记忆模型推理期间也可能切换隔离。旧全局行号/退场 id 不能套到私有库上。
+            if result.get("discard_reason") != "cancelled" and self._global_queue_access_revoked(batch):
+                result.pop("capacity_replay", None)
+                result["discard_reason"] = "agent_fault"
+                result["error"] = "Global memory access revoked. Request parked without applying changes."
             sweep_result = result.get("dream_sweep")
             if isinstance(sweep_result, dict) and (
                 str(sweep_result.get("status") or "").strip().lower() in {"applied", "cancelled", "partially_applied"}

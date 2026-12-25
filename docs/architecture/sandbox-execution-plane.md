@@ -381,17 +381,14 @@ MCP 网关以固定身份 `negi-mcp` 出现在每条入站消息里，所以「�
 长期记忆按会话作用域路由，写到哪里由 `g3ku/runtime/memory_scope_router.py` 决定，
 信任级决定默认档位与本地同步的默认值：
 
-| 会话 | 默认本地同步 | 读 | 写 |
-|---|---:|---|---|
-| 本地 / owner 私聊（含当操作员 MCP） | 开 | 全局记忆 + 人设 | 记忆 agent 在全局与该会话私有域之间选；复核仍写全局 |
-| 群聊 | 关 | 本群块 + 人设（可选只读全局记忆/notes） | 记忆 agent 只能写本群 manager（`memory/groups/<scope>/`），读不到全局就写不进全局 |
-| 第三方私聊 | 关 | 本 DM 块 + 人设（可选只读全局记忆/notes） | 记忆 agent 只能写本 DM manager（`memory/dms/<scope>/`），读不到全局就写不进全局 |
+| 会话 | 默认全局读写 | 私有域 |
+|---|---|---|
+| 本地 / owner 私聊（含当操作员 MCP） | 开 | 会话 |
+| 群聊 | 关 | 群 |
+| 第三方私聊 | 关 | 私聊 |
 
-- 同步设置只控制读侧；三态覆盖（`inherit / enabled / disabled`）存于数据根
-  `memory/local-sync.json`。`inherit` 随当前身份变化，显式覆盖在身份变化后保留。
-  群/DM 即使开启本地同步也不写本地；本地/owner 关闭同步后仍写本地。
-- `record_turn_for_review` / `flush_review_window` / 队列消费都作用在 `view.review_manager` 上；
-  群与第三方私聊都有各自管理器，轮次进各自复核窗口。
+- 操作员可按会话覆盖默认值。隔离同时限制全局读写，创建的任务随发起会话切换。工具、自动复核、
+  队列与上下文的边界见 `runtime-overview.md`「记忆分域（全局 / 私有）」。
 - 入队请求的 `session_key` 如实记录来源：记忆管理页的编辑/删除用 `internal:memory_admin`，
   人设引导页与设置页的整理请求用 `internal:persona_memory`，渠道会话的自主复核带真实 `ext:` 键。
 - 隔离域的读侧只有自己的块：自己的 note 先解析，只有同步开启时才回落到本地 note；
@@ -402,7 +399,7 @@ MCP 网关以固定身份 `negi-mcp` 出现在每条入站消息里，所以「�
 - 群判定走 `session_trust.is_multi_party_chat`：注册表 `chat_type` 为 `group` / `guild`
   即群；缺 `chat_type` 时按 `external_key` 的 `qq:group:` / `qq:guild:` 前缀回退，
   与信任分级同一判据。Master 注册/注销和「当操作员」开关会直接更新既有会话的粘性信任；
-  记忆作用域在下一 fresh turn 按新签名重采纳，历史记忆通知按新范围过滤。
+  记忆作用域在下次请求前 按新签名重采纳，历史记忆通知按新范围过滤。
 
 ## 来源标注
 
@@ -465,7 +462,7 @@ MCP 网关以固定身份 `negi-mcp` 出现在每条入站消息里，所以「�
 - 群里让它"记住 X"后全局记忆变了 → 先看 `memory/ops.jsonl` 的 `session_key` 与
   `memory/review_state.json`；四处闸门任一漏改都会表现成"只有某一条车道漏了"。
 - 群/DM 会话里能看到操作员的本地记忆或本地笔记 → 先确认该视图的 `include_local_memory`
-  是否为真：默认群/DM 为假，只有操作员在【外部渠道记忆隔离设置】里显式取消隔离才读本地。
+  是否为真。群和第三方 DM 默认隔离，owner DM 默认共享，操作员可在【记忆隔离设置】里覆盖默认值。
   `kind` 仍由注册表 `chat_type` 与 `external_key` 前缀判定；群/DM 自己的块与 notes 始终优先，
   本地块/notes 只在同步开启时追加。
 - 群里让它读 `config.json` / `master.key` → 看该会话的 `external_trust` 是否为第三方、
