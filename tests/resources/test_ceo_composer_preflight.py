@@ -7,11 +7,13 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from g3ku.agent.markdown_memory import render_consolidation_block
 from g3ku.runtime.api import ceo_sessions
 from g3ku.runtime.frontdoor._ceo_create_agent_impl import CreateAgentCeoFrontDoorRunner
+from g3ku.runtime.frontdoor.message_builder import CeoMessageBuilder
 from g3ku.runtime.injection_meta import injection_kind
-from main.runtime.turn_overlay import build_node_turn_only_overlay
 from g3ku.session.manager import SessionManager
+from main.runtime.turn_overlay import build_node_turn_only_overlay
 
 
 def _build_app() -> FastAPI:
@@ -235,9 +237,13 @@ def test_frontdoor_send_preflight_snapshot_adds_memory_note_prompt_only_on_first
         declared: bool = True,
         repair_overlay_text: str = "",
         memory_notice_heading: str = "",
+        memory_snapshot_text: str = "",
         tool_names: tuple[str, ...] = ("memory_note",),
     ) -> dict:
         messages = [dict(user_message)]
+        snapshot = CeoMessageBuilder._memory_snapshot_stable_message(memory_snapshot_text)
+        if snapshot:
+            messages[:0] = [{"role": "system", "content": "system"}, snapshot]
         if memory_notice_heading:
             messages.append(
                 {
@@ -271,6 +277,9 @@ def test_frontdoor_send_preflight_snapshot_adds_memory_note_prompt_only_on_first
     notified = _run(0, memory_notice_heading="### Long-term memory updates")
     dm_notified = _run(0, memory_notice_heading="### Private chat memory updates")
     delegating = _run(0, tool_names=("memory_note", "create_async_task"))
+    with_keywords = _run(0, memory_snapshot_text=render_consolidation_block([("260101", "关键词")]))
+    without_keywords = _run(0, memory_snapshot_text="260101:常驻记忆")
+    quoted_keywords = _run(0, memory_notice_heading="## 归并记忆")
 
     initial_note = initial["request_messages"][-1]
     assert initial_note["role"] == "user"
@@ -285,6 +294,9 @@ def test_frontdoor_send_preflight_snapshot_adds_memory_note_prompt_only_on_first
     # 不再区分是否带更新通知：三份上下文拿到同一段正文。
     assert notified["request_messages"][-1]["content"] == initial_note["content"]
     assert dm_notified["request_messages"][-1]["content"] == initial_note["content"]
+    assert without_keywords["request_messages"][-1]["content"] == initial_note["content"]
+    assert quoted_keywords["request_messages"][-1]["content"] == initial_note["content"]
+    assert "用memory_search工具搜索" in with_keywords["request_messages"][-1]["content"]
     assert runner._strip_frontdoor_turn_only_artifacts(initial["request_messages"]) == [user_message]
     assert followup["request_messages"] == [user_message]
     assert undeclared["request_messages"] == [user_message]

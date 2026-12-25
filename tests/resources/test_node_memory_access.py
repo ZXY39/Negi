@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from g3ku.agent.markdown_memory import render_consolidation_block
 from g3ku.runtime.context.node_context_selection import NodeContextSelectionResult
 from g3ku.runtime.frontdoor.tool_contract import (
     clear_pinned_contract_stores,
@@ -549,6 +550,33 @@ def test_node_turn_only_overlay_text_reads_memory_flag_and_delegation_tools() ->
         runtime_context={"memory_sync_allowed_supplier": lambda: False},
     )
     assert child == build_node_turn_only_overlay(memory_synced=False, can_delegate=False)
+
+
+@pytest.mark.parametrize("has_keywords", [False, True])
+def test_node_turn_only_overlay_reads_keywords_from_visible_memory_head(has_keywords: bool) -> None:
+    loop = _loop()
+    # Check the actual pinned head, including a private memory section after the global one.
+    memory_text = "260101:常驻记忆\n## 归并记忆\n## 任务私有记忆\n260101:私有记忆"
+    if has_keywords:
+        memory_text += "\n" + render_consolidation_block([("260101", "私有关键词")])
+    messages = loop._apply_node_skill_roster_head(
+        [{"role": "system", "content": "system"},
+         {"role": "user", "content": "## 归并记忆\n- quoted keyword"}],
+        scope_key="node:t:n",
+        skill_items=[],
+        memory_snapshot_supplier=lambda: memory_text,
+        memory_scope_supplier=lambda: {"includes_local": True},
+    )
+    overlay = loop._node_turn_only_overlay_text(
+        messages=messages,
+        attempt=1,
+        memory_snapshot_supplier=lambda: "随后生成的快照",
+        provider_tool_names=["memory_note", "memory_search"],
+        repair_overlay_text=None,
+        runtime_context={"memory_sync_allowed_supplier": lambda: True},
+    )
+    assert ("用memory_search工具搜索" in overlay) is has_keywords
+    assert "**必须**读取相关note" in overlay
 
 
 def test_memory_head_freezes_between_reprint_epochs() -> None:

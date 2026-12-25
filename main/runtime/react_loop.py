@@ -75,6 +75,9 @@ from g3ku.runtime.frontdoor.tool_contract import (
 from g3ku.runtime.frontdoor.tool_contract import (
     skill_roster_epoch_for as _skill_roster_epoch_for,
 )
+from g3ku.runtime.frontdoor.tool_contract import (
+    split_pinned_contract_from_system_text as _split_pinned_contract_from_system_text,
+)
 from g3ku.runtime.reasoning_clock import ReasoningSecondsClock
 from g3ku.runtime.token_compact_markers import (
     TOKEN_COMPACT_V2_PREFIX as _SHARED_TOKEN_COMPACT_V2_PREFIX,
@@ -1415,6 +1418,7 @@ class ReActToolLoop:
                                     memory_snapshot_supplier=runtime_context.get('memory_snapshot_supplier'),
                                     provider_tool_names=provider_tool_names,
                                     repair_overlay_text=repair_overlay_for_turn,
+                                    runtime_context=runtime_context,
                                 ),
                             )
                             # 与预检压缩同一个收口：把这一份压缩后的正文记为下一跳的
@@ -11449,14 +11453,18 @@ class ReActToolLoop:
         memory_synced: bool = False,
         can_delegate: bool = False,
     ) -> str:
-        _ = messages
         if int(attempt or 0) != 1 or not callable(memory_snapshot_supplier):
             return ""
         if "memory_note" not in set(provider_tool_names):
             return ""
+        memory_text = ''
+        if memory_synced and messages and messages[0].get('role') == 'system':
+            _, pinned_text = _split_pinned_contract_from_system_text(messages[0].get('content'))
+            memory_text = pinned_text.partition(f'\n\n{NODE_MEMORY_HEAD_HEADING}\n')[2]
         return build_node_turn_only_overlay(
             memory_synced=bool(memory_synced),
             can_delegate=bool(can_delegate),
+            memory_text=memory_text,
         )
 
     @classmethod

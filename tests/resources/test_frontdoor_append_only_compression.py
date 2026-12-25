@@ -14,6 +14,7 @@ from g3ku.runtime.frontdoor import _ceo_runtime_ops as ceo_runtime_ops
 from g3ku.runtime.frontdoor._ceo_create_agent_impl import CreateAgentCeoFrontDoorRunner
 from g3ku.runtime.frontdoor._ceo_runtime_ops import CeoFrontDoorRuntimeOps
 from g3ku.runtime.frontdoor.state_models import CeoRuntimeContext
+from main.runtime.turn_overlay import is_turn_only_system_note_message
 
 
 def _is_chunk_request(messages: list[dict[str, object]]) -> bool:
@@ -162,6 +163,47 @@ async def test_frontdoor_compression_request_is_append_only_with_trailing_instru
         "recent-3",
         "recent-4",
     ]
+
+
+@pytest.mark.asyncio
+async def test_frontdoor_shortfall_rebuilds_turn_only_note_from_compressed_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = _build_runner(monkeypatch)
+
+    async def _call_model_with_tools(**_kwargs):
+        return {"content": "压缩后的摘要"}
+
+    monkeypatch.setattr(runner, "_call_model_with_tools", _call_model_with_tools)
+    monkeypatch.setattr(runner, "_estimate_frontdoor_send_total_tokens", lambda **_: 10_000)
+    state = {
+        "session_key": "web:shared",
+        "iteration": 0,
+        "tool_names": ["memory_note", "memory_search"],
+        "provider_tool_names": ["memory_note", "memory_search"],
+    }
+    messages = _request_messages()
+    snapshot = {"role": "assistant", "content": "## 长期记忆\n## 归并记忆\n- 260101 关键词"}
+    messages.insert(1, snapshot)
+    initial_overlay = ceo_runtime_ops._turn_only_overlay_with_memory_note(state, messages)
+    assert "用memory_search工具搜索" in initial_overlay
+
+    result = await runner._run_frontdoor_llm_token_compression(
+        state=state,
+        runtime=_build_runtime(),
+        request_messages=runner._apply_turn_overlay(messages, overlay_text=initial_overlay),
+        model_refs=["ceo_primary"],
+        tool_schemas=[],
+        compression_source="window_shortfall",
+    )
+
+    assert result.history_shrink_reason == "token_compression"
+    assert snapshot not in result.request_messages
+    notes = [message for message in result.request_messages if is_turn_only_system_note_message(message)]
+    assert len(notes) == 1
+    assert notes[0] == result.request_messages[-1]
+    assert "用memory_search工具搜索" not in notes[0]["content"]
+    assert "**必须**读取相关note" in notes[0]["content"]
 
 
 @pytest.mark.asyncio

@@ -820,9 +820,17 @@ def _turn_only_overlay_with_memory_note(
         callable_names = {str(name or "").strip() for name in list(state.get("tool_names") or [])}
         declared_names = {str(name or "").strip() for name in list(state.get("provider_tool_names") or [])}
         if "memory_note" in callable_names and "memory_note" in declared_names:
+            records = messages or []
+            snapshot_index = int(bool(records and records[0].get("role") == "system"))
+            snapshot = records[snapshot_index] if snapshot_index < len(records) else None
             memory_note_overlay = build_node_turn_only_overlay(
                 memory_synced=True,
                 can_delegate="create_async_task" in callable_names,
+                memory_text=(
+                    str(snapshot.get("content") or "")
+                    if snapshot and CeoMessageBuilder._is_memory_snapshot_message(snapshot)
+                    else ""
+                ),
             )
     return _join_overlay_text(memory_note_overlay, state.get("repair_overlay_text"))
 
@@ -3019,6 +3027,11 @@ class CeoFrontDoorRuntimeOps(CeoFrontDoorSupport):
                 *silent_ledger_messages,
                 *_contract_messages,
             ]
+            if compression_source == "window_shortfall":
+                rewritten_messages = self._apply_turn_overlay(
+                    rewritten_messages,
+                    overlay_text=_turn_only_overlay_with_memory_note(state, rewritten_messages),
+                )
             rewritten_tokens = self._estimate_frontdoor_send_total_tokens(
                 provider_request_body=self._build_frontdoor_provider_request_body_preview(
                     request_messages=rewritten_messages,

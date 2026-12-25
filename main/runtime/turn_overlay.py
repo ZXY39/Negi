@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from g3ku.agent.markdown_memory import CONSOLIDATION_HEADING
 from g3ku.runtime.injection_meta import injection_kind, new_injection_metadata
 
 TURN_ONLY_NOTE_KIND = "turn_only_note"
@@ -22,21 +23,39 @@ TURN_ONLY_SYSTEM_NOTE_PREFIX = "System note for this turn only:"
 # 本轮提示正文：头部 + 可选的三条。记忆行只在同步记忆的节点上出现，
 # 子 Agent 行只在能派生子节点/异步任务的节点上出现；skills 行恒有。
 TURN_ONLY_NOTE_HEADER = '处理上方消息的内容前注意以下点：'
-MEMORY_NOTE_READ_BULLET = (
-    '- 必须参考上方或者通知中相关的一个或多个记忆，如果归并区有有关联的关键词则用memory_search工具搜索，'
+_MEMORY_REFERENCE = '- 必须参考上方或者通知中相关的一个或多个记忆，'
+_CONSOLIDATION_SEARCH = '如果归并区有有关联的关键词则用memory_search工具搜索，'
+_MEMORY_NOTE_READ = (
     '如果记忆带有notes则**必须**读取相关note 正文，'
     '不得只看简要说明，**注意如果note已经在之前读取过，正文在上下文中可读，则不允许重复读取**，'
     '如果记忆存在错误则提交修改。'
 )
+MEMORY_NOTE_READ_BULLET = _MEMORY_REFERENCE + _MEMORY_NOTE_READ
 SKILL_REFERENCE_BULLET = '- 必须读取描述上有关的skills作为参考或者标准'
 AGENT_DELEGATION_BULLET = '- 注意评估任务是否需要派子Agents节点完成'
 
 
-def build_node_turn_only_overlay(*, memory_synced: bool, can_delegate: bool) -> str:
-    """按节点能力裁剪的本轮提示；调用点负责判定两个条件。"""
+def _has_consolidation_keywords(memory_text: str) -> bool:
+    """A scoped snapshot can carry a keyword list for each visible memory domain."""
+    in_consolidation = False
+    for line in memory_text.splitlines():
+        if line.startswith('#'):
+            in_consolidation = line == CONSOLIDATION_HEADING
+        elif in_consolidation and line.startswith('- ') and line[2:].strip():
+            return True
+    return False
+
+
+def build_node_turn_only_overlay(
+    *, memory_synced: bool, can_delegate: bool, memory_text: str = ''
+) -> str:
+    """按可见记忆与节点能力构造本轮提示。"""
     lines = [TURN_ONLY_NOTE_HEADER]
     if memory_synced:
-        lines.append(MEMORY_NOTE_READ_BULLET)
+        if _has_consolidation_keywords(memory_text):
+            lines.append(_MEMORY_REFERENCE + _CONSOLIDATION_SEARCH + _MEMORY_NOTE_READ)
+        else:
+            lines.append(MEMORY_NOTE_READ_BULLET)
     lines.append(SKILL_REFERENCE_BULLET)
     if can_delegate:
         lines.append(AGENT_DELEGATION_BULLET)
